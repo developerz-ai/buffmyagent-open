@@ -26,6 +26,7 @@ This file is the contract for anyone, person or agent, who changes this reposito
 |---|---|
 | `Cargo.toml` | The workspace: members by glob, shared dependency versions, shared lints, the release profile |
 | `crates/*` | Libraries. `bma-types`: identifiers and the refusal code list. `bma-proto`: the helper message protocol v1. `bma-tunnel`: the helper's device socket client (Ultimate's wire) |
+| `crates/bma-broker` | `BoundUrl`, `Binding`, `Scope` (104/03); `Broker::fetch`, the only HTTP client: resolve, screen by `Profile`, dial, re-check every redirect (104/04); `SecretBytes`, `Injection`, `Needles`/`Redactor`, header rules, `Limits`, taint `Flag`, `SafeFields` for logs (104/05). `tests/support/` holds the hostile TLS servers and the scripted network a broker test copies |
 | `bins/*` | Binaries. None yet |
 | `tests/workspace_policy.rs` | Rules over the whole workspace |
 | `vectors/` | The canonical request vectors, copied by hash |

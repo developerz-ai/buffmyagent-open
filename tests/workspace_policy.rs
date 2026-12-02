@@ -4,6 +4,11 @@
 //!   system certificate store: one HTTP client (the broker's) and one TLS stack (rustls with
 //!   bundled roots). `Cargo.lock` is the graph, with every optional and platform-specific
 //!   dependency in it.
+//! - No HTTP client but the broker's: none of the client crates above is in the graph, and no
+//!   manifest but `bma-broker`'s turns on a `hyper` or `hyper-util` client feature.
+//! - A secret's bytes and the URL parser stay where they belong: `#[allow(clippy::disallowed_methods)]`
+//!   appears in library code only in the files `clippy.toml` names, and `clippy.toml` still names
+//!   the methods.
 //! - No file under `crates/` is longer than 300 lines.
 //! - Every action a workflow uses is pinned by a full commit id. A tag or a branch can be moved to
 //!   new code after it was reviewed.
@@ -21,6 +26,16 @@ const BANNED: &[&str] = &[
     "native-tls",
     "rustls-platform-verifier",
     "rustls-native-certs",
+    "hyper-tls",
+    "hyper-rustls",
+    "ureq",
+    "isahc",
+    "surf",
+    "attohttpc",
+    "curl",
+    "curl-sys",
+    "awc",
+    "minreq",
 ];
 const MAX_LINES: usize = 300;
 
@@ -247,4 +262,188 @@ fn no_file_under_crates_is_longer_than_300_lines() {
         [],
         "files over {MAX_LINES} lines"
     );
+}
+
+/// The library files that may read a secret's bytes or parse a URL. A resolver crate may too.
+const DISALLOWED_ALLOWED: &[&str] = &[
+    "crates/bma-broker/src/url.rs",
+    "crates/bma-broker/src/inject.rs",
+    "crates/bma-broker/src/redact.rs",
+];
+const RESOLVER_CRATES: &[&str] = &["crates/bma-resolve/"];
+
+/// True when a manifest depends on the `url` crate. Only the broker may: its `url.rs` is the one
+/// place a URL is parsed, and clippy cannot see a parse through `str::parse` or `TryFrom`.
+fn depends_on_url(manifest: &str) -> bool {
+    manifest.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("url ") || line.starts_with("url=") || line.starts_with("url.")
+    })
+}
+
+/// True when a manifest turns on a `hyper` or `hyper-util` client feature.
+fn enables_hyper_client(manifest: &str) -> bool {
+    manifest.lines().any(|line| {
+        let line = line.trim_start();
+        (line.starts_with("hyper ") || line.starts_with("hyper=") || line.starts_with("hyper-util"))
+            && ["\"client\"", "\"client-legacy\""]
+                .iter()
+                .any(|feature| line.contains(feature))
+    })
+}
+
+/// The library files under `root` (relative paths, `/`-separated) that allow
+/// `clippy::disallowed_methods` without being listed. Test code is exempt.
+fn unlisted_allows(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    for top in ["crates", "bins"] {
+        if root.join(top).is_dir() {
+            files_under(&root.join(top), &mut files);
+        }
+    }
+    let mut found: Vec<String> = files
+        .into_iter()
+        .filter_map(|path| {
+            let relative = path
+                .strip_prefix(root)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let library = relative.contains("/src/") && relative.ends_with(".rs");
+            let text = fs::read_to_string(&path).ok()?;
+            let listed = DISALLOWED_ALLOWED.contains(&relative.as_str())
+                || RESOLVER_CRATES.iter().any(|dir| relative.starts_with(dir));
+            (library && !listed && text.contains("clippy::disallowed_methods")).then_some(relative)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_planted_hyper_client_is_found() {
+    assert!(enables_hyper_client(
+        "hyper = { workspace = true, features = [\"client\", \"http1\"] }"
+    ));
+    assert!(enables_hyper_client(
+        "  hyper-util = { version = \"0.1\", features = [\"client-legacy\"] }"
+    ));
+    assert!(!enables_hyper_client(
+        "hyper = { workspace = true, features = [\"server\", \"http2\"] }"
+    ));
+    assert!(!enables_hyper_client(
+        "hyperloop = { features = [\"client\"] }"
+    ));
+}
+
+#[test]
+fn a_planted_url_dependency_is_found() {
+    assert!(depends_on_url("url = { workspace = true }"));
+    assert!(depends_on_url("  url.workspace = true"));
+    assert!(!depends_on_url("urlencoding = \"2\""));
+    assert!(!depends_on_url("repository = \"https://example.com\""));
+}
+
+#[test]
+fn only_the_broker_parses_urls() {
+    let mut manifests = Vec::new();
+    for top in ["crates", "bins"] {
+        files_under(&root().join(top), &mut manifests);
+    }
+    let broker = root().join("crates/bma-broker/Cargo.toml");
+    assert!(depends_on_url(&fs::read_to_string(&broker).unwrap()));
+    let others: Vec<PathBuf> = manifests
+        .into_iter()
+        .filter(|path| path.ends_with("Cargo.toml") && *path != broker)
+        .filter(|path| depends_on_url(&fs::read_to_string(path).unwrap()))
+        .collect();
+    assert_eq!(
+        others,
+        [] as [PathBuf; 0],
+        "a crate outside bma-broker depends on url"
+    );
+    // Inside the broker, only url.rs names the parser's type.
+    let mut sources = Vec::new();
+    files_under(&root().join("crates/bma-broker/src"), &mut sources);
+    for path in sources.iter().filter(|p| !p.ends_with("url.rs")) {
+        let text = fs::read_to_string(path).unwrap();
+        assert!(
+            !text.contains("url::Url") && !text.contains("use url::"),
+            "{}",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn only_the_broker_enables_an_http_client() {
+    let mut manifests = Vec::new();
+    for top in ["crates", "bins"] {
+        files_under(&root().join(top), &mut manifests);
+    }
+    let manifests: Vec<PathBuf> = manifests
+        .into_iter()
+        .filter(|p| p.ends_with("Cargo.toml"))
+        .collect();
+    let broker = root().join("crates/bma-broker/Cargo.toml");
+    // The read is not empty, and the rule matches the broker's own manifest.
+    assert!(enables_hyper_client(&fs::read_to_string(&broker).unwrap()));
+    let others: Vec<&PathBuf> = manifests
+        .iter()
+        .filter(|path| **path != broker && enables_hyper_client(&fs::read_to_string(path).unwrap()))
+        .collect();
+    assert_eq!(
+        others,
+        [] as [&PathBuf; 0],
+        "an HTTP client outside bma-broker"
+    );
+}
+
+#[test]
+fn a_planted_disallowed_methods_allow_is_found() {
+    let dir = std::env::temp_dir().join(format!("bma-allow-{}", std::process::id()));
+    let allow = "#![allow(clippy::disallowed_methods)]\n";
+    for (file, text) in [
+        ("crates/bma-broker/src/url.rs", allow),
+        ("crates/bma-broker/src/fetch.rs", allow),
+        ("crates/bma-broker/src/body.rs", "// no allow\n"),
+        ("crates/bma-broker/tests/reads.rs", allow),
+        ("crates/bma-resolve/src/op.rs", allow),
+        ("bins/bma-sidecar/src/main.rs", allow),
+    ] {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let found = unlisted_allows(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        found,
+        [
+            "bins/bma-sidecar/src/main.rs",
+            "crates/bma-broker/src/fetch.rs"
+        ]
+    );
+}
+
+#[test]
+fn secret_bytes_and_url_parsing_stay_in_their_files() {
+    assert_eq!(
+        unlisted_allows(&root()),
+        [""; 0],
+        "allow(clippy::disallowed_methods) outside its files"
+    );
+    let clippy = fs::read_to_string(root().join("clippy.toml")).unwrap();
+    for method in [
+        "url::Url::parse",
+        "url::Url::join",
+        "url::Url::options",
+        "url::ParseOptions::parse",
+        "bma_broker::SecretBytes::expose",
+    ] {
+        assert!(
+            clippy.contains(&format!("path = \"{method}\"")),
+            "clippy.toml no longer names {method}"
+        );
+    }
 }

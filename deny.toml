@@ -46,6 +46,16 @@ deny = [
   { crate = "rustls-platform-verifier", reason = "bundled roots only: the same trust on every system" },
   { crate = "rustls-native-certs", reason = "bundled roots only: the same trust on every system" },
   { crate = "reqwest", reason = "no HTTP client other than the broker's" },
+  { crate = "hyper-tls", reason = "no HTTP client other than the broker's" },
+  { crate = "hyper-rustls", reason = "no HTTP client other than the broker's" },
+  { crate = "ureq", reason = "no HTTP client other than the broker's" },
+  { crate = "isahc", reason = "no HTTP client other than the broker's" },
+  { crate = "surf", reason = "no HTTP client other than the broker's" },
+  { crate = "attohttpc", reason = "no HTTP client other than the broker's" },
+  { crate = "curl", reason = "no HTTP client other than the broker's" },
+  { crate = "curl-sys", reason = "no HTTP client other than the broker's" },
+  { crate = "awc", reason = "no HTTP client other than the broker's" },
+  { crate = "minreq", reason = "no HTTP client other than the broker's" },
 ]
 
 [sources]
