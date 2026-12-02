@@ -42,7 +42,7 @@ impl Needles {
     }
 
     /// The needles for `secrets` and for `extra` forms an injection builds (the `basic` pair).
-    /// A secret under [`MIN_SECRET`] bytes is [`Code::SecretFormatUnsupported`]; one under
+    /// A secret under [`MIN_SECRET`] bytes is [`Code::SecretValueInvalid`], the code a seal refuses it with; one under
     /// [`SHORT_SECRET`] adds a warning.
     pub fn build(secrets: &[&SecretBytes], extra: &[&[u8]]) -> Result<(Self, Vec<Warning>), Code> {
         let mut forms: Vec<Vec<u8>> = Vec::new();
@@ -50,7 +50,7 @@ impl Needles {
         for secret in secrets {
             let value = secret.expose();
             if value.len() < MIN_SECRET {
-                return Err(Code::SecretFormatUnsupported);
+                return Err(Code::SecretValueInvalid);
             }
             if value.len() < SHORT_SECRET && !warnings.contains(&Warning::ShortSecret) {
                 warnings.push(Warning::ShortSecret);

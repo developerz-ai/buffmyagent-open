@@ -72,7 +72,7 @@ fn a_secret_under_four_bytes_cannot_be_scrubbed_and_is_refused() {
     let secret = SecretBytes::new(b"abc".to_vec());
     assert_eq!(
         Needles::build(&[&secret], &[]).err(),
-        Some(Code::SecretFormatUnsupported)
+        Some(Code::SecretValueInvalid)
     );
     let short = SecretBytes::new(b"abcd".to_vec());
     let (_, warnings) = Needles::build(&[&short], &[]).unwrap();
