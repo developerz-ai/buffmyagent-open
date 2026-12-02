@@ -50,6 +50,15 @@ fn device_frames_encode_to_what_the_node_reads_back() {
     }
 }
 
+/// Found by the `device_frame` fuzz target: serde_json's default float parser is off by one unit
+/// in the last place on long decimals, so a frame re-encoded by the helper changed a number.
+#[test]
+fn a_long_decimal_survives_decode_and_encode_exactly() {
+    let crash = include_str!("../../../fuzz/corpus/device_frame/regression-float-roundtrip");
+    let frame = decode_device_frame(crash).unwrap();
+    assert_eq!(decode_device_frame(&frame.encode()), Some(frame));
+}
+
 #[test]
 fn node_frames_decode_to_their_fields() {
     assert_eq!(
