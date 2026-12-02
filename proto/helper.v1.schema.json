@@ -1,0 +1,876 @@
+{
+  "$defs": {
+    "Capabilities": {
+      "description": "What this helper can run. Each list names what is enabled locally, nothing more.",
+      "properties": {
+        "adapters": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "db": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mcp_runners": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "runtimes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "sandbox": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "ChunkBody": {
+      "description": "One piece of a transfer.",
+      "properties": {
+        "data_b64": {
+          "description": "At most 120 KiB of raw bytes, standard base64 with padding.",
+          "maxLength": 163840,
+          "type": "string"
+        },
+        "last": {
+          "description": "This is the transfer's last piece.",
+          "type": "boolean"
+        },
+        "seq": {
+          "description": "0 for the first piece, then each next one in order.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "xfer": {
+          "description": "The transfer id, chosen by the node.",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "xfer",
+        "seq",
+        "last",
+        "data_b64"
+      ],
+      "type": "object"
+    },
+    "ChunkResult": {
+      "description": "The answer to `chunk`: the transfer's raw bytes received so far.",
+      "properties": {
+        "received": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "received"
+      ],
+      "type": "object"
+    },
+    "Empty": {
+      "description": "`{}`: the body of `ping`, `update.check`, and the answer of `secret.evict`.",
+      "type": "object"
+    },
+    "Envelope": {
+      "description": "One message: a node `request`, or a helper `frame`. It never carries `ok`: that is a reply.",
+      "not": {
+        "required": [
+          "ok"
+        ]
+      },
+      "properties": {
+        "body": {
+          "additionalProperties": true,
+          "description": "The message body. Its shape is the type's.",
+          "type": "object"
+        },
+        "p": {
+          "$ref": "#/$defs/Protocol"
+        },
+        "t": {
+          "description": "The message type, a registry name such as `exec` or `hello`.",
+          "pattern": "^[a-z][a-z0-9_.]{0,63}$",
+          "type": "string"
+        },
+        "v": {
+          "description": "The protocol version, 1 or more.",
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "p",
+        "v",
+        "t",
+        "body"
+      ],
+      "type": "object"
+    },
+    "ExecXfer": {
+      "additionalProperties": false,
+      "description": "The body of `exec` or `exec.batch` whose request arrived as a transfer.",
+      "properties": {
+        "xfer": {
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "xfer"
+      ],
+      "type": "object"
+    },
+    "GateSet": {
+      "description": "The local gate set: its counter and the SHA-256 of its bytes (slice 05).",
+      "properties": {
+        "counter": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "counter",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "Hello": {
+      "description": "The body of `hello`.",
+      "properties": {
+        "approvers": {
+          "description": "The SHA-256 of each pinned approver key, lowercase hex.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "arch": {
+          "type": "string"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/Capabilities"
+        },
+        "gate_set": {
+          "$ref": "#/$defs/GateSet"
+        },
+        "helper_version": {
+          "type": "string"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "proto": {
+          "$ref": "#/$defs/ProtoRange"
+        },
+        "update": {
+          "$ref": "#/$defs/UpdatePrefs"
+        }
+      },
+      "required": [
+        "helper_version",
+        "proto",
+        "platform",
+        "arch",
+        "capabilities",
+        "paused",
+        "gate_set",
+        "approvers",
+        "update"
+      ],
+      "type": "object"
+    },
+    "HelloResult": {
+      "description": "The body of the node's `hello.result`.",
+      "properties": {
+        "evict": {
+          "default": [],
+          "description": "Items revoked while the helper was offline: forget them now.",
+          "items": {
+            "$ref": "#/$defs/Uuid"
+          },
+          "type": "array"
+        },
+        "messages": {
+          "default": [],
+          "description": "Short notices for `doctor`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "min_helper_version": {
+          "description": "Below it the helper answers only `ping`, `kill`, `resume` and `update.check`.",
+          "type": "string"
+        },
+        "proto": {
+          "description": "The version the node chose from the helper's range.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "server_time": {
+          "description": "The node's wall clock, epoch milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "proto",
+        "min_helper_version",
+        "server_time"
+      ],
+      "type": "object"
+    },
+    "PingResult": {
+      "description": "The answer to `ping`.",
+      "properties": {
+        "now": {
+          "description": "The helper's wall clock, epoch milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "now"
+      ],
+      "type": "object"
+    },
+    "ProtoRange": {
+      "description": "The protocol versions a helper speaks, inclusive.",
+      "properties": {
+        "max": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ],
+      "type": "object"
+    },
+    "Protocol": {
+      "description": "The `p` field: one value, so a frame of another protocol cannot be read as this one.",
+      "oneOf": [
+        {
+          "const": "bma.helper",
+          "description": "`\"bma.helper\"`.",
+          "type": "string"
+        }
+      ]
+    },
+    "Reply": {
+      "description": "The answer to a node `request`. `ok: false` carries a `code` and a short `cause`.",
+      "else": {
+        "not": {
+          "required": [
+            "code"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "ok": {
+            "const": false
+          }
+        }
+      },
+      "properties": {
+        "body": {
+          "additionalProperties": true,
+          "default": {},
+          "type": "object"
+        },
+        "cause": {
+          "description": "A short, fixed sentence: never the refused input.",
+          "maxLength": 200,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "description": "The refusal code, present exactly when `ok` is false.",
+          "enum": [
+            "X_HOST_URL_INVALID",
+            "X_HOST_SCHEME",
+            "X_HOST_NOT_BOUND",
+            "X_HOST_METHOD_NOT_ALLOWED",
+            "X_HOST_PATH_NOT_ALLOWED",
+            "X_HOST_DNS",
+            "X_HOST_PRIVATE_ADDRESS",
+            "X_HOST_REDIRECT_UNBOUND",
+            "X_HOST_REDIRECT_LIMIT",
+            "X_HOST_TLS",
+            "X_HOST_TIMEOUT",
+            "X_HOST_UNREACHABLE",
+            "X_HOST_RESPONSE_TOO_LARGE",
+            "X_HOST_PROXY_REFUSED",
+            "X_HOST_PROXY_UNREACHABLE",
+            "X_SECRET_NOT_FOUND",
+            "X_SECRET_LOCKED",
+            "X_SECRET_REVOKED",
+            "X_SECRET_EXPIRED",
+            "X_SECRET_NOT_GRANTED",
+            "X_SECRET_SOURCE_UNAVAILABLE",
+            "X_SECRET_BINDING_MISMATCH",
+            "X_SECRET_FORMAT_UNSUPPORTED",
+            "X_SECRET_VERSION_CONFLICT",
+            "X_SECRET_REFERENCE_INVALID",
+            "X_SECRET_DECRYPT_FAILED",
+            "X_SQL_UNPARSEABLE",
+            "X_SQL_MULTI_STATEMENT",
+            "X_SQL_READ_ONLY",
+            "X_SQL_TIMEOUT",
+            "X_SQL_DIALECT",
+            "X_SQL_CONNECT",
+            "X_HELPER_OFFLINE",
+            "X_HELPER_REQUIRED",
+            "X_HELPER_REVOKED",
+            "X_HELPER_TIMEOUT",
+            "X_HELPER_UPDATE_REQUIRED",
+            "X_HELPER_UNSUPPORTED",
+            "X_HELPER_ENROLMENT_EXPIRED",
+            "X_HELPER_ENROLMENT_INVALID",
+            "X_HELPER_PAUSED",
+            "X_HELPER_SANDBOX_UNAVAILABLE",
+            "X_HELPER_MCP_UNPINNED",
+            "X_HELPER_APPROVAL_REFUSED",
+            "X_HELPER_GATE_SIGNATURE",
+            "X_HELPER_KEY_NOT_PINNED",
+            "X_HELPER_PATH_REFUSED",
+            "X_HELPER_FRAME_TOO_LARGE",
+            "X_HELPER_RUN_LIMIT",
+            "X_HELPER_BUSY",
+            "X_HELPER_GATE_SET_BEHIND"
+          ],
+          "type": "string"
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "p": {
+          "$ref": "#/$defs/Protocol"
+        },
+        "t": {
+          "description": "`<t>.result` of the request it answers.",
+          "pattern": "^[a-z][a-z0-9_.]{0,63}\\.result$",
+          "type": "string"
+        },
+        "v": {
+          "format": "uint32",
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "p",
+        "v",
+        "t",
+        "ok"
+      ],
+      "then": {
+        "required": [
+          "code",
+          "cause"
+        ]
+      },
+      "type": "object"
+    },
+    "SecretEvict": {
+      "description": "The body of `secret.evict`.",
+      "properties": {
+        "item_ids": {
+          "items": {
+            "$ref": "#/$defs/Uuid"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "item_ids"
+      ],
+      "type": "object"
+    },
+    "Status": {
+      "description": "The body of `status`.",
+      "properties": {
+        "exec_in_flight": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "handles_bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mcp_active": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "runs_active": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tunnel_since": {
+          "description": "When the current tunnel came online, epoch milliseconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "paused",
+        "runs_active",
+        "mcp_active",
+        "handles_bytes",
+        "exec_in_flight",
+        "tunnel_since"
+      ],
+      "type": "object"
+    },
+    "UpdateCheckResult": {
+      "description": "The answer to `update.check`.",
+      "properties": {
+        "available": {
+          "default": null,
+          "description": "A newer version on the helper's channel, if any.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "current": {
+          "description": "The running helper's version.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "current"
+      ],
+      "type": "object"
+    },
+    "UpdatePrefs": {
+      "description": "The update channel and whether updates apply on their own (slice 16).",
+      "properties": {
+        "auto": {
+          "type": "boolean"
+        },
+        "channel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "channel",
+        "auto"
+      ],
+      "type": "object"
+    },
+    "Uuid": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "One envelope per device tunnel frame, or the reply to a node request. Generated by bma-proto: never edited by hand.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Envelope"
+    },
+    {
+      "$ref": "#/$defs/Reply"
+    }
+  ],
+  "title": "bma.helper v1",
+  "x-messages": [
+    {
+      "body": "#/$defs/Empty",
+      "direction": "node-request",
+      "owner": "105/06",
+      "result": "#/$defs/PingResult",
+      "strict": false,
+      "t": "ping",
+      "while_update_required": true
+    },
+    {
+      "body": "#/$defs/ExecXfer",
+      "direction": "node-request",
+      "owner": "104/09",
+      "result": null,
+      "strict": true,
+      "t": "exec",
+      "while_update_required": false
+    },
+    {
+      "body": "#/$defs/ExecXfer",
+      "direction": "node-request",
+      "owner": "104/19",
+      "result": null,
+      "strict": true,
+      "t": "exec.batch",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "104/21",
+      "result": null,
+      "strict": false,
+      "t": "watch.set",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "104/21",
+      "result": null,
+      "strict": false,
+      "t": "watch.remove",
+      "while_update_required": false
+    },
+    {
+      "body": "#/$defs/ChunkBody",
+      "direction": "node-request",
+      "owner": "105/02",
+      "result": "#/$defs/ChunkResult",
+      "strict": false,
+      "t": "chunk",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "105/10",
+      "result": null,
+      "strict": false,
+      "t": "handle.read",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "105/10",
+      "result": null,
+      "strict": false,
+      "t": "handle.stat",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "105/10",
+      "result": null,
+      "strict": false,
+      "t": "handle.search",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "105/10",
+      "result": null,
+      "strict": false,
+      "t": "handle.drop",
+      "while_update_required": false
+    },
+    {
+      "body": "#/$defs/SecretEvict",
+      "direction": "node-request",
+      "owner": "105/06",
+      "result": "#/$defs/Empty",
+      "strict": false,
+      "t": "secret.evict",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "105/07",
+      "result": null,
+      "strict": false,
+      "t": "db.probe",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "105/09",
+      "result": null,
+      "strict": false,
+      "t": "mcp.resolve",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "105/09",
+      "result": null,
+      "strict": false,
+      "t": "mcp.list",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "105/09",
+      "result": null,
+      "strict": false,
+      "t": "mcp.call",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "105/09",
+      "result": null,
+      "strict": false,
+      "t": "mcp.stop",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "104/11",
+      "result": null,
+      "strict": false,
+      "t": "oauth.exchange",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "104/11",
+      "result": null,
+      "strict": false,
+      "t": "oauth.refresh",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "104/11",
+      "result": null,
+      "strict": false,
+      "t": "oauth.forget",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "107/14",
+      "result": null,
+      "strict": false,
+      "t": "run.start",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "107/14",
+      "result": null,
+      "strict": false,
+      "t": "run.resume",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "107/14",
+      "result": null,
+      "strict": false,
+      "t": "run.stop",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "107/14",
+      "result": null,
+      "strict": false,
+      "t": "run.log",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "107/14",
+      "result": null,
+      "strict": false,
+      "t": "gate.run",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "107/13",
+      "result": null,
+      "strict": false,
+      "t": "library.changed",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "105/14",
+      "result": null,
+      "strict": false,
+      "t": "kill",
+      "while_update_required": true
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "106/01",
+      "result": null,
+      "strict": false,
+      "t": "gate.change",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "108/01",
+      "result": null,
+      "strict": false,
+      "t": "approver.add",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "108/01",
+      "result": null,
+      "strict": false,
+      "t": "approver.revoke",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
+      "owner": "106/01",
+      "result": null,
+      "strict": false,
+      "t": "resume",
+      "while_update_required": true
+    },
+    {
+      "body": "#/$defs/Empty",
+      "direction": "node-request",
+      "owner": "105/16",
+      "result": "#/$defs/UpdateCheckResult",
+      "strict": false,
+      "t": "update.check",
+      "while_update_required": true
+    },
+    {
+      "body": "#/$defs/Hello",
+      "direction": "helper-frame",
+      "owner": "105/02",
+      "result": "#/$defs/HelloResult",
+      "strict": false,
+      "t": "hello",
+      "while_update_required": false
+    },
+    {
+      "body": "#/$defs/Status",
+      "direction": "helper-frame",
+      "owner": "105/02",
+      "result": null,
+      "strict": false,
+      "t": "status",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "helper-frame",
+      "owner": "107/14",
+      "result": null,
+      "strict": false,
+      "t": "run.beat",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "helper-frame",
+      "owner": "107/14",
+      "result": null,
+      "strict": false,
+      "t": "run.event",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "helper-frame",
+      "owner": "107/14",
+      "result": null,
+      "strict": false,
+      "t": "run.exited",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "helper-frame",
+      "owner": "107/14",
+      "result": null,
+      "strict": false,
+      "t": "gate.result",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "helper-frame",
+      "owner": "104/21",
+      "result": null,
+      "strict": false,
+      "t": "watch.fired",
+      "while_update_required": false
+    }
+  ]
+}

@@ -2,3 +2,9 @@
 .env*
 !.env.example
 .claude/worktrees/
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/coverage/
+/fuzz/work/
+/tmp/
+/tests/conformance/app/node_modules/

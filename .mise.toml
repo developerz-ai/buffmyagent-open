@@ -4,3 +4,5 @@
 [tools]
 cargo-deny = "0.22.0"
 gitleaks = "8.30.1"
+# The conformance app for bma-tunnel (tests/conformance/app) runs an Ultimate node on Bun.
+bun = "1.4.4"

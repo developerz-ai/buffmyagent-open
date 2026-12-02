@@ -16,6 +16,7 @@ This file is the contract for anyone, person or agent, who changes this reposito
 | Inner loop | `bin/dev` (type-checks every crate and test; starts the sidecar once it exists) |
 | Vectors hash | `bin/vectors --check` |
 | Secret scan | `bin/secrets` |
+| Fuzz | `bin/fuzz [--target <name>] [--minutes <n>]` (pinned nightly and cargo-fuzz; exit 75 when missing) |
 
 `bin/check` runs `cargo fmt --check`, `cargo clippy` with warnings as errors, `cargo deny check`, `cargo test --workspace --locked` and `bin/vectors --check`. Run it before every commit. Exit code 75 means the environment cannot run the gate: run `bin/setup`.
 
@@ -24,10 +25,13 @@ This file is the contract for anyone, person or agent, who changes this reposito
 | Path | Holds |
 |---|---|
 | `Cargo.toml` | The workspace: members by glob, shared dependency versions, shared lints, the release profile |
-| `crates/*` | Libraries. `bma-types`: identifiers and the refusal code list |
+| `crates/*` | Libraries. `bma-types`: identifiers and the refusal code list. `bma-proto`: the helper message protocol v1. `bma-tunnel`: the helper's device socket client (Ultimate's wire) |
 | `bins/*` | Binaries. None yet |
 | `tests/workspace_policy.rs` | Rules over the whole workspace |
 | `vectors/` | The canonical request vectors, copied by hash |
+| `proto/` | `helper.v1.schema.json`, generated from `bma-proto` and pinned by its `.sha256`; `examples/` validate against it. Rewrite both with `BMA_PROTO_WRITE=1 cargo test -p bma-proto --test schema_roundtrip` |
+| `tests/conformance/app/` | A minimal Ultimate app (one `deviceSocket`, `@ultimat3/realtime` pinned exact) that `bma-tunnel`'s conformance test runs on Bun |
+| `fuzz/` | cargo-fuzz targets on their own pinned nightly, outside the workspace; run with `bin/fuzz` |
 | `deny.toml` | Licenses, advisories, banned crates, sources |
 | `bin/` | The commands above |
 | `.githooks/pre-push` | The secret scan, before anything is published |

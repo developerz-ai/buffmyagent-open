@@ -1,0 +1,9 @@
+{
+  "name": "bma-tunnel-conformance",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@ultimat3/core": "31.63.0",
+    "@ultimat3/realtime": "31.63.0"
+  }
+}

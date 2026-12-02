@@ -1,0 +1,27 @@
+# cargo-fuzz targets. Outside the workspace's member globs, on its own nightly toolchain
+# (fuzz/rust-toolchain.toml): libFuzzer and the sanitizers need nightly, releases never do.
+# A target is one file under fuzz_targets/ and one [[bin]] below. Run them with bin/fuzz.
+[package]
+name = "bma-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+bma-tunnel = { path = "../crates/bma-tunnel" }
+
+# Its own workspace: the root workspace does not build the fuzz targets.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "device_frame"
+path = "fuzz_targets/device_frame.rs"
+test = false
+doc = false
+bench = false

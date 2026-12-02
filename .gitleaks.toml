@@ -27,5 +27,7 @@ regex = '''["'=:]\s*["']?([A-Za-z0-9+/_-]{32,}={0,2})'''
 entropy = 4.5
 
 [allowlist]
-description = "The copied vectors: public keys, signatures and digests made for publication"
-paths = ['''^vectors/canonical-request\.json$''']
+# The copied vectors (public keys, signatures and digests made for publication), and the
+# conformance app's lockfile (each package's sha512 integrity digest, written by bun).
+description = "Published digests and keys: the copied vectors and the conformance app's lockfile"
+paths = ['''^vectors/canonical-request\.json$''', '''^tests/conformance/app/bun\.lock$''']

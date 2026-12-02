@@ -9,7 +9,7 @@ Status: bootstrap. The workspace, the gate and the shared types exist. The broke
 ## Start
 
 ```sh
-bin/setup    # pinned Rust toolchain, cargo-deny, gitleaks, dependencies, git hooks
+bin/setup    # pinned Rust toolchain, cargo-deny, gitleaks, bun, dependencies, git hooks
 bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 ```
 
@@ -20,9 +20,14 @@ bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 | Path | Holds |
 |---|---|
 | `crates/bma-types` | Identifiers and the refusal code list shared by every crate |
+| `crates/bma-proto` | The helper message protocol v1: envelope, versioning, sizes, chunked transfers |
+| `crates/bma-tunnel` | The helper's client for the control plane's device socket: dial out, beat, answer, pace, redial |
 | `bins/` | Binaries, none yet |
 | `vectors/` | The canonical request vectors every implementation must reproduce, copied by hash |
+| `proto/` | The helper protocol's JSON Schema, generated from `bma-proto`, its hash and examples |
 | `tests/workspace_policy.rs` | Rules over the whole workspace |
+| `tests/conformance/app` | A minimal Ultimate node on Bun that `bma-tunnel` is tested against |
+| `fuzz/` | cargo-fuzz targets, run with `bin/fuzz` |
 
 ## Contributing
 
