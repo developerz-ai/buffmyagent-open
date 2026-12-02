@@ -36,6 +36,9 @@ macro_rules! codes {
 }
 
 codes! {
+    // Canonical request: a request that has no canonical form, so no hash and no signature.
+    CanonicalInvalid => "X_CANONICAL_INVALID",
+
     // Host: the URL, the binding and the connection to the upstream.
     HostUrlInvalid => "X_HOST_URL_INVALID",
     HostScheme => "X_HOST_SCHEME",
@@ -65,6 +68,8 @@ codes! {
     SecretVersionConflict => "X_SECRET_VERSION_CONFLICT",
     SecretReferenceInvalid => "X_SECRET_REFERENCE_INVALID",
     SecretDecryptFailed => "X_SECRET_DECRYPT_FAILED",
+    SecretValueInvalid => "X_SECRET_VALUE_INVALID",
+    SecretPassphraseWeak => "X_SECRET_PASSPHRASE_WEAK",
 
     // SQL: parsing and running a statement.
     SqlUnparseable => "X_SQL_UNPARSEABLE",

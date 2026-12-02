@@ -58,10 +58,11 @@ fn the_list_holds_every_family() {
             .count()
     };
     assert_eq!(count("X_HOST_"), 15);
-    assert_eq!(count("X_SECRET_"), 11);
+    assert_eq!(count("X_SECRET_"), 13);
     assert_eq!(count("X_SQL_"), 6);
     assert_eq!(count("X_HELPER_"), 19);
-    assert_eq!(Code::ALL.len(), 51);
+    assert_eq!(count("X_CANONICAL_"), 1);
+    assert_eq!(Code::ALL.len(), 54);
 }
 
 #[test]
