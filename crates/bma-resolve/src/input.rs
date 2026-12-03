@@ -88,6 +88,11 @@ pub struct Resolved {
     pub inject: Injection,
     /// The sealed tags.
     pub tags: Vec<String>,
+    /// The sealed binding's host patterns, as the vault wrote them: for a caller that must
+    /// know the exact set, not only what [`Resolved::binding`] admits.
+    pub hosts: Vec<String>,
+    /// The sealed binding's ports. Empty: 443.
+    pub ports: Vec<u16>,
     /// The item that answered.
     pub item_id: ItemId,
     /// Its version.

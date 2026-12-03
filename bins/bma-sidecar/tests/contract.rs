@@ -1,6 +1,7 @@
 //! `proto/sidecar.v1.openapi.json` and the router agree: every documented route is served and
 //! answers as documented, nothing undocumented is served, and metrics carry no tenant data. The
-//! bearer is `tests/bearer.rs`, the refusals of what is not built yet `tests/refusals.rs`.
+//! bearer is `tests/bearer.rs`, the refusals of what is not built yet `tests/refusals.rs`, the
+//! SQL routes' bodies `tests/sql_routes.rs`.
 
 // Test helpers outside `#[test]` functions panic on a broken fixture, as the tests do.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -112,7 +113,13 @@ async fn every_documented_route_answers_as_documented() {
             "/v1/handles/read" => assert_eq!(as_json(&body)["code"], "X_BROKER_HANDLE_NOT_FOUND"),
             "/v1/classify/sql" => {
                 let body = as_json(&body);
-                for key in ["class", "statement", "objects", "unbounded"] {
+                for key in [
+                    "class",
+                    "statement",
+                    "objects",
+                    "unbounded",
+                    "calls_functions",
+                ] {
                     assert!(body.get(key).is_some(), "classify: {key}");
                 }
             }
@@ -202,57 +209,6 @@ async fn an_exec_of_another_version_is_an_unsupported_result() {
     let (status, answer) = call(&router, post("/v1/exec", Some(TOKEN), body.to_string())).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(as_json(&answer)["code"], "X_HELPER_UNSUPPORTED");
-}
-
-#[tokio::test]
-async fn probe_sql_reaches_the_probe_with_its_dialect() {
-    let (_, router, _) = lone();
-    for (n, dialect) in [(20, "postgres"), (21, "mysql")] {
-        let mut body = exec_request(n, "https://api.example.com/x");
-        body["connection"]["kind"] = json!("sql");
-        body["request"] = json!({ "dialect": dialect });
-        let (status, answer) = call(
-            &router,
-            post("/v1/probe/sql", Some(TOKEN), body.to_string()),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{dialect}");
-        // Past the dialect: a probe without a secret is refused by `sql::probe` for that.
-        let answer = as_json(&answer);
-        assert_eq!(answer["code"], "X_SECRET_NOT_FOUND", "{dialect}: {answer}");
-        assert_eq!(answer["cause"], "sql needs a secret", "{dialect}");
-    }
-}
-
-#[tokio::test]
-async fn probe_sql_takes_only_a_dialect_in_request() {
-    let (_, router, _) = lone();
-    for request in [
-        None,
-        Some(json!({})),
-        Some(json!({ "dialect": "oracle" })),
-        Some(json!({ "dialect": "postgres", "sql": "SELECT 1" })),
-        Some(json!("postgres")),
-    ] {
-        let mut body = good_body("/v1/probe/sql");
-        match &request {
-            Some(value) => body["request"] = value.clone(),
-            None => {
-                body.as_object_mut().unwrap().remove("request");
-            }
-        }
-        let (status, answer) = call(
-            &router,
-            post("/v1/probe/sql", Some(TOKEN), body.to_string()),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{request:?}");
-        assert_eq!(
-            as_json(&answer),
-            json!({ "code": "X_BROKER_REQUEST_INVALID", "cause": "request" }),
-            "{request:?}"
-        );
-    }
 }
 
 #[tokio::test]

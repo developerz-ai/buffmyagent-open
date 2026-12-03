@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 use crate::executor::Executor;
 use crate::oauth::client::ClientCredential;
-use crate::oauth::token::{self, TokenSet, copy_secret, endpoint_binding};
+use crate::oauth::token::{self, BindingItem, TokenSet, copy_secret, endpoint_binding};
 
 /// The largest token endpoint answer read.
 pub const MAX_ANSWER: u64 = 64 * 1024;
@@ -181,6 +181,7 @@ pub(crate) struct Origin {
     pub token_endpoint: BoundUrl,
     pub client_id: String,
     pub resource: BoundUrl,
+    pub binding: BindingItem,
 }
 
 impl Granted {
@@ -210,7 +211,7 @@ impl Granted {
             client_id: origin.client_id,
             resource: origin.resource,
             client,
-            tags: previous.map(|set| set.tags.clone()).unwrap_or_default(),
+            binding: origin.binding,
             revoked: false,
         }
     }

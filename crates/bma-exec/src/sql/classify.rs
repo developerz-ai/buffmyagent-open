@@ -8,12 +8,13 @@
 
 use std::ops::ControlFlow;
 
+use bma_broker::Mode;
 use sqlparser::ast::{Expr, ObjectName, Query, Select, Statement, TableFactor, Visit, Visitor};
 use sqlparser::dialect::{Dialect as SqlDialect, MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
 
 use super::Classified;
-use super::calls::{impure_expr, impure_table};
+use super::calls::{impure_expr, impure_table, reaches_out};
 use super::lex::{Lexed, lex};
 use super::statement::shallow;
 use crate::message::Dialect;
@@ -86,9 +87,13 @@ impl Class {
     }
 }
 
-/// Classifies `sql` in `dialect`. Pure.
+/// Classifies `sql` in `dialect` for a `mode` connection: the class its call runs under. On a
+/// write connection a `read`, `write` or `ddl` statement that calls a function outside
+/// [`super::PURE_FUNCTIONS`] is `unknown` (the parser cannot see into the call), and gated as
+/// `destructive`; on a read connection the role and the read-only transaction hold it, so the
+/// class stays. Pure; `run` and `POST /v1/classify/sql` both answer with it.
 #[must_use]
-pub fn classify(dialect: Dialect, sql: &str) -> Classified {
+pub fn classify_for(dialect: Dialect, sql: &str, mode: Mode) -> Classified {
     let parser_dialect: &dyn SqlDialect = match dialect {
         Dialect::Postgres => &PostgreSqlDialect {},
         Dialect::Mysql => &MySqlDialect {},
@@ -110,6 +115,9 @@ pub fn classify(dialect: Dialect, sql: &str) -> Classified {
     let class = match (lexed.admin, lexed.executable) {
         (true, _) => Class::Admin,
         (false, true) => Class::Unknown,
+        (false, false) if mode == Mode::Write && walk.calls && class < Class::Destructive => {
+            Class::Unknown
+        }
         (false, false) => class,
     };
     Classified {
@@ -192,11 +200,17 @@ impl Visitor for Walk {
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         self.calls |= impure_expr(expr);
+        if reaches_out(Some(expr), None) {
+            self.raise(Class::Admin);
+        }
         ControlFlow::Continue(())
     }
 
     fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
         self.calls |= impure_table(factor);
+        if reaches_out(None, Some(factor)) {
+            self.raise(Class::Admin);
+        }
         ControlFlow::Continue(())
     }
 

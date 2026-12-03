@@ -48,10 +48,16 @@ pub struct ExchangeRequest {
     pub redirect_uri: String,
     /// The client id: our client ID metadata document's URL, or one the person pasted.
     pub client_id: String,
-    /// The connector's sealed item: its sealed binding must admit `resource` and
-    /// `token_endpoint` (plan step 4: the binding hosts are the resource server host and the
-    /// token endpoint host), else `X_HOST_NOT_BOUND` before the token endpoint is dialed. The
-    /// person's vault wrote it, so the app cannot widen it. Its tags go with the set.
+    /// The connector's sealed item. Its sealed binding must be exactly the hosts and ports of
+    /// `resource` and `token_endpoint` (plan step 4), exact names, no wildcard, no other host,
+    /// else `X_SECRET_BINDING_MISMATCH` before the token endpoint is dialed. The person's vault
+    /// wrote it, so the app cannot widen it. The set records its item and version; every
+    /// `mcp_http` call on the connector must then carry this item, at that version or a later
+    /// one whose binding is still exact, as `connection.secret.item` (in `items`), and its
+    /// current tags are the call's.
+    ///
+    /// The guarantee is per org: the vault seals no connection id yet, so another item of the
+    /// same org with exactly these hosts would pass. Sealing the connection id is a follow-up.
     pub binding: SealedRef,
     /// A confidential client's secret, when the client has one. Kept with the sealed set, so
     /// every later refresh and revocation authenticates with it too.
@@ -120,8 +126,9 @@ pub enum ClientAuth {
 }
 
 /// A confidential client's secret: a reference to a sealed item like any other, resolved on the
-/// executor and sent only to the token endpoint's host and port, which its sealed binding must
-/// admit. Never answered, never in a refusal.
+/// executor and sent only to the token endpoint's host and port. Its sealed binding must be
+/// exactly that host and port (no wildcard, no other host), else `X_SECRET_BINDING_MISMATCH`;
+/// per org, as for `binding`. Never answered, never in a refusal.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ClientSecret {

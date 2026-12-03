@@ -1,5 +1,6 @@
-//! Serving limits, over real connections: a body that does not arrive in time is 408, and past
-//! the in-flight limit a `/v1` call is 503 `X_HELPER_BUSY` while `/healthz` still answers.
+//! Serving limits, over real connections: a body that does not arrive in time is 408; past the
+//! in-flight limit, or past the byte budget of bodies in flight, a `/v1` call is 503
+//! `X_HELPER_BUSY` while `/healthz` still answers.
 
 // Test helpers outside `#[test]` functions panic on a broken fixture, as the tests do.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -71,6 +72,7 @@ async fn a_body_that_does_not_arrive_in_time_is_408() {
     let addr = start(Limits {
         max_in_flight: 4,
         body_timeout: Duration::from_millis(200),
+        ..Limits::default()
     })
     .await;
     let started = Instant::now();
@@ -89,6 +91,7 @@ async fn past_the_in_flight_limit_a_call_is_busy() {
     let addr = start(Limits {
         max_in_flight: 1,
         body_timeout: Duration::from_secs(30),
+        ..Limits::default()
     })
     .await;
     // Holds the one permit: its body never arrives.
@@ -107,4 +110,43 @@ async fn past_the_in_flight_limit_a_call_is_busy() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     let (status, _) = answer(send(addr, "POST", "/v1/classify/sql", sql.len(), sql).await).await;
     assert_eq!(status, 200, "the permit comes back when the call ends");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn past_the_body_byte_budget_a_call_is_busy() {
+    let addr = start(Limits {
+        max_in_flight: 16,
+        body_timeout: Duration::from_secs(30),
+        max_body_bytes_in_flight: 1000,
+    })
+    .await;
+    // Reserves 800 of the 1000 bytes: its body never arrives.
+    let held = send(addr, "POST", "/v1/classify/sql", 800, b"{").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let sql = br#"{"dialect":"postgres","sql":"SELECT 1"}"#;
+    let (status, _) = answer(send(addr, "POST", "/v1/classify/sql", sql.len(), sql).await).await;
+    assert_eq!(status, 200, "a small body fits beside it");
+    let mut padded = sql.to_vec();
+    padded.resize(300, b' ');
+    let (status, body) =
+        answer(send(addr, "POST", "/v1/classify/sql", padded.len(), &padded).await).await;
+    assert_eq!(status, 503);
+    assert_eq!(
+        body,
+        serde_json::json!({ "code": "X_HELPER_BUSY", "cause": "body bytes" })
+    );
+    // A body of unknown length reserves the 40 MiB a body may reach: over this budget.
+    let mut chunked = TcpStream::connect(addr).await.unwrap();
+    let head = format!(
+        "POST /v1/classify/sql HTTP/1.1\r\nhost: sidecar\r\nauthorization: Bearer {TOKEN}\r\n\
+         transfer-encoding: chunked\r\nconnection: close\r\n\r\n0\r\n\r\n"
+    );
+    chunked.write_all(head.as_bytes()).await.unwrap();
+    let (status, _) = answer(chunked).await;
+    assert_eq!(status, 503, "an unknown length reserves the whole limit");
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let (status, _) =
+        answer(send(addr, "POST", "/v1/classify/sql", padded.len(), &padded).await).await;
+    assert_eq!(status, 200, "the bytes come back when the call ends");
 }

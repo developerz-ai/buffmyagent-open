@@ -7,15 +7,16 @@
 use std::time::Duration;
 
 use bma_broker::{Injection, Refusal};
-use bma_resolve::Resolved;
+use bma_resolve::{Resolved, SecretControl};
 use bma_types::{Code, ItemId};
 
 use crate::executor::Executor;
 use crate::message::ExecRequest;
-use crate::oauth::client::{ClientCredential, or_sealed};
+use crate::oauth::client::{ClientCredential, or_sealed, sealed_exactly};
 use crate::oauth::custody::{Current, OAuthCustody, TokenKey};
 use crate::oauth::endpoint::{self, Origin};
 use crate::oauth::name_of;
+use crate::secret::{WireRef, resolve_wire};
 
 /// A token this close to its expiry is refreshed before a call.
 pub const EXPIRY_SKEW_SECONDS: u64 = 60;
@@ -73,6 +74,7 @@ pub(crate) async fn renew(
         token_endpoint: set.token_endpoint.clone(),
         client_id: set.client_id.clone(),
         resource: set.resource.clone(),
+        binding: set.binding,
     };
     let granted = match endpoint::granted(&answer) {
         Ok(granted) => granted,
@@ -125,17 +127,26 @@ pub(crate) struct CallToken {
     pub version: u64,
     /// The connection's item, carried into the resolved secret.
     pub item: ItemId,
+    /// Its current sealed tags, for the gate.
+    pub tags: Vec<String>,
 }
 
 /// The call's token when the connection's secret is a token set in this executor's custody,
 /// else `None` (the sealed item in the request is resolved as usual). The resolved secret is the
 /// access token alone, bound to the resource host alone.
 ///
+/// The request must carry the connector's binding item (`connection.secret.item`, in `items`)
+/// on every call: the item the set was exchanged under, at that version or a later one (a tag
+/// edit writes a new version), with its binding still exactly the resource and token endpoint.
+/// Its current tags are the call's, so a tag added since the exchange reaches the gate.
+///
 /// # Errors
 ///
 /// `X_SECRET_REVOKED` when the row says so or the provider did (`invalid_grant`),
-/// `X_SECRET_EXPIRED` past the row's `expires_at` (less [`EXPIRY_SKEW_SECONDS`]),
-/// `X_SECRET_NOT_FOUND` for an `oauth-` reference custody does not hold,
+/// `X_SECRET_EXPIRED` past the row's `expires_at`, `X_SECRET_NOT_FOUND` for an `oauth-`
+/// reference custody does not hold or a binding item the request does not carry,
+/// `X_SECRET_VERSION_CONFLICT` for another binding item, or a version older than the
+/// exchange's,
 /// `X_SECRET_BINDING_MISMATCH` when the row's hosts do not agree with the set's sealed hosts
 /// (nothing is sent then), and the refresh's refusals.
 pub(crate) async fn call_token(
@@ -148,16 +159,18 @@ pub(crate) async fn call_token(
     let Some(name) = name_of(&spec.reference) else {
         return Ok(None);
     };
-    if spec.revoked {
-        return Err(Code::SecretRevoked.into());
-    }
-    let skew = bma_resolve::resolver::EXPIRY_SKEW_SECONDS;
-    if spec
-        .expires_at
-        .is_some_and(|at| exec.now().saturating_add(skew) >= at)
-    {
-        return Err(Code::SecretExpired.into());
-    }
+    // The binding item first: the row's control fields (revoked, expiry) and the item's
+    // current tags come with it.
+    let wire = WireRef {
+        reference: &spec.reference,
+        item: spec.item,
+        control: SecretControl {
+            revoked: spec.revoked,
+            expires_at: spec.expires_at,
+        },
+        items: &request.items,
+    };
+    let sealed = resolve_wire(exec, request.org, request.connection.id, &wire).await?;
     let key = TokenKey {
         org: request.org,
         connection: request.connection.id,
@@ -167,15 +180,23 @@ pub(crate) async fn call_token(
     if held.set.revoked {
         return Err(Code::SecretRevoked.into());
     }
+    // The same item, never an older version than the exchange's. A newer one (a tag edited
+    // since) is the same connector's, as long as its binding is still exactly the two hosts.
+    let exchanged = held.set.binding;
+    if sealed.item_id != exchanged.item || sealed.version < exchanged.version {
+        return Err(Code::SecretVersionConflict.into());
+    }
+    sealed_exactly(&sealed, &[&held.set.resource, &held.set.token_endpoint])?;
     if !held.set.row_agrees(&request.connection.hosts) {
         return Err(Code::SecretBindingMismatch.into());
     }
     let held = for_call(exec, custody, &key, held).await?;
-    let resolved = resolved(&held, spec.item)?;
+    let resolved = resolved(&held, spec.item, sealed.tags.clone())?;
     let token = CallToken {
         key,
         version: held.version,
         item: spec.item,
+        tags: sealed.tags,
     };
     Ok(Some((token, resolved)))
 }
@@ -197,16 +218,18 @@ pub(crate) async fn after_unauthorized(
         return Ok(None);
     }
     let fresh = renew(exec, custody, &token.key, token.version, None).await?;
-    Ok(Some(resolved(&fresh, token.item)?))
+    Ok(Some(resolved(&fresh, token.item, token.tags.clone())?))
 }
 
-fn resolved(held: &Current, item: ItemId) -> Result<Resolved, Refusal> {
+fn resolved(held: &Current, item: ItemId, tags: Vec<String>) -> Result<Resolved, Refusal> {
     Ok(Resolved {
         secret: held.set.access_secret(),
         binding: held.set.access_binding()?,
         database: None,
         inject: Injection::OauthAccessToken,
-        tags: held.set.tags.clone(),
+        tags,
+        hosts: vec![held.set.resource.host().to_string()],
+        ports: vec![held.set.resource.port()],
         item_id: item,
         version: held.version,
         answered_by: 0,

@@ -103,6 +103,7 @@ fn config_takes_the_tokens_out_and_checks_every_value() {
     assert_eq!(config.scratch, Path::new("/tmp"));
     assert_eq!(config.limits, Limits::default());
     assert_eq!(config.limits.max_in_flight, 256);
+    assert_eq!(config.limits.max_body_bytes_in_flight, 512 * 1024 * 1024);
     let set = Config::from_vars(&mut vars(&[
         ("BROKER_APP_TOKEN", TOKEN),
         ("BROKER_SCRATCH_DIR", "/scratch"),
@@ -115,6 +116,19 @@ fn config_takes_the_tokens_out_and_checks_every_value() {
     ]))
     .unwrap();
     assert_eq!(busy.limits.max_in_flight, 8);
+    let edges = Config::from_vars(&mut vars(&[
+        ("BROKER_APP_TOKEN", TOKEN),
+        ("BROKER_MAX_IN_FLIGHT", "65536"),
+        ("BROKER_MAX_BODY_BYTES_IN_FLIGHT", "41943040"),
+    ]))
+    .unwrap();
+    assert_eq!(
+        (
+            edges.limits.max_in_flight,
+            edges.limits.max_body_bytes_in_flight
+        ),
+        (65_536, 41_943_040)
+    );
     assert_eq!(format!("{:?}", config.tokens), "AppTokens(..)");
     let cases: &[(&[(&str, &str)], ConfigError)] = &[
         (
@@ -143,6 +157,35 @@ fn config_takes_the_tokens_out_and_checks_every_value() {
         (
             &[("BROKER_APP_TOKEN", TOKEN), ("BROKER_MAX_IN_FLIGHT", "0")],
             ConfigError::BadInFlight,
+        ),
+        (
+            &[
+                ("BROKER_APP_TOKEN", TOKEN),
+                ("BROKER_MAX_IN_FLIGHT", "65537"),
+            ],
+            ConfigError::BadInFlight,
+        ),
+        (
+            &[
+                ("BROKER_APP_TOKEN", TOKEN),
+                ("BROKER_MAX_IN_FLIGHT", "18446744073709551615"),
+            ],
+            ConfigError::BadInFlight,
+        ),
+        (
+            &[
+                ("BROKER_APP_TOKEN", TOKEN),
+                // Under one 40 MiB body: a body at the limit could never be read.
+                ("BROKER_MAX_BODY_BYTES_IN_FLIGHT", "41943039"),
+            ],
+            ConfigError::BadBodyBudget,
+        ),
+        (
+            &[
+                ("BROKER_APP_TOKEN", TOKEN),
+                ("BROKER_MAX_BODY_BYTES_IN_FLIGHT", "68719476737"),
+            ],
+            ConfigError::BadBodyBudget,
         ),
     ];
     for (pairs, expected) in cases {

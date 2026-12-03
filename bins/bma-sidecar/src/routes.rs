@@ -155,14 +155,19 @@ pub async fn handles_read(State(state): State<Arc<AppState>>, body: Body) -> Res
 struct ClassifyBody {
     dialect: bma_exec::message::Dialect,
     sql: String,
+    /// The connection's mode: the class answered is the one the executor enforces there.
+    #[serde(default)]
+    mode: bma_broker::Mode,
 }
 
-/// `POST /v1/classify/sql`: `{ class, statement, objects, unbounded }`. Pure.
+/// `POST /v1/classify/sql`: `{ class, statement, objects, unbounded, calls_functions,
+/// statements }`, the class a connection of `mode` (default `write`) runs the statement under.
+/// Pure.
 pub async fn classify_sql(State(state): State<Arc<AppState>>, body: Body) -> Response {
     let started = Instant::now();
     match parse::<ClassifyBody>(&state, body).await {
         Ok(input) => {
-            let classified = sql::classify(input.dialect, &input.sql);
+            let classified = sql::classify_for(input.dialect, &input.sql, input.mode);
             state
                 .metrics
                 .observe("classify_sql", "sql", OK, started.elapsed());

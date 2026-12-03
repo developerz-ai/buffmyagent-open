@@ -46,7 +46,7 @@ pub use message::{
     ClientAuth, ClientSecret, ExchangeRequest, ForgetRequest, Forgotten, RefreshRequest, SealedRef,
     TokenRef,
 };
-pub use token::TokenSet;
+pub use token::{BindingItem, TokenSet};
 
 use crate::executor::Executor;
 use crate::message::VERSION;
@@ -63,8 +63,8 @@ const NAME_PREFIX: &str = "oauth-";
 /// # Errors
 ///
 /// `X_HELPER_UNSUPPORTED` without custody or for another `v`, `X_BROKER_REQUEST_INVALID`,
-/// the URL refusals, `X_HOST_NOT_BOUND` for a resource or token endpoint the connector's sealed
-/// binding does not admit, the binding item's resolver refusals, the token endpoint's refusal,
+/// the URL refusals, `X_SECRET_BINDING_MISMATCH` unless the connector's sealed binding is
+/// exactly the resource and token endpoint hosts and ports, the binding item's resolver refusals, the token endpoint's refusal,
 /// `X_SECRET_VERSION_CONFLICT` for an attempt already exchanged.
 pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
     let custody = custody(exec)?;
@@ -91,8 +91,9 @@ pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         client_id: &request.client_id,
         resource: &resource,
     };
-    // The connector's sealed binding must name both hosts before anything is sent: a resource
-    // the app made up never gets a token, and no code goes to a token endpoint it made up.
+    // The connector's sealed binding must be exactly both hosts before anything is sent: a
+    // resource the app made up never gets a token, and no code goes to a token endpoint it made
+    // up.
     let sealed = resolve_wire(
         exec,
         request.org,
@@ -100,8 +101,7 @@ pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         &request.binding.wire(),
     )
     .await?;
-    sealed.binding.check(&resource)?;
-    sealed.binding.check(&token_endpoint)?;
+    client::sealed_exactly(&sealed, &[&resource, &token_endpoint])?;
     let client = match &request.client_secret {
         Some(spec) => Some(
             client::resolve(exec, request.org, request.connection, spec, &token_endpoint).await?,
@@ -115,9 +115,12 @@ pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         token_endpoint,
         client_id: request.client_id.clone(),
         resource,
+        binding: BindingItem {
+            item: sealed.item_id,
+            version: sealed.version,
+        },
     };
-    let mut set = endpoint::granted(&answer)?.into_set(exec.now(), origin, None, client);
-    set.tags.clone_from(&sealed.tags);
+    let set = endpoint::granted(&answer)?.into_set(exec.now(), origin, None, client);
     let answer = TokenRef {
         secret_ref: key.secret_ref(),
         expires_at: set.expires_at,

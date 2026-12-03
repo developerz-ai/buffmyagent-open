@@ -57,7 +57,8 @@ const CASES: &[(Dialect, &str, &str)] = &[
         "SELECT $tag$ ; DELETE FROM t; $tag$ AS body",
         "read",
     ),
-    (Postgres, "SELECT my_func()", "read"),
+    // A call off the pure list: `read` on a read connection, `unknown` where a gate sees it.
+    (Postgres, "SELECT my_func()", "unknown"),
     (
         Postgres,
         "SELECT * FROM (SELECT * FROM t) s WHERE s.id IN (SELECT id FROM u)",
@@ -144,7 +145,7 @@ const CASES: &[(Dialect, &str, &str)] = &[
     (
         Postgres,
         "CREATE FUNCTION f() RETURNS int AS $$ DELETE FROM t; SELECT 1 $$ LANGUAGE sql",
-        "ddl",
+        "unknown",
     ),
     (Postgres, "SELECT * INTO new_t FROM t", "ddl"),
     (Mysql, "CREATE TABLE t (id INT PRIMARY KEY)", "ddl"),

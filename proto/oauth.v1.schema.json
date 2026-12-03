@@ -21,7 +21,7 @@
     },
     "ClientSecret": {
       "additionalProperties": false,
-      "description": "A confidential client's secret: a reference to a sealed item like any other, resolved on the\nexecutor and sent only to the token endpoint's host and port, which its sealed binding must\nadmit. Never answered, never in a refusal.",
+      "description": "A confidential client's secret: a reference to a sealed item like any other, resolved on the\nexecutor and sent only to the token endpoint's host and port. Its sealed binding must be\nexactly that host and port (no wildcard, no other host), else `X_SECRET_BINDING_MISMATCH`;\nper org, as for `binding`. Never answered, never in a refusal.",
       "properties": {
         "expires_at": {
           "default": null,
@@ -76,7 +76,7 @@
         },
         "binding": {
           "$ref": "#/$defs/SealedRef",
-          "description": "The connector's sealed item: its sealed binding must admit `resource` and\n`token_endpoint` (plan step 4: the binding hosts are the resource server host and the\ntoken endpoint host), else `X_HOST_NOT_BOUND` before the token endpoint is dialed. The\nperson's vault wrote it, so the app cannot widen it. Its tags go with the set."
+          "description": "The connector's sealed item. Its sealed binding must be exactly the hosts and ports of\n`resource` and `token_endpoint` (plan step 4), exact names, no wildcard, no other host,\nelse `X_SECRET_BINDING_MISMATCH` before the token endpoint is dialed. The person's vault\nwrote it, so the app cannot widen it. The set records its item and version; every\n`mcp_http` call on the connector must then carry this item, at that version or a later\none whose binding is still exact, as `connection.secret.item` (in `items`), and its\ncurrent tags are the call's.\n\nThe guarantee is per org: the vault seals no connection id yet, so another item of the\nsame org with exactly these hosts would pass. Sealing the connection id is a follow-up."
         },
         "client_id": {
           "description": "The client id: our client ID metadata document's URL, or one the person pasted.",

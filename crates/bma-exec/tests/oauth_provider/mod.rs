@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use bma_vault::Injection;
 
 use crate::mcp_support::{
-    CONNECTION, ORG, executor, executor_with_gate, item_id, mcp_request, seal_tagged, serve, wire,
+    CONNECTION, ORG, executor, executor_with_gate, item_id, mcp_request, seal_at, serve, wire,
     with_secret,
 };
 use crate::support::{
@@ -198,19 +198,29 @@ impl World {
     }
 }
 
-/// The connector's sealed binding item: bound to `hosts`, tagged `prod`.
-pub fn binding(hosts: &[&str]) -> Value {
-    let sealed = seal_tagged(
-        item_id(30),
+/// The binding item's id.
+pub const BINDING_ITEM: u8 = 30;
+
+/// The connector's sealed binding item at `version`, bound to `hosts` and tagged `tags`, as a
+/// request's `items` entry.
+pub fn binding_item(version: u64, hosts: &[&str], tags: &[&str]) -> Value {
+    let sealed = seal_at(
+        item_id(BINDING_ITEM),
+        version,
         b"oauth-binding",
         hosts,
         Injection::OauthAccessToken,
-        &["prod"],
+        tags,
     );
+    wire(&sealed)
+}
+
+/// The exchange's `binding`: the item bound to `hosts`, tagged `prod`.
+pub fn binding(hosts: &[&str]) -> Value {
     json!({
         "reference": "bma://oauth-binding",
-        "item": item_id(30).to_string(),
-        "items": [wire(&sealed)],
+        "item": item_id(BINDING_ITEM).to_string(),
+        "items": [binding_item(1, hosts, &["prod"])],
     })
 }
 
@@ -235,7 +245,8 @@ pub fn exchange_body(attempt: &str) -> Vec<u8> {
 pub fn call(secret_ref: &str) -> Value {
     let bearer = format!("Bearer {secret_ref}");
     let request = mcp_request(MCP_URL, &[("authorization", &bearer)], RPC, &[MCP_HOST]);
-    with_secret(request, secret_ref, crate::mcp_support::item_id(9), &[])
+    let items = [binding_item(1, &[MCP_HOST, AUTH_HOST], &["prod"])];
+    with_secret(request, secret_ref, item_id(BINDING_ITEM), &items)
 }
 
 /// A refresh or forget body for `secret_ref`.

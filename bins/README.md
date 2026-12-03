@@ -16,7 +16,7 @@ egress. Image: [`Dockerfile.sidecar`](../Dockerfile.sidecar) (distroless, uid 65
 | `GET /readyz` | 200, 503 `X_BROKER_DRAINING` while draining |
 | `POST /v1/exec` | `ExecResult`. A `v` other than 1 is an `ExecResult` with `X_HELPER_UNSUPPORTED`; so is any request carrying an `approval`, with nothing dialed, until slice 25; a body that is not an `ExecRequest` is 400 |
 | `POST /v1/handles/read` | The bytes, at most 128 KiB. 404 `X_BROKER_HANDLE_NOT_FOUND` for an unknown handle or another owner. Send it to the replica the result names |
-| `POST /v1/classify/sql` | `{ class, statement, objects, unbounded }`. Pure |
+| `POST /v1/classify/sql` | `{ dialect, sql, mode }`, `mode` `read` or `write` (default `write`). `{ class, statement, objects, unbounded, calls_functions, statements }`: the class `/v1/exec` enforces on a connection of that mode (a call to a function outside the pure list, `calls_functions`, is `unknown` on `write`, keeps its class on `read`). Pure |
 | `POST /v1/probe/sql` | An `ExecRequest` whose `request` is exactly `{ "dialect": "postgres" }` or `{ "dialect": "mysql" }` (any other, or none: 400, cause `request`). `{ status, code, cause, result }` |
 | `POST /v1/oauth/{exchange,refresh,forget}` | `{ status, code, cause, result }`, references only. `X_HELPER_UNSUPPORTED` until slice 25: no token vault is attached, so no token sits in process memory between calls |
 | `POST /v1/evict` | `{ org, item_ids }`: drops those cached values and every handle of the org on this replica. 204 |
@@ -26,8 +26,10 @@ Every `/v1` route needs `Authorization: Bearer` with `BROKER_APP_TOKEN` or
 `BROKER_APP_TOKEN_NEXT`, compared as SHA-256 digests in constant time. Transport errors are
 `{ code, cause }`: 400, 401, 404, 405, 408 (`X_BROKER_REQUEST_INVALID`, cause `timeout`: the body
 did not arrive within 30 s), 413 (over 40 MiB), 503 (`X_BROKER_DRAINING` while draining, or
-`X_HELPER_BUSY` when `BROKER_MAX_IN_FLIGHT` `/v1` calls, default 256, are already running; retry
-later). `/healthz` and `/readyz` are outside that limit.
+`X_HELPER_BUSY`, retry later, when `BROKER_MAX_IN_FLIGHT` `/v1` calls, default 256, at most
+65536, are already running, or when the call's body would take the bodies in flight past
+`BROKER_MAX_BODY_BYTES_IN_FLIGHT`, default 512 MiB, from 40 MiB to 64 GiB). A body reserves its
+`Content-Length`, or 40 MiB when it has none (chunked), before a byte is read, until the answer. `/healthz` and `/readyz` are outside that limit.
 
 The sidecar enforces no gate (`AllowAll`): until slice 25's signed gates the app's policy decides
 what is allowed, and the sidecar runs every call the app sends. Its own checks still hold: host
@@ -36,7 +38,7 @@ below.
 
 Configuration is the environment, read once in `main.rs`: see `src/config.rs`. It refuses to
 start as root, with `DATABASE_URL` or any `PG*` variable, without a 32-byte token, or as
-`ROLE=relay`, with a `BROKER_MAX_IN_FLIGHT` under 1, or, when the image has `op`, without a writable `BROKER_SCRATCH_DIR` (default
+`ROLE=relay`, with either limit out of its range, or, when the image has `op`, without a writable `BROKER_SCRATCH_DIR` (default
 `/tmp`, where each `op` call's `HOME` is made) or with an `op` that does not answer as 2.x. With a
 read-only root the pod mounts an `emptyDir` at that path (plan 112; `bin/sidecar-smoke` runs with
 `--tmpfs /tmp`). On SIGTERM it answers 503, stops accepting, gives calls in flight 25 s, then drops

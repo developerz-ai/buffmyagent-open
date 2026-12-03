@@ -12,7 +12,7 @@
 use std::fmt;
 
 use bma_broker::{Binding, BoundUrl, HostPattern, Refusal, SecretBytes};
-use bma_types::Code;
+use bma_types::{Code, ItemId};
 use zeroize::Zeroizing;
 
 use crate::oauth::client::{ClientCredential, post_client};
@@ -43,9 +43,10 @@ pub struct TokenSet {
     /// A confidential client's secret, sent only to the token endpoint host. `None`: a public
     /// client.
     pub client: Option<ClientCredential>,
-    /// The connector's sealed tags, from the binding item at the exchange. Part of the sealed
-    /// binding, not of the sealed value.
-    pub tags: Vec<String>,
+    /// The connector's binding item at the exchange: every call must carry this item at this
+    /// version or a later one, and its current tags are the call's. Part of the sealed binding, not of the
+    /// sealed value.
+    pub binding: BindingItem,
     /// The provider answered `invalid_grant`: the refresh token is dead, and every call answers
     /// `X_SECRET_REVOKED` without a request until the set is forgotten.
     pub revoked: bool,
@@ -61,10 +62,19 @@ impl fmt::Debug for TokenSet {
             .field("token_endpoint", &self.token_endpoint.host())
             .field("resource", &self.resource.host())
             .field("client", &self.client.as_ref().map(|c| c.method))
-            .field("tags", &self.tags)
+            .field("binding", &self.binding)
             .field("revoked", &self.revoked)
             .finish_non_exhaustive()
     }
+}
+
+/// The connector's sealed binding item a token set was exchanged under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BindingItem {
+    /// The item.
+    pub item: ItemId,
+    /// Its version at the exchange.
+    pub version: u64,
 }
 
 /// The binding of exactly `url`'s host and port.
@@ -106,7 +116,7 @@ impl TokenSet {
             client_id: self.client_id.clone(),
             resource: self.resource.clone(),
             client: self.client.as_ref().map(ClientCredential::copy),
-            tags: self.tags.clone(),
+            binding: self.binding,
             revoked: true,
         }
     }

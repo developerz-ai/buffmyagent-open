@@ -68,6 +68,9 @@ pub async fn a_writing_function_on_a_write_connection_is_unknown(
     db.exec(&format!("ALTER FUNCTION {function}() OWNER TO {role}"))
         .await;
     let sql = format!("SELECT {function}()");
+    // What `POST /v1/classify/sql` answers is the class the call runs under.
+    let classified = bma_exec::sql::classify(bma_exec::message::Dialect::Postgres, &sql);
+    assert_eq!(classified.class, "unknown");
     let call = request(
         "postgres",
         "write",

@@ -140,6 +140,8 @@ impl Resolver<'_> {
             database: plain.binding.database,
             inject,
             tags: plain.tags,
+            hosts: plain.binding.hosts,
+            ports: plain.binding.ports,
             item_id: key.address.item,
             version: key.address.version,
             answered_by: 0,

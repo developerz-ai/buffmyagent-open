@@ -1,5 +1,5 @@
 //! A [`TokenSet`]'s sealed value: the JCS object the vault seals (plan step 4), and reading it
-//! back. The resource and tags are the sealed binding's, not the value's. A revoked set adds
+//! back. The resource and the binding item are the sealed binding's, not the value's. A revoked set adds
 //! `"revoked":true`; any other set's value has no such key.
 //!
 //! This file reads token bytes to write them into the sealed value, so it is listed in
@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::oauth::client::{ClientCredential, auth_name};
 use crate::oauth::message::ClientAuth;
-use crate::oauth::token::{TokenSet, secret};
+use crate::oauth::token::{BindingItem, TokenSet, secret};
 
 impl TokenSet {
     /// The sealed value: JCS `{access_token, client_id, expires_at, refresh_token, scope,
@@ -77,7 +77,7 @@ impl TokenSet {
         Ok(out)
     }
 
-    /// Reads a sealed value back, with the resource and tags from the sealed binding.
+    /// Reads a sealed value back, with the resource and binding item from the sealed binding.
     ///
     /// # Errors
     ///
@@ -85,7 +85,7 @@ impl TokenSet {
     pub fn from_sealed_value(
         bytes: &[u8],
         resource: BoundUrl,
-        tags: Vec<String>,
+        binding: BindingItem,
     ) -> Result<Self, Refusal> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -128,7 +128,7 @@ impl TokenSet {
             client_id: sealed.client_id,
             resource,
             client,
-            tags,
+            binding,
             revoked: sealed.revoked,
         })
     }

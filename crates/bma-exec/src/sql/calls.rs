@@ -1,8 +1,11 @@
 //! Function calls the classifier cannot see into (slice 10, step 5). `SELECT my_func()` parses
-//! as a read, but the function can write, drop or reach another server (`dblink_exec`,
-//! `lo_unlink`). On a read connection layers 1 and 2 stop it; on a write connection nothing
-//! would, so a statement that calls a function outside [`PURE_FUNCTIONS`] is `unknown` there and
-//! passes the "Destroying data" gate first (`mod.rs`, `admit_class`).
+//! as a read, but the function can write or drop (`lo_unlink`, a user's function). On a read
+//! connection layers 1 and 2 stop a write in this session; on a write connection nothing would,
+//! so a statement that calls a function outside [`PURE_FUNCTIONS`] is `unknown` there and passes
+//! the "Destroying data" gate first ([`super::classify::classify_for`]).
+//!
+//! `dblink*` is another matter: it opens its own session, to this server or another, where this
+//! call's read-only transaction does not reach. A call to it is `admin` on every connection.
 //!
 //! The list holds built-ins that only compute: aggregates, window functions, text, numbers,
 //! dates, JSON accessors and a few generators. A name is matched unqualified (or under Postgres'
@@ -67,6 +70,28 @@ pub(super) fn impure_table(factor: &TableFactor) -> bool {
         TableFactor::TableFunction { .. } => true,
         _ => false,
     }
+}
+
+/// A call to `dblink*` (`dblink`, `dblink_exec`, `dblink_connect`...), as an expression or a
+/// table in `FROM`.
+pub(super) fn reaches_out(expr: Option<&Expr>, factor: Option<&TableFactor>) -> bool {
+    let name = match (expr, factor) {
+        (Some(Expr::Function(function)), _) => &function.name,
+        (_, Some(TableFactor::Function { name, .. }))
+        | (
+            _,
+            Some(TableFactor::Table {
+                name,
+                args: Some(_),
+                ..
+            }),
+        ) => name,
+        _ => return false,
+    };
+    name.0.last().is_some_and(|part| match part {
+        ObjectNamePart::Identifier(ident) => ident.value.to_ascii_lowercase().starts_with("dblink"),
+        ObjectNamePart::Function(_) => false,
+    })
 }
 
 fn is_pure(name: &ObjectName) -> bool {

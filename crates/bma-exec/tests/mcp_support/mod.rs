@@ -110,6 +110,18 @@ pub fn seal_tagged(
     inject: Injection,
     tags: &[&str],
 ) -> SealedItem {
+    seal_at(item, 1, value, hosts, inject, tags)
+}
+
+/// [`seal_tagged`] at `version`.
+pub fn seal_at(
+    item: ItemId,
+    version: u64,
+    value: &[u8],
+    hosts: &[&str],
+    inject: Injection,
+    tags: &[&str],
+) -> SealedItem {
     let plain = ItemPlain {
         content: Content::Value(SecretValue::new(Zeroizing::new(value.to_vec())).unwrap()),
         binding: ItemBinding {
@@ -126,7 +138,7 @@ pub fn seal_tagged(
     let address = ItemAddress {
         org: org(),
         item,
-        version: 1,
+        version,
     };
     let version = write_version(
         &WRITER,

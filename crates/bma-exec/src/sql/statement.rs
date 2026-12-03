@@ -1,7 +1,13 @@
 //! The class of one statement node, without its children: the table of step 3 over
 //! `sqlparser`'s statements. Anything not named here is `unknown`.
+//!
+//! A statement that defines code run later (a function, procedure, trigger, rule, operator,
+//! aggregate or macro) is `unknown` too: what the body does happens on a later call or event,
+//! out of the classifier's sight, so a write connection gates it as `destructive`.
 
-use sqlparser::ast::{AlterTableOperation, CopyTarget, Set, Statement};
+use sqlparser::ast::{
+    AlterTableOperation, CopyTarget, Expr, Merge, MergeAction, Set, Statement, Value,
+};
 
 use super::classify::Class;
 
@@ -12,11 +18,16 @@ pub(super) fn shallow(statement: &Statement) -> (Class, bool) {
     let class = match statement {
         // Replacing a definition loses the old one: as destructive as dropping it.
         S::CreateView(view) if view.or_replace || view.or_alter => Class::Destructive,
-        S::CreateFunction(function) if function.or_replace || function.or_alter => {
-            Class::Destructive
-        }
-        S::CreateTrigger(trigger) if trigger.or_replace || trigger.or_alter => Class::Destructive,
-        S::CreateProcedure { or_alter: true, .. } => Class::Destructive,
+        S::CreateFunction(_)
+        | S::CreateTrigger(_)
+        | S::CreateProcedure { .. }
+        | S::CreateRule(_)
+        | S::CreateOperator(_)
+        | S::CreateOperatorFamily(_)
+        | S::CreateOperatorClass(_)
+        | S::CreateAggregate(_)
+        | S::CreateMacro { .. } => Class::Unknown,
+        S::Merge(merge) => return merged(merge),
         S::Query(_)
         | S::ExplainTable { .. }
         | S::ShowFunctions { .. }
@@ -36,11 +47,9 @@ pub(super) fn shallow(statement: &Statement) -> (Class, bool) {
         | S::ShowCollation { .. } => Class::Read,
         S::Update(update) => return bounded(update.selection.is_some()),
         S::Delete(delete) => return bounded(delete.selection.is_some()),
-        S::Insert(_)
-        | S::Merge(_)
-        | S::Lock(_)
-        | S::LockTables { .. }
-        | S::RefreshMaterializedView(_) => Class::Write,
+        S::Insert(_) | S::Lock(_) | S::LockTables { .. } | S::RefreshMaterializedView(_) => {
+            Class::Write
+        }
         S::Copy { to, target, .. } => match target {
             CopyTarget::Stdin => Class::Write,
             CopyTarget::Stdout if *to => Class::Read,
@@ -52,17 +61,11 @@ pub(super) fn shallow(statement: &Statement) -> (Class, bool) {
         | S::CreateIndex(_)
         | S::CreateSchema { .. }
         | S::CreateDatabase { .. }
-        | S::CreateFunction(_)
-        | S::CreateTrigger(_)
-        | S::CreateProcedure { .. }
         | S::CreateSequence { .. }
         | S::CreateDomain(_)
         | S::CreateType { .. }
         | S::CreatePolicy(_)
-        | S::CreateRule(_)
         | S::CreateCollation(_)
-        | S::CreateAggregate(_)
-        | S::CreateMacro { .. }
         | S::Comment { .. } => Class::Ddl,
         S::AlterTable(alter) if alter.operations.iter().all(adds) => Class::Ddl,
         S::AlterTable(_)
@@ -121,6 +124,18 @@ pub(super) fn shallow(statement: &Statement) -> (Class, bool) {
         _ => Class::Unknown,
     };
     (class, false)
+}
+
+/// A `MERGE`: `destructive` when it can delete every row of its table (an unconditioned
+/// `WHEN MATCHED THEN DELETE` joined `ON TRUE`), else `write`. Kept simple on purpose: a join
+/// that is true for every row in some other spelling (`ON 1 = 1`) is a `write` here.
+fn merged(merge: &Merge) -> (Class, bool) {
+    let always =
+        matches!(merge.on.as_ref(), Expr::Value(value) if value.value == Value::Boolean(true));
+    let deletes_all = merge.clauses.iter().any(|clause| {
+        clause.predicate.is_none() && matches!(clause.action, MergeAction::Delete { .. })
+    });
+    bounded(!(always && deletes_all))
 }
 
 /// A `DELETE` or `UPDATE`: `write` with a `WHERE`, `destructive` without.

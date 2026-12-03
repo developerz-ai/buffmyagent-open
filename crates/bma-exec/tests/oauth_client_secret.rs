@@ -136,7 +136,7 @@ async fn a_client_secret_not_bound_to_the_token_endpoint_or_revoked_is_never_sen
         // Bound to the resource server, not the token endpoint.
         (
             client_secret(20, CLIENT_SECRET, "mcp.example.com", json!({})),
-            Code::HostNotBound,
+            Code::SecretBindingMismatch,
         ),
         (
             client_secret(20, CLIENT_SECRET, AUTH_HOST, json!({ "revoked": true })),

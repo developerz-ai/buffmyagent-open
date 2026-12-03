@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use bma_broker::Refusal;
-use bma_exec::oauth::TokenSet;
+use bma_exec::oauth::{BindingItem, TokenSet};
 use bma_exec::{GateCheck, GateInput, GateOutcome};
 use bma_types::Code;
 use mcp_support::{NOW, run};
@@ -57,7 +57,7 @@ async fn an_exchange_outside_the_sealed_binding_never_reaches_the_token_endpoint
     ];
     for change in cases {
         let refused = bma_exec::oauth::exchange(&world.exec, &exchange_with(change)).await;
-        assert_eq!(refused.unwrap_err().code, Code::HostNotBound);
+        assert_eq!(refused.unwrap_err().code, Code::SecretBindingMismatch);
     }
     // A revoked binding item, and none at all.
     let revoked = exchange_with(|body| body["binding"]["revoked"] = json!(true));
@@ -155,7 +155,10 @@ fn the_sealed_value_is_the_jcs_token_set_and_debug_prints_no_token() {
         client_id: "client-1".into(),
         resource: BoundUrl::parse(oauth_provider::MCP_URL).unwrap(),
         client: None,
-        tags: vec!["prod".into()],
+        binding: BindingItem {
+            item: mcp_support::item_id(30),
+            version: 1,
+        },
         revoked: false,
     };
     let sealed = set.sealed_value().unwrap();
@@ -163,21 +166,20 @@ fn the_sealed_value_is_the_jcs_token_set_and_debug_prints_no_token() {
         r#"{{"access_token":"{ACCESS_1}","client_id":"client-1","expires_at":1900003600,"refresh_token":"{REFRESH_1}","scope":null,"token_endpoint":"https://auth.example.com/token","token_type":"Bearer"}}"#
     );
     assert_eq!(String::from_utf8(sealed.to_vec()).unwrap(), expected);
-    let back =
-        TokenSet::from_sealed_value(&sealed, set.resource.clone(), set.tags.clone()).unwrap();
+    let back = TokenSet::from_sealed_value(&sealed, set.resource.clone(), set.binding).unwrap();
     assert_eq!(back.sealed_value().unwrap().to_vec(), sealed.to_vec());
     let shown = format!("{set:?} {back:?}");
     assert!(!shown.contains(ACCESS_1) && !shown.contains(REFRESH_1));
-    assert_eq!(back.tags, ["prod"]);
+    assert_eq!(back.binding, set.binding);
     // A revoked set says so, in its JCS place, and reads back revoked.
     let revoked = set.revoked_copy().sealed_value().unwrap();
     let text = String::from_utf8(revoked.to_vec()).unwrap();
     assert!(text.contains(&format!(
         r#""refresh_token":"{REFRESH_1}","revoked":true,"scope""#
     )));
-    let back = TokenSet::from_sealed_value(&revoked, set.resource.clone(), vec![]).unwrap();
+    let back = TokenSet::from_sealed_value(&revoked, set.resource.clone(), set.binding).unwrap();
     assert!(back.revoked);
     let wrong = br#"{"access_token":"a","extra":1}"#;
-    let refused = TokenSet::from_sealed_value(wrong, set.resource.clone(), vec![]);
+    let refused = TokenSet::from_sealed_value(wrong, set.resource.clone(), set.binding);
     assert_eq!(refused.unwrap_err().code, Code::SecretFormatUnsupported);
 }

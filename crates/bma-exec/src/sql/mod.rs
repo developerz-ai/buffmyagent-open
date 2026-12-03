@@ -39,7 +39,7 @@ use bma_types::Code;
 use serde::Serialize;
 
 pub use calls::PURE_FUNCTIONS;
-pub use classify::{Class, EXPLAIN_PLAN_ONLY, MAX_OBJECTS};
+pub use classify::{Class, EXPLAIN_PLAN_ONLY, MAX_OBJECTS, classify_for};
 pub use params::{MAX_PARAMS, Param};
 pub use probe::WRITE_WARNING;
 pub use rows::{BYTES_HINT, DEFAULT_ROWS, MAX_ROWS, NEXT_HINT, PREVIEW_ROWS};
@@ -84,10 +84,11 @@ pub struct ProbeReport {
     pub warnings: Vec<String>,
 }
 
-/// Classifies one statement. Pure.
+/// Classifies one statement as a write connection's gate sees it ([`classify_for`] with
+/// [`Mode::Write`]). Pure.
 #[must_use]
 pub fn classify(dialect: Dialect, sql: &str) -> Classified {
-    classify::classify(dialect, sql)
+    classify_for(dialect, sql, Mode::Write)
 }
 
 /// A call that passed every check before the dial.
@@ -173,13 +174,9 @@ fn admit_class(classified: &Classified, mode: Mode) -> Result<Class, Refusal> {
     if classified.statements == 0 {
         return Err(Refusal::from(Code::SqlUnparseable).with_cause("empty statement"));
     }
-    let mut class = Class::from_name(&classified.class);
+    let class = Class::from_name(&classified.class);
     if classified.statement == "COPY" {
         return Err(Refusal::from(Code::SqlDialect).with_cause("COPY needs a stream"));
-    }
-    // A call the parser cannot see into could write anything: gated on a write connection.
-    if mode == Mode::Write && classified.calls_functions && class < Class::Destructive {
-        class = Class::Unknown;
     }
     match (mode, class) {
         (Mode::Write, Class::Admin) => Err(Refusal::from(Code::SqlDialect)
@@ -197,11 +194,9 @@ async fn prepare(
 ) -> Result<Prepared, (Refusal, Option<String>)> {
     let fail = |refusal: Refusal| (refusal, None);
     let sql = parse(request).map_err(fail)?;
-    let class = admit_class(
-        &classify(sql.dialect, &sql.sql),
-        request.connection.scope.mode,
-    )
-    .map_err(fail)?;
+    // The same function `POST /v1/classify/sql` answers with: the two never disagree.
+    let mode = request.connection.scope.mode;
+    let class = admit_class(&classify_for(sql.dialect, &sql.sql, mode), mode).map_err(fail)?;
     let max_rows = rows::max_rows(sql.max_rows).map_err(fail)?;
     let params = params::canonical(&sql.params).map_err(fail)?;
     let started = Instant::now();

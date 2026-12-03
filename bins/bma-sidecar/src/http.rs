@@ -1,5 +1,5 @@
-//! The router, the layer every `/v1` route sits behind (drain, bearer, then the in-flight
-//! limit), the 40 MiB body limit, the body-read timeout and the error body `{ code, cause }`.
+//! The router, the layer every `/v1` route sits behind (drain, bearer, then the limits of
+//! `limits.rs`), the 40 MiB body limit, the body-read timeout and the error body `{ code, cause }`.
 //!
 //! Errors of the transport are HTTP statuses: 400 malformed, 401 bearer, 404 no such route or
 //! handle, 405 method, 408 a body not read within the timeout, 413 over 40 MiB, 503 draining or
@@ -9,6 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::limits::{Admission, Limits};
+use crate::metrics::{Metrics, NO_KIND};
+use crate::tokens::AppTokens;
+use crate::{outcome, routes};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -21,32 +25,9 @@ use bytes::Bytes;
 use http::{HeaderValue, Method, StatusCode, header};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use serde::Serialize;
-use tokio::sync::Semaphore;
-
-use crate::metrics::{Metrics, NO_KIND};
-use crate::tokens::AppTokens;
-use crate::{outcome, routes};
 
 /// The largest request body: 40 MiB.
 pub const BODY_MAX: usize = 40 * 1024 * 1024;
-
-/// How much one replica takes on at once.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Limits {
-    /// `/v1` calls running at once; past it a call is 503 `X_HELPER_BUSY`.
-    pub max_in_flight: usize,
-    /// How long a request body may take to arrive; past it the call is 408.
-    pub body_timeout: Duration,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            max_in_flight: 256,
-            body_timeout: Duration::from_secs(30),
-        }
-    }
-}
 
 /// Every route the contract port serves, with its metrics label. `proto/sidecar.v1.openapi.json`
 /// documents exactly these (`tests/contract.rs`).
@@ -73,8 +54,8 @@ pub struct AppState {
     pub draining: AtomicBool,
     /// Counters.
     pub metrics: Metrics,
-    /// Permits for `/v1` calls in flight.
-    in_flight: Semaphore,
+    /// Permits for `/v1` calls in flight and their body bytes.
+    admission: Admission,
     /// How long a request body may take to arrive.
     pub body_timeout: Duration,
 }
@@ -94,7 +75,7 @@ impl AppState {
             tokens,
             draining: AtomicBool::new(false),
             metrics: Metrics::default(),
-            in_flight: Semaphore::new(limits.max_in_flight),
+            admission: Admission::new(&limits),
             body_timeout: limits.body_timeout,
         })
     }
@@ -147,8 +128,8 @@ pub fn metrics_router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-/// Drain first, then the bearer, then a permit of the in-flight limit, held until the answer,
-/// before the handler reads a byte of the body.
+/// Drain first, then the bearer, then the limits' permits, held until the answer, before the
+/// handler reads a byte of the body.
 async fn guard(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
     let started = Instant::now();
     let mut permit = None;
@@ -164,15 +145,14 @@ async fn guard(State(state): State<Arc<AppState>>, request: Request, next: Next)
             Code::BrokerUnauthorized,
             "bearer",
         ))
-    } else if let Ok(held) = state.in_flight.try_acquire() {
-        permit = Some(held);
-        None
     } else {
-        Some(ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Code::HelperBusy,
-            "in flight",
-        ))
+        match state.admission.admit(request.headers()) {
+            Ok(admitted) => {
+                permit = Some(admitted);
+                None
+            }
+            Err(error) => Some(error),
+        }
     };
     match refused {
         Some(error) => {

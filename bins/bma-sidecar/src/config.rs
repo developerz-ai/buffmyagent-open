@@ -12,7 +12,8 @@
 //! | `BROKER_PROBE_TARGETS` | `probe-egress`: comma-separated `host:port` that must not connect | |
 //! | `BROKER_PROBE_RELAY` | `probe-egress`: the relay's `host:port`, which must connect (slice 24) | none |
 //! | `POD_NAME`, `HOSTNAME` | The replica name handles carry | random |
-//! | `BROKER_MAX_IN_FLIGHT` | `/v1` calls one replica runs at once; past it 503 `X_HELPER_BUSY` | `256` |
+//! | `BROKER_MAX_IN_FLIGHT` | `/v1` calls one replica runs at once, 1 to 65536; past it 503 `X_HELPER_BUSY` | `256` |
+//! | `BROKER_MAX_BODY_BYTES_IN_FLIGHT` | Bytes the bodies in flight may reserve together, 40 MiB to 64 GiB; past it 503 `X_HELPER_BUSY` | `536870912` (512 MiB) |
 //! | `BROKER_SCRATCH_DIR` | An absolute, writable directory for each `op` call's `HOME`. With a read-only root the pod mounts an `emptyDir` here (plan 112) | `/tmp` |
 //!
 //! `BROKER_EGRESS_ADDRS` (slice 22) and the key service settings (slice 25) are read by those
@@ -25,7 +26,8 @@ use std::str::FromStr;
 use bma_broker::Cidr;
 use zeroize::Zeroizing;
 
-use crate::http::Limits;
+use crate::http::BODY_MAX;
+use crate::limits::{Limits, MAX_BODY_BUDGET, MAX_IN_FLIGHT};
 use crate::tokens::{AppTokens, MIN_TOKEN_BYTES};
 
 /// `BROKER_SCRATCH_DIR` when unset.
@@ -82,9 +84,14 @@ pub enum ConfigError {
     /// A range that does not parse.
     #[error("BROKER_DENY_CIDRS must be comma-separated address/length ranges")]
     BadCidr,
-    /// An in-flight limit that is not a whole number from 1.
-    #[error("BROKER_MAX_IN_FLIGHT must be a whole number from 1")]
+    /// An in-flight limit that is not a whole number from 1 to 65536.
+    #[error("BROKER_MAX_IN_FLIGHT must be a whole number from 1 to 65536")]
     BadInFlight,
+    /// A body budget under one 40 MiB body or over 64 GiB.
+    #[error(
+        "BROKER_MAX_BODY_BYTES_IN_FLIGHT must be a byte count from 41943040 (40 MiB) to 68719476736 (64 GiB)"
+    )]
+    BadBodyBudget,
     /// A scratch directory that is not an absolute path.
     #[error("BROKER_SCRATCH_DIR must be an absolute path")]
     BadScratch,
@@ -129,10 +136,12 @@ impl Config {
         }
         let mut limits = Limits::default();
         if let Some(text) = vars.get("BROKER_MAX_IN_FLIGHT") {
-            limits.max_in_flight = match usize::from_str(text.trim()) {
-                Ok(max) if max > 0 => max,
-                _ => return Err(ConfigError::BadInFlight),
-            };
+            limits.max_in_flight =
+                within(text, 1, MAX_IN_FLIGHT).ok_or(ConfigError::BadInFlight)?;
+        }
+        if let Some(text) = vars.get("BROKER_MAX_BODY_BYTES_IN_FLIGHT") {
+            limits.max_body_bytes_in_flight =
+                within(text, BODY_MAX, MAX_BODY_BUDGET).ok_or(ConfigError::BadBodyBudget)?;
         }
         Ok(Self {
             port: port(vars, "PORT", 8443)?,
@@ -183,6 +192,13 @@ fn list(value: Option<&String>) -> impl Iterator<Item = &str> {
         .split(',')
         .map(str::trim)
         .filter(|part| !part.is_empty())
+}
+
+/// `text` as a whole number from `low` to `high`.
+fn within(text: &str, low: usize, high: usize) -> Option<usize> {
+    usize::from_str(text.trim())
+        .ok()
+        .filter(|n| (low..=high).contains(n))
 }
 
 fn port(

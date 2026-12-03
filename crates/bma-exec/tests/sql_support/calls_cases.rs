@@ -1,15 +1,17 @@
-//! Part of `classify_cases.rs`: `EXPLAIN` options, definitions replaced in place, MariaDB's
-//! executable comments, and function calls the parser cannot see into (slice 10, step 5): `Classified.calls_functions` is set for a call off
-//! `bma_exec::sql::PURE_FUNCTIONS`, and the class itself stays.
+//! Part of `classify_cases.rs`: `EXPLAIN` options, definitions replaced or run later, MariaDB's
+//! executable comments, `MERGE`, `dblink`, and function calls the parser cannot see into (slice
+//! 10, step 5): `Classified.calls_functions` is set for a call off
+//! `bma_exec::sql::PURE_FUNCTIONS`; on a read connection the class stays, on a write one
+//! (`classify`, what the gate sees) it is `unknown`.
 
+use bma_broker::Mode;
 use bma_exec::message::Dialect::{Mysql, Postgres};
-use bma_exec::sql::classify;
+use bma_exec::sql::{classify, classify_for};
 
 #[test]
 fn a_call_outside_the_pure_list_is_seen() {
     for (dialect, sql, class) in [
         (Postgres, "SELECT my_func()", "read"),
-        (Postgres, "SELECT dblink_exec('x', 'DROP TABLE t')", "read"),
         (Postgres, "SELECT lo_unlink(1)", "read"),
         (Postgres, "SELECT * FROM my_func()", "read"),
         (Postgres, "SELECT public.count(*) FROM t", "read"),
@@ -18,23 +20,26 @@ fn a_call_outside_the_pure_list_is_seen() {
         (Postgres, "SELECT * FROM t WHERE id = f()", "read"),
         (Postgres, "WITH x AS (SELECT f()) SELECT * FROM x", "read"),
         (Postgres, "INSERT INTO t VALUES (f())", "write"),
+        (Postgres, "INSERT INTO log SELECT my_func()", "write"),
         // `nextval` advances a sequence: not pure.
         (
             Postgres,
             "INSERT INTO t (id) VALUES (nextval('s'))",
             "write",
         ),
-        (
-            Postgres,
-            "CREATE TABLE u AS SELECT dblink_exec('x', 'y')",
-            "ddl",
-        ),
+        (Postgres, "CREATE TABLE u AS SELECT my_func()", "ddl"),
         (Mysql, "SELECT SLEEP(1)", "read"),
         (Mysql, "SELECT my_func()", "read"),
     ] {
-        let got = classify(dialect, sql);
-        assert!(got.calls_functions, "{sql}");
-        assert_eq!(got.class, class, "{sql}: the class stays");
+        let read = classify_for(dialect, sql, Mode::Read);
+        assert!(read.calls_functions, "{sql}");
+        assert_eq!(
+            read.class, class,
+            "{sql}: the class stays on a read connection"
+        );
+        let write = classify(dialect, sql);
+        assert_eq!(write.class, "unknown", "{sql}: gated on a write connection");
+        assert_eq!(classify_for(dialect, sql, Mode::Write), write);
     }
     for (dialect, sql) in [
         (Postgres, "SELECT 1"),
@@ -113,12 +118,12 @@ fn replacing_a_definition_and_hidden_code_are_not_ddl_or_read() {
         (
             Postgres,
             "CREATE OR REPLACE FUNCTION f() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql",
-            "destructive",
+            "unknown",
         ),
         (
             Postgres,
             "CREATE OR REPLACE TRIGGER tr AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()",
-            "destructive",
+            "unknown",
         ),
         (Postgres, "ALTER VIEW v RENAME TO w", "destructive"),
         (Mysql, "CREATE OR REPLACE VIEW v AS SELECT 1", "destructive"),
@@ -135,5 +140,95 @@ fn replacing_a_definition_and_hidden_code_are_not_ddl_or_read() {
         (Postgres, "SELECT 1 /*M! not run by Postgres */", "read"),
     ] {
         assert_eq!(classify(dialect, sql).class, want, "{sql}");
+    }
+}
+
+#[test]
+fn code_run_later_dblink_and_merge_have_their_class() {
+    for (dialect, sql, want) in [
+        // A definition runs later, out of sight: gated, never a plain `ddl`.
+        (
+            Postgres,
+            "CREATE FUNCTION wipe() RETURNS trigger LANGUAGE plpgsql \
+             AS $$ BEGIN TRUNCATE t; RETURN NULL; END $$",
+            "unknown",
+        ),
+        (
+            Postgres,
+            "CREATE TRIGGER tr AFTER INSERT ON log FOR EACH STATEMENT EXECUTE FUNCTION wipe()",
+            "unknown",
+        ),
+        // The insert that fires it cannot be seen to: its definition was the gate.
+        (Postgres, "INSERT INTO log VALUES (1)", "write"),
+        (
+            Postgres,
+            "CREATE RULE r AS ON INSERT TO log DO ALSO DELETE FROM t",
+            "unknown",
+        ),
+        (
+            Postgres,
+            "CREATE PROCEDURE p() LANGUAGE sql AS $$ DELETE FROM t $$",
+            "unknown",
+        ),
+        (
+            Postgres,
+            "CREATE AGGREGATE a (int) (sfunc = f, stype = int)",
+            "unknown",
+        ),
+        (
+            Postgres,
+            "CREATE OPERATOR === (leftarg = int, rightarg = int, function = f)",
+            "unknown",
+        ),
+        (
+            Postgres,
+            "CREATE CAST (int AS text) WITH FUNCTION f(int)",
+            "unknown",
+        ),
+        (
+            Mysql,
+            "CREATE TRIGGER tr AFTER INSERT ON log FOR EACH ROW DELETE FROM t",
+            "unknown",
+        ),
+        (
+            Mysql,
+            "CREATE EVENT e ON SCHEDULE EVERY 1 HOUR DO DELETE FROM t",
+            "admin",
+        ),
+        // `dblink` opens its own session, out of the read-only transaction's reach.
+        (
+            Postgres,
+            "SELECT dblink_exec('dbname=app', 'DROP TABLE t')",
+            "admin",
+        ),
+        (
+            Postgres,
+            "SELECT * FROM dblink('dbname=app', 'SELECT 1') AS x(n int)",
+            "admin",
+        ),
+        (Postgres, "EXPLAIN SELECT dblink_exec('x', 'y')", "read"),
+        // A `MERGE` that deletes every matched row of a table joined on nothing.
+        (
+            Postgres,
+            "MERGE INTO t USING u ON TRUE WHEN MATCHED THEN DELETE",
+            "destructive",
+        ),
+        (
+            Postgres,
+            "MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE",
+            "write",
+        ),
+        (
+            Postgres,
+            "MERGE INTO t USING u ON TRUE WHEN MATCHED AND t.a > 1 THEN DELETE",
+            "write",
+        ),
+    ] {
+        assert_eq!(classify(dialect, sql).class, want, "{sql}");
+        let read = classify_for(dialect, sql, Mode::Read).class;
+        assert_eq!(
+            read, want,
+            "{sql}: no call off the list, so both modes agree"
+        );
     }
 }

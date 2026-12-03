@@ -7,9 +7,11 @@
 
 #![allow(clippy::disallowed_methods)]
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use bma_broker::{BoundUrl, Injection, Refusal, SecretBytes};
+use bma_resolve::Resolved;
 use bma_types::{Code, ConnectionId, OrgId};
 
 use crate::executor::Executor;
@@ -50,13 +52,44 @@ pub(crate) async fn resolve(
     token_endpoint: &BoundUrl,
 ) -> Result<ClientCredential, Refusal> {
     let resolved = resolve_wire(exec, org, connection, &spec.wire()).await?;
-    // Only where its own sealed binding allows: the token endpoint must be one of its hosts.
-    resolved.binding.check(token_endpoint)?;
+    // Bound to exactly the token endpoint: nowhere else could it be sent.
+    sealed_exactly(&resolved, &[token_endpoint])?;
     let secret = client_secret(resolved.secret)?;
     Ok(ClientCredential {
         secret,
         method: spec.method,
     })
+}
+
+/// True when `resolved`'s sealed binding is exactly `urls`' hosts and ports: every sealed host
+/// an exact name (no `*.` pattern) that one of them names, every one of them named, and the
+/// sealed ports their ports. Admitting them is not enough: a wildcard or an extra host would let
+/// an app point the secret at a host it controls.
+///
+/// The guarantee is per org: the vault format seals no connection id yet, so any item of the
+/// org whose binding is exactly these hosts passes (follow-up: seal the connection id).
+pub(crate) fn sealed_exactly(resolved: &Resolved, urls: &[&BoundUrl]) -> Result<(), Refusal> {
+    let named = |host: &String| {
+        !host.contains('*')
+            && urls
+                .iter()
+                .any(|url| host.eq_ignore_ascii_case(&url.host().to_string()))
+    };
+    let covered = urls.iter().all(|url| {
+        let host = url.host().to_string();
+        resolved.hosts.iter().any(|h| h.eq_ignore_ascii_case(&host))
+    });
+    let sealed_ports: BTreeSet<u16> = if resolved.ports.is_empty() {
+        BTreeSet::from([443])
+    } else {
+        resolved.ports.iter().copied().collect()
+    };
+    let ports: BTreeSet<u16> = urls.iter().map(|url| url.port()).collect();
+    if resolved.hosts.iter().all(named) && covered && sealed_ports == ports {
+        Ok(())
+    } else {
+        Err(Code::SecretBindingMismatch.into())
+    }
 }
 
 /// The client secret a refresh uses: the request's when it brings one, else the set's own.

@@ -7,6 +7,7 @@
 //! | [`tokens`] | The app's bearer tokens, compared in constant time |
 //! | [`http`] | The router, the auth and drain layer, the body limit, the error body |
 //! | [`routes`], [`outcome`] | One handler per contract route |
+//! | [`limits`] | Calls in flight and the bytes their bodies hold, past either 503 busy |
 //! | [`metrics`] | Counts and durations by route, kind and code, as Prometheus text |
 //! | [`keys`] | The managed keyring seam (no key service yet), the system clock |
 //! | [`serve`] | Listening, SIGTERM, the 25 s drain |
@@ -20,6 +21,7 @@ pub mod config;
 pub mod harden;
 pub mod http;
 pub mod keys;
+pub mod limits;
 pub mod metrics;
 pub mod outcome;
 pub mod probe;
@@ -29,6 +31,7 @@ pub mod tokens;
 pub mod wiring;
 
 pub use config::{Config, ConfigError, ProbeConfig};
-pub use http::{AppState, Limits, ROUTES, metrics_router, router};
+pub use http::{AppState, ROUTES, metrics_router, router};
 pub use keys::{ManagedKeyring, NoKeyService, SystemClock};
+pub use limits::Limits;
 pub use tokens::AppTokens;
