@@ -1,0 +1,111 @@
+//! The local gate in process, no database needed: the gate runs before anything is dialled.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use bma_capability::Cancel;
+use bma_daemon::dispatch::handle;
+use bma_vault::hpke::Decapsulator;
+use serde_json::Value;
+use support::exec::{CONNECTION, sql_exec, sql_login, writers};
+use support::{ORG_A, ORG_B, World, frame};
+
+async fn exec(ctx: &std::sync::Arc<bma_daemon::EnrolmentCtx>, body: Value) -> Value {
+    let reply = handle(ctx, frame("exec", body), Cancel::never()).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    reply["body"].clone()
+}
+
+#[tokio::test]
+async fn destructive_sql_with_no_proof_is_refused_as_missing_at_once() {
+    let world = World::new();
+    let material = world.seed("acme", ORG_A, Vec::new(), Some(&writers()));
+    let vault = *material.keys().unwrap().vault.public_key();
+    let ctx = world.open("acme");
+    let item = sql_login(ORG_A, &vault, 1, "app", "app", "not-a-real-password-001");
+    let started = std::time::Instant::now();
+    let result = exec(
+        &ctx,
+        sql_exec(ORG_A, item.clone(), 1, "DROP TABLE accounts", true),
+    )
+    .await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!(result["code"], "X_HELPER_APPROVAL_REFUSED", "{result}");
+    assert_eq!(result["cause"], "no_approver");
+
+    // A client token that says attended and confirmed still needs an approver to exist here.
+    let mut consented = sql_exec(ORG_A, item, 1, "DROP TABLE accounts", true);
+    consented["consent"] = serde_json::json!({ "attended": true, "confirmed_by_user": true });
+    let result = exec(&ctx, consented).await;
+    assert_eq!(result["code"], "X_HELPER_APPROVAL_REFUSED");
+}
+
+#[tokio::test]
+async fn with_a_pinned_approver_the_reason_is_missing() {
+    let world = World::new();
+    let key = support::approver(3);
+    let pins = vec![support::pin(&key, "phone-1", bma_approval::Tier::High)];
+    let material = world.seed("acme", ORG_A, pins, Some(&writers()));
+    let vault = *material.keys().unwrap().vault.public_key();
+    let ctx = world.open("acme");
+    let item = sql_login(ORG_A, &vault, 1, "app", "app", "not-a-real-password-001");
+    let result = exec(&ctx, sql_exec(ORG_A, item, 1, "DELETE FROM accounts", true)).await;
+    assert_eq!(result["code"], "X_HELPER_APPROVAL_REFUSED", "{result}");
+    assert_eq!(result["cause"], "missing");
+}
+
+#[tokio::test]
+async fn a_read_runs_on_the_local_executor_only_when_marked() {
+    let world = World::new();
+    let material = world.seed("acme", ORG_A, Vec::new(), Some(&writers()));
+    let vault = *material.keys().unwrap().vault.public_key();
+    let ctx = world.open("acme");
+    let item = sql_login(ORG_A, &vault, 1, "app", "app", "not-a-real-password-001");
+    let result = exec(&ctx, sql_exec(ORG_A, item.clone(), 1, "SELECT 1", false)).await;
+    assert_eq!(result["code"], "X_HOST_PRIVATE_ADDRESS", "{result}");
+    let marks = format!(r#"{{"connections":["{CONNECTION}"]}}"#);
+    std::fs::write(ctx.dirs.enrolment.join("local.json"), marks).unwrap();
+    let result = exec(&ctx, sql_exec(ORG_A, item, 1, "SELECT 1", false)).await;
+    assert_ne!(result["code"], "X_HOST_PRIVATE_ADDRESS", "{result}");
+    assert_ne!(result["code"], "X_SECRET_DECRYPT_FAILED", "{result}");
+}
+
+#[tokio::test]
+async fn another_orgs_request_or_item_never_opens() {
+    let world = World::new();
+    let a = world.seed("acme", ORG_A, Vec::new(), Some(&writers()));
+    let b = world.seed("bravo", ORG_B, Vec::new(), Some(&writers()));
+    let (vault_a, vault_b) = (
+        *a.keys().unwrap().vault.public_key(),
+        *b.keys().unwrap().vault.public_key(),
+    );
+    let ctx_a = world.open("acme");
+    // Org B's request on org A's tunnel: refused before any secret is opened.
+    let item_b = sql_login(ORG_B, &vault_b, 1, "app", "app", "not-a-real-password-001");
+    let result = exec(
+        &ctx_a,
+        sql_exec(ORG_B, item_b.clone(), 1, "SELECT 1", false),
+    )
+    .await;
+    assert_eq!(result["code"], "X_BROKER_REQUEST_INVALID");
+    // Org A's request carrying B's wrap (B's vault, B's org): does not decrypt.
+    let result = exec(&ctx_a, sql_exec(ORG_A, item_b, 1, "SELECT 1", false)).await;
+    assert_eq!(result["code"], "X_SECRET_DECRYPT_FAILED", "{result}");
+    // An item of org A wrapped to B's vault key: does not decrypt on A either.
+    let item = sql_login(ORG_A, &vault_b, 1, "app", "app", "not-a-real-password-001");
+    let result = exec(&ctx_a, sql_exec(ORG_A, item, 1, "SELECT 1", false)).await;
+    assert_eq!(result["code"], "X_SECRET_DECRYPT_FAILED", "{result}");
+    let _ = vault_a;
+}
+
+#[tokio::test]
+async fn no_trusted_writer_means_nothing_decrypts() {
+    let world = World::new();
+    let material = world.seed("acme", ORG_A, Vec::new(), None);
+    let vault = *material.keys().unwrap().vault.public_key();
+    let ctx = world.open("acme");
+    let item = sql_login(ORG_A, &vault, 1, "app", "app", "not-a-real-password-001");
+    let result = exec(&ctx, sql_exec(ORG_A, item, 1, "SELECT 1", false)).await;
+    assert_eq!(result["code"], "X_SECRET_DECRYPT_FAILED");
+}

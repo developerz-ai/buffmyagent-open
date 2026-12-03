@@ -14,11 +14,14 @@ use bma_canon::CanonicalRequest;
 use bma_types::{Code, OrgId};
 use serde_json::Value;
 
-use crate::message::Consent;
+use crate::message::{Consent, ExecRequest};
 
 /// What the gate sees: the canonical request the executor built, the sealed tags, the relayed
 /// consent, the approval proof and, for SQL, the statement class.
 pub struct GateInput<'a> {
+    /// The whole request, read only: its id, actor (token kind, client, run), project and
+    /// connection, for a gate that binds an approval to them (`105/05`'s `CallContext`).
+    pub request: &'a ExecRequest,
     /// The canonical request of the call about to be sent.
     pub canonical: &'a CanonicalRequest,
     /// The sealed item's tags; empty without a secret.

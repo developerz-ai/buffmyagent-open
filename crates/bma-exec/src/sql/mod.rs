@@ -230,6 +230,7 @@ async fn prepare(
     exec.parts
         .gate
         .check(&GateInput {
+            request,
             canonical: &canonical,
             tags: &resolved.tags,
             consent: &request.consent,

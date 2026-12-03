@@ -137,6 +137,7 @@ where
         .parts
         .gate
         .check(&GateInput {
+            request,
             canonical: &canonical,
             tags,
             consent: &request.consent,

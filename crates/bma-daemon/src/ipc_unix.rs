@@ -1,0 +1,149 @@
+//! The Unix socket itself: bind, accept, peek, serve.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use bma_shim::run_mode::{HELLO_WINDOW, own_uid, peer_of, serve_run};
+use bma_types::Code;
+use rustix::net::RecvFlags;
+use tokio::io::{AsyncWriteExt, BufReader, Interest};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::watch;
+
+use super::{ControlPlane, MAX_LINE, Opening, admit_peer, opening};
+use crate::runs::Runs;
+use crate::state::private_dir;
+
+/// Binds the socket at `path`: its directory made or checked 0700, a stale socket file removed,
+/// the socket itself set 0600.
+///
+/// # Errors
+///
+/// `X_HELPER_BUSY` when a daemon already answers there; `X_HELPER_ENROLMENT_INVALID` when the
+/// directory is open to others or the socket cannot be made.
+pub async fn bind(path: &Path) -> Result<UnixListener, Code> {
+    let dir = path.parent().ok_or(Code::HelperEnrolmentInvalid)?;
+    private_dir(dir)?;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if UnixStream::connect(path).await.is_ok() {
+            return Err(Code::HelperBusy);
+        }
+        use std::os::unix::fs::FileTypeExt;
+        if !meta.file_type().is_socket() {
+            return Err(Code::HelperEnrolmentInvalid);
+        }
+        std::fs::remove_file(path).map_err(|_| Code::HelperEnrolmentInvalid)?;
+    }
+    let listener = UnixListener::bind(path).map_err(|_| Code::HelperEnrolmentInvalid)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|_| Code::HelperEnrolmentInvalid)?;
+    Ok(listener)
+}
+
+/// Accepts until `stop` turns true. Each connection runs on its own task.
+pub async fn serve(
+    listener: UnixListener,
+    control: Arc<dyn ControlPlane>,
+    runs: Arc<Runs>,
+    mut stop: watch::Receiver<bool>,
+) {
+    loop {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            _ = stop.wait_for(|stop| *stop) => break,
+        };
+        let Ok((stream, _)) = accepted else {
+            continue;
+        };
+        let control = Arc::clone(&control);
+        let runs = Arc::clone(&runs);
+        tokio::spawn(async move {
+            if let Err(code) = connection(stream, control, runs).await {
+                tracing::debug!(%code, "local connection closed");
+            }
+        });
+    }
+}
+
+async fn connection(
+    stream: UnixStream,
+    control: Arc<dyn ControlPlane>,
+    runs: Arc<Runs>,
+) -> Result<(), Code> {
+    admit_peer(peer_of(&stream)?, own_uid())?;
+    match peek_opening(&stream).await? {
+        Opening::Run => {
+            serve_run(stream, runs.handles(), |admitted| {
+                runs.forwarder_for(admitted)
+            })
+            .await
+        }
+        Opening::Control => control_line(stream, control.as_ref()).await,
+        Opening::Unknown | Opening::Short => Err(Code::HelperUnsupported),
+    }
+}
+
+/// Peeks at the first bytes until they tell what the connection is, within the handshake window.
+async fn peek_opening(stream: &UnixStream) -> Result<Opening, Code> {
+    let until = Instant::now() + HELLO_WINDOW;
+    let mut head = [0_u8; 16];
+    loop {
+        let remaining = until.saturating_duration_since(Instant::now());
+        tokio::time::timeout(remaining, stream.readable())
+            .await
+            .map_err(|_| Code::HelperTimeout)?
+            .map_err(|_| Code::HelperOffline)?;
+        let peeked = stream.try_io(Interest::READABLE, || {
+            rustix::net::recv(stream, &mut head[..], RecvFlags::PEEK | RecvFlags::DONTWAIT)
+                .map(|(n, _)| n)
+                .map_err(std::io::Error::from)
+        });
+        match peeked {
+            Ok(0) => return Err(Code::HelperOffline),
+            Ok(n) => match opening(&head[..n]) {
+                Opening::Short if n < head.len() => {
+                    // Fewer bytes than the prefix: the rest is on its way.
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                    if Instant::now() >= until {
+                        return Err(Code::HelperTimeout);
+                    }
+                }
+                found => return Ok(found),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => return Err(Code::HelperOffline),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ControlLine {
+    cmd: String,
+}
+
+async fn control_line(stream: UnixStream, control: &dyn ControlPlane) -> Result<(), Code> {
+    let (read, mut write) = stream.into_split();
+    let mut read = BufReader::new(read);
+    let mut lines = bma_shim::LineReader::with_max(&mut read, MAX_LINE);
+    let line = tokio::time::timeout(HELLO_WINDOW, lines.next())
+        .await
+        .map_err(|_| Code::HelperTimeout)?;
+    let Ok(Some(bma_shim::Line::Text(text))) = line else {
+        return Err(Code::HelperUnsupported);
+    };
+    let line = serde_json::from_slice::<ControlLine>(&text).ok();
+    let answer = match &line {
+        Some(line) => control.answer(&line.cmd),
+        None => serde_json::json!({ "ok": false, "code": Code::HelperUnsupported }),
+    };
+    let text = format!("{answer}\n");
+    let written = write.write_all(text.as_bytes()).await;
+    let _ = write.shutdown().await;
+    if let Some(line) = line {
+        control.after(&line.cmd);
+    }
+    written.map_err(|_| Code::HelperOffline)
+}

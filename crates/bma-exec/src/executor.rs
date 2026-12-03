@@ -41,7 +41,7 @@ pub struct Parts {
 /// The executor shared by the sidecar and the helper.
 pub struct Executor {
     pub(crate) parts: Parts,
-    pub(crate) seen: SeenIds,
+    pub(crate) seen: Arc<SeenIds>,
     pub(crate) cache: Arc<Cache>,
     pub(crate) oauth: Option<Arc<OAuthCustody>>,
 }
@@ -52,7 +52,7 @@ impl Executor {
     pub fn new(parts: Parts) -> Self {
         Self {
             parts,
-            seen: SeenIds::default(),
+            seen: Arc::new(SeenIds::default()),
             cache: Arc::new(Cache::new()),
             oauth: None,
         }
@@ -64,6 +64,34 @@ impl Executor {
     pub fn with_oauth(mut self, custody: Arc<OAuthCustody>) -> Self {
         self.oauth = Some(custody);
         self
+    }
+
+    /// A sibling executor for one enrolment that differs only in the broker's `profile`: it
+    /// shares this one's replay record, value cache and OAuth custody, so a request id runs at
+    /// most once across both and an evicted value is gone from both. The helper keeps one with
+    /// `Profile::Helper { local_marked: false }` and one with `true` (`105/06`, `105/18`).
+    #[must_use]
+    pub fn with_profile(&self, profile: bma_broker::Profile) -> Self {
+        let parts = &self.parts;
+        Self {
+            parts: Parts {
+                broker: Broker {
+                    profile,
+                    ..parts.broker.clone()
+                },
+                keyring: Arc::clone(&parts.keyring),
+                op: parts.op.clone(),
+                bw: parts.bw.clone(),
+                clock: Arc::clone(&parts.clock),
+                handles: Arc::clone(&parts.handles),
+                gate: Arc::clone(&parts.gate),
+                approvals: Arc::clone(&parts.approvals),
+                replica: parts.replica.clone(),
+            },
+            seen: Arc::clone(&self.seen),
+            cache: Arc::clone(&self.cache),
+            oauth: self.oauth.clone(),
+        }
     }
 
     /// The parts it was built from.

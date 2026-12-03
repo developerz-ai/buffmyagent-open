@@ -9,6 +9,12 @@
 //! | `BMA_STATE_DIR` | `$XDG_STATE_HOME/buffmyagent`, `~/.local/state/buffmyagent`; `~/Library/Application Support/buffmyagent` on macOS; `%LOCALAPPDATA%\buffmyagent` on Windows |
 //! | `BMA_DAEMON_SOCKET` | `$XDG_RUNTIME_DIR/buffmyagent/daemon.sock`, else `daemon.sock` in the state directory |
 //! | `BMA_LOG` | `warn`; one of `error`, `warn`, `info`, `debug`, `trace` |
+//! | `PATH` | where `op` and `bws` are looked for |
+//!
+//! A debug build also reads `BMA_TEST_CA_PEM` (a PEM file of test roots: the control plane may
+//! then be on loopback) and `BMA_TEST_LINK` (a `ws://` loopback tunnel URL), for the end-to-end
+//! tests against a fake cloud. That code is under `cfg(debug_assertions)`: a release binary has
+//! neither the reads nor `bma_daemon::Net::for_tests` (`tests/release_has_no_test_net.rs`).
 
 use std::path::PathBuf;
 
@@ -82,13 +88,59 @@ fn level() -> Level {
     }
 }
 
+/// Names every capability crate, so the linker keeps each one's registration.
+const CAPABILITIES: &[&str] = &[
+    bma_control::CAPABILITY,
+    bma_dbbridge::CAPABILITY,
+    bma_egress::CAPABILITY,
+    bma_handles::CAPABILITY,
+    bma_mcphost::CAPABILITY,
+    bma_paths::CAPABILITY,
+    bma_proc::CAPABILITY,
+    bma_sandbox::CAPABILITY,
+    bma_update::CAPABILITY,
+];
+
+fn cli_dirs() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|path| {
+            std::env::split_paths(&path)
+                .filter(|d| d.is_absolute())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(debug_assertions)]
+fn net() -> bma_daemon::Net {
+    let Some(pem) = var("BMA_TEST_CA_PEM") else {
+        return bma_daemon::Net::production();
+    };
+    let link = var("BMA_TEST_LINK");
+    std::fs::read(pem)
+        .ok()
+        .and_then(|pem| bma_daemon::Net::for_tests(&pem, link.as_deref()).ok())
+        .unwrap_or_else(bma_daemon::Net::production)
+}
+
+#[cfg(not(debug_assertions))]
+fn net() -> bma_daemon::Net {
+    bma_daemon::Net::production()
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
         .with_max_level(level())
         .with_writer(std::io::stderr)
         .with_ansi(false)
+        .fmt_fields(bma_broker::SafeFields)
         .init();
+    tracing::trace!(capabilities = CAPABILITIES.len(), "linked");
+    bma_daemon::settings::install(bma_daemon::Options {
+        net: net(),
+        cli_dirs: cli_dirs(),
+    });
     let state_dir = state_dir();
     let env = Env {
         origin: var("BMA_ORIGIN").unwrap_or_else(|| DEFAULT_ORIGIN.to_owned()),
