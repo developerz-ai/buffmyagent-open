@@ -131,7 +131,8 @@ pub struct ResultMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
     /// Why a step did not run, or ran before: `deadline`, `dependency`, `stop_on_error`,
-    /// `not_sent` (refused before anything was sent: a resend runs it), `recorded`.
+    /// `not_sent` (refused before anything was sent: a resend runs it), `recorded`; on a recorded
+    /// result, `body_not_kept` (its body or SQL result was too large to keep for a later fill).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }

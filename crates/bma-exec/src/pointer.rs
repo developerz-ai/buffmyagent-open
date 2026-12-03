@@ -14,7 +14,7 @@ use bma_broker::{BoundUrl, Refusal, filter_request};
 use bma_types::Code;
 use serde_json::Value;
 
-use crate::batch_message::MAX_FILL_BYTES;
+use crate::batch_message::{BODY_NOT_KEPT, MAX_FILL_BYTES};
 use crate::message::Kind;
 use crate::result::{BodyResult, ExecResult, Status};
 
@@ -32,6 +32,9 @@ pub enum Target {
     /// `request.params[n].v`.
     SqlParam(usize),
 }
+
+/// The cause of a fill whose source step's body a batch record did not keep.
+pub(crate) const NOT_KEPT: &str = "fill source not kept";
 
 fn refused(cause: &'static str) -> Refusal {
     Refusal::from(Code::BrokerRequestInvalid).with_cause(cause)
@@ -106,7 +109,8 @@ fn escape(token: &str) -> String {
 /// # Errors
 ///
 /// `X_BROKER_REQUEST_INVALID`: the step did not end `ok`, its body is behind a handle, it is not
-/// JSON, the pointer finds nothing, or the value is over 64 KiB.
+/// JSON, the pointer finds nothing, or the value is over 64 KiB; `fill source not kept` when a
+/// batch record dropped the body as too large.
 pub fn source(result: &ExecResult, pointer: &str) -> Result<Value, Refusal> {
     if result.status != Status::Ok {
         return Err(refused("fill source failed"));
@@ -123,6 +127,9 @@ pub fn source(result: &ExecResult, pointer: &str) -> Result<Value, Refusal> {
             serde_json::to_value(sql).map_err(|_| refused("fill source"))?
         }
         (None, Some(_)) => return Err(refused("fill from handle")),
+        (None, None) if result.meta.reason.as_deref() == Some(BODY_NOT_KEPT) => {
+            return Err(refused(NOT_KEPT));
+        }
         (None, None) => return Err(refused("fill source empty")),
     };
     let value = document

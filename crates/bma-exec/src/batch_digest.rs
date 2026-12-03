@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::batch_message::{ExecBatch, MAX_FILL_BYTES, Policy, StepResult};
+use crate::batch_message::{BODY_NOT_KEPT, ExecBatch, MAX_FILL_BYTES, Policy, StepResult};
 
 /// SHA-256 over the batch's steps in a canonical form: each step's id, `after`, `exec`, fills and
 /// policy, keys sorted. `deadline_ms`, `stop_on_error` and `resume` are left out: a resend may
@@ -90,8 +90,8 @@ pub(crate) fn token_of(text: &str) -> Option<Token> {
 }
 
 /// A step as the record keeps it: a body or SQL result over [`MAX_FILL_BYTES`] is dropped, so a
-/// record stays small. A fill on a resend then finds no source in that step and is refused before
-/// anything is sent. Answers the copy and its size.
+/// record stays small, and its `meta.reason` says so: a fill from it on a resend is refused at
+/// once, `fill source not kept`, never left `not_sent`. Answers the copy and its size.
 #[must_use]
 pub fn trimmed(step: &StepResult) -> (StepResult, usize) {
     let mut kept = step.clone();
@@ -100,6 +100,7 @@ pub fn trimmed(step: &StepResult) -> (StepResult, usize) {
         if large {
             result.body = None;
             result.sql = None;
+            result.meta.reason = Some(BODY_NOT_KEPT.to_owned());
         }
     }
     let bytes = serde_json::to_vec(&kept).map_or(0, |text| text.len());

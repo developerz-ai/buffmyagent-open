@@ -22,7 +22,7 @@ use crate::batch_record::{NOT_SENT, RecordKey, digest, finished, token};
 use crate::batch_step::{Job, one};
 use crate::executor::Executor;
 use crate::message::{ExecRequest, VERSION};
-use crate::pointer::{apply, source};
+use crate::pointer::{NOT_KEPT, apply, source};
 use crate::result::{ExecResult, ResultMeta, Status};
 use crate::work::Entered;
 
@@ -122,6 +122,10 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
                             },
                         ));
                         None
+                    }
+                    // A source the record did not keep never comes back: answered, not pending.
+                    Err(refusal) if refusal.cause.as_deref() == Some(NOT_KEPT) => {
+                        Some(done(&step.id, ExecResult::refusal("", &refusal), tainted))
                     }
                     Err(refusal) => Some(refused(&step.id, &refusal, tainted)),
                 }

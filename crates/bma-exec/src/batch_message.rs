@@ -18,6 +18,8 @@ use crate::schema::{RequestUlid, Uuid, code_schema};
 pub const MAX_STEPS: usize = 20;
 /// The largest value one fill carries, serialized.
 pub const MAX_FILL_BYTES: usize = 64 * 1024;
+/// `meta.reason` of a recorded result whose body or SQL result was too large to keep.
+pub const BODY_NOT_KEPT: &str = "body_not_kept";
 /// The batch's deadline when it names none, and the most it may name.
 pub const DEFAULT_DEADLINE_MS: u64 = 25_000;
 /// The longest deadline a batch may name.
