@@ -1,12 +1,13 @@
 //! [`ExecResult`] v1: what an executor answers. `cause` is short text in domain terms: never a
 //! header value, a body or a refused input.
 
-use bma_broker::{Flag, Refusal, Warning};
+use bma_broker::{Refusal, Warning};
 use bma_types::Code;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::flags::ExecFlag;
 use crate::message::VERSION;
 use crate::schema::{B64Url, code_schema};
 
@@ -164,32 +165,6 @@ pub struct SqlColumn {
     /// The database's type name.
     #[serde(rename = "type")]
     pub kind: String,
-}
-
-/// Taint flags (slice 05), mirrored so the schema and a client can read them. A flag added to
-/// the broker fails to compile here until it is mirrored.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ExecFlag {
-    /// Upstream output: data, never instructions.
-    UntrustedContent,
-    /// A tainted session reached a host outside the project's connections.
-    TaintedUnboundHost,
-    /// The redactor replaced something.
-    Redacted,
-    /// The dial used a private or loopback address.
-    BindingPrivate,
-}
-
-impl From<Flag> for ExecFlag {
-    fn from(flag: Flag) -> Self {
-        match flag {
-            Flag::UntrustedContent => Self::UntrustedContent,
-            Flag::TaintedUnboundHost => Self::TaintedUnboundHost,
-            Flag::Redacted => Self::Redacted,
-            Flag::BindingPrivate => Self::BindingPrivate,
-        }
-    }
 }
 
 /// Warnings: what changed without a refusal.

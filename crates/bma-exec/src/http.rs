@@ -16,7 +16,7 @@ use crate::executor::{Executor, elapsed_ms};
 use crate::hooks::{GateInput, GateOutcome};
 use crate::message::{ExecRequest, HttpRequest};
 use crate::result::ExecResult;
-use crate::{check, output, secret};
+use crate::{check, egress, output, secret};
 
 /// A call that passed steps 2 to 7b: everything step 8 needs, and the hash it was approved by.
 pub struct Prepared {
@@ -177,22 +177,35 @@ pub async fn send(
         injection: &resolved.inject,
         secret: &resolved.secret,
     });
+    // Slice 20: the proxy's login is resolved after the target's binding admitted the URL,
+    // and goes to the proxy only.
+    let login = match &request.proxy {
+        Some(proxy) => egress::resolve(exec, request, proxy).await?,
+        None => None,
+    };
+    let hop = match &request.proxy {
+        Some(proxy) => Some(egress::hop(proxy, login.as_ref())?),
+        None => None,
+    };
     exec.parts
         .broker
-        .fetch(Call {
-            method: prepared.method.clone(),
-            url: prepared.url.clone(),
-            headers: prepared.headers.clone(),
-            body: prepared.body.clone(),
-            binding: &prepared.binding,
-            scope: &request.connection.scope,
-            credential,
-            approval: request.approval.is_some(),
-            gate_matched: prepared.gate.matched,
-            limits: Limits::from(request.limits),
-            session_tainted: request.session_tainted,
-            time: SystemTime::now(),
-        })
+        .fetch_via(
+            Call {
+                method: prepared.method.clone(),
+                url: prepared.url.clone(),
+                headers: prepared.headers.clone(),
+                body: prepared.body.clone(),
+                binding: &prepared.binding,
+                scope: &request.connection.scope,
+                credential,
+                approval: request.approval.is_some(),
+                gate_matched: prepared.gate.matched,
+                limits: Limits::from(request.limits),
+                session_tainted: request.session_tainted,
+                time: SystemTime::now(),
+            },
+            hop.as_ref(),
+        )
         .await
 }
 

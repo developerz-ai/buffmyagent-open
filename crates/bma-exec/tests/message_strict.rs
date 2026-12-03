@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use bma_exec::Status;
 use bma_types::Code;
-use exec_support::{NOW, bytes, executor, http_request};
+use exec_support::{CONNECTION, NOW, bytes, executor, http_request};
 use serde_json::{Value, json};
 use support::{Net, Pki, broker};
 
@@ -131,14 +131,58 @@ async fn an_expired_request_is_refused_and_not_recorded() {
 #[tokio::test]
 async fn bulk_egress_and_proxy_are_never_silently_ignored() {
     let (exec, net) = exec_on_nothing();
-    for field in ["bulk", "egress", "proxy"] {
+    let proxy = json!({
+        "id": CONNECTION, "kind": "http_connect", "host": "proxy.example.com", "port": 8443,
+        "tls_to_proxy": true, "secret": null, "params": {}, "fallback_direct": false
+    });
+    let cases = [
+        (
+            "bulk",
+            json!({ "mode": "byo" }),
+            None,
+            Code::HelperUnsupported,
+        ),
+        (
+            "egress",
+            json!({ "mode": "byo" }),
+            None,
+            Code::BrokerRequestInvalid,
+        ),
+        (
+            "egress",
+            json!({ "mode": "relay" }),
+            None,
+            Code::HelperUnsupported,
+        ),
+        // The sidecar never runs a call meant for the person's own machine.
+        (
+            "egress",
+            json!({ "mode": "helper" }),
+            None,
+            Code::HelperUnsupported,
+        ),
+        // Mode proxy without a proxy, and a proxy under a mode that does not use it.
+        (
+            "egress",
+            json!({ "mode": "proxy" }),
+            None,
+            Code::BrokerRequestInvalid,
+        ),
+        (
+            "egress",
+            json!({ "mode": "cloud" }),
+            Some(proxy.clone()),
+            Code::BrokerRequestInvalid,
+        ),
+        ("proxy", proxy.clone(), None, Code::BrokerRequestInvalid),
+    ];
+    for (field, value, proxy, code) in cases {
         let mut message = request();
-        message[field] = json!({ "mode": "byo" });
-        assert_eq!(
-            code_of(&exec, &message).await,
-            Some(Code::HelperUnsupported),
-            "{field}"
-        );
+        message[field] = value;
+        if let Some(proxy) = proxy {
+            message["proxy"] = proxy;
+        }
+        assert_eq!(code_of(&exec, &message).await, Some(code), "{message}");
     }
     assert!(net.dialed.lock().unwrap().is_empty());
 }

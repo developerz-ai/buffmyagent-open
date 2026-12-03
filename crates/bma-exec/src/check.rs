@@ -61,10 +61,11 @@ pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusa
     if request.exp <= now {
         return Err(Code::BrokerRequestExpired.into());
     }
-    // Owned by slices 19 and 20. A proxy or a bulk proof is never silently ignored.
-    if request.bulk.is_some() || request.egress.is_some() || request.proxy.is_some() {
-        return Err(Refusal::from(Code::HelperUnsupported).with_cause("bulk, egress or proxy"));
+    // Owned by slice 19. A bulk proof is never silently ignored.
+    if request.bulk.is_some() {
+        return Err(Refusal::from(Code::HelperUnsupported).with_cause("bulk"));
     }
+    crate::egress::admit(exec, request)?;
     context(request)?;
     exec.seen.record(&request.id, request.exp, now)?;
     Ok(())
