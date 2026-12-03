@@ -5,7 +5,8 @@
 //! disk, protected only by its mode and the user's account: `doctor` says so, and the OS keystore
 //! is always tried first for a new enrolment. Every read and write holds a lock on the sibling
 //! `keys.bin.lock` (`flock`), so two processes (the daemon and `enroll`) never lose a write, and
-//! each write goes through a fresh temporary file of its own name.
+//! each write goes through `keys.bin.tmp`, which only the lock holder writes; stale `keys.bin.*.tmp`
+//! a crashed writer left are removed when the lock is taken.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -100,7 +101,28 @@ impl FileKeys {
             .open(self.path.with_extension("bin.lock"))
             .map_err(unavailable)?;
         file.lock().map_err(unavailable)?;
+        self.sweep_stale();
         Ok((local, file))
+    }
+
+    /// Under the lock: removes `keys.bin.*.tmp` a crashed writer left (regular files only; a
+    /// link in their place is left alone and never followed).
+    fn sweep_stale(&self) {
+        let Some(dir) = self.path.parent() else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let stale = name.starts_with("keys.bin.") && name.ends_with(".tmp");
+            let file = fs::symlink_metadata(entry.path()).is_ok_and(|meta| meta.is_file());
+            if stale && file {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
     }
 
     fn read(&self) -> Result<Body, Code> {
@@ -114,7 +136,8 @@ impl FileKeys {
 
     fn write(&self, body: &Body) -> Result<(), Code> {
         let bytes = Zeroizing::new(serde_json::to_vec(body).map_err(unavailable)?);
-        write_private(&self.path, &bytes).map_err(unavailable)
+        // One fixed temporary name: only the lock holder writes it.
+        write_via(&self.path, &self.path.with_extension("bin.tmp"), &bytes).map_err(unavailable)
     }
 
     fn change(&self, edit: impl FnOnce(&mut Body)) -> Result<(), Code> {
@@ -158,6 +181,11 @@ impl KeyStore for FileKeys {
     fn kind(&self) -> StoreKind {
         StoreKind::File
     }
+
+    fn holds_any(&self) -> Option<bool> {
+        let _held = self.hold().ok()?;
+        self.read().ok().map(|body| !body.keys.is_empty())
+    }
 }
 
 /// Refuses a key file anyone but the owner can read or write.
@@ -188,8 +216,16 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".{}.{n}.tmp", std::process::id()));
-    let temporary = path.with_file_name(name);
-    match fs::remove_file(&temporary) {
+    write_via(path, &path.with_file_name(name), bytes)
+}
+
+/// [`write_private`] through the temporary file `temporary`, removed first if it is there.
+///
+/// # Errors
+///
+/// The disk refused.
+pub fn write_via(path: &Path, temporary: &Path, bytes: &[u8]) -> io::Result<()> {
+    match fs::remove_file(temporary) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
@@ -198,9 +234,9 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&temporary)?;
+    let mut file = options.open(temporary)?;
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&temporary, path)
+    fs::rename(temporary, path)
 }

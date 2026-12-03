@@ -28,7 +28,8 @@ pub struct NewEnrolment<'a> {
     pub writers: Option<&'a Writers>,
 }
 
-/// Writes keys and files of `new`. A slug already enrolled is refused: `unenroll` it first.
+/// Writes keys and files of `new`. A slug already enrolled is refused: `unenroll` it first. When
+/// a key or a file cannot be written, the keys stored and the files written are removed again.
 ///
 /// # Errors
 ///
@@ -47,7 +48,22 @@ pub fn install(
     if dirs.enrolment.join("enrolment.json").exists() {
         return Err(Code::HelperEnrolmentInvalid);
     }
-    new.material.store(store, &record.org, &record.helper_id)?;
+    let written = new
+        .material
+        .store(store, &record.org, &record.helper_id)
+        .and_then(|()| write_files(&dirs, new));
+    if let Err(code) = written {
+        // Nothing half-written stays: the keys and whatever files were written go.
+        let _ = KeyMaterial::delete(store, &record.org, &record.helper_id);
+        for dir in [&dirs.enrolment, &dirs.state] {
+            let _ = fs::remove_dir_all(dir);
+        }
+        return Err(code);
+    }
+    Ok(dirs)
+}
+
+fn write_files(dirs: &Dirs, new: &NewEnrolment<'_>) -> Result<(), Code> {
     let keys = new.material.keys()?;
     let trust = Trust::open(&dirs.enrolment, keys.filemac)?;
     pairing_files::write(
@@ -55,13 +71,13 @@ pub fn install(
         trust.key(),
         trust.ledger(),
         new.checked,
-        record,
+        new.record,
     )
     .map_err(|_| Code::HelperEnrolmentInvalid)?;
     if let Some(writers) = new.writers {
         trust.save_writers(writers)?;
     }
-    Ok(dirs)
+    Ok(())
 }
 
 /// Removes the enrolment of `slug`: its keys, then its directories. Returns its record when it
@@ -75,6 +91,7 @@ pub fn remove(
     store: &dyn KeyStore,
     slug: &str,
 ) -> Result<Option<EnrolmentRecord>, Code> {
+    layout.check()?;
     let dirs = layout.dirs(slug).ok_or(Code::HelperEnrolmentInvalid)?;
     let record = sealed::read_bytes(&dirs.enrolment.join("enrolment.json"))
         .ok()

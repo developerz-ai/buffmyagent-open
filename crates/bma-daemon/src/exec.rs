@@ -122,6 +122,7 @@ impl Executors {
     /// `X_HOST_DNS` when the system's resolver configuration cannot be read, `X_HOST_TLS`.
     pub fn build(setup: ExecSetup<'_>) -> Result<Self, Code> {
         let clock: Arc<dyn Clock + Send + Sync> = Arc::new(SystemClock);
+        let clock_for_ids = Arc::clone(&clock);
         let broker = Broker {
             resolver: Arc::new(HickoryResolve::from_system()?),
             connect: Arc::new(Direct),
@@ -141,10 +142,16 @@ impl Executors {
             clock: Arc::clone(&clock),
             handles: handle_sink(),
             gate: Arc::new(LocalGate::new(Arc::clone(&setup.trust), setup.org, clock)),
-            approvals: Arc::new(LedgerApprovals::new(setup.trust, setup.org)),
+            approvals: Arc::new(LedgerApprovals::new(Arc::clone(&setup.trust), setup.org)),
             replica: setup.replica,
         };
-        let plain = Executor::new(parts).with_oauth(Arc::new(OAuthCustody::in_memory()));
+        let admission = Arc::new(crate::admit::ExecIds::new(
+            Arc::clone(&setup.trust),
+            clock_for_ids,
+        ));
+        let plain = Executor::new(parts)
+            .with_oauth(Arc::new(OAuthCustody::in_memory()))
+            .with_admission(admission);
         let local = plain.with_profile(Profile::Helper { local_marked: true });
         Ok(Self {
             plain: Arc::new(plain),
@@ -195,7 +202,6 @@ pub fn exec_bytes(body: Json, transfers: &Transfers) -> Result<Vec<u8>, Refusal>
 /// Runs one `exec` for enrolment `org`, on the executor its connection's mark picks.
 pub async fn exec(
     executors: &Executors,
-    trust: &Trust,
     marks_dir: &Path,
     org: OrgId,
     bytes: Vec<u8>,
@@ -211,31 +217,14 @@ pub async fn exec(
         let refused = Refusal::from(Code::BrokerRequestInvalid).with_cause("org");
         return ExecResult::refusal(&request.id, &refused);
     }
-    if let Err(refused) = record_id(trust, &request.id, request.exp) {
+    // Before anything is written: an `exp` past the ceiling (the admission hook checks it again
+    // for calls that capabilities run).
+    if let Err(refused) = crate::admit::exp_within_ceiling(request.exp, SystemClock.now()) {
         return ExecResult::refusal(&request.id, &refused);
     }
     let marks = LocalMarks::load(marks_dir);
     let executor = executors.for_connection(&marks, request.connection.id);
     executor.run(request).await
-}
-
-/// Records an admitted request id in `consumed.redb` until its `exp`, so a call the executor ran
-/// once (gated or not) is a replay after a restart too; the executor's own record is memory only.
-/// A malformed or expired id is left to the executor, which refuses it without recording it.
-fn record_id(trust: &Trust, id: &str, exp: u64) -> Result<(), Refusal> {
-    use bma_approval::ledger::{CLOCK_SKEW, Consumption, Ledger};
-    if !bma_exec::check::is_ulid(id) || exp <= SystemClock.now() {
-        return Ok(());
-    }
-    let record = Consumption {
-        once: vec![format!("exec:{id}")],
-        until: exp.saturating_add(CLOCK_SKEW),
-        task: None,
-    };
-    trust
-        .ledger()
-        .commit(&record)
-        .map_err(|_| Refusal::from(Code::BrokerRequestReplayed))
 }
 
 /// `secret.evict`: forget the items' values now.

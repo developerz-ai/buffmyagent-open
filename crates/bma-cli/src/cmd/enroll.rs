@@ -26,6 +26,7 @@ use bma_vault::hpke::Decapsulator;
 use std::sync::Arc;
 
 use crate::cmd::local::{layout, refused};
+use crate::cmd::printable::say;
 use crate::cmd::prompt::yes;
 use crate::{Command, Env, exit, usage};
 
@@ -67,7 +68,9 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
     };
     match enroll(env, &flags).await {
         Ok(slug) => {
-            eprintln!("Enrolled in {slug}. Start the helper with `buffmyagent run`.");
+            say(&format!(
+                "Enrolled in {slug}. Start the helper with `buffmyagent run`."
+            ));
             exit::OK
         }
         Err(code) => refused("the enrolment did not complete", code),
@@ -133,10 +136,10 @@ async fn enroll(env: &Env, flags: &Flags<'_>) -> Result<String, Code> {
     };
     if code.is_none() {
         let shown = started.display_code().ok_or(Code::HelperEnrolmentInvalid)?;
-        eprintln!(
+        say(&format!(
             "Open {} and enter the code {shown}.",
             started.verification_uri
-        );
+        ));
     }
     let approved = poll(&rest, &enrolment, &started).await?;
     let checked = match code {
@@ -146,6 +149,7 @@ async fn enroll(env: &Env, flags: &Flags<'_>) -> Result<String, Code> {
     let Some(checked) = checked_or_deny(&rest, &enrolment, checked).await? else {
         return Err(Code::HelperEnrolmentInvalid);
     };
+    let slug = checked.approved.org_slug.clone();
     write(env, material, checked.clone(), &started.enrolment_id).await?;
     let mint = RestMint {
         rest: rest.clone(),
@@ -153,15 +157,38 @@ async fn enroll(env: &Env, flags: &Flags<'_>) -> Result<String, Code> {
         helper_id: checked.approved.helper_id.clone(),
         clock: Arc::new(SystemClock),
     };
-    mint.mint().await?;
-    rest.signed(&enrolment.confirm(SystemClock.now(), &nonce16()?))
-        .await?;
-    Ok(checked.approved.org_slug)
+    let finished = async {
+        mint.mint().await?;
+        rest.signed(&enrolment.confirm(SystemClock.now(), &nonce16()?))
+            .await
+    }
+    .await;
+    if let Err(code) = finished {
+        undo(env, &slug).await;
+        return Err(code);
+    }
+    Ok(slug)
+}
+
+/// Best effort: removes what [`write`] wrote when a later step failed, so no half enrolment
+/// stays. Its own failure is said, never hidden.
+async fn undo(env: &Env, slug: &str) {
+    let dir = env.config_dir.clone();
+    let layout = layout(env);
+    let slug = slug.to_owned();
+    let removed = tokio::task::spawn_blocking(move || {
+        let store = bma_daemon::keystore::open(&dir)?;
+        bma_daemon::install::remove(&layout, store.as_ref(), &slug).map(|_| ())
+    })
+    .await;
+    if !matches!(removed, Ok(Ok(()))) {
+        say("buffmyagent: the partial enrolment could not be removed: run `buffmyagent unenroll`");
+    }
 }
 
 async fn confirm_words(checked: Checked, flags: &Flags<'_>) -> Option<Checked> {
     let words = checked.phrase.join(" ");
-    eprintln!("Pairing words: {words}");
+    say(&format!("Pairing words: {words}"));
     let answer = match flags.assume {
         Some(assumed) => Answer::AssumePhrase(assumed),
         None if yes("Same words in your browser? [y/N] ").await => Answer::Yes,

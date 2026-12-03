@@ -67,6 +67,9 @@ pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusa
     }
     context(request)?;
     exec.seen.record(&request.id, request.exp, now)?;
+    if let Some(admission) = &exec.admission {
+        admission.admitted(&request.id, request.exp)?;
+    }
     Ok(())
 }
 

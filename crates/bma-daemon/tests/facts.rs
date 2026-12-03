@@ -47,7 +47,7 @@ fn facts_for(request: &bma_exec::ExecRequest, method: &str) -> bma_approval::Fac
         approval: None,
         sql_class: None,
     };
-    facts_of(&input, 1)
+    facts_of(&input, 1).unwrap()
 }
 
 #[test]

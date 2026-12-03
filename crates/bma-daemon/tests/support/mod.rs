@@ -8,7 +8,7 @@ use std::sync::Arc;
 use bma_approval::encoding::b64u;
 use bma_approval::{GateSet, Pin, PinKey, Pins, Tier};
 use bma_daemon::install::{NewEnrolment, install};
-use bma_daemon::keystore::{KeyMaterial, MemoryKeys};
+use bma_daemon::keystore::{KeyMaterial, KeyStore, MemoryKeys};
 use bma_daemon::trust::Writers;
 use bma_daemon::{EnrolmentCtx, Layout, Options};
 use bma_pairing::enrol::{Approved, Checked};
@@ -68,6 +68,19 @@ impl World {
         pins: Vec<Pin>,
         writers: Option<&Writers>,
     ) -> KeyMaterial {
+        self.seed_into(self.store.as_ref(), slug, org, pins, writers)
+            .unwrap()
+    }
+
+    /// [`World::seed`] into `store`, the install's refusal returned.
+    pub fn seed_into(
+        &self,
+        store: &dyn KeyStore,
+        slug: &str,
+        org: &str,
+        pins: Vec<Pin>,
+        writers: Option<&Writers>,
+    ) -> Result<KeyMaterial, bma_types::Code> {
         let material = KeyMaterial::generate().unwrap();
         let gates = GateSet::builtin();
         let approved = Approved {
@@ -108,8 +121,8 @@ impl World {
             record: &record,
             writers,
         };
-        install(&self.layout, self.store.as_ref(), &new).unwrap();
-        material
+        install(&self.layout, store, &new)?;
+        Ok(material)
     }
 
     pub fn open(&self, slug: &str) -> Arc<EnrolmentCtx> {

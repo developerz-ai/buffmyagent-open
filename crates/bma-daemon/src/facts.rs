@@ -7,7 +7,7 @@
 //! | effect | the method, the SQL class; every `mcp` call writes |
 //! | method, host, path | the canonical request (also the transport of `mcp`) |
 //! | SQL class | the executor's own classifier |
-//! | MCP tool | `params.name` of a `tools/call` body the executor will send; else none |
+//! | MCP tool | `params.name` of a `tools/call` body the executor will send; else none. A body the helper cannot read exactly is refused ([`crate::mcp_body`]) |
 //! | sealed tags | the sealed item |
 //! | token kind, project, agent, taint | relayed in `ExecRequest`: may only add a match |
 //!
@@ -18,17 +18,12 @@
 //! 104's message, a follow-up). An unseen fact is never counted as matched: that would gate
 //! every call. An SQL statement counts as unbounded.
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_approval::Facts;
 use bma_approval::facts::{ConnectionFacts, HttpFacts, SqlFacts};
 use bma_approval::proof::host_of;
+use bma_broker::Refusal;
 use bma_exec::GateInput;
 use bma_exec::message::{Kind, TokenKind};
-use serde_json::Value;
-
-/// The largest MCP body read for its tool name.
-const MAX_MCP_BODY: usize = 1024 * 1024;
 
 pub(crate) fn token_kind(kind: TokenKind) -> &'static str {
     match kind {
@@ -38,21 +33,13 @@ pub(crate) fn token_kind(kind: TokenKind) -> &'static str {
     }
 }
 
-/// `params.name` of a `tools/call` in the base64url body of an `mcp_http` request.
-fn mcp_tool(request: &Value) -> Option<String> {
-    let text = request.get("body_b64")?.as_str()?;
-    if text.len() > MAX_MCP_BODY.div_ceil(3) * 4 {
-        return None;
-    }
-    let body: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(text).ok()?).ok()?;
-    (body.get("method")?.as_str()? == "tools/call")
-        .then(|| body.get("params")?.get("name")?.as_str().map(str::to_owned))
-        .flatten()
-}
-
 /// What a rule may read about the call in `input`, at `now`.
-#[must_use]
-pub fn facts_of(input: &GateInput<'_>, now: u64) -> Facts {
+///
+/// # Errors
+///
+/// `X_BROKER_REQUEST_INVALID` for an `mcp_http` body the helper cannot read exactly
+/// ([`crate::mcp_body`]): it is never run with an unknown tool.
+pub fn facts_of(input: &GateInput<'_>, now: u64) -> Result<Facts, Refusal> {
     let canonical = input.canonical;
     let request = input.request;
     let class = input.sql_class.unwrap_or("unknown");
@@ -60,6 +47,11 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Facts {
         Kind::Sql => ("sql", Facts::effect_of_sql_class(class)),
         Kind::McpHttp => ("mcp", "write"),
         _ => ("http", Facts::effect_of_method(&canonical.method)),
+    };
+    let mcp_tool = if kind == "mcp" {
+        crate::mcp_body::tool(&request.request)?
+    } else {
+        None
     };
     let http = (kind != "sql").then(|| {
         let path = canonical
@@ -82,14 +74,12 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Facts {
         objects: Vec::new(),
         unbounded: true,
     });
-    Facts {
+    Ok(Facts {
         kind: kind.to_owned(),
         effect: effect.to_owned(),
         http,
         sql,
-        mcp_tool: (kind == "mcp")
-            .then(|| mcp_tool(&request.request))
-            .flatten(),
+        mcp_tool,
         secret_tags: input.tags.to_vec(),
         at: now,
         token_kind: Some(token_kind(request.actor.token_kind).to_owned()),
@@ -103,5 +93,5 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Facts {
         agent_definition: request.actor.agent.clone(),
         tainted: request.session_tainted || request.tainted_input,
         ..Facts::default()
-    }
+    })
 }

@@ -40,6 +40,8 @@ pub enum StoreKind {
     File,
     /// Process memory (tests).
     Memory,
+    /// `keys.bin` holds keys and the OS keystore is in use too: both are read.
+    Both,
 }
 
 impl StoreKind {
@@ -50,6 +52,7 @@ impl StoreKind {
             Self::Os => "os",
             Self::File => "file",
             Self::Memory => "memory",
+            Self::Both => "os+file",
         }
     }
 }
@@ -76,6 +79,11 @@ pub trait KeyStore: Send + Sync {
     fn delete(&self, account: &str) -> Result<(), Code>;
     /// Which backend this is.
     fn kind(&self) -> StoreKind;
+
+    /// Whether it holds any account, when the backend can tell (an OS keystore cannot list).
+    fn holds_any(&self) -> Option<bool> {
+        None
+    }
 }
 
 /// The OS keystore, through `bma-shim`'s glue.
@@ -142,6 +150,10 @@ impl KeyStore for MemoryKeys {
     fn kind(&self) -> StoreKind {
         StoreKind::Memory
     }
+
+    fn holds_any(&self) -> Option<bool> {
+        self.0.lock().ok().map(|map| !map.is_empty())
+    }
 }
 
 /// The store the daemon reads: `keys.bin` when it exists in `config_dir`, then the OS keystore,
@@ -171,7 +183,8 @@ pub fn open(config_dir: &Path) -> Result<Arc<dyn KeyStore>, Code> {
 
 /// Two stores read in turn, account by account: `keys.bin` first, then the OS keystore, so an
 /// enrolment written to either keeps working when the other appears. Writes go to the OS
-/// keystore when it answers, else to `keys.bin`; a delete removes the account from both.
+/// keystore, or to `keys.bin` when there is none or it refuses; a delete removes the account
+/// from both.
 pub struct Fallback {
     /// Read first.
     pub first: Arc<dyn KeyStore>,
@@ -192,7 +205,10 @@ impl KeyStore for Fallback {
 
     fn put(&self, account: &str, value: &[u8]) -> Result<(), Code> {
         match &self.then {
-            Some(then) => then.put(account, value),
+            Some(then) => then.put(account, value).or_else(|_| {
+                tracing::warn!("the OS keystore refused a write: keeping it in keys.bin");
+                self.first.put(account, value)
+            }),
             None => self.first.put(account, value),
         }
     }
@@ -205,8 +221,17 @@ impl KeyStore for Fallback {
         }
     }
 
+    /// `keys.bin` alone, the OS keystore alone (`keys.bin` empty), or both.
     fn kind(&self) -> StoreKind {
-        self.first.kind()
+        match (&self.then, self.first.holds_any()) {
+            (None, _) => self.first.kind(),
+            (Some(then), Some(false)) => then.kind(),
+            (Some(_), _) => StoreKind::Both,
+        }
+    }
+
+    fn holds_any(&self) -> Option<bool> {
+        self.first.holds_any()
     }
 }
 

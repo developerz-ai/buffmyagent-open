@@ -73,3 +73,20 @@ fn a_state_root_overlapping_the_enrolments_is_refused() {
     assert!(layout.check().is_ok());
     assert!(layout.prepare("acme").is_ok());
 }
+
+#[test]
+fn a_root_with_a_parent_component_or_a_link_to_the_config_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+    let dotted = Layout::new(&config, config.join("x/../state"));
+    assert!(matches!(dotted.check(), Err(DirError::Overlap(_))));
+    // A link that resolves to the config folder is the config folder.
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&config, &link).unwrap();
+    assert!(matches!(
+        Layout::new(&config, &link).check(),
+        Err(DirError::Overlap(_))
+    ));
+    assert!(Layout::new(&config, &link).enrolled().is_err());
+}

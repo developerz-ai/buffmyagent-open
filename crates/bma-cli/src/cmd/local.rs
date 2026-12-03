@@ -11,12 +11,14 @@ use bma_pairing::files::EnrolmentRecord;
 use bma_types::Code;
 use std::sync::Arc;
 
+use crate::cmd::printable::{printable_lines, say};
 use crate::{Env, exit};
 
-/// One line on stdout: the answer a person or a script reads.
+/// One line on stdout: the answer a person or a script reads, made printable (its fields come
+/// from files and the cloud).
 pub fn out(text: &str) {
     let mut stdout = std::io::stdout().lock();
-    let _ = writeln!(stdout, "{text}");
+    let _ = writeln!(stdout, "{}", printable_lines(text));
 }
 
 /// The layout of `env`.
@@ -27,7 +29,7 @@ pub fn layout(env: &Env) -> Layout {
 
 /// The exit status of a refusal, said on stderr with its code.
 pub fn refused(what: &str, code: Code) -> i32 {
-    eprintln!("buffmyagent: {what} ({code})");
+    say(&format!("buffmyagent: {what} ({code})"));
     exit::REFUSED
 }
 

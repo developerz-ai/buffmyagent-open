@@ -144,3 +144,53 @@ async fn an_ungated_request_id_is_a_replay_after_a_restart() {
     let again = exec(&restarted, call).await;
     assert_eq!(again["code"], "X_BROKER_REQUEST_REPLAYED", "{again}");
 }
+
+#[tokio::test]
+async fn an_exp_past_the_ceiling_is_refused_and_writes_nothing() {
+    let world = World::new();
+    let material = world.seed("acme", ORG_A, Vec::new(), Some(&writers()));
+    let vault = *material.keys().unwrap().vault.public_key();
+    let item = sql_login(ORG_A, &vault, 1, "app", "app", "not-a-real-password-001");
+    let mut call = sql_exec(ORG_A, item, 1, "SELECT 1", false);
+    let ctx = world.open("acme");
+    let fine = call["exp"].clone();
+    call["exp"] = (support::exec::now() + bma_daemon::admit::MAX_AHEAD + 60).into();
+    let far = exec(&ctx, call.clone()).await;
+    assert_eq!(
+        (far["code"].as_str(), far["cause"].as_str()),
+        (Some("X_BROKER_REQUEST_INVALID"), Some("exp")),
+        "{far}"
+    );
+    call["exp"] = fine;
+    let again = exec(&ctx, call).await;
+    assert_ne!(again["code"], "X_BROKER_REQUEST_REPLAYED", "{again}");
+    assert_ne!(again["cause"], "exp", "{again}");
+}
+
+#[tokio::test]
+async fn a_request_the_executor_refused_can_be_sent_again_corrected_under_its_id() {
+    let world = World::new();
+    let material = world.seed("acme", ORG_A, Vec::new(), Some(&writers()));
+    let vault = *material.keys().unwrap().vault.public_key();
+    let item = sql_login(ORG_A, &vault, 1, "app", "app", "not-a-real-password-001");
+    let mut call = sql_exec(ORG_A, item, 1, "SELECT 1", false);
+    let ctx = world.open("acme");
+    let good = call["nonce"].clone();
+    call["nonce"] = "short".into();
+    let bad = exec(&ctx, call.clone()).await;
+    assert_eq!(bad["code"], "X_BROKER_REQUEST_INVALID", "{bad}");
+    call["nonce"] = good;
+    let corrected = exec(&ctx, call.clone()).await;
+    assert_ne!(
+        corrected["code"], "X_BROKER_REQUEST_REPLAYED",
+        "{corrected}"
+    );
+    assert_ne!(corrected["code"], "X_BROKER_REQUEST_INVALID", "{corrected}");
+    // Admitted once: a replay now, and after a restart.
+    let replayed = exec(&ctx, call.clone()).await;
+    assert_eq!(replayed["code"], "X_BROKER_REQUEST_REPLAYED", "{replayed}");
+    drop(ctx);
+    let restarted = world.open("acme");
+    let after = exec(&restarted, call).await;
+    assert_eq!(after["code"], "X_BROKER_REQUEST_REPLAYED", "{after}");
+}

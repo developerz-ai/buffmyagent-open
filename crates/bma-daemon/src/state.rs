@@ -79,29 +79,26 @@ impl Layout {
     }
 
     /// Refuses roots that overlap: the state root equal to the config root, inside
-    /// `<config>/enrolments`, or holding it. Compared as written and lowercased, since a
-    /// case-insensitive disk (macOS, Windows) makes `State` and `state` one folder.
+    /// `<config>/enrolments`, or holding it; and any root with a `..` component. The parts that
+    /// exist are resolved (links followed) before comparing, and the comparison is made as
+    /// written and lowercased, since a case-insensitive disk (macOS, Windows) makes `State` and
+    /// `state` one folder.
     ///
     /// # Errors
     ///
     /// [`DirError::Overlap`].
     pub fn check(&self) -> Result<(), DirError> {
+        let overlap = || DirError::Overlap(self.state_dir.clone());
         let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
-        let enrolments = self.config_dir.join(ENROLMENTS);
+        let config = resolved(&self.config_dir).ok_or_else(overlap)?;
+        let state = resolved(&self.state_dir).ok_or_else(overlap)?;
+        let enrolments = config.join(ENROLMENTS);
         for (config, state, enrolments) in [
-            (
-                self.config_dir.clone(),
-                self.state_dir.clone(),
-                enrolments.clone(),
-            ),
-            (
-                lower(&self.config_dir),
-                lower(&self.state_dir),
-                lower(&enrolments),
-            ),
+            (config.clone(), state.clone(), enrolments.clone()),
+            (lower(&config), lower(&state), lower(&enrolments)),
         ] {
             if state == config || state.starts_with(&enrolments) || enrolments.starts_with(&state) {
-                return Err(DirError::Overlap(self.state_dir.clone()));
+                return Err(overlap());
             }
         }
         Ok(())
@@ -131,6 +128,7 @@ impl Layout {
     ///
     /// The enrolments directory is open to others or unreadable.
     pub fn enrolled(&self) -> Result<Vec<String>, DirError> {
+        self.check()?;
         let root = self.config_dir.join(ENROLMENTS);
         match fs::symlink_metadata(&root) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -166,6 +164,33 @@ impl Layout {
             .map_err(|_| Code::HelperEnrolmentInvalid)?;
         file.try_lock().map_err(|_| Code::HelperBusy)?;
         Ok(file)
+    }
+}
+
+/// `path` with its longest existing ancestor resolved and the rest appended; `None` for a path
+/// with a `..` component.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if path.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    let mut existing = path.to_path_buf();
+    let mut rest = Vec::new();
+    loop {
+        if let Ok(real) = existing.canonicalize() {
+            return Some(
+                rest.iter()
+                    .rev()
+                    .fold(real, |acc: PathBuf, part| acc.join(part)),
+            );
+        }
+        rest.push(existing.file_name()?.to_os_string());
+        if !existing.pop() {
+            return Some(path.to_path_buf());
+        }
+        if existing.as_os_str().is_empty() {
+            existing = PathBuf::from(".");
+        }
     }
 }
 

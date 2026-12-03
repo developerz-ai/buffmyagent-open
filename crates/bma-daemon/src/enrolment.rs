@@ -5,7 +5,6 @@
 //! `enrolment.json`, never from a frame.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bma_capability::{BoxFuture, Built, Dirs, Host, Scope, Shutdown, Stopped, build_all};
@@ -70,7 +69,6 @@ pub struct EnrolmentCtx {
     pub(crate) rest: Rest,
     pub(crate) link: Link,
     paused: Mutex<Option<String>>,
-    stopping: AtomicBool,
 }
 
 impl EnrolmentCtx {
@@ -141,7 +139,6 @@ impl EnrolmentCtx {
             rest,
             link: Link::default(),
             paused: Mutex::new(paused),
-            stopping: AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&ctx);
         let scope = Scope {
@@ -202,13 +199,13 @@ impl EnrolmentCtx {
     /// From now on every request is answered `X_HELPER_OFFLINE` before admission: the daemon is
     /// shutting down and drains what is already running.
     pub fn begin_stopping(&self) {
-        self.stopping.store(true, Ordering::SeqCst);
+        self.flight.stop_admitting();
     }
 
     /// The daemon is shutting down.
     #[must_use]
     pub fn is_stopping(&self) -> bool {
-        self.stopping.load(Ordering::SeqCst)
+        self.flight.is_stopping()
     }
 
     /// Requests in flight now.

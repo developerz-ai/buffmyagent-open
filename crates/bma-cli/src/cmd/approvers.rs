@@ -11,6 +11,7 @@ use bma_resolve::Clock;
 use bma_types::Code;
 
 use crate::cmd::local::{org_flag, out, pick_org, refused, trust};
+use crate::cmd::printable::{printable, say};
 use crate::cmd::prompt::yes;
 use crate::{Command, Env, exit, usage};
 
@@ -49,7 +50,11 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             for row in approvers_list(&pins) {
                 out(&format!(
                     "{}  {}  {}  {:?}  {}",
-                    row.device, row.user, row.name, row.tiers, row.state
+                    printable(&row.device),
+                    printable(&row.user),
+                    printable(&row.name),
+                    row.tiers,
+                    row.state
                 ));
             }
             exit::OK
@@ -76,8 +81,8 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
                 Ok(pins) => pins,
                 Err(error) => return refused(&error.to_string(), Code::HelperGateSignature),
             };
-            for row in approvers_list(&preview) {
-                eprintln!("{}  {}  {}  {}", row.device, row.user, row.name, row.state);
+            for line in repair_lines(&preview) {
+                say(&line);
             }
             if !yes("Trust exactly these approvers? [y/N] ").await {
                 return refused("nothing changed", Code::HelperApprovalRefused);
@@ -91,5 +96,68 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             eprintln!("{}", usage());
             exit::USAGE
         }
+    }
+}
+
+/// What `approvers repair` shows before it seals: each device, then each of its keys by id and
+/// tier, every field made printable. A key whose SPKI is not base64url shows as such.
+#[must_use]
+pub fn repair_lines(pins: &bma_approval::Pins) -> Vec<String> {
+    let mut lines = Vec::new();
+    for pin in &pins.pins {
+        let state = if pin.revoked_at.is_some() {
+            "revoked"
+        } else if pin.suspended {
+            "suspended"
+        } else {
+            "active"
+        };
+        lines.push(format!(
+            "{}  {}  {}  {state}",
+            printable(&pin.device),
+            printable(&pin.user),
+            printable(&pin.name)
+        ));
+        for key in &pin.keys {
+            let id = key.id().unwrap_or_else(|| "(not a key)".to_owned());
+            lines.push(format!("    key {id}  tier {:?}", key.tier));
+        }
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use bma_approval::{Pin, PinKey, Pins, Tier};
+
+    use super::repair_lines;
+
+    #[test]
+    fn repair_shows_key_ids_and_tiers_and_strips_control_characters() {
+        let pins = Pins {
+            pins: vec![Pin {
+                device: "dev\u{1b}[2Kice".to_owned(),
+                user: "person-1".to_owned(),
+                name: "a\rphone".to_owned(),
+                keys: vec![PinKey {
+                    tier: Tier::High,
+                    spki: "AAEC".to_owned(),
+                }],
+                hpke: None,
+                added_by: "pair".to_owned(),
+                revoked_at: None,
+                suspended: false,
+                last_nonces: Vec::new(),
+            }],
+            origins: Vec::new(),
+            rp_id: "app.example.com".to_owned(),
+        };
+        let lines = repair_lines(&pins);
+        assert_eq!(lines[0], "device  person-1  aphone  active");
+        // SHA-256 of the bytes 00 01 02.
+        assert_eq!(
+            lines[1],
+            "    key ae4b3280e56e2faf83f414a6e3dabe9d5fbe18976544c05fed121accb85b53fc  tier High"
+        );
     }
 }

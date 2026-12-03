@@ -10,7 +10,7 @@ use bma_types::Code;
 use serde::Deserialize;
 
 use crate::handle::HandleSink;
-use crate::hooks::{ApprovalStore, GateCheck, SeenIds};
+use crate::hooks::{Admission, ApprovalStore, GateCheck, SeenIds};
 use crate::message::{ExecRequest, Kind, VERSION};
 use crate::oauth::OAuthCustody;
 use crate::result::ExecResult;
@@ -44,6 +44,7 @@ pub struct Executor {
     pub(crate) seen: Arc<SeenIds>,
     pub(crate) cache: Arc<Cache>,
     pub(crate) oauth: Option<Arc<OAuthCustody>>,
+    pub(crate) admission: Option<Arc<dyn Admission>>,
 }
 
 impl Executor {
@@ -55,6 +56,7 @@ impl Executor {
             seen: Arc::new(SeenIds::default()),
             cache: Arc::new(Cache::new()),
             oauth: None,
+            admission: None,
         }
     }
 
@@ -91,7 +93,16 @@ impl Executor {
             seen: Arc::clone(&self.seen),
             cache: Arc::clone(&self.cache),
             oauth: self.oauth.clone(),
+            admission: self.admission.clone(),
         }
+    }
+
+    /// This executor telling `admission` of every request it admits ([`Admission`]); a sibling
+    /// made with [`Executor::with_profile`] tells the same one.
+    #[must_use]
+    pub fn with_admission(mut self, admission: Arc<dyn Admission>) -> Self {
+        self.admission = Some(admission);
+        self
     }
 
     /// The parts it was built from.

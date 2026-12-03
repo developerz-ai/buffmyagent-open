@@ -61,13 +61,14 @@ fn a_key_file_open_to_others_is_refused() {
 #[test]
 fn open_prefers_an_existing_key_file() {
     let dir = tempfile::tempdir().unwrap();
-    FileKeys::create(&dir.path().join("c")).unwrap();
-    assert_eq!(
-        bma_daemon::keystore::open(&dir.path().join("c"))
-            .unwrap()
-            .kind(),
-        StoreKind::File
-    );
+    FileKeys::create(&dir.path().join("c"))
+        .unwrap()
+        .put("org/h/vault", b"v")
+        .unwrap();
+    let opened = bma_daemon::keystore::open(&dir.path().join("c")).unwrap();
+    assert_eq!(opened.get("org/h/vault").unwrap().unwrap().as_slice(), b"v");
+    // `keys.bin` holds a key: `file` alone, or `os+file` where an OS keystore answers too.
+    assert!(matches!(opened.kind(), StoreKind::File | StoreKind::Both));
 }
 
 #[test]
@@ -163,4 +164,83 @@ fn two_writers_of_one_key_file_lose_nothing() {
             );
         }
     }
+}
+
+#[test]
+fn unenroll_enrolments_with_state_on_config_removes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("c");
+    let enrolled = config.join("enrolments/acme");
+    std::fs::create_dir_all(&enrolled).unwrap();
+    std::fs::write(enrolled.join("pins.json"), b"kept").unwrap();
+    let layout = bma_daemon::Layout::new(&config, &config);
+    let store = MemoryKeys::default();
+    assert!(bma_daemon::install::remove(&layout, &store, "enrolments").is_err());
+    assert_eq!(std::fs::read(enrolled.join("pins.json")).unwrap(), b"kept");
+}
+
+#[test]
+fn stale_temporary_key_files_are_removed_and_links_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("c");
+    FileKeys::create(&config).unwrap();
+    let stale = config.join("keys.bin.4242.7.tmp");
+    std::fs::write(&stale, b"left by a crash").unwrap();
+    let outside = dir.path().join("outside");
+    std::fs::write(&outside, b"not ours").unwrap();
+    let link = config.join("keys.bin.9.tmp");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let keys = FileKeys::open(&config).unwrap();
+    keys.put("org/h/vault", b"v").unwrap();
+    assert!(!stale.exists(), "the stale file is gone");
+    assert!(std::fs::symlink_metadata(&link).is_ok(), "the link is left");
+    assert_eq!(std::fs::read(&outside).unwrap(), b"not ours");
+    let leftovers: Vec<_> = std::fs::read_dir(&config)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".tmp") && n != "keys.bin.9.tmp")
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+/// An OS keystore that refuses every write.
+struct Refusing;
+
+impl KeyStore for Refusing {
+    fn get(&self, _: &str) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>, Code> {
+        Ok(None)
+    }
+    fn put(&self, _: &str, _: &[u8]) -> Result<(), Code> {
+        Err(Code::HelperKeystoreUnavailable)
+    }
+    fn delete(&self, _: &str) -> Result<(), Code> {
+        Ok(())
+    }
+    fn kind(&self) -> StoreKind {
+        StoreKind::Os
+    }
+}
+
+#[test]
+fn a_refused_os_write_lands_in_the_key_file_and_kind_tells_the_truth() {
+    use std::sync::Arc;
+    let file = Arc::new(MemoryKeys::default());
+    let both = bma_daemon::keystore::Fallback {
+        first: file.clone(),
+        then: Some(Arc::new(Refusing)),
+    };
+    assert_eq!(
+        both.kind(),
+        StoreKind::Os,
+        "an empty key file: the OS store alone"
+    );
+    both.put("org/h/vault", b"v").unwrap();
+    assert_eq!(file.get("org/h/vault").unwrap().unwrap().as_slice(), b"v");
+    assert_eq!(both.kind(), StoreKind::Both);
+    let alone = bma_daemon::keystore::Fallback {
+        first: file,
+        then: None,
+    };
+    assert_eq!(alone.kind(), StoreKind::Memory);
 }

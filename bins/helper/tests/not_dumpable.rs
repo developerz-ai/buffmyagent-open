@@ -11,6 +11,11 @@ use support::{ORG_A, World};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_daemons_proc_entries_are_closed_to_its_own_user() {
+    if rustix::process::geteuid().is_root() {
+        // root reads any process's entries whatever its dumpable flag: nothing to show here.
+        eprintln!("skipped: run as root, which /proc does not refuse");
+        return;
+    }
     let world = World::new().await;
     enrol(&world, "acme", ORG_A, Vec::new());
     let helper = world.start_with(false);

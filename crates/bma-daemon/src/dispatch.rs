@@ -23,6 +23,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::enrolment::EnrolmentCtx;
+use crate::flight::Full;
 use crate::{changes, exec, hello};
 
 /// Types answered while the enrolment is paused (`105/14`).
@@ -80,14 +81,15 @@ pub async fn handle(ctx: &Arc<EnrolmentCtx>, frame: Value, mut request_cancel: C
         }
     };
     let t = envelope.t;
-    if ctx.is_stopping() {
-        return reply(&t, Err(Refusal::from(Code::HelperOffline)));
-    }
     if ctx.paused().is_some() && !answers_while_paused(&t) {
         return reply(&t, Err(Refusal::from(Code::HelperPaused)));
     }
-    let Some(mut slot) = ctx.flight.admit() else {
-        return reply(&t, Err(Refusal::from(Code::HelperBusy)));
+    // Stopping is checked under the in-flight lock, so nothing is admitted after a shutdown
+    // began its drain.
+    let mut slot = match ctx.flight.admit() {
+        Ok(slot) => slot,
+        Err(Full::Stopping) => return reply(&t, Err(Refusal::from(Code::HelperOffline))),
+        Err(Full::Busy) => return reply(&t, Err(Refusal::from(Code::HelperBusy))),
     };
     let (source, cancel) = Cancel::pair();
     let mut work = Box::pin(route(ctx, &t, envelope.body, cancel));
@@ -100,25 +102,36 @@ pub async fn handle(ctx: &Arc<EnrolmentCtx>, frame: Value, mut request_cancel: C
             () = slot.cancel.cancelled(), if !fired => { fired = true; source.cancel(); }
         }
         if fired && dropped_on_cancel {
-            break Err(Refusal::from(Code::HelperOffline).with_cause("stopped"));
+            // Dropping the work drops the broker's connection: an upstream sees it close.
+            drop(work);
+            drop(slot);
+            return outcome_unknown(&t);
         }
     };
-    // Dropping the work drops the broker's connection: an upstream sees it close.
     drop(work);
     drop(slot);
     reply(&t, answer)
 }
 
-/// The daemon's own calls that run through the executor. On a tunnel cancel, a kill or a
-/// shutdown their future is dropped (its dial and its upstream connection with it) and the
-/// request is answered `X_HELPER_OFFLINE`: the helper stopped it. A capability is told through
-/// its `Cancel` instead and answers itself.
+/// The answer to an `exec` dropped on a cancel: `X_HELPER_OFFLINE`, cause `outcome_unknown`. The
+/// executor does not say whether the call had reached its send step, so the caller is never told
+/// it did not happen.
+fn outcome_unknown(t: &str) -> Value {
+    let mut reply = Reply::refused(t, Code::HelperOffline);
+    reply.cause = Some(OUTCOME_UNKNOWN.to_owned());
+    serde_json::to_value(reply).unwrap_or(Value::Null)
+}
+
+/// The cause of a dropped `exec`.
+pub const OUTCOME_UNKNOWN: &str = "outcome_unknown";
+
+/// The daemon's own calls whose future is dropped on a tunnel cancel, a kill or a shutdown (its
+/// dial and its upstream connection with it): `exec` only. `oauth.*` runs to completion within
+/// its own deadline, so a rotated refresh token is never lost mid-flight. A capability is told
+/// through its `Cancel` instead and answers itself.
 #[must_use]
 pub fn drops_on_cancel(t: &str) -> bool {
-    matches!(
-        t,
-        "exec" | "oauth.exchange" | "oauth.refresh" | "oauth.forget"
-    )
+    t == "exec"
 }
 
 async fn route(
@@ -133,14 +146,7 @@ async fn route(
         }),
         "exec" => {
             let bytes = exec::exec_bytes(body, &ctx.transfers)?;
-            let result = exec::exec(
-                &ctx.executors,
-                &ctx.trust,
-                &ctx.dirs.enrolment,
-                ctx.org,
-                bytes,
-            )
-            .await;
+            let result = exec::exec(&ctx.executors, &ctx.dirs.enrolment, ctx.org, bytes).await;
             json_of(&result)
         }
         "chunk" => {

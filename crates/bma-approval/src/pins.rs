@@ -33,6 +33,14 @@ pub struct PinKey {
     pub spki: String,
 }
 
+impl PinKey {
+    /// Its key id ([`key_id`]), `None` when `spki` is not base64url.
+    #[must_use]
+    pub fn id(&self) -> Option<String> {
+        b64u_decode(&self.spki).map(|spki| key_id(&spki))
+    }
+}
+
 /// One approver device (or the enrolment passkey).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

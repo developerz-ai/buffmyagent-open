@@ -80,6 +80,12 @@ async fn stopped_exec(
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(reply["code"], "X_HELPER_OFFLINE");
+    // Dialled already: the caller is never told it did not happen.
+    assert_eq!(
+        reply["cause"],
+        bma_daemon::dispatch::OUTCOME_UNKNOWN,
+        "{reply}"
+    );
     tokio::time::timeout(Duration::from_secs(2), closed)
         .await
         .unwrap()
@@ -115,4 +121,12 @@ async fn a_stopping_enrolment_admits_nothing() {
     let reply = handle(&ctx, frame("ping", json!({})), Cancel::never()).await;
     assert_eq!(reply["code"], "X_HELPER_OFFLINE");
     assert_eq!(ctx.in_flight(), 0);
+}
+
+#[test]
+fn only_exec_is_dropped_on_a_cancel_and_oauth_runs_to_its_end() {
+    assert!(bma_daemon::dispatch::drops_on_cancel("exec"));
+    for t in ["oauth.exchange", "oauth.refresh", "oauth.forget", "ping"] {
+        assert!(!bma_daemon::dispatch::drops_on_cancel(t), "{t}");
+    }
 }
