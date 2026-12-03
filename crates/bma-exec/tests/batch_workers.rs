@@ -13,10 +13,10 @@ mod pool_support;
 
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use batch_support::{batch, call, in_org, named, network, ok, run, step};
-use bma_broker::pool::{Bounds, Site};
+use bma_broker::pool::{Bounds, DrainScope, Site};
 use bma_exec::Executor;
 use bma_exec::pools::PoolsConfig;
 use bma_exec::work::Cancel;
@@ -47,9 +47,23 @@ fn granted(path: &str) -> serde_json::Value {
     exec
 }
 
+/// Resolves once `ready` holds: an event the case waits on, never a length of time. The
+/// minute is a hang guard for a broken build, not part of what the case proves.
+async fn until(ready: impl Fn() -> bool) {
+    let waited = async {
+        while !ready() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), waited)
+        .await
+        .expect("the event never happened");
+}
+
 #[tokio::test]
 async fn cancel_stops_a_step_still_waiting_for_a_worker() {
-    let (exec, server) = workers(Duration::from_secs(3), |config| {
+    // Longer than the default 30 s deadline: a step the cancel missed answers another code.
+    let (exec, server) = workers(Duration::from_secs(60), |config| {
         config.batch_workers = 1;
     })
     .await;
@@ -61,20 +75,24 @@ async fn cancel_stops_a_step_still_waiting_for_a_worker() {
         let exec = exec.clone();
         tokio::spawn(async move { run(&exec, &batch(steps)).await })
     };
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // `a` is at the server, and `b` is registered while it waits for the one worker.
+    let org = OrgId::from_str(ORG).unwrap();
+    let in_org = DrainScope {
+        org: Some(org),
+        ..DrainScope::default()
+    };
+    until(|| server.requests() == 1 && exec.pools().works.running(&in_org) == 2).await;
     let cancel = Cancel {
         org: OrgId::from_str(ORG).unwrap(),
         actor: None,
         grant: Some(GRANT.into()),
     };
-    let started = Instant::now();
     assert_eq!(
         exec.cancel(&cancel).unwrap(),
         2,
         "the running step and the waiting one"
     );
     let result = running.await.unwrap();
-    assert!(started.elapsed() < Duration::from_secs(2));
     for id in ["a", "b"] {
         let refused = named(&result, id).result.as_ref().unwrap();
         assert_eq!(
@@ -108,10 +126,14 @@ async fn the_wait_for_a_worker_is_bounded_and_says_when_to_retry() {
 
 #[tokio::test]
 async fn one_org_holds_at_most_its_share_of_the_workers() {
-    let delay = Duration::from_millis(1200);
-    let (exec, _server) = workers(delay, |config| {
+    // Each of the org's steps holds its worker this long: the other org's step is sent and
+    // answered well inside it.
+    let delay = Duration::from_secs(5);
+    let (exec, server) = workers(delay, |config| {
         config.batch_workers = 2;
         config.batch_org_cap = 1;
+        // The org's own steps queue behind each other: their wait outlasts three answers.
+        config.http = Bounds::http(Site::Sidecar).with_acquire_wait(Duration::from_secs(60));
     })
     .await;
     let theirs = batch(vec![
@@ -123,19 +145,17 @@ async fn one_org_holds_at_most_its_share_of_the_workers() {
         let exec = exec.clone();
         tokio::spawn(async move { run(&exec, &theirs).await })
     };
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let started = Instant::now();
+    until(|| server.requests() >= 1).await;
     let ours = run(
         &exec,
         &in_org(batch(vec![step("b", &[], call("/v1/b"))]), OTHER_ORG),
     )
     .await;
     assert!(ok(named(&ours, "b")), "{ours:?}");
-    assert!(
-        started.elapsed() < delay + Duration::from_millis(500),
-        "the other org found a free worker: {:?}",
-        started.elapsed()
-    );
+    // With its share held, the first org's next step waits for `a1`'s answer; the other org's
+    // step took the free worker and reached the server second.
+    let paths = server.paths();
+    assert_eq!(paths.get(1).map(String::as_str), Some("/v1/b"), "{paths:?}");
     let busy = busy.await.unwrap();
     assert!(busy.steps.iter().all(ok), "{busy:?}");
 }
