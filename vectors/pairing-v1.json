@@ -1,0 +1,278 @@
+{
+  "schema": 1,
+  "words_count": 1024,
+  "wordlist_sha256": "99cad0529107fa866081bcce6a8765dfe6b40f322fa305cef82a78735d7c1b3a",
+  "phrases": [
+    {
+      "name": "base",
+      "input": {
+        "enrolment_id": "enr_01jabcdefghjkmnpqrstvwxyz0",
+        "org": "0192f0c0-1111-7000-8000-000000000001",
+        "identity_public_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "vault_public_sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "approver_keys_sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "gate_set_sha256": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+        "origin": "https://app.example.com"
+      },
+      "digested": "{\"approver_keys_sha256\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\",\"ctx\":\"bma-helper/v1/pair\",\"enrolment_id\":\"enr_01jabcdefghjkmnpqrstvwxyz0\",\"gate_set_sha256\":\"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4\",\"identity_public_sha256\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"origin\":\"https://app.example.com\",\"vault_public_sha256\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\"}",
+      "digest": "fa60cc86419a10e0cc552cc404cb98bf674b4dc61a649d750e1cc9cce0ae8092",
+      "phrase": "wheat journal road library"
+    },
+    {
+      "name": "other-enrolment",
+      "input": {
+        "enrolment_id": "enr_01jabcdefghjkmnpqrstvwxyz1",
+        "org": "0192f0c0-1111-7000-8000-000000000001",
+        "identity_public_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "vault_public_sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "approver_keys_sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "gate_set_sha256": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+        "origin": "https://app.example.com"
+      },
+      "digested": "{\"approver_keys_sha256\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\",\"ctx\":\"bma-helper/v1/pair\",\"enrolment_id\":\"enr_01jabcdefghjkmnpqrstvwxyz1\",\"gate_set_sha256\":\"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4\",\"identity_public_sha256\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"origin\":\"https://app.example.com\",\"vault_public_sha256\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\"}",
+      "digest": "28a773580f62e757589cde3cb460f17fea69bc983124a5781386f3b3d18579dc",
+      "phrase": "cable molar cinder almond"
+    },
+    {
+      "name": "other-org",
+      "input": {
+        "enrolment_id": "enr_01jabcdefghjkmnpqrstvwxyz0",
+        "org": "0192f0c0-1111-7000-8000-000000000002",
+        "identity_public_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "vault_public_sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "approver_keys_sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "gate_set_sha256": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+        "origin": "https://app.example.com"
+      },
+      "digested": "{\"approver_keys_sha256\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\",\"ctx\":\"bma-helper/v1/pair\",\"enrolment_id\":\"enr_01jabcdefghjkmnpqrstvwxyz0\",\"gate_set_sha256\":\"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4\",\"identity_public_sha256\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"org\":\"0192f0c0-1111-7000-8000-000000000002\",\"origin\":\"https://app.example.com\",\"vault_public_sha256\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\"}",
+      "digest": "20b82ad967508e3c8f50fff4297d4a48a2645aeeea2b7a5ea69f7cd01caf4aa7",
+      "phrase": "bouquet storm page fern"
+    },
+    {
+      "name": "swapped-identity-key",
+      "input": {
+        "enrolment_id": "enr_01jabcdefghjkmnpqrstvwxyz0",
+        "org": "0192f0c0-1111-7000-8000-000000000001",
+        "identity_public_sha256": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+        "vault_public_sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "approver_keys_sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "gate_set_sha256": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+        "origin": "https://app.example.com"
+      },
+      "digested": "{\"approver_keys_sha256\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\",\"ctx\":\"bma-helper/v1/pair\",\"enrolment_id\":\"enr_01jabcdefghjkmnpqrstvwxyz0\",\"gate_set_sha256\":\"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4\",\"identity_public_sha256\":\"a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"origin\":\"https://app.example.com\",\"vault_public_sha256\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\"}",
+      "digest": "b655f90ef6aa419e35f0ae758621d389d7008d65828413b76301695ab3fb618c",
+      "phrase": "picnic fairy lily pretzel"
+    },
+    {
+      "name": "swapped-vault-key",
+      "input": {
+        "enrolment_id": "enr_01jabcdefghjkmnpqrstvwxyz0",
+        "org": "0192f0c0-1111-7000-8000-000000000001",
+        "identity_public_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "vault_public_sha256": "b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3",
+        "approver_keys_sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "gate_set_sha256": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+        "origin": "https://app.example.com"
+      },
+      "digested": "{\"approver_keys_sha256\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\",\"ctx\":\"bma-helper/v1/pair\",\"enrolment_id\":\"enr_01jabcdefghjkmnpqrstvwxyz0\",\"gate_set_sha256\":\"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4\",\"identity_public_sha256\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"origin\":\"https://app.example.com\",\"vault_public_sha256\":\"b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3\"}",
+      "digest": "2b62d0e796a876594654d4fe82cfe16d48dc2238cc0abacfef71d146fd0aaa80",
+      "phrase": "canvas lamp azure tapestry"
+    },
+    {
+      "name": "added-approver-key",
+      "input": {
+        "enrolment_id": "enr_01jabcdefghjkmnpqrstvwxyz0",
+        "org": "0192f0c0-1111-7000-8000-000000000001",
+        "identity_public_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "vault_public_sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "approver_keys_sha256": "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4",
+        "gate_set_sha256": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+        "origin": "https://app.example.com"
+      },
+      "digested": "{\"approver_keys_sha256\":\"c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4\",\"ctx\":\"bma-helper/v1/pair\",\"enrolment_id\":\"enr_01jabcdefghjkmnpqrstvwxyz0\",\"gate_set_sha256\":\"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4\",\"identity_public_sha256\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"origin\":\"https://app.example.com\",\"vault_public_sha256\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\"}",
+      "digest": "5e9f1dfaed72439162868f80c910a50b36e93bc2842279b6d7e1c61b48af8002",
+      "phrase": "fleet icon stem popcorn"
+    },
+    {
+      "name": "other-gate-set",
+      "input": {
+        "enrolment_id": "enr_01jabcdefghjkmnpqrstvwxyz0",
+        "org": "0192f0c0-1111-7000-8000-000000000001",
+        "identity_public_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "vault_public_sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "approver_keys_sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "gate_set_sha256": "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5",
+        "origin": "https://app.example.com"
+      },
+      "digested": "{\"approver_keys_sha256\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\",\"ctx\":\"bma-helper/v1/pair\",\"enrolment_id\":\"enr_01jabcdefghjkmnpqrstvwxyz0\",\"gate_set_sha256\":\"d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5\",\"identity_public_sha256\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"origin\":\"https://app.example.com\",\"vault_public_sha256\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\"}",
+      "digest": "5a6ead7e3e1f7b92ea376999a7c295a3831970796746606003e1400b23139d0c",
+      "phrase": "festival polka smoothie leopard"
+    },
+    {
+      "name": "other-origin",
+      "input": {
+        "enrolment_id": "enr_01jabcdefghjkmnpqrstvwxyz0",
+        "org": "0192f0c0-1111-7000-8000-000000000001",
+        "identity_public_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "vault_public_sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "approver_keys_sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "gate_set_sha256": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+        "origin": "https://app.example.org"
+      },
+      "digested": "{\"approver_keys_sha256\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\",\"ctx\":\"bma-helper/v1/pair\",\"enrolment_id\":\"enr_01jabcdefghjkmnpqrstvwxyz0\",\"gate_set_sha256\":\"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4\",\"identity_public_sha256\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"origin\":\"https://app.example.org\",\"vault_public_sha256\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\"}",
+      "digest": "804e3f917ca8e469d80f11e259a8b2705b2467b9cea2d35f1cede33124a9d0bc",
+      "phrase": "jam clover wasabi flint"
+    },
+    {
+      "name": "origin-with-port",
+      "input": {
+        "enrolment_id": "enr_01jabcdefghjkmnpqrstvwxyz0",
+        "org": "0192f0c0-1111-7000-8000-000000000001",
+        "identity_public_sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "vault_public_sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+        "approver_keys_sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+        "gate_set_sha256": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+        "origin": "http://localhost:3000"
+      },
+      "digested": "{\"approver_keys_sha256\":\"c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3\",\"ctx\":\"bma-helper/v1/pair\",\"enrolment_id\":\"enr_01jabcdefghjkmnpqrstvwxyz0\",\"gate_set_sha256\":\"d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4\",\"identity_public_sha256\":\"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"origin\":\"http://localhost:3000\",\"vault_public_sha256\":\"b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\"}",
+      "digest": "ab4c868008e3a2fc160fd643bdebddf451ae1c0b4bc3a9ae1df0b7ba4e24c6f4",
+      "phrase": "organ channel gazelle agent"
+    }
+  ],
+  "words": [
+    {
+      "name": "all-zero",
+      "digest": "0000000000000000000000000000000000000000000000000000000000000000",
+      "phrase": "abbey abbey abbey abbey"
+    },
+    {
+      "name": "all-one",
+      "digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "phrase": "zucchini zucchini zucchini zucchini"
+    },
+    {
+      "name": "index-1-2-3-4",
+      "digest": "0040200c04000000000000000000000000000000000000000000000000000000",
+      "phrase": "able acid acorn acre"
+    },
+    {
+      "name": "only-first-40-bits-count",
+      "digest": "123456789affffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "phrase": "barn shadow garnet bungalow"
+    }
+  ],
+  "approver_keys": [
+    {
+      "name": "one-key",
+      "keys": [
+        {
+          "sha256": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+        }
+      ],
+      "sha256": "681da1bd149c79dbc8b57e7a312bc9dba630efca7672e3abc4c023e2cbccce78"
+    },
+    {
+      "name": "two-keys",
+      "keys": [
+        {
+          "sha256": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+        },
+        {
+          "sha256": "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
+        }
+      ],
+      "sha256": "84e41eb69a67957414b1f8c4eace1d1c9392d34483b936c966184159e4afd9fe"
+    },
+    {
+      "name": "two-keys-other-order",
+      "keys": [
+        {
+          "sha256": "f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6"
+        },
+        {
+          "sha256": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+        }
+      ],
+      "sha256": "84e41eb69a67957414b1f8c4eace1d1c9392d34483b936c966184159e4afd9fe"
+    },
+    {
+      "name": "no-keys",
+      "keys": [],
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    }
+  ],
+  "signed_requests": [
+    {
+      "name": "poll",
+      "method": "POST",
+      "path": "/v1/helpers/enrolments/poll",
+      "body_utf8": "{\"enrolment_id\":\"enr_01jabcdefghjkmnpqrstvwxyz0\"}",
+      "ts": 1893455000,
+      "nonce": "AQEBAQEBAQEBAQEBAQEBAQ",
+      "body_sha256": "8e1a1213217ee9f5f375f426ec8416f3461699b4bae6d83ab20f705def11dfd8",
+      "signed": "{\"body_sha256\":\"8e1a1213217ee9f5f375f426ec8416f3461699b4bae6d83ab20f705def11dfd8\",\"method\":\"POST\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQ\",\"path\":\"/v1/helpers/enrolments/poll\",\"ts\":1893455000}"
+    },
+    {
+      "name": "token-mint",
+      "method": "POST",
+      "path": "/v1/helpers/tokens",
+      "body_utf8": "{\"helper_id\":\"hlp_01jabcdefghjkmnpqrstvwxyz0\"}",
+      "ts": 1893455120,
+      "nonce": "AgICAgICAgICAgICAgICAg",
+      "body_sha256": "5fd73741fa6b116dd445d27e48ff2376c1ee4d2ef3977504d3f597cd1f5c7968",
+      "signed": "{\"body_sha256\":\"5fd73741fa6b116dd445d27e48ff2376c1ee4d2ef3977504d3f597cd1f5c7968\",\"method\":\"POST\",\"nonce\":\"AgICAgICAgICAgICAgICAg\",\"path\":\"/v1/helpers/tokens\",\"ts\":1893455120}"
+    },
+    {
+      "name": "empty-body",
+      "method": "POST",
+      "path": "/v1/helpers/enrolments/deny",
+      "body_utf8": "",
+      "ts": 0,
+      "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signed": "{\"body_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"method\":\"POST\",\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"path\":\"/v1/helpers/enrolments/deny\",\"ts\":0}"
+    }
+  ],
+  "headers": [
+    {
+      "name": "well-formed",
+      "value": "v1;key=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1;ts=1893455000;nonce=AQEBAQEBAQEBAQEBAQEBAQ;sig=MEUCIQDgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIgAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "valid": true
+    },
+    {
+      "name": "other-version",
+      "value": "v2;key=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1;ts=1893455000;nonce=AQEBAQEBAQEBAQEBAQEBAQ;sig=MEUCIQDgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIgAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "valid": false
+    },
+    {
+      "name": "members-reordered",
+      "value": "v1;ts=1893455000;key=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1;nonce=AQEBAQEBAQEBAQEBAQEBAQ;sig=MEUCIQDgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIgAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "valid": false
+    },
+    {
+      "name": "uppercase-key",
+      "value": "v1;key=A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1A1;ts=1893455000;nonce=AQEBAQEBAQEBAQEBAQEBAQ;sig=MEUCIQDgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIgAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "valid": false
+    },
+    {
+      "name": "short-nonce",
+      "value": "v1;key=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1;ts=1893455000;nonce=AQEBAQ;sig=MEUCIQDgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIgAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "valid": false
+    },
+    {
+      "name": "nonce-second-spelling",
+      "value": "v1;key=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1;ts=1893455000;nonce=AQEBAQEBAQEBAQEBAQEBAR;sig=MEUCIQDgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIgAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "valid": false
+    },
+    {
+      "name": "trailing-member",
+      "value": "v1;key=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1;ts=1893455000;nonce=AQEBAQEBAQEBAQEBAQEBAQ;sig=MEUCIQDgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIgAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA;x=1",
+      "valid": false
+    },
+    {
+      "name": "ts-leading-zero",
+      "value": "v1;key=a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1;ts=01893455000;nonce=AQEBAQEBAQEBAQEBAQEBAQ;sig=MEUCIQDgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIgAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "valid": false
+    }
+  ]
+}

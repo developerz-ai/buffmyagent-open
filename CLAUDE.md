@@ -31,11 +31,13 @@ This file is the contract for anyone, person or agent, who changes this reposito
 | `crates/bma-shim` | The stdio shim (105/08): `serve` (newline JSON-RPC, 4 MiB lines, protocol lines only on stdout), `Forwarder` (one `POST /mcp` per message through `App`, the broker bound to exactly the app's host; ids byte for byte, `tools/list` cached 60 s, one refresh on a 401), `SignIn`/`login`/`logout` (OAuth 2.1, PKCE, loopback redirect, OS keystore `shim/<origin>`, refresh under a file lock), `RunHandles` and `run_mode` (a run's handle admitted only from its process group; the daemon holds the token). `tests/support/` is a fake hub on TLS a shim test copies |
 | `crates/bma-cli` | The command tree, one file per command under `cmd/`: `mcp` (105/08). Slice 06 adds the daemon's |
 | `bins/helper` | The `buffmyagent` binary: reads the environment (`BMA_ORIGIN`, `BMA_STATE_DIR`, `BMA_DAEMON_SOCKET`, `BMA_LOG`) into `bma_cli::Env`, logs to stderr, runs the command |
+| `crates/bma-approval` | Trust roots on the executor (105/05): the sealed pin store and gate set (`pins.json`, `gates.json`), match language v1, `ApprovalProof` verification (p256 and passkey evidence), `Gate::check`, the single-use ledger `consumed.redb`, gate and approver changes from the tunnel, the local commands. `docs/trust.md` says what it trusts. 108/08 adds device statements here |
+| `crates/bma-pairing` | Helper enrolment (105/04), sans I/O: the pairing digest and its four words (`src/wordlist.txt`, 1024 words), the identity key and the `X-BMA-Signature` header of signed calls, the calls to send and the checks of an approved answer before anything is pinned, `enrolment.json`. Run against `vectors/pairing-v1.json` |
 | `tests/workspace_policy.rs` | Rules over the whole workspace |
 | `proto/` | `helper.v1.schema.json`, generated from `bma-proto` and pinned by its `.sha256`; `examples/` validate against it. Rewrite both with `BMA_PROTO_WRITE=1 cargo test -p bma-proto --test schema_roundtrip` |
 | `tests/conformance/app/` | A minimal Ultimate app (one `deviceSocket`, `@ultimat3/realtime` pinned exact) that `bma-tunnel`'s conformance test runs on Bun |
 | `fuzz/` | cargo-fuzz targets on their own pinned nightly, outside the workspace; run with `bin/fuzz` |
-| `vectors/` | The canonical request vectors, copied by hash, and the vault vectors, pinned by hash |
+| `vectors/` | The canonical request and pairing vectors, copied by hash, and the vault vectors, pinned by hash |
 | `deny.toml` | Licenses, advisories, banned crates, sources |
 | `bin/` | The commands above |
 | `.githooks/pre-push` | The secret scan, before anything is published |
@@ -63,7 +65,7 @@ These hold in every crate. A change that breaks one is refused in review, whatev
 - A test comes first and fails first. A rule is proven on a planted case before it is run on the real tree.
 - Actions in workflows are pinned by full commit id.
 - `bma-types::Code` holds the full list. A new code is its own small pull request.
-- `vectors/canonical-request.json` is never edited here. It is copied with `bin/vectors` and pinned by `vectors/canonical-request.sha256`.
+- `vectors/canonical-request.json` and `vectors/pairing-v1.json` are never edited here. They are copied with `bin/vectors <checkout>` and pinned by their `.sha256`.
 
 ## This repository is public
 

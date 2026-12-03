@@ -488,6 +488,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bma-approval"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "bma-canon",
+ "bma-types",
+ "hmac",
+ "p256",
+ "redb",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "bma-broker"
 version = "0.1.0"
 dependencies = [
@@ -557,6 +575,20 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "bma-pairing"
+version = "0.1.0"
+dependencies = [
+ "bma-approval",
+ "bma-types",
+ "getrandom 0.4.3",
+ "p256",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -2497,6 +2529,15 @@ dependencies = [
  "time",
  "x509-parser",
  "yasna",
+]
+
+[[package]]
+name = "redb"
+version = "5.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef6032b210f6fbd634cb44e40f960d25b7b48f93f7e6a7d4b4e30692f5c7717c"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

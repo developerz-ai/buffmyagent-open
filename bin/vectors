@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# bin/vectors: the canonical request vectors, copied by hash, and this repository's own vault
-# vectors, pinned by hash.
+# bin/vectors: the canonical request and pairing vectors, copied by hash, and this repository's own
+# vault vectors, pinned by hash.
 #
 # Every implementation of the canonical request must produce the same bytes, and the vectors file
 # is the contract. It is generated in the application repository and copied here unchanged. The
@@ -9,8 +9,9 @@
 #   bin/vectors --check             # each vectors file matches its .sha256 beside it, and each
 #                                   # proto/<name>.json matches proto/<name>.sha256
 #   bin/vectors --pin-vault         # pin vectors/vault-v1.json after a deliberate format change
-#   bin/vectors <checkout>          # copy from a checkout of the application repository
-#   bin/vectors <https url>         # copy from a URL that serves the file
+#   bin/vectors <checkout>          # copy canonical-request.json and pairing-v1.json from a checkout
+#                                   # of the application repository
+#   bin/vectors <https url>         # copy canonical-request.json from a URL that serves it
 #
 # The helper protocol schemas run the other way: generated here (bma-proto) and copied by hash into
 # the application. Their hashes are rewritten only with the schema, by
@@ -33,8 +34,9 @@ usage() {
 [ "$#" -eq 1 ] || usage
 
 # The files pinned by hash. vault-v1.json is written here (tests/vectors.rs of bma-vault) and
-# copied by hash into the application repository (slice 104/14).
-PINNED=(canonical-request vault-v1)
+# copied by hash into the application repository (slice 104/14). pairing-v1.json is the
+# application's (105/04), run by crates/bma-pairing/tests/phrase_vectors.rs.
+PINNED=(canonical-request vault-v1 pairing-v1)
 
 check_one() {
   local file="vectors/$1.json" hash="vectors/$1.sha256" pinned actual
@@ -56,7 +58,7 @@ if [ "$1" = --check ]; then
     check_one "$name" || status=1
   done
   if [ "$status" -ne 0 ]; then
-    echo '  canonical-request.json is never edited here: copy it again with bin/vectors <checkout>.' >&2
+    echo '  canonical-request.json and pairing-v1.json are never edited here: copy them again with bin/vectors <checkout>.' >&2
     echo '  vault-v1.json changes only with a new format byte: bin/vectors --pin-vault.' >&2
     exit "$status"
   fi
@@ -101,6 +103,14 @@ case "$1" in
   *)
     [ -f "$1/$SOURCE_PATH" ] || { echo "vectors: no $SOURCE_PATH under $1" >&2; exit 1; }
     cp -- "$1/$SOURCE_PATH" "$incoming"
+    pairing="$1/packages/domain/vectors/pairing-v1.json"
+    if [ -f "$pairing" ]; then
+      grep -q '"wordlist_sha256"' "$pairing" && grep -q '"phrases"' "$pairing" \
+        || { echo 'vectors: pairing-v1.json is not a pairing vectors file' >&2; exit 1; }
+      cp -- "$pairing" vectors/pairing-v1.json
+      sha256_of vectors/pairing-v1.json > vectors/pairing-v1.sha256
+      echo "vectors: pairing copied (sha256 $(cat vectors/pairing-v1.sha256))"
+    fi
     ;;
 esac
 
