@@ -117,9 +117,11 @@ fn cli_dirs() -> Vec<PathBuf> {
 }
 
 /// The stdio MCP host's machine facts (`105/09`). The trampoline is this executable (it routes
-/// `bma_proc::trampoline::COMMAND`). No directory is listed for `binary` pins until a local
-/// setting exists, so that runner is refused. Without our own path the host stays
-/// unconfigured and refuses every server.
+/// `bma_proc::trampoline::COMMAND`); `PATH` is where runner programs are looked for. What may run
+/// is each enrolment's own `stdio.json` (runners on, `binary` directories, approved pins), written
+/// by `buffmyagent stdio` and read by the host on every message: every runner is off until a
+/// person turns it on there. Without our own path the host stays unconfigured and refuses every
+/// server.
 fn configure_mcphost() {
     let Ok(trampoline) = std::env::current_exe() else {
         tracing::warn!("own executable unknown: stdio MCP servers are off");
@@ -148,21 +150,38 @@ fn net() -> bma_daemon::Net {
     bma_daemon::Net::production()
 }
 
+/// The result handle store's local bounds (`105/10`), each optional: `BMA_HANDLE_TTL_SECONDS`
+/// (60 to 604800), `BMA_HANDLE_ENROLMENT_MIB` (64 to 16384), `BMA_HANDLE_MAX_MIB` (1 to 256, at
+/// most the enrolment's). `None` for a value that is not a number or out of range.
+fn handle_settings() -> Option<bma_handles::Settings> {
+    const MIB: u64 = bma_handles::settings::MIB;
+    let default = bma_handles::Settings::default();
+    let number = |name: &str, fallback: u64| -> Option<u64> {
+        var(name).map_or(Some(fallback), |value| value.parse().ok())
+    };
+    let ttl = number("BMA_HANDLE_TTL_SECONDS", default.ttl_seconds())?;
+    let enrolment = number("BMA_HANDLE_ENROLMENT_MIB", default.enrolment_bytes() / MIB)?;
+    let handle = number("BMA_HANDLE_MAX_MIB", default.handle_bytes() / MIB)?;
+    bma_handles::Settings::new(ttl, enrolment.checked_mul(MIB)?, handle.checked_mul(MIB)?).ok()
+}
+
 #[cfg(debug_assertions)]
-fn options() -> bma_daemon::Options {
-    bma_daemon::Options {
+fn options() -> Option<bma_daemon::Options> {
+    Some(bma_daemon::Options {
         net: net(),
         cli_dirs: cli_dirs(),
+        handles: handle_settings()?,
         keep_dumpable: var("BMA_TEST_KEEP_DUMPABLE").is_some(),
-    }
+    })
 }
 
 #[cfg(not(debug_assertions))]
-fn options() -> bma_daemon::Options {
-    bma_daemon::Options {
+fn options() -> Option<bma_daemon::Options> {
+    Some(bma_daemon::Options {
         net: net(),
         cli_dirs: cli_dirs(),
-    }
+        handles: handle_settings()?,
+    })
 }
 
 fn main() {
@@ -210,13 +229,23 @@ async fn serve() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let logs = install_logging(&state_dir, args.first().is_some_and(|first| first == "run"));
     tracing::trace!(capabilities = CAPABILITIES.len(), "linked");
-    bma_daemon::settings::install(options());
+    let Some(options) = options() else {
+        tracing::error!(
+            "a BMA_HANDLE_* setting is not a number or is out of range (X_HELPER_ENROLMENT_INVALID)"
+        );
+        if let Some(logs) = logs {
+            let _ = logs.flush(LOG_FLUSH);
+        }
+        std::process::exit(bma_cli::exit::REFUSED);
+    };
+    bma_daemon::settings::install(options);
     configure_mcphost();
     let env = Env {
         origin: var("BMA_ORIGIN").unwrap_or_else(|| DEFAULT_ORIGIN.to_owned()),
         config_dir: config_dir(),
         daemon_socket: daemon_socket(&state_dir),
         state_dir,
+        home: var("HOME").map(PathBuf::from),
     };
     tracing::debug!(origin = %env.origin, "starting");
     let status = bma_cli::run(&args, &env).await;

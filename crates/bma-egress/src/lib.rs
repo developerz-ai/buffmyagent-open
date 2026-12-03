@@ -4,13 +4,13 @@
 //!
 //! | Module | File in the enrolment's directory | Written by |
 //! |---|---|---|
-//! | [`LocalMarks`], [`local`] | `local.json`: connections and exact hosts on the person's own network, the no-TLS tick | `buffmyagent local add|remove` |
+//! | [`LocalMarks`], [`local`] | `local.json`: connections on the person's own network, each with its exact hosts, the no-TLS tick | `buffmyagent local add|remove` |
 //! | [`Grants`], [`grants`] | `grants.json`: the team switch per connection, off by default | `buffmyagent egress grants on|off` |
 //! | [`activity`] | `activity.json`: calls and bytes per connection and host, 24 hours and 30 days | the daemon, after a call ran |
 //! | [`Owner`] | read from `pins.json`: who paired this helper | enrolment |
 //!
-//! The daemon's two hooks are [`hook::admit_request`] (before the executor) and
-//! [`hook::record_result`] (after). Files are written by atomic rename, mode 0600, and a file
+//! The daemon's hooks are [`hook::admit_request`] (before the executor), [`hook::local_dial`]
+//! (which executor) and [`activity::record`] (after, on the blocking pool). Files are written by atomic rename, mode 0600, and a file
 //! that does not read never grants or marks anything.
 
 pub mod activity;
@@ -22,10 +22,9 @@ mod marks;
 mod owner;
 mod store;
 
-pub use admit::{Call, admit};
+pub use admit::{Call, admit, admit_owner};
 pub use grants::{GRANTS_FILE, Grants};
-pub use local::Mark;
-pub use marks::{LOCAL_FILE, Loaded, LocalMarks};
+pub use marks::{LOCAL_FILE, Loaded, LocalMarks, Marked};
 pub use owner::{Owner, PINS_FILE};
 pub use store::{WriteError, host_text};
 

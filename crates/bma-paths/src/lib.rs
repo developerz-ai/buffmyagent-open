@@ -22,7 +22,8 @@
 //!   `O_NOFOLLOW | O_DIRECTORY`, and every call re-walks the chain from the base's descriptor: no
 //!   path string is resolved again after it was checked. A symlink anywhere is refused.
 //! - A write goes to a fresh temp file in the same directory (`O_CREAT | O_EXCL | O_NOFOLLOW`,
-//!   mode `0644`), is synced, then renamed over the target. The executable bit is never set.
+//!   mode `0600`; directories `0700`), is synced, then renamed over the target. The executable
+//!   bit is never set. Writes in one process take turns, so two never pass a cap together.
 //!
 //! There is no class for prompt files (`CLAUDE.md`, `AGENTS.md`): no code path can write one.
 //! The idea doc's marked-block delivery conflicts with the security rule, which wins until an
@@ -39,13 +40,15 @@ mod scan;
 #[cfg(unix)]
 mod atomic;
 #[cfg(unix)]
+mod bounds;
+#[cfg(unix)]
 mod nofollow;
 #[cfg(unix)]
 mod tree;
 
 pub use block::{BlockError, END_MARKER, START_MARKER, replace_block};
 pub use bma_capability::Refusal;
-pub use classes::{MAX_FILE_BYTES, MAX_FILES, PathClass, Rule};
+pub use classes::{MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_FILES, PathClass, Rule};
 pub use root::{ContainedRoot, Flagged, Written};
 pub use scan::{BLOB_BYTES, Finding, FindingKind, MAX_FINDINGS, scan};
 

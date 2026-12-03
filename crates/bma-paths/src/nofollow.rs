@@ -15,8 +15,8 @@ use rustix::io::Errno;
 use crate::classes::Rule;
 use crate::{Refusal, refused};
 
-/// Mode of a directory this crate creates; the umask only tightens it.
-const DIR_MODE: u32 = 0o755;
+/// Mode of a directory this crate creates: owner only. The umask only tightens it.
+const DIR_MODE: u32 = 0o700;
 
 fn dir_flags() -> OFlags {
     OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
@@ -70,7 +70,7 @@ pub(crate) fn open_dir(
     }
 }
 
-/// Opens the directory `name` in `dir`, creating it (mode `0755`) when it does not exist.
+/// Opens the directory `name` in `dir`, creating it (mode `0700`) when it does not exist.
 pub(crate) fn ensure_dir(
     dir: BorrowedFd<'_>,
     name: &str,

@@ -143,7 +143,7 @@ async fn a_long_statement_is_gone_from_the_server_after_the_kill() {
     let ctx = world.open("acme");
     std::fs::write(
         ctx.dirs.enrolment.join("local.json"),
-        format!(r#"{{"connections":["{CONNECTION}"]}}"#),
+        format!(r#"{{"connections":[{{"id":"{CONNECTION}","hosts":["127.0.0.1"]}}]}}"#),
     )
     .unwrap();
     let marker = format!("g_kill_{}", std::process::id());

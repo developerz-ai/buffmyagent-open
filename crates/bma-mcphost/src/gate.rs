@@ -1,8 +1,9 @@
 //! The gate of `mcp.call`: the canonical `MCP` request of the call (`bma_canon::mcp_request`,
-//! URL `mcp+https://stdio-<connection>.invalid/#<tool>`, the marker host of `stdio_env`), checked
+//! URL `mcp+https://stdio-<connection>.invalid/<server digest>#<tool>`: the marker host of
+//! `stdio_env`, and the server it runs on as [`crate::digest`] states it), checked
 //! by the executor's [`GateCheck`](bma_exec::GateCheck) before anything is written to the server
-//! (or the server is even started). An approval's nonce is spent after the gate passes, as the
-//! `http` kind does.
+//! (or the server is even started), with the sealed tags of the call's secrets. An approval's
+//! nonce is spent once the server is up, right before the write ([`spend`]).
 //!
 //! [`gate_input`] is the one place a [`GateInput`] is built. The gate reads the call's actor,
 //! project and connection off an [`ExecRequest`]; [`exec_request`] states `mcp.call` in that
@@ -24,6 +25,7 @@ use bma_types::{Code, OrgId};
 use serde_json::Value;
 
 use crate::message::CallBody;
+use crate::secret_env::EnvInput;
 
 fn invalid(cause: &'static str) -> Refusal {
     Refusal::from(Code::BrokerRequestInvalid).with_cause(cause)
@@ -70,7 +72,12 @@ fn context(org: OrgId, call: &CallBody) -> Result<RequestContext, Refusal> {
 /// name or arguments the canonical form refuses.
 pub fn canonical(org: OrgId, call: &CallBody) -> Result<CanonicalRequest, Refusal> {
     let context = context(org, call)?;
-    let url = format!("mcp+https://{}/#{}", marker(call.connection), call.tool);
+    let url = format!(
+        "mcp+https://{}/{}#{}",
+        marker(call.connection),
+        crate::digest::server_digest(&call.server)?,
+        call.tool
+    );
     let text = serde_json::to_string(&Value::Object(call.arguments.clone()))
         .map_err(|_| invalid("arguments"))?;
     let fault =
@@ -142,18 +149,19 @@ pub fn call_id(call: &CallBody) -> String {
     format!("mcp:{}", call.nonce)
 }
 
-/// The gate's view of a call. The only construction site of [`GateInput`] in this crate.
+/// The gate's view of a call, with the sealed `tags` of its secrets. The only construction site
+/// of [`GateInput`] in this crate.
 #[must_use]
 pub fn gate_input<'a>(
     request: &'a ExecRequest,
     canonical: &'a CanonicalRequest,
     body: &'a [u8],
+    tags: &'a [String],
 ) -> GateInput<'a> {
     GateInput {
         request,
         canonical,
-        // `stdio_env` does not hand the sealed tags back yet: a tag gate sees none here.
-        tags: &[],
+        tags,
         consent: &request.consent,
         approval: request.approval.as_ref(),
         sql_class: None,
@@ -163,29 +171,53 @@ pub fn gate_input<'a>(
     }
 }
 
-/// Passes `call` through the executor's gate, then spends its approval's nonce.
+/// Passes `call` through the executor's gate, with the sealed tags of the secrets its server is
+/// given. Its approval is not spent here: [`spend`] does that once the server is up, right
+/// before the write, so a busy pool or a failed start never wastes it.
 ///
 /// # Errors
 ///
-/// `X_BROKER_REQUEST_EXPIRED` past `exp`, the canonical form's refusals, the gate's refusal,
-/// `X_HELPER_APPROVAL_REFUSED` for a spent nonce.
-pub fn admit(exec: &Executor, org: OrgId, call: &CallBody, params: &str) -> Result<(), Refusal> {
+/// `X_BROKER_REQUEST_EXPIRED` past `exp`, the canonical form's refusals, a secret that does not
+/// resolve (its tags are unknown: the call is refused before the gate), the replay record, the
+/// gate's refusal.
+pub async fn check(
+    exec: &Executor,
+    org: OrgId,
+    call: &CallBody,
+    params: &str,
+) -> Result<(), Refusal> {
     if call.exp <= exec.now() {
         return Err(Code::BrokerRequestExpired.into());
     }
     let canonical = canonical(org, call)?;
-    // The call is checked (actor, nonce, project, tool) before its id is taken, so a refused
-    // call can be corrected and sent again; once taken, the same call never runs twice, here or
-    // after a restart (the helper's ledger).
+    let input = EnvInput {
+        org,
+        connector: call.connection,
+        entries: &call.server.env,
+        items: &call.items,
+    };
+    let tags = crate::secret_env::tags(exec, &input).await?;
+    // The call is checked (actor, nonce, project, tool, secrets) before its id is taken, so a
+    // refused call can be corrected and sent again; once taken, the same call never runs twice,
+    // here or after a restart (the helper's ledger).
     exec.admit_call(&call_id(call), call.exp)?;
-    let parts = exec.parts();
     let request = exec_request(org, call);
     let body = wire_body(params);
-    parts
+    exec.parts()
         .gate
-        .check(&gate_input(&request, &canonical, body.as_bytes()))?;
+        .check(&gate_input(&request, &canonical, body.as_bytes(), &tags))?;
+    Ok(())
+}
+
+/// Spends `call`'s approval nonce, if it carries one: after [`check`] and the server's start,
+/// before anything is written to it.
+///
+/// # Errors
+///
+/// `X_HELPER_APPROVAL_REFUSED` for a spent nonce.
+pub fn spend(exec: &Executor, org: OrgId, call: &CallBody) -> Result<(), Refusal> {
     if call.approval.is_some() {
-        parts.approvals.consume(org, &call.nonce, call.exp)?;
+        exec.parts().approvals.consume(org, &call.nonce, call.exp)?;
     }
     Ok(())
 }

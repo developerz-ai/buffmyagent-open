@@ -2,6 +2,11 @@
 //! `<worktree>/tmp/09/`, a test [`Host`] lending an executor, a fake clock, the fake server as a
 //! `binary` pin, and helpers to send frames. Dropping the world kills every process of every
 //! server it started (by session, read from `/proc`), even when the test failed.
+//!
+//! [`World::new`] stands for a person who turned every runner on, listed the fake server's
+//! directory, and approves at the machine each pin a test sends, right before it is sent, through
+//! the functions `buffmyagent stdio` calls (`bma_mcphost::local`). [`World::strict`] does none of
+//! that: a test turns on and approves what it needs itself.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -20,6 +25,9 @@ use bma_capability::{
     BoxFuture, Cancel, Capability, Ctx, Dirs, Host, Json, Scope, Shutdown, Stopped,
 };
 use bma_exec::{Executor, MemoryHandles};
+use bma_mcphost::local;
+use bma_mcphost::message::ServerSpec;
+use bma_mcphost::pin::Runner;
 use bma_mcphost::{Clock, Config, McpHost, PoolLimits};
 use bma_types::{Code, ConnectionId};
 use serde_json::{Value, json};
@@ -72,7 +80,9 @@ pub struct World {
     pub server: PathBuf,
     pub fakebin: PathBuf,
     pub scope: Scope,
-    cleanup: procs::Cleanup,
+    /// Approve each pin a test sends before it is sent.
+    pub approves: bool,
+    pub cleanup: procs::Cleanup,
 }
 
 /// Short pool numbers for tests; the spec's own are checked in `pool.rs`.
@@ -115,7 +125,6 @@ impl World {
             vec![fakebin.clone()],
             "/usr/bin:/bin".into(),
         );
-        config.binary_dirs = vec![dir.path().join("bin")];
         config.limits = limits;
         config.stop_grace = Duration::from_millis(300);
         config.clock = Arc::clone(&clock) as Arc<dyn Clock>;
@@ -131,8 +140,10 @@ impl World {
             },
             host: weak,
         };
+        std::fs::create_dir_all(&scope.dirs.enrolment).unwrap();
+        seed_owner(&scope.dirs.enrolment);
         let mcp = McpHost::new(&scope, Some(config));
-        Self {
+        let mut world = Self {
             dir,
             mcp,
             host,
@@ -142,8 +153,57 @@ impl World {
             server,
             fakebin,
             scope,
+            approves: true,
             cleanup: procs::Cleanup::default(),
+        };
+        world.enable_runners();
+        world
+    }
+
+    /// A world where no runner is on, no directory listed and no pin approved.
+    pub fn strict() -> Self {
+        let mut world = Self::new();
+        let file = world.scope.dirs.enrolment.join(local::STDIO_FILE);
+        std::fs::remove_file(file).unwrap();
+        world.approves = false;
+        world
+    }
+
+    /// Every runner on and the fake server's directory listed, as a person would at the machine.
+    pub fn enable_runners(&mut self) {
+        let dir = &self.scope.dirs.enrolment;
+        for runner in [Runner::Npx, Runner::Uvx, Runner::Docker, Runner::Binary] {
+            local::set_runner(dir, runner, true).unwrap();
         }
+        local::add_binary_dir(dir, &self.dir.path().join("bin")).unwrap();
+    }
+
+    /// Approves `server` for `connection` here, as `buffmyagent stdio pins add` does.
+    pub fn approve(&self, connection: &str, server: &Value) {
+        let spec: ServerSpec = serde_json::from_value(server.clone()).unwrap();
+        let approval = local::Approval::of(connection.parse().unwrap(), &spec);
+        local::add_pin(&self.scope.dirs.enrolment, &approval).unwrap();
+    }
+
+    /// Approves the body's pin when this world approves and the pin is one a person could approve.
+    fn approve_sent(&self, t: &str, body: &Value) {
+        if !self.approves || !matches!(t, "mcp.list" | "mcp.call") {
+            return;
+        }
+        let (Some(connection), Some(server)) = (body["connection"].as_str(), body.get("server"))
+        else {
+            return;
+        };
+        let Ok(spec) = serde_json::from_value::<ServerSpec>(server.clone()) else {
+            return;
+        };
+        let Ok(connection) = connection.parse() else {
+            return;
+        };
+        let _ = local::add_pin(
+            &self.scope.dirs.enrolment,
+            &local::Approval::of(connection, &spec),
+        );
     }
 
     /// Sends one message.
@@ -157,6 +217,7 @@ impl World {
         body: Value,
         cancel: Cancel,
     ) -> Result<Json, Refusal> {
+        self.approve_sent(t, &body);
         let Value::Object(body) = body else {
             panic!("a body is an object")
         };
@@ -196,9 +257,9 @@ impl World {
     }
 }
 
-/// An `mcp.list` body for `server` on `connection`.
+/// An `mcp.list` body for `server` on `connection`, asked by [`PERSON`].
 pub fn list_body(connection: &str, server: Value) -> Value {
-    json!({ "connection": connection, "server": server })
+    json!({ "connection": connection, "server": server, "actor": actor(PERSON) })
 }
 
 /// An `mcp.call` body of `tool` for `server` on `connection`.
@@ -207,7 +268,7 @@ pub fn call_body(connection: &str, server: Value, tool: &str) -> Value {
         "connection": connection,
         "server": server,
         "project": { "id": PROJECT, "ref": "acme/app" },
-        "actor": { "person": PERSON, "agent": null, "client": null, "run": null, "token_kind": "api" },
+        "actor": actor(PERSON),
         "tool": tool,
         "arguments": { "q": "x" },
         "nonce": fresh_nonce(),

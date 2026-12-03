@@ -8,6 +8,7 @@
 //!   `can_write_any`) needs the sealed login, which only the app holds: it runs as `db.probe`
 //!   when the person presses "Test connection" in the app.
 
+use std::io::Write;
 use std::str::FromStr;
 
 use bma_dbbridge::discover::{Places, discover};
@@ -54,8 +55,13 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
                     .refused
                     .map(|cause| format!("  cannot be used: {cause}"))
                     .unwrap_or_default();
+                let open = if row.world_writable {
+                    "  in a directory anyone here may write to"
+                } else {
+                    ""
+                };
                 out(&format!(
-                    "{} {} ({version}){tls}{refusal}",
+                    "{} {} ({version}){tls}{open}{refusal}",
                     row.dialect, row.address
                 ));
             }
@@ -69,7 +75,12 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             };
             match bma_dbbridge::roles::statements(dialect) {
                 Ok(text) => {
-                    out(&text);
+                    // Straight from the zeroized buffer: no copy of the passwords is made here.
+                    let mut stdout = std::io::stdout().lock();
+                    if stdout.write_all(text.as_bytes()).is_err() {
+                        return refused("stdout could not be written", Code::HelperBusy);
+                    }
+                    drop(stdout);
                     out(
                         "-- These passwords are shown once and kept nowhere: save them in your vault.",
                     );
@@ -90,7 +101,18 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             let marks = LocalMarks::load(&dir);
             let yes = |on: bool| if on { "yes" } else { "no" };
             out(&format!("marked local here: {}", yes(marks.is_marked(id))));
-            out(&format!("no TLS on my network: {}", yes(marks.no_tls(id))));
+            if let Some(mark) = marks.entries().into_iter().find(|m| m.connection == id) {
+                let hosts = if mark.hosts.is_empty() {
+                    "none: no private address is reached".to_owned()
+                } else {
+                    mark.hosts.join(", ")
+                };
+                out(&format!("hosts marked for it: {hosts}"));
+            }
+            out(&format!(
+                "no TLS on my network: {} (recorded; the helper still requires TLS on a private address)",
+                yes(marks.no_tls(id))
+            ));
             out(&format!(
                 "teammates may run it here: {}",
                 yes(Grants::load(&dir).is_on(id))

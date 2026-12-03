@@ -6,7 +6,7 @@
 mod support;
 
 use bma_capability::{Capability, KillScope, Shutdown};
-use bma_exec::HandleSink;
+use bma_exec::{HandleOwner, HandleSession, HandleSink};
 use bma_handles::Handles;
 use bma_types::Code;
 use serde_json::json;
@@ -32,10 +32,32 @@ async fn a_project_kill_drops_that_project_and_a_full_kill_drops_all() {
     assert_eq!(world.store.read(&b, &in_b, 0, 3, NOW).unwrap(), &b"two"[..]);
     assert_eq!(cap.probe().handles_bytes, 3);
 
-    // A run kill has no run to match: handles carry org and project only.
-    cap.shutdown(&Shutdown::Kill(KillScope::Runs(vec!["run".into()])))
+    // A run kill drops that run's handles only: not another run's, not a session's, not one
+    // made outside any run.
+    let run = |id: &str| HandleOwner {
+        session: Some(HandleSession::Run(id.into())),
+        ..b.clone()
+    };
+    let client = HandleOwner {
+        session: Some(HandleSession::Client("run-1".into())),
+        ..b.clone()
+    };
+    let of_run = world.put(&run("run-1"), b"r1");
+    let of_other = world.put(&run("run-2"), b"r2");
+    let of_client = world.put(&client, b"c");
+    cap.shutdown(&Shutdown::Kill(KillScope::Runs(vec!["run-1".into()])))
         .await;
+    assert!(world.store.read(&run("run-1"), &of_run, 0, 2, NOW).is_err());
+    assert!(
+        world
+            .store
+            .read(&run("run-2"), &of_other, 0, 2, NOW)
+            .is_ok()
+    );
+    assert!(world.store.read(&client, &of_client, 0, 1, NOW).is_ok());
     assert_eq!(world.store.read(&b, &in_b, 0, 3, NOW).unwrap(), &b"two"[..]);
+    world.store.drop_handle(&run("run-2"), &of_other);
+    world.store.drop_handle(&client, &of_client);
 
     cap.shutdown(&Shutdown::Kill(KillScope::All)).await;
     assert_eq!(
@@ -86,4 +108,17 @@ async fn a_malformed_body_is_refused_without_its_values() {
     )
     .await;
     assert!(unknown_type.is_err());
+}
+
+#[tokio::test]
+async fn the_probe_sweeps_expired_handles_without_a_lookup() {
+    let settings = bma_handles::Settings::new(60, 64 * 1024 * 1024, 32 * 1024 * 1024).unwrap();
+    let world = World::with(settings);
+    let cap = Handles::new(world.store.clone());
+    world.put(&owner(1, "p"), b"expires");
+    assert_eq!(cap.probe().handles_bytes, 7);
+    world.clock.set(NOW + 61);
+    // Nothing reads or writes: the periodic probe alone drops it and its file.
+    assert_eq!(cap.probe().handles_bytes, 0);
+    assert!(support::files(&world.handles_dir()).is_empty());
 }

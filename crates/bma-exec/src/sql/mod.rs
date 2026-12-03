@@ -51,6 +51,7 @@ pub use classify::{Class, EXPLAIN_PLAN_ONLY, MAX_OBJECTS, classify_for};
 pub use params::{MAX_PARAMS, Param};
 pub use probe::WRITE_WARNING;
 pub use rows::{BYTES_HINT, DEFAULT_ROWS, MAX_ROWS, NEXT_HINT, PREVIEW_ROWS};
+pub use target::Tls;
 
 use crate::executor::{Executor, elapsed_ms};
 use crate::hooks::GateInput;
@@ -238,26 +239,21 @@ async fn prepare(
 ///
 /// The admission, secret, binding and screening refusals, or the connection's.
 pub async fn probe(exec: &Executor, request: &ExecRequest) -> Result<ProbeReport, Refusal> {
-    check::admit(exec, request)?;
-    let dialect = probe::dialect(request)?;
-    let until = Instant::now() + Limits::from(request.limits).deadline;
-    let resolved = secret::resolve(exec, request)
-        .await?
-        .ok_or_else(|| Refusal::from(Code::SecretNotFound).with_cause("sql needs a secret"))?;
-    let login = credential::read(&resolved)?;
-    let place = target::place(request, &resolved)?;
-    let target = target::screened(exec, place, &resolved.binding).await?;
-    let session = Session {
-        target: &target,
-        login: &login,
-        read_only: true,
-        until,
-        cancels: exec.cancels.clone(),
-    };
-    probe::run(
-        dialect,
-        &session,
-        request.connection.scope.mode == Mode::Read,
-    )
-    .await
+    probe::checked(exec, request)
+        .await
+        .map(|(report, _)| report)
+}
+
+/// [`probe`], and the TLS the dial used: the weakest of the screened addresses' modes
+/// ([`Tls::Loopback`] < [`Tls::Private`] < [`Tls::VerifyFull`]), so a caller reports what was
+/// enforced, not what the binding host looks like.
+///
+/// # Errors
+///
+/// [`probe`]'s.
+pub async fn probe_tls(
+    exec: &Executor,
+    request: &ExecRequest,
+) -> Result<(ProbeReport, Tls), Refusal> {
+    probe::checked(exec, request).await
 }

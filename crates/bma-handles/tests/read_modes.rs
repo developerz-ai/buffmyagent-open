@@ -117,10 +117,11 @@ async fn a_line_over_128_kib_comes_back_partial_never_cut_silently() {
     let id = world.put(&owner(1, PROJECT), &body);
     let answer = read(&world, &id, json!({ "mode": "lines" })).await.unwrap();
     assert_eq!(answer["partial"], true);
-    assert_eq!(answer["text"].as_str().unwrap().len(), 128 * 1024);
+    // As much as fits the 128 KiB of the reply, the two quotes of its JSON string included.
+    assert_eq!(answer["text"].as_str().unwrap().len(), 128 * 1024 - 2);
     assert_eq!(
         answer["next"],
-        json!({ "mode": "bytes", "offset": 128 * 1024 })
+        json!({ "mode": "bytes", "offset": 128 * 1024 - 2 })
     );
     let second = read(&world, &id, json!({ "mode": "lines", "start": 1 }))
         .await

@@ -31,7 +31,7 @@ async fn uv_installs_with_required_hashes_narrowed_to_the_pin_and_no_builds() {
     let resolved = world
         .send(
             "mcp.resolve",
-            json!({ "runner": "uvx", "package": "example-server==1.0.0" }),
+            resolve_body("uvx", "example-server==1.0.0", None),
         )
         .await
         .unwrap();
@@ -90,7 +90,7 @@ async fn docker_runs_the_digest_with_secrets_by_name_and_removes_the_container()
     let resolved = world
         .send(
             "mcp.resolve",
-            json!({ "runner": "docker", "package": "example/server", "version": "1.0" }),
+            resolve_body("docker", "example/server", Some("1.0")),
         )
         .await
         .unwrap();

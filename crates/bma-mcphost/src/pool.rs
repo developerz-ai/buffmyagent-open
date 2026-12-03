@@ -9,18 +9,17 @@
 //! | breaker | 5 failed starts in a row | `X_HELPER_BUSY`, cause `breaker`, until `mcp.stop` or the idle period |
 //!
 //! A key whose configuration changed (another environment, a rotated secret) stops the old
-//! server and starts a new one.
+//! server and starts a new one. Stops are in [`crate::pool_stop`].
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use bma_broker::Refusal;
-use bma_capability::Stopped;
 use bma_proc::StopMode;
-use bma_types::{Code, ConnectionId, ItemId};
+use bma_types::{Code, ConnectionId};
 
 use crate::config::{Clock, PoolLimits};
 use crate::pin::Pin;
@@ -40,21 +39,32 @@ pub struct Key {
 pub type Register = Arc<dyn Fn(&Arc<Server>) + Send + Sync>;
 
 #[derive(Default)]
-struct State {
-    server: Option<Arc<Server>>,
+pub(crate) struct State {
+    pub(crate) server: Option<Arc<Server>>,
     fingerprint: [u8; 32],
     failures: u32,
     retry_at: Option<Duration>,
-    last_used: Duration,
+    pub(crate) last_used: Duration,
+}
+
+/// One key's slot. A stop that forgets the slot retires it, so a start still running in it
+/// stops its server instead of publishing it where nothing would reach it again.
+#[derive(Default)]
+pub(crate) struct Slot {
+    pub(crate) state: tokio::sync::Mutex<State>,
+    pub(crate) retired: AtomicBool,
 }
 
 /// The servers of one enrolment.
 pub struct Pool {
-    limits: PoolLimits,
-    clock: Arc<dyn Clock>,
-    slots: Mutex<HashMap<Key, Arc<tokio::sync::Mutex<State>>>>,
+    pub(crate) limits: PoolLimits,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) slots: Mutex<HashMap<Key, Arc<Slot>>>,
     every: Arc<Mutex<Vec<Weak<Server>>>>,
     places: Arc<AtomicUsize>,
+    /// Stopped servers something of survived (a process, a container): kept, with their pool
+    /// place, until a later stop finds nothing left.
+    pub(crate) survivors: Mutex<Vec<Arc<Server>>>,
 }
 
 fn busy(cause: &'static str, wait: Duration) -> Refusal {
@@ -74,10 +84,11 @@ impl Pool {
             slots: Mutex::new(HashMap::new()),
             every: Arc::new(Mutex::new(Vec::new())),
             places: Arc::new(AtomicUsize::new(0)),
+            survivors: Mutex::new(Vec::new()),
         }
     }
 
-    fn slot(&self, key: &Key) -> Result<Arc<tokio::sync::Mutex<State>>, Refusal> {
+    pub(crate) fn slot(&self, key: &Key) -> Result<Arc<Slot>, Refusal> {
         let mut slots = self.slots.lock().map_err(|_| Code::HelperBusy)?;
         Ok(slots.entry(key.clone()).or_default().clone())
     }
@@ -110,7 +121,8 @@ impl Pool {
                 slots
                     .values()
                     .filter_map(|slot| {
-                        slot.try_lock()
+                        slot.state
+                            .try_lock()
                             .ok()
                             .filter(|s| s.server.is_some())
                             .map(|s| s.last_used)
@@ -139,7 +151,7 @@ impl Pool {
         Fut: Future<Output = Result<Arc<Server>, Refusal>>,
     {
         let slot = self.slot(key)?;
-        let mut state = slot.lock().await;
+        let mut state = slot.state.lock().await;
         let now = self.clock.now();
         if let Some(server) = state.server.clone() {
             if server.alive() && state.fingerprint == fingerprint {
@@ -147,7 +159,8 @@ impl Pool {
                 return Ok(server);
             }
             state.server = None;
-            server.stop(StopMode::Kill).await;
+            let stopped = server.stop(StopMode::Kill).await;
+            self.keep_if_survived(&server, stopped);
         }
         if let Some(at) = state.retry_at.filter(|at| now < *at) {
             let cause = if state.failures >= self.limits.breaker_after {
@@ -167,6 +180,11 @@ impl Pool {
         });
         let started = start(place, register).await;
         match started {
+            Ok(server) if slot.retired.load(Ordering::SeqCst) => {
+                let stopped = server.stop(StopMode::Kill).await;
+                self.keep_if_survived(&server, stopped);
+                Err(Refusal::from(Code::HelperTimeout).with_cause("stopped"))
+            }
             Ok(server) => {
                 state.server = Some(Arc::clone(&server));
                 state.fingerprint = fingerprint;
@@ -192,7 +210,7 @@ impl Pool {
     /// Records a use of `key`'s server now.
     pub async fn touch(&self, key: &Key) {
         if let Ok(slot) = self.slot(key) {
-            slot.lock().await.last_used = self.clock.now();
+            slot.state.lock().await.last_used = self.clock.now();
         }
     }
 
@@ -214,73 +232,5 @@ impl Pool {
             .filter(|server| server.alive())
             .count();
         u32::try_from(alive).unwrap_or(u32::MAX)
-    }
-
-    /// Stops the servers idle for the idle period. Returns how many stopped.
-    pub async fn reap_idle(&self) -> u32 {
-        let now = self.clock.now();
-        let slots: Vec<_> = self
-            .slots
-            .lock()
-            .map(|slots| slots.values().cloned().collect())
-            .unwrap_or_default();
-        let mut stopped = 0;
-        for slot in slots {
-            let Ok(mut state) = slot.try_lock() else {
-                continue;
-            };
-            let idle = now.saturating_sub(state.last_used) >= self.limits.idle;
-            let busy = state
-                .server
-                .as_ref()
-                .is_some_and(|s| s.in_flight.load(Ordering::SeqCst) > 0);
-            if idle
-                && !busy
-                && let Some(server) = state.server.take()
-            {
-                server.stop(StopMode::Graceful).await;
-                stopped += 1;
-            }
-        }
-        stopped
-    }
-
-    /// Stops the servers `pick` selects, all at once, and forgets their slots' failures when
-    /// `reset` holds for the key.
-    pub async fn stop_where(
-        &self,
-        pick: impl Fn(&Server) -> bool,
-        reset: impl Fn(&Key) -> bool,
-        mode: StopMode,
-    ) -> Stopped {
-        // Held here first: forgetting a slot drops its server, which would kill it unreported.
-        let targets: Vec<Arc<Server>> = self.servers().into_iter().filter(|s| pick(s)).collect();
-        if let Ok(mut slots) = self.slots.lock() {
-            slots.retain(|key, _| !reset(key));
-        }
-        let mut tasks = tokio::task::JoinSet::new();
-        for server in targets {
-            tasks.spawn(async move { server.stop(mode).await });
-        }
-        let mut total = Stopped::default();
-        while let Some(done) = tasks.join_next().await {
-            let one = done.unwrap_or(Stopped {
-                stopped: 0,
-                survivors: 1,
-            });
-            total.stopped = total.stopped.saturating_add(one.stopped);
-            total.survivors = total.survivors.saturating_add(one.survivors);
-        }
-        total
-    }
-
-    /// Stops every server whose environment holds one of `items`.
-    pub async fn evict(&self, items: &[ItemId]) -> Stopped {
-        self.stop_where(
-            |s| s.items.iter().any(|item| items.contains(item)),
-            |_| false,
-            StopMode::Kill,
-        )
-        .await
     }
 }

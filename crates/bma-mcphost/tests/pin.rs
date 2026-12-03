@@ -175,7 +175,7 @@ async fn an_unpinned_frame_starts_nothing() {
     let refused = world
         .send(
             "mcp.resolve",
-            json!({ "runner": "npx", "package": "example-server", "version": "^1.0.0" }),
+            resolve_body("npx", "example-server", Some("^1.0.0")),
         )
         .await
         .unwrap_err();
@@ -190,7 +190,7 @@ async fn the_same_version_with_a_changed_integrity_is_refused() {
     let resolved = world
         .send(
             "mcp.resolve",
-            json!({ "runner": "npx", "package": "example-server", "version": "1.0.0" }),
+            resolve_body("npx", "example-server", Some("1.0.0")),
         )
         .await
         .unwrap();
@@ -203,7 +203,7 @@ async fn the_same_version_with_a_changed_integrity_is_refused() {
     let refused = world
         .send(
             "mcp.resolve",
-            json!({ "runner": "npx", "package": "example-server", "version": "1.0.0" }),
+            resolve_body("npx", "example-server", Some("1.0.0")),
         )
         .await
         .unwrap_err();

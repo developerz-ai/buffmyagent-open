@@ -7,14 +7,18 @@
 //! | `RunContext` | `.claude/` of a directory the helper created | `skills/<as Skills>`, `agents/<as Agents>` |
 //!
 //! At most [`MAX_FILES`] files in one skill directory (or one agents directory), each at most
-//! [`MAX_FILE_BYTES`]. Every component, at every depth, passes [`check_component`]: ASCII
+//! [`MAX_FILE_BYTES`], and [`MAX_TOTAL_FILES`] under one class root. Every component, at every depth, passes [`check_component`]: ASCII
 //! `[A-Za-z0-9._-]` only, so no look-alike or differently normalised spelling of a refused name
 //! exists, and refused names compare without case, for case-insensitive filesystems.
 
 use std::ffi::OsStr;
 
-/// Files in one skill directory, or in one agents directory.
+/// Files in one skill directory, or in one agents directory; directories in one are capped at
+/// the same number.
 pub const MAX_FILES: usize = 200;
+/// Files under one class root, all skills together (and as many directories). `ASSUMPTION`,
+/// published: ten full skills.
+pub const MAX_TOTAL_FILES: usize = 10 * MAX_FILES;
 /// Bytes in one file.
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
 /// Bytes in one relative path.
@@ -99,7 +103,8 @@ pub enum Rule {
     TooDeep,
     /// Not a shape the class allows.
     Shape,
-    /// The skill (or agents) directory already holds [`MAX_FILES`] files.
+    /// The skill (or agents) directory already holds [`MAX_FILES`] files or directories, or
+    /// the class root [`MAX_TOTAL_FILES`].
     FileCount,
     /// Over [`MAX_FILE_BYTES`].
     FileSize,

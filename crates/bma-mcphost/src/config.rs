@@ -1,7 +1,9 @@
 //! What the binary hands this crate at start: the trampoline, where runners live, the base
 //! environment, the pool's numbers and a clock. A library reads no environment of its own, so the
 //! helper binary builds a [`Config`] and calls [`crate::configure`] before the daemon builds the
-//! capabilities.
+//! capabilities. These are facts of the machine; what a person allowed for one enrolment (runners
+//! on, `binary` directories, approved pins) is that enrolment's `stdio.json` ([`crate::local`]),
+//! read on every message.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -72,9 +74,6 @@ pub struct Config {
     pub child_path: OsString,
     /// `LANG` for a server, when the daemon has one.
     pub lang: Option<OsString>,
-    /// Directories a `binary` pin may name, as the person listed them at this machine. Empty: the
-    /// `binary` runner is refused. A frame never names a program on its own (`105/11`).
-    pub binary_dirs: Vec<PathBuf>,
     /// The pool's numbers.
     pub limits: PoolLimits,
     /// The graceful stop's waits before the kill.
@@ -88,7 +87,6 @@ impl std::fmt::Debug for Config {
         f.debug_struct("Config")
             .field("trampoline", &self.trampoline)
             .field("runner_dirs", &self.runner_dirs)
-            .field("binary_dirs", &self.binary_dirs)
             .field("limits", &self.limits)
             .finish_non_exhaustive()
     }
@@ -103,7 +101,6 @@ impl Config {
             runner_dirs,
             child_path,
             lang: None,
-            binary_dirs: Vec::new(),
             limits: PoolLimits::default(),
             stop_grace: Duration::from_secs(2),
             clock: Arc::new(SystemClock::default()),

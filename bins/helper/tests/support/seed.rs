@@ -84,6 +84,8 @@ pub fn enrol(world: &World, slug: &str, org: &str, pins: Vec<Pin>) -> Seeded {
         identity_key: keys.identity.id(),
         pairing_digest: "0".repeat(64),
         phrase_confirmed: true,
+        // As `enroll` writes it; with no pin, the person the calls come from.
+        owner: Some(EnrolmentRecord::owner_of(&checked).unwrap_or_else(|| PERSON.to_owned())),
     };
     let writers = writers();
     let new = NewEnrolment {
@@ -105,12 +107,14 @@ pub fn enrol(world: &World, slug: &str, org: &str, pins: Vec<Pin>) -> Seeded {
     }
 }
 
-/// Marks `connection` local at this machine for `seeded`.
+/// Marks `connection` local at this machine for `seeded`, with the one host the tests' servers
+/// listen on (`127.0.0.1`).
 pub fn mark_local(world: &World, seeded: &Seeded, connection: &str) {
     let path = world
         .config()
         .join("enrolments")
         .join(&seeded.slug)
         .join("local.json");
-    std::fs::write(path, format!(r#"{{"connections":["{connection}"]}}"#)).unwrap();
+    let marks = format!(r#"{{"connections":[{{"id":"{connection}","hosts":["127.0.0.1"]}}]}}"#);
+    std::fs::write(path, marks).unwrap();
 }

@@ -2,6 +2,8 @@
 //! is off (`X_SECRET_NOT_GRANTED`, reason `owner_pc_off`), served once the owner turns it on with
 //! `buffmyagent egress grants on` at the machine, and then only for the sealed binding's hosts.
 
+// The daemon's Unix socket, `/proc` and the fake cloud's device socket: Linux only.
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;

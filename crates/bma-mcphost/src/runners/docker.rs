@@ -170,9 +170,10 @@ pub fn launch(ctx: &Ctx<'_>, pin: &Pin, names: &[String], slug: &str) -> Result<
     })
 }
 
-/// Removes a server's container (`docker rm -f`), bounded. Owns its inputs: it runs from a
-/// server's stop, after the request that started it is gone.
-pub async fn remove(spawner: Spawner, config: Config, scratch: PathBuf, container: String) {
+/// Removes a server's container (`docker rm -f`), bounded: `true` once `docker` confirms it (or
+/// says there is no such container). Owns its inputs: it runs from a server's stop, after the
+/// request that started it is gone.
+pub async fn remove(spawner: Spawner, config: Config, scratch: PathBuf, container: String) -> bool {
     let removed = async {
         let docker = probe::find("docker", &config.runner_dirs)?;
         let work = fresh_dir(&scratch, "rm")?;
@@ -189,9 +190,11 @@ pub async fn remove(spawner: Spawner, config: Config, scratch: PathBuf, containe
         ran
     };
     let ran: Result<_, Refusal> = removed.await;
-    if !ran.is_ok_and(|ran| ran.ok()) {
+    let gone = ran.is_ok_and(|ran| ran.ok());
+    if !gone {
         tracing::warn!("a stdio server's container could not be removed");
     }
+    gone
 }
 
 #[cfg(test)]

@@ -65,10 +65,13 @@ pub struct StdioEnv<'a> {
     pub current: &'a [(ItemId, u64)],
 }
 
-/// The child's environment: names and locked values. `Debug` prints the names only.
+/// The child's environment: names and locked values, and the sealed tags of the secrets behind
+/// them (what a gate keyed on tags reads). `Debug` prints the names only.
 pub struct ChildEnv {
     /// `(name, value)`, in the connector's order.
     pub vars: Vec<(String, SecretBytes)>,
+    /// Every sealed tag of the secrets resolved, each once, in the order first seen.
+    pub tags: Vec<String>,
 }
 
 impl fmt::Debug for ChildEnv {
@@ -114,6 +117,7 @@ pub async fn child_env(exec: &Executor, input: &StdioEnv<'_>) -> Result<ChildEnv
         let row_hosts = [marker(connector)];
         let deadline = Instant::now() + SOURCE_DEADLINE;
         let mut vars = Vec::with_capacity(references.len());
+        let mut tags: Vec<String> = Vec::new();
         for (name, reference, control) in &references {
             let input = ResolveInput {
                 org,
@@ -130,9 +134,14 @@ pub async fn child_env(exec: &Executor, input: &StdioEnv<'_>) -> Result<ChildEnv
             if resolved.inject != (Injection::Env { name: name.clone() }) {
                 return Err(Code::SecretBindingMismatch.into());
             }
+            for tag in &resolved.tags {
+                if !tags.contains(tag) {
+                    tags.push(tag.clone());
+                }
+            }
             vars.push((name.clone(), resolved.secret));
         }
-        Ok(ChildEnv { vars })
+        Ok(ChildEnv { vars, tags })
     })
     .await
 }

@@ -156,3 +156,57 @@ async fn the_deadline_stops_a_scan_and_next_resumes_it() {
     assert_eq!(answer["cut"], "time");
     assert!(answer["next"]["at"].as_u64().unwrap() < body.len() as u64);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_next_from_the_frame_never_overflows_and_one_past_the_body_is_refused() {
+    let world = World::new();
+    let id = world.put(&owner(1, "p"), b"a\nb\na\n");
+    // The largest line and column: counted on, saturating, never a panic.
+    let max = u64::MAX;
+    let next = json!({ "line": max, "at": 0, "column": max });
+    let answer = search(&world, &id, json!({ "query": "a", "next": next }))
+        .await
+        .unwrap();
+    assert_eq!(answer["matches"][0]["line"], max);
+    for next in [
+        json!({ "line": 0, "at": 99, "column": 0 }),
+        json!({ "line": 0, "at": 2, "column": 0, "from": 1 }),
+        json!({ "line": 0, "at": 0, "column": 0, "from": max }),
+    ] {
+        let refused = search(&world, &id, json!({ "query": "a", "next": next }))
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, Code::BrokerRequestInvalid);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_line_stopped_by_the_clock_is_resumed_where_it_stopped() {
+    let settings = Settings::default().with_search_cap(Duration::from_millis(5));
+    let world = World::with(settings);
+    // One 6 MiB line, searched in 1 MiB pieces: each call stops inside it.
+    let mut body = vec![b'x'; 6 * 1024 * 1024];
+    body.extend_from_slice(b"needle\n");
+    let id = world.put(&owner(1, "p"), &body);
+    let mut next: Option<Value> = None;
+    let mut last = 0;
+    for _ in 0..200 {
+        let mut args = json!({ "query": "needle" });
+        if let Some(next) = &next {
+            args["next"] = next.clone();
+        }
+        let answer = search(&world, &id, args).await.unwrap();
+        if let Some(found) = answer["matches"].as_array().filter(|m| !m.is_empty()) {
+            assert_eq!(found[0]["column"], 6 * 1024 * 1024);
+            return;
+        }
+        let resume = answer["next"].clone();
+        assert_eq!(resume["at"], 0, "the same line");
+        // Every call moves forward inside the line.
+        let from = resume["from"].as_u64().unwrap_or(0);
+        assert!(from > last, "no progress: {from} after {last}");
+        last = from;
+        next = Some(resume);
+    }
+    panic!("the search never reached the end of the line");
+}

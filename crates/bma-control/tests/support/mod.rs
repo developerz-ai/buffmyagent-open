@@ -116,6 +116,10 @@ impl World {
             identity_key: material.keys().unwrap().identity.id(),
             pairing_digest: "0".repeat(64),
             phrase_confirmed: true,
+            // As `enroll` writes it; with no pin, the person the calls come from.
+            owner: Some(
+                EnrolmentRecord::owner_of(&checked).unwrap_or_else(|| exec::PERSON.to_owned()),
+            ),
         };
         let new = NewEnrolment {
             material: &material,
@@ -141,6 +145,7 @@ pub mod exec;
 pub mod fixture;
 pub mod memory;
 pub mod procs;
+pub mod stdio;
 
 /// The refusal code of a reply.
 pub fn code(reply: &serde_json::Value) -> Option<&str> {

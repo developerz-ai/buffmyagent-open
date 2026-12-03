@@ -22,6 +22,7 @@
 //! Handles are scoped to org and project. `HandleSink::put` carries no run or client session, so
 //! a run's handles are not dropped by a kill of that run alone (a follow-up on `bma-exec`).
 
+mod budget;
 mod capability;
 mod crypt;
 mod json;

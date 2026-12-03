@@ -8,10 +8,17 @@
 //! | anyone else | switch off in `grants.json` | `X_SECRET_NOT_GRANTED`, reason `owner_pc_off` |
 //! | anyone else | switch on, with a sealed binding | admitted: the binding's hosts only |
 //! | anyone else | switch on, an open fetch or no secret | `X_SECRET_NOT_GRANTED`, reason `unbound` |
-//! | owner unknown (see [`Owner`]) | an open fetch | `X_SECRET_NOT_GRANTED`, reason `owner_unknown` |
-//! | owner unknown | any other | admitted, as before this slice |
+//! | owner unknown (see [`Owner`]) | an open fetch, or switch off | `X_SECRET_NOT_GRANTED`, reason `owner_unknown` |
+//! | owner unknown | switch on | as a teammate's: a sealed binding runs, anything else is `unbound` |
 //!
-//! A call with no person (an agent token that names none) is never the owner's.
+//! With no owner known nobody is the owner, so every call is treated as a teammate's: only what
+//! the person at this machine turned on runs. A call with no person (an agent token that names
+//! none) is never the owner's.
+//!
+//! What this rests on: `actor.person` is the app's word for who asked. It holds against a
+//! mistaken control plane (one that routes a teammate's call to the wrong helper), not against
+//! a compromised one, which can name the owner in any frame; against that, the local gates
+//! (`bma-approval`) and the local marks are what stay.
 
 use bma_capability::Refusal;
 use bma_types::{Code, ConnectionId};
@@ -49,8 +56,26 @@ pub fn admit(owner: &Owner, grants: &Grants, call: &Call<'_>) -> Result<(), Refu
         Owner::Known(_) if !grants.is_on(call.connection) => Err(refused("owner_pc_off")),
         Owner::Known(_) if call.open || !call.has_secret => Err(refused("unbound")),
         Owner::Known(_) => Ok(()),
-        Owner::Unknown if call.open => Err(refused("owner_unknown")),
+        Owner::Unknown if call.open || !grants.is_on(call.connection) => {
+            Err(refused("owner_unknown"))
+        }
+        Owner::Unknown if !call.has_secret => Err(refused("unbound")),
         Owner::Unknown => Ok(()),
+    }
+}
+
+/// Admits work that serves no connection and reaches no sealed binding (`mcp.resolve` fetches a
+/// package from its registry on this PC): the owner's only.
+///
+/// # Errors
+///
+/// `X_SECRET_NOT_GRANTED` with `meta.reason` `unbound` for anyone else, `owner_unknown` when no
+/// owner is known.
+pub fn admit_owner(owner: &Owner, person: Option<&str>) -> Result<(), Refusal> {
+    match owner {
+        Owner::Known(owner) if person == Some(owner.as_str()) => Ok(()),
+        Owner::Known(_) => Err(refused("unbound")),
+        Owner::Unknown => Err(refused("owner_unknown")),
     }
 }
 

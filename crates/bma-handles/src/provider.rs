@@ -35,7 +35,8 @@ pub trait FileProvider: Send + Sync {
     ///
     /// # Errors
     ///
-    /// The provider's refusal. The store answers a failed read as an unknown handle.
+    /// The provider's refusal, which is the answer; the handle stays for a retry. An object
+    /// shorter than asked is not the one stored and the handle is forgotten.
     fn get(&self, object: &ObjectRef, offset: u64, len: u64) -> Result<Vec<u8>, Code>;
 }
 

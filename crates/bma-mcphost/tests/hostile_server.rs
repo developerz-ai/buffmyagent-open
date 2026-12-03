@@ -46,6 +46,8 @@ async fn ten_mib_on_one_line_ends_the_call_and_the_next_call_gets_a_fresh_server
 }
 
 #[tokio::test(flavor = "multi_thread")]
+/// Once `tools/call` was written the server may have acted: a call that ends without its reply
+/// (deadline, cancel, exit) answers `X_HELPER_OFFLINE` cause `outcome_unknown`, as `exec` does.
 async fn a_server_that_never_answers_is_bounded_by_the_deadline_and_by_cancel() {
     let mut world = World::new();
     let server = world.binary("normal");
@@ -55,7 +57,7 @@ async fn a_server_that_never_answers_is_bounded_by_the_deadline_and_by_cancel() 
     let late = world.send("mcp.call", body).await.unwrap_err();
     assert_eq!(
         (late.code, late.cause.as_deref()),
-        (Code::HelperTimeout, Some("deadline"))
+        (Code::HelperOffline, Some("outcome_unknown"))
     );
     assert!(started.elapsed() < Duration::from_secs(3));
     let (source, cancel) = Cancel::pair();
@@ -74,7 +76,7 @@ async fn a_server_that_never_answers_is_bounded_by_the_deadline_and_by_cancel() 
     fire.await.unwrap();
     assert_eq!(
         (cancelled.code, cancelled.cause.as_deref()),
-        (Code::HelperTimeout, Some("cancelled"))
+        (Code::HelperOffline, Some("outcome_unknown"))
     );
     // The server was told, and still serves.
     let pid = world.mcp.servers()[0].pid();
@@ -168,7 +170,10 @@ async fn an_answer_to_an_id_we_did_not_send_is_dropped() {
     let mut body = call_body(CONNECTION, server.clone(), "wrong_id");
     body["limits"] = json!({ "deadline_ms": 500 });
     let refused = world.send("mcp.call", body).await.unwrap_err();
-    assert_eq!(refused.code, Code::HelperTimeout);
+    assert_eq!(
+        (refused.code, refused.cause.as_deref()),
+        (Code::HelperOffline, Some("outcome_unknown"))
+    );
     // A second answer to an answered id is dropped too, and the next call gets its own.
     let twice = world
         .send("mcp.call", call_body(CONNECTION, server.clone(), "twice"))
@@ -248,7 +253,7 @@ async fn an_exit_mid_call_ends_the_call() {
         .unwrap_err();
     assert_eq!(
         (refused.code, refused.cause.as_deref()),
-        (Code::HostUnreachable, Some("server_exited"))
+        (Code::HelperOffline, Some("outcome_unknown"))
     );
     world
         .send("mcp.call", call_body(CONNECTION, server, "hello"))

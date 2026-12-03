@@ -6,11 +6,13 @@
 //! |---|---|
 //! | [`pin`], [`names`] | the pin rules per runner; `X_HELPER_MCP_UNPINNED` |
 //! | [`ledger`] | the same version with another integrity is refused |
+//! | [`local`] | `stdio.json`: runners on, `binary` directories and pins a person approved here |
 //! | [`runners`] | `npx`, `uvx`, `docker`, `binary`: resolve, install, launch |
 //! | [`env`], [`secret_env`] | a server's environment from nothing; denied names; secrets via `stdio_env` |
 //! | [`process`], [`rpc`], [`ring`] | the process (through `bma-proc`), newline JSON-RPC, the stderr ring |
 //! | [`pool`] | one server per (connection, pin), 16 per enrolment, idle stop, backoff, breaker |
-//! | [`gate`], [`tools`] | the gate before a call is written; tools and results as data |
+//! | [`gate`], [`digest`], [`tools`] | the gate before a call is written, the server bound into its canonical request; tools and results as data |
+//! | `owner` | whose call it is, before a server starts: the owner, or the team switch (`105/18`) |
 //! | [`McpHost`] | the capability: `mcp.resolve`, `mcp.list`, `mcp.call`, `mcp.stop` |
 //!
 //! Review rule (`105/11`): no field of a tunnel frame reaches a program's path, its first
@@ -23,19 +25,27 @@
 pub mod capability;
 pub mod command;
 pub mod config;
+pub mod digest;
 pub mod env;
+mod fault;
 pub mod gate;
 mod host;
 pub mod ledger;
+pub mod local;
+mod local_write;
 pub mod message;
 pub mod names;
+mod owner;
 pub mod pin;
 pub mod pool;
+mod pool_stop;
 pub mod process;
+mod refusals;
 pub mod ring;
 pub mod rpc;
 pub mod runners;
 pub mod secret_env;
+mod start;
 pub mod tools;
 
 use std::sync::{Arc, OnceLock};

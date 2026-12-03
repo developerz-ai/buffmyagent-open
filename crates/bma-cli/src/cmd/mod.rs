@@ -19,6 +19,7 @@ pub mod resume;
 pub mod run;
 pub mod self_test;
 pub mod status;
+pub mod stdio;
 pub mod stop_all;
 pub mod unenroll;
 pub mod version;

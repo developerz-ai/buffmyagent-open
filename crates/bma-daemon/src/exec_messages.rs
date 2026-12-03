@@ -67,15 +67,31 @@ pub async fn exec(
     bma_egress::hook::admit_request(marks_dir, &request)?;
     let (connection, host) = (request.connection.id, bma_egress::hook::host_of(&request));
     let marks = LocalMarks::load(marks_dir);
-    let executor = executors.for_connection(&marks, connection);
+    let executor = executors.for_request(&marks, &request);
     let result = executor.run(request).await;
-    let now = SystemClock.now();
-    if bma_egress::hook::record_result(marks_dir, now, connection, host.as_deref(), &result)
-        .is_err()
-    {
+    record(marks_dir, connection, host, &result).await;
+    Ok(result)
+}
+
+/// Counts a call in the enrolment's activity on the blocking pool: the file is read, written and
+/// synced, which never runs on a runtime worker.
+async fn record(
+    marks_dir: &Path,
+    connection: bma_types::ConnectionId,
+    host: Option<String>,
+    result: &ExecResult,
+) {
+    let Some(host) = host.filter(|_| result.status == bma_exec::Status::Ok) else {
+        return;
+    };
+    let (dir, bytes) = (marks_dir.to_path_buf(), bma_egress::hook::bytes_of(result));
+    let written = tokio::task::spawn_blocking(move || {
+        bma_egress::activity::record(&dir, SystemClock.now(), connection, &host, bytes)
+    })
+    .await;
+    if !matches!(written, Ok(Ok(()))) {
         tracing::warn!("activity.json could not be written");
     }
-    Ok(result)
 }
 
 /// `secret.evict`: forget the items' values now.

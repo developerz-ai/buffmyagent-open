@@ -63,6 +63,7 @@ async fn a_reused_pid_is_never_signalled() {
         pid,
         group: pid,
         start: start.saturating_sub(1),
+        boot: bma_proc::records::boot_id(),
     };
     std::fs::create_dir_all(dir.path().join("runs")).unwrap();
     std::fs::write(
@@ -80,6 +81,45 @@ async fn a_reused_pid_is_never_signalled() {
         "nothing of the bystander was touched"
     );
     assert!(records.list().is_empty());
+    bystander.stop(bma_proc::StopMode::Kill).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_of_another_boot_or_of_none_signals_nothing() {
+    let dir = scratch();
+    let mut cleanup = Cleanup::default();
+    let bystander = spawner()
+        .spawn("same", sh(dir.path(), "w", "exec sleep 600"))
+        .unwrap();
+    let pid = bystander.pid();
+    cleanup.session(pid);
+    let (.., start) = stat(pid).unwrap();
+    let runs = dir.path().join("runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    // The very pid and start: only the boot differs, or is not recorded at all.
+    for (run, boot) in [("other-boot", Some("not-this-boot")), ("no-boot", None)] {
+        let record = Record {
+            run: run.into(),
+            pid,
+            group: pid,
+            start,
+            boot: boot.map(str::to_owned),
+        };
+        std::fs::write(
+            runs.join(format!("{run}.json")),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+    }
+    let recovered = Records::new(&runs).recover().await;
+    assert_eq!(recovered.len(), 2);
+    assert!(
+        recovered
+            .iter()
+            .all(|r| r.stopped == bma_proc::Stopped::default())
+    );
+    assert!(running(pid), "a process of this boot was signalled");
+    assert!(Records::new(&runs).list().is_empty());
     bystander.stop(bma_proc::StopMode::Kill).await;
 }
 

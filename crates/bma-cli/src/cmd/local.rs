@@ -1,12 +1,14 @@
-//! `buffmyagent local add|list|remove <connection|host>` and `local tls off|on <connection>`:
-//! what a person marks as on their own network, at this machine (`105/18`, `bma_egress::local`).
-//! The cloud has no message that writes `local.json`; this command is the only writer. The
-//! daemon reads the file on every call, so it may run or not.
+//! `buffmyagent local add|remove <connection> [--host <host>]...`, `local list` and
+//! `local tls off|on <connection>`: what a person marks as on their own network, at this machine
+//! (`105/18`, `bma_egress::local`). A mark names its exact hosts: a call of the connection may
+//! reach a private or loopback address only when it dials one of them. The cloud has no message
+//! that writes `local.json`; this command is the only writer. The daemon reads the file on every
+//! call, so it may run or not.
 
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use bma_egress::{LocalMarks, Mark, WriteError};
+use bma_egress::{LocalMarks, WriteError};
 use bma_types::{Code, ConnectionId};
 
 use crate::cmd::common::{layout, org_flag, out, pick_org, refused};
@@ -17,10 +19,10 @@ inventory::submit! {
     Command {
         name: "local",
         usage: &[
-            "buffmyagent local add <connection|host>     mark a connection or exact host as on your own network",
-            "buffmyagent local remove <connection|host>  remove that mark",
-            "buffmyagent local list                      print the marks",
-            "buffmyagent local tls off|on <connection>   no TLS on my network, for a marked connection",
+            "buffmyagent local add <connection> --host <host>...     mark a connection local, with the exact hosts it may reach",
+            "buffmyagent local remove <connection> [--host <host>]...  remove those hosts, or the whole mark",
+            "buffmyagent local list                                    print the marks",
+            "buffmyagent local tls off|on <connection>                 no TLS on my network, for a marked connection",
         ],
         run: |args, env| Box::pin(run(args, env)),
     }
@@ -59,27 +61,60 @@ pub(crate) fn write_refused(file: &str, error: &WriteError) -> i32 {
     }
 }
 
+/// The connection and the `--host` values of `add` and `remove`; `None` for anything else.
+fn connection_and_hosts(words: &[&str]) -> Option<(ConnectionId, Vec<String>)> {
+    let (first, rest) = words.split_first()?;
+    let id = ConnectionId::from_str(first).ok()?;
+    let mut hosts = Vec::new();
+    let mut rest = rest.iter();
+    while let Some(word) = rest.next() {
+        match (*word, rest.next()) {
+            ("--host", Some(host)) => hosts.push((*host).to_owned()),
+            _ => return None,
+        }
+    }
+    Some((id, hosts))
+}
+
 /// Runs `local`.
 pub async fn run(args: &[&str], env: &Env) -> i32 {
     let (org, rest) = org_flag(args);
-    if !matches!(
-        rest.as_slice(),
-        ["add" | "remove", _] | ["list"] | ["tls", "on" | "off", _]
-    ) {
-        eprintln!("{}", usage());
-        return exit::USAGE;
-    }
+    let marked = match rest.as_slice() {
+        ["add" | "remove", words @ ..] => match connection_and_hosts(words) {
+            Some(found) => Some(found),
+            None => {
+                eprintln!("{}", usage());
+                return exit::USAGE;
+            }
+        },
+        ["list"] | ["tls", "on" | "off", _] => None,
+        _ => {
+            eprintln!("{}", usage());
+            return exit::USAGE;
+        }
+    };
     let dir = match enrolment_dir(env, org) {
         Ok(dir) => dir,
         Err(status) => return status,
     };
-    let done = match rest.as_slice() {
-        ["list"] => return list(&LocalMarks::load(&dir)),
-        ["add", word] => Mark::from_str(word).and_then(|mark| bma_egress::local::add(&dir, &mark)),
-        ["remove", word] => {
-            Mark::from_str(word).and_then(|mark| bma_egress::local::remove(&dir, &mark))
+    let done = match (rest.as_slice(), marked) {
+        (["list"], _) => return list(&LocalMarks::load(&dir)),
+        (["add", ..], Some((id, hosts))) => {
+            let done = bma_egress::local::add(&dir, id, &hosts);
+            if done.is_ok()
+                && LocalMarks::load(&dir)
+                    .entries()
+                    .iter()
+                    .any(|m| m.connection == id && m.hosts.is_empty())
+            {
+                out(
+                    "no host is marked for it: it reaches no private address until you add one with --host",
+                );
+            }
+            done
         }
-        ["tls", word, connection] => match ConnectionId::from_str(connection) {
+        (["remove", ..], Some((id, hosts))) => bma_egress::local::remove(&dir, id, &hosts),
+        (["tls", word, connection], _) => match ConnectionId::from_str(connection) {
             // `tls off` is the tick: no TLS on my network.
             Ok(id) => bma_egress::local::set_no_tls(&dir, id, *word == "off"),
             Err(_) => Err(WriteError::Invalid),
@@ -106,17 +141,45 @@ fn list(marks: &LocalMarks) -> i32 {
             Code::HelperEnrolmentInvalid,
         );
     }
-    let (connections, hosts, no_tls) = marks.entries();
-    for id in connections {
-        let tls = if no_tls.contains(&id) {
+    for mark in marks.entries() {
+        let tls = if mark.no_tls {
             "  (no TLS on my network)"
         } else {
             ""
         };
-        out(&format!("connection {id}{tls}"));
-    }
-    for host in hosts {
-        out(&format!("host {host}"));
+        let hosts = if mark.hosts.is_empty() {
+            "no host: reaches no private address".to_owned()
+        } else {
+            format!("hosts {}", mark.hosts.join(", "))
+        };
+        out(&format!("connection {}  {hosts}{tls}", mark.connection));
     }
     exit::OK
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const A: &str = "0192f0c0-3333-7000-8000-000000000001";
+
+    #[test]
+    fn add_takes_a_connection_and_repeated_hosts_only() {
+        let words = [A, "--host", "nas.example.com", "--host", "10.0.0.5"];
+        let (id, hosts) = connection_and_hosts(&words).unwrap();
+        assert_eq!(id.to_string(), A);
+        assert_eq!(hosts, ["nas.example.com", "10.0.0.5"]);
+        assert!(connection_and_hosts(&[A]).is_some_and(|(_, hosts)| hosts.is_empty()));
+        for bad in [
+            &["nas.example.com"][..],
+            &[A, "--host"],
+            &[A, "nas.example.com"],
+            &[A, "--port", "1"],
+            &[],
+        ] {
+            assert!(connection_and_hosts(bad).is_none(), "{bad:?}");
+        }
+    }
 }

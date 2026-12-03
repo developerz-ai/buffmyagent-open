@@ -2,7 +2,7 @@
 //!
 //! | Phase | Does |
 //! |---|---|
-//! | start | hardens, takes the state lock, opens the keystore and every enrolment (one that fails is reported, the others run), dials each tunnel, binds the socket |
+//! | start | hardens, becomes the child subreaper (a run's process whose leader exited comes here, to be stopped and reaped: `bma_proc::adopt_orphans`), takes the state lock, opens the keystore and every enrolment (one that fails is reported, the others run), dials each tunnel, binds the socket |
 //! | run | until SIGINT, SIGTERM or `stop` on the socket |
 //! | stop | stops accepting, lets in-flight requests finish for up to 25 s, tells every capability `Exit`, stops the tunnels, forgets the tokens, removes the socket. Keys are zeroized as their owners drop |
 
@@ -178,6 +178,9 @@ async fn open_all(
 pub async fn run(config: Config) -> Result<(), Code> {
     let keep_dumpable = crate::harden::keeps_dumpable(&config.options);
     crate::harden::apply(keep_dumpable).map_err(|_| Code::HelperUnsupported)?;
+    if cfg!(target_os = "linux") && !bma_proc::adopt_orphans() {
+        tracing::warn!("not the child subreaper: a run's escaped process may not be found");
+    }
     let _lock = config.layout.lock()?;
     let (enrolments, failed, store) = open_all(&config.layout, &config.options).await;
     for ctx in &enrolments {

@@ -1,5 +1,7 @@
-//! Crash recovery (slice step 8). Each run leaves `{ run, pid, group, start }` in the state
+//! Crash recovery (slice step 8). Each run leaves `{ run, pid, group, start, boot }` in the state
 //! directory while it lives; a daemon that starts after a crash stops what its predecessor left.
+//! A record of another boot (or with none) names nothing alive now: it is dropped and nothing is
+//! signalled.
 //!
 //! A pid alone is not a process: it is reused. A record is acted on only when the leader is gone
 //! (its session may still hold members: the kernel never reuses a pid while it names a live
@@ -28,6 +30,22 @@ pub struct Record {
     pub group: i32,
     /// The leader's start time, in clock ticks after boot.
     pub start: u64,
+    /// The kernel's boot id when the run started (Linux), which pid and start belong to.
+    #[serde(default)]
+    pub boot: Option<String>,
+}
+
+/// This boot's id, from `/proc/sys/kernel/random/boot_id`; `None` elsewhere.
+#[must_use]
+pub fn boot_id() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty());
+    #[cfg(not(target_os = "linux"))]
+    let id = None;
+    id
 }
 
 /// What a recovery did with one record.
@@ -110,6 +128,10 @@ impl Records {
 
 #[cfg(target_os = "linux")]
 async fn stop_left(record: &Record) -> Stopped {
+    if record.boot.is_none() || record.boot != boot_id() {
+        tracing::info!("a recorded run is of another boot: nothing to stop");
+        return Stopped::default();
+    }
     let leader = match crate::procfs::stat(record.pid) {
         Some(now) if now.start != record.start => {
             tracing::info!("a recorded run's pid was reused: nothing to stop");
@@ -121,7 +143,11 @@ async fn stop_left(record: &Record) -> Stopped {
         }),
         None => None,
     };
-    let tracker = std::sync::Arc::new(std::sync::Mutex::new(Tracker::new(record.group, leader)));
+    let tracker = std::sync::Arc::new(std::sync::Mutex::new(Tracker::new(
+        record.group,
+        record.start,
+        leader,
+    )));
     stop(&tracker, Ladder::default(), StopMode::Kill).await
 }
 

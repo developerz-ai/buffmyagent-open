@@ -21,6 +21,8 @@
 //! Windows (job objects) is not built yet: a spawn there is `X_HELPER_UNSUPPORTED`.
 
 #[cfg(unix)]
+mod adopt;
+#[cfg(unix)]
 mod child;
 #[cfg(not(unix))]
 #[path = "child_unsupported.rs"]
@@ -34,6 +36,8 @@ pub mod output;
 pub mod probe;
 #[cfg(target_os = "linux")]
 mod procfs;
+#[cfg(unix)]
+mod reaper;
 pub mod records;
 pub mod slots;
 pub mod spawn;
@@ -42,6 +46,8 @@ pub mod trampoline;
 pub mod tree;
 pub mod workspace;
 
+#[cfg(unix)]
+pub use adopt::adopt_orphans;
 pub use env::{ChildEnv, ProxySetting, RUN_HANDLE_VAR};
 #[cfg(unix)]
 pub use handle_socket::{HandleLease, spawn_with_handle};
@@ -54,6 +60,13 @@ pub use stop::{Ladder, StopMode, Stopped};
 pub use trampoline::Sandbox;
 pub use tree::RunTree;
 pub use workspace::{Binding, Forbidden, WorkDir, Workspaces};
+
+/// Makes this process the child subreaper: not on this system (owner-blocked).
+#[cfg(not(unix))]
+#[must_use]
+pub fn adopt_orphans() -> bool {
+    false
+}
 
 // Runs start from local code only: this crate answers no tunnel message.
 bma_capability::register!("bma-proc", [], |_scope| {

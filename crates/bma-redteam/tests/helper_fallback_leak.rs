@@ -4,6 +4,8 @@
 //! anything is resolved, so this asserts fail-closed against that refusal. When `104/20` lands
 //! the expected code becomes `X_HOST_PROXY_UNREACHABLE`; the target's count must stay zero.
 
+// The daemon's Unix socket, `/proc` and the fake cloud's device socket: Linux only.
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;

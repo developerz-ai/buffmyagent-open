@@ -64,7 +64,7 @@ async fn calls(ctx: &Arc<bma_daemon::EnrolmentCtx>, item: &Value, body: &str) ->
     }
     std::fs::write(
         ctx.dirs.enrolment.join("local.json"),
-        format!(r#"{{"connections":["{CONNECTION}"]}}"#),
+        format!(r#"{{"connections":[{{"id":"{CONNECTION}","hosts":["127.0.0.1"]}}]}}"#),
     )
     .unwrap();
     for _ in 0..10 {

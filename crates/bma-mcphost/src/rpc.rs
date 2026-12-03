@@ -5,12 +5,16 @@
 //! |---|---|
 //! | a line over [`MAX_LINE`] | its bytes are skipped; every call in flight ends `X_HOST_RESPONSE_TOO_LARGE` and the server is marked broken |
 //! | answers an id we never sent, or one already answered | dropped: ids are ours, from a counter, never reused |
-//! | sends a request (sampling, roots, elicitation, anything) | refused with JSON-RPC error `-32601`, never executed |
+//! | sends a request (sampling, roots, elicitation, anything) | refused with JSON-RPC error `-32601`, never executed, through a queue of [`REFUSALS_MAX`]; a server that fills it is marked broken (`X_HOST_UNREACHABLE`, cause `server_requests`) |
 //! | a notification | ignored |
 //! | invalid UTF-8 or JSON | ignored |
 //! | never answers | the call ends at its deadline or its `Cancel`, then `notifications/cancelled` is sent |
 //! | exits | every call in flight ends `X_HOST_UNREACHABLE` |
 //! | writes to stderr | kept in its [`Ring`] |
+//!
+//! [`Rpc::call`] is for a request that may act (`tools/call`): once its line was written, an end
+//! without a reply (deadline, cancel, exit) is `X_HELPER_OFFLINE` cause `outcome_unknown`, as a
+//! dropped `exec` is: the server may have acted.
 //!
 //! Every line arrives already scrubbed of the server's own secrets: the spawn's redactor
 //! (`bma_proc::output`) runs on the raw pipes before lines are cut, and flushes at each newline,
@@ -21,48 +25,24 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bma_broker::Refusal;
 use bma_capability::Cancel;
 use bma_proc::{Lines, Output, Stream};
-use bma_types::Code;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::process::ChildStdin;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::ring::Ring;
+
+pub use crate::fault::Fault;
 
 /// The longest line read from a server: 4 MiB, the shim's own cap (`bma_shim::line::MAX_LINE`).
 pub const MAX_LINE: usize = 4 * 1024 * 1024;
 /// The longest a write to a stuck server may block the reader for a refusal.
-const REFUSAL_WRITE: Duration = Duration::from_secs(5);
-
-/// Why a call ended without a reply.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Fault {
-    /// The server printed a line over [`MAX_LINE`].
-    TooLong,
-    /// The server's output ended: it exited or closed it.
-    Exited,
-    /// The deadline passed.
-    Timeout,
-    /// The request was cancelled.
-    Cancelled,
-    /// The request could not be written.
-    Write,
-}
-
-impl From<Fault> for Refusal {
-    fn from(fault: Fault) -> Self {
-        match fault {
-            Fault::TooLong => Refusal::from(Code::HostResponseTooLarge).with_cause("line"),
-            Fault::Exited => Refusal::from(Code::HostUnreachable).with_cause("server_exited"),
-            Fault::Timeout => Refusal::from(Code::HelperTimeout).with_cause("deadline"),
-            Fault::Cancelled => Refusal::from(Code::HelperTimeout).with_cause("cancelled"),
-            Fault::Write => Refusal::from(Code::HostUnreachable).with_cause("server_stdin"),
-        }
-    }
-}
+pub(crate) const REFUSAL_WRITE: Duration = Duration::from_secs(5);
+/// Refusals of server-initiated requests waiting to be written. A server that sends more without
+/// reading our answers is marked broken.
+pub const REFUSALS_MAX: usize = 64;
 
 /// A server's answer: its `result`, or its JSON-RPC `error` object. Both are untrusted data.
 pub type Reply = Result<Value, Value>;
@@ -74,6 +54,7 @@ pub struct Rpc {
     pending: Mutex<HashMap<u64, Waiter>>,
     next: AtomicU64,
     broken: AtomicBool,
+    pub(crate) refusals: mpsc::Sender<String>,
     /// Its standard error, for `doctor`.
     pub stderr: Mutex<Ring>,
 }
@@ -83,13 +64,17 @@ impl Rpc {
     /// spawn scrubbed it.
     #[must_use]
     pub fn new(stdin: ChildStdin) -> Arc<Self> {
-        Arc::new(Self {
+        let (refusals, queue) = mpsc::channel(REFUSALS_MAX);
+        let rpc = Arc::new(Self {
             stdin: tokio::sync::Mutex::new(Some(stdin)),
             pending: Mutex::new(HashMap::new()),
             next: AtomicU64::new(1),
             broken: AtomicBool::new(false),
+            refusals,
             stderr: Mutex::new(Ring::default()),
-        })
+        });
+        tokio::spawn(crate::refusals::write_refusals(Arc::downgrade(&rpc), queue));
+        rpc
     }
 
     /// The server printed an over-long line or its output ended.
@@ -103,7 +88,7 @@ impl Rpc {
         self.stdin.lock().await.take();
     }
 
-    async fn write(&self, line: String) -> Result<(), Fault> {
+    pub(crate) async fn write(&self, line: String) -> Result<(), Fault> {
         let mut guard = self.stdin.lock().await;
         let stdin = guard.as_mut().ok_or(Fault::Write)?;
         stdin
@@ -136,23 +121,55 @@ impl Rpc {
         method: &str,
         params: &(impl std::fmt::Display + ?Sized),
         timeout: Duration,
-        mut cancel: Cancel,
+        cancel: Cancel,
     ) -> Result<Reply, Fault> {
+        self.exchange(method, params, timeout, cancel).await.0
+    }
+
+    /// As [`Rpc::request`], for a request that may act: once its line was written, an end
+    /// without a reply (deadline, cancel, exit) is [`Fault::Unknown`].
+    ///
+    /// # Errors
+    ///
+    /// A [`Fault`].
+    pub async fn call(
+        &self,
+        method: &str,
+        params: &(impl std::fmt::Display + ?Sized),
+        timeout: Duration,
+        cancel: Cancel,
+    ) -> Result<Reply, Fault> {
+        match self.exchange(method, params, timeout, cancel).await {
+            (Err(Fault::Timeout | Fault::Cancelled | Fault::Exited), true) => Err(Fault::Unknown),
+            (outcome, _) => outcome,
+        }
+    }
+
+    /// The outcome, and whether the request's line was written.
+    async fn exchange(
+        &self,
+        method: &str,
+        params: &(impl std::fmt::Display + ?Sized),
+        timeout: Duration,
+        mut cancel: Cancel,
+    ) -> (Result<Reply, Fault>, bool) {
         if self.broken() {
-            return Err(Fault::Exited);
+            return (Err(Fault::Exited), false);
         }
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .map_err(|_| Fault::Exited)?
-            .insert(id, tx);
+        match self.pending.lock() {
+            Ok(mut pending) => pending.insert(id, tx),
+            Err(_) => return (Err(Fault::Exited), false),
+        };
         let line = format!(
             "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":{},\"params\":{params}}}\n",
             Value::from(method)
         );
+        let written = AtomicBool::new(false);
         let exchange = async {
             self.write(line).await?;
+            written.store(true, Ordering::SeqCst);
             rx.await.unwrap_or(Err(Fault::Exited))
         };
         let outcome = tokio::select! {
@@ -166,7 +183,7 @@ impl Rpc {
                 tokio::time::timeout(REFUSAL_WRITE, self.notify("notifications/cancelled", &note))
                     .await;
         }
-        outcome
+        (outcome, written.load(Ordering::SeqCst))
     }
 
     fn forget(&self, id: u64) {
@@ -175,7 +192,7 @@ impl Rpc {
         }
     }
 
-    fn fail_all(&self, fault: Fault) {
+    pub(crate) fn fail_all(&self, fault: Fault) {
         self.broken.store(true, Ordering::SeqCst);
         let waiters: Vec<Waiter> = match self.pending.lock() {
             Ok(mut pending) => pending.drain().map(|(_, waiter)| waiter).collect(),
@@ -223,7 +240,7 @@ impl Rpc {
         self.fail_all(Fault::Exited);
     }
 
-    fn dispatch(self: &Arc<Self>, line: &[u8]) {
+    fn dispatch(&self, line: &[u8]) {
         let Ok(message) = serde_json::from_slice::<Value>(line) else {
             return;
         };
@@ -256,19 +273,6 @@ impl Rpc {
             }
             None => tracing::debug!("a stdio server answered an id that is not waiting: dropped"),
         }
-    }
-
-    /// Answers a server-initiated request with an error, off the reader so a server that does not
-    /// read cannot stall it.
-    fn refuse(self: &Arc<Self>, id: Value) {
-        let line = format!(
-            "{}\n",
-            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "not supported by this client" } })
-        );
-        let rpc = Arc::clone(self);
-        tokio::spawn(async move {
-            let _ = tokio::time::timeout(REFUSAL_WRITE, rpc.write(line)).await;
-        });
     }
 }
 

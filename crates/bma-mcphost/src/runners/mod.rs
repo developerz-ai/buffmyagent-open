@@ -38,6 +38,8 @@ pub struct Ctx<'a> {
     pub scratch: &'a Path,
     /// What each `(runner, package, version)` hashed to before.
     pub ledger: &'a Ledger,
+    /// Where a `binary` pin may sit, as the person listed them in this enrolment's `stdio.json`.
+    pub binary_dirs: &'a [PathBuf],
 }
 
 impl Ctx<'_> {

@@ -86,3 +86,50 @@ async fn stopping_a_delegate_leaves_its_parent_and_sibling_running() {
     tree.stop_tree("p", StopMode::Kill).await.unwrap();
     assert!(pids.iter().all(|pid| in_session(*pid).is_empty()));
 }
+
+/// A delegate registered before its parent's stop and attached during it: whichever lands
+/// first, nothing of it runs unsupervised after the stop.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delegate_attached_while_its_tree_stops_is_never_left_running() {
+    let dir = scratch();
+    let mut cleanup = Cleanup::default();
+    let spawner = spawner();
+    for round in 0..5 {
+        let tree = Arc::new(RunTree::new());
+        let (parent, late) = (format!("p{round}"), format!("late{round}"));
+        tree.register(&parent, None).unwrap();
+        let first = spawner
+            .spawn(&parent, sh(dir.path(), &parent, STUBBORN))
+            .unwrap();
+        cleanup.session(first.pid());
+        tree.attach(&parent, Arc::new(first)).unwrap();
+        tree.register(&late, Some(&parent)).unwrap();
+        let child = spawner
+            .spawn(&late, sh(dir.path(), &late, STUBBORN))
+            .unwrap();
+        let session = child.pid();
+        cleanup.session(session);
+        assert!(until(Duration::from_secs(5), || in_session(session).len() >= 2).await);
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let stopping = {
+            let (tree, barrier, parent) = (tree.clone(), barrier.clone(), parent.clone());
+            tokio::spawn(async move {
+                barrier.wait().await;
+                tree.stop_tree(&parent, StopMode::Kill).await.unwrap()
+            })
+        };
+        barrier.wait().await;
+        if round % 2 == 0 {
+            tokio::task::yield_now().await;
+        }
+        let attached = tree.attach(&late, Arc::new(child));
+        stopping.await.unwrap();
+        if let Err(code) = attached {
+            assert_eq!(code, Code::HelperRunLimit, "refused as stopping");
+        }
+        assert!(
+            until(Duration::from_secs(5), || in_session(session).is_empty()).await,
+            "round {round}: the late delegate survived the stop (attached: {attached:?})"
+        );
+    }
+}

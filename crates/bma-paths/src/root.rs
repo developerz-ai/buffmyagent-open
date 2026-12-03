@@ -9,9 +9,13 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use crate::Refusal;
-use crate::classes::{self, MAX_FILE_BYTES, MAX_FILES, PathClass, Rel, Rule, Target};
+use crate::classes::{self, MAX_FILE_BYTES, PathClass, Rel, Rule, Target};
 use crate::refused;
 use crate::scan::{Finding, scan};
+
+/// Taken by every write of this process: two writes never count the same room.
+#[cfg(unix)]
+static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// What `write` does with a file the scan flagged.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,18 +86,18 @@ impl ContainedRoot {
                 findings,
             });
         }
+        // One write at a time in this process: the counts below hold until the rename.
+        let _turn = WRITES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let root = self.class_root()?;
         let (dirs, file) = split_last(&rel)?;
         let (unit_dirs, inner_dirs) = dirs
             .split_at_checked(rel.unit)
             .ok_or_else(|| refused(Rule::Shape, "path"))?;
+        crate::bounds::admit(root.as_fd(), unit_dirs, inner_dirs, file)?;
         let unit = crate::nofollow::ensure_chain(root.as_fd(), unit_dirs, "path")?;
         let dir = crate::nofollow::ensure_chain(unit.as_fd(), inner_dirs, "path")?;
-        if crate::atomic::check_regular_or_absent(dir.as_fd(), file)?.is_none()
-            && crate::tree::count_files(unit.as_fd(), MAX_FILES)? >= MAX_FILES
-        {
-            return Err(refused(Rule::FileCount, "path"));
-        }
         crate::atomic::write_file(dir.as_fd(), file, bytes)?;
         Ok(Written {
             written: true,

@@ -98,3 +98,19 @@ fn findings_are_bounded() {
     let text = "\u{200B}".repeat(10_000);
     assert_eq!(scan(text.as_bytes()).len(), MAX_FINDINGS);
 }
+
+#[test]
+fn a_run_of_markers_is_scanned_in_one_pass() {
+    // 2 MiB of `data:` with no whitespace: one scan per marker over the rest would be quadratic.
+    let text = "data:".repeat(400 * 1024);
+    let started = std::time::Instant::now();
+    let found = scan(text.as_bytes());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(found.len(), MAX_FINDINGS);
+    assert!(found.iter().all(|f| f.kind == FindingKind::DataBlob));
+    assert_eq!(found[0].offset, 0);
+}

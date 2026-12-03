@@ -11,7 +11,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use bma_capability::{BoxFuture, Cancel, Ctx, Dirs, Host, Json, Scope, Shutdown, Stopped};
-use bma_egress::{LocalMarks, Mark};
+use bma_egress::LocalMarks;
 use bma_exec::Executor;
 use bma_types::{Code, ConnectionId, OrgId};
 use serde_json::Value;
@@ -44,7 +44,7 @@ impl Host for TestHost {
     }
 }
 
-/// An enrolment directory whose owner (its first pairing pin) is [`sql::PERSON`].
+/// An enrolment directory whose owner (its first active pairing pin) is [`sql::PERSON`].
 pub fn host() -> Arc<TestHost> {
     let dir = tempfile::tempdir().unwrap();
     let pins = format!(
@@ -55,10 +55,17 @@ pub fn host() -> Arc<TestHost> {
     Arc::new(TestHost { dir })
 }
 
-/// Marks the test connection local in `host`'s `local.json`.
+/// Marks the test connection local in `host`'s `local.json`, with the loopback host the tests'
+/// databases listen on.
 pub fn mark(host: &TestHost) {
+    mark_hosts(host, &["127.0.0.1"]);
+}
+
+/// Marks the test connection local with exactly `hosts`.
+pub fn mark_hosts(host: &TestHost, hosts: &[&str]) {
     let id = ConnectionId::from_str(sql::CONNECTION).unwrap();
-    bma_egress::local::add(host.dir.path(), &Mark::Connection(id)).unwrap();
+    let hosts: Vec<String> = hosts.iter().map(|h| (*h).to_owned()).collect();
+    bma_egress::local::add(host.dir.path(), id, &hosts).unwrap();
 }
 
 /// The scope of `host`'s enrolment.

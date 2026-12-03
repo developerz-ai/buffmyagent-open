@@ -2,16 +2,20 @@
 //! A read connection whose role can write gets a warning that points at the role setup; it does
 //! not block.
 
-use bma_broker::Refusal;
+use std::time::Instant;
+
+use bma_broker::{Limits, Mode, Refusal};
 use bma_types::Code;
 use sqlx::{Connection, Row};
 
 use super::ProbeReport;
-use super::errors;
 use super::guard::left;
-use super::target::Session;
+use super::target::{Session, Tls};
+use super::{credential, errors, target};
 use super::{mysql, pg};
-use crate::message::Dialect;
+use crate::executor::Executor;
+use crate::message::{Dialect, ExecRequest};
+use crate::{check, secret};
 
 /// The probe's `request`: the dialect, and nothing else.
 #[derive(serde::Deserialize)]
@@ -64,6 +68,48 @@ const MYSQL: &str = "SELECT \
     VERSION() \
   FROM (SELECT CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', \
     SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''') AS grantee) g";
+
+/// The probe of `request` on `exec`: admission, secret, place, screening, then [`run`]. Answers
+/// the report and the weakest TLS mode among the screened addresses.
+///
+/// # Errors
+///
+/// The admission, secret, binding and screening refusals, or the connection's.
+pub(super) async fn checked(
+    exec: &Executor,
+    request: &ExecRequest,
+) -> Result<(ProbeReport, Tls), Refusal> {
+    check::admit(exec, request)?;
+    let dialect = dialect(request)?;
+    let until = Instant::now() + Limits::from(request.limits).deadline;
+    let resolved = secret::resolve(exec, request)
+        .await?
+        .ok_or_else(|| Refusal::from(Code::SecretNotFound).with_cause("sql needs a secret"))?;
+    let login = credential::read(&resolved)?;
+    let place = target::place(request, &resolved)?;
+    let target = target::screened(exec, place, &resolved.binding).await?;
+    let tls = weakest(target.addrs.iter().map(|addr| target.tls(*addr)));
+    let session = Session {
+        target: &target,
+        login: &login,
+        read_only: true,
+        until,
+        cancels: exec.cancels.clone(),
+    };
+    let read_connection = request.connection.scope.mode == Mode::Read;
+    let report = run(dialect, &session, read_connection).await?;
+    Ok((report, tls))
+}
+
+/// The weakest of `modes`; none (no address) is [`Tls::VerifyFull`], since nothing was dialed.
+fn weakest(modes: impl Iterator<Item = Tls>) -> Tls {
+    let rank = |tls: &Tls| match tls {
+        Tls::Loopback => 0,
+        Tls::Private => 1,
+        Tls::VerifyFull => 2,
+    };
+    modes.min_by_key(rank).unwrap_or(Tls::VerifyFull)
+}
 
 /// Probes the role of `session` (always opened read-only). `read_connection` adds the warning.
 ///
@@ -130,4 +176,18 @@ async fn roles(
         }
     };
     Ok((is_superuser, can_create, can_write_any, server_version))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_weakest_mode_is_reported() {
+        let all = [Tls::VerifyFull, Tls::Private, Tls::Loopback];
+        assert_eq!(weakest(all.into_iter()), Tls::Loopback);
+        assert_eq!(weakest(all[..2].iter().copied()), Tls::Private);
+        assert_eq!(weakest(std::iter::once(Tls::VerifyFull)), Tls::VerifyFull);
+        assert_eq!(weakest(std::iter::empty()), Tls::VerifyFull);
+    }
 }

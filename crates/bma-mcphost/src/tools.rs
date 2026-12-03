@@ -2,7 +2,8 @@
 //! untrusted: they are returned (flag `untrusted_content`), hashed, counted and cut, never read
 //! as instructions and never acted on here.
 //!
-//! - `mcp.list`: every page of `tools/list` (at most [`MAX_PAGES`] pages, [`MAX_TOOLS`] tools),
+//! - `mcp.list`: every page of `tools/list` (at most [`MAX_PAGES`] pages, [`MAX_TOOLS`] tools,
+//!   [`MAX_TOOLS_BYTES`] in all),
 //!   each tool's name, description and input schema, and `tools_sha256`: the SHA-256 of the
 //!   RFC 8785 text of `[{name, description, inputSchema}]` sorted by name, for 103's pin and
 //!   its review of description changes.
@@ -25,6 +26,9 @@ use crate::rpc::{Reply, Rpc};
 pub const MAX_PAGES: usize = 100;
 /// The most tools kept.
 pub const MAX_TOOLS: usize = 1000;
+/// The most bytes of tools kept across every page (their JSON text): past it the list is
+/// `X_HOST_RESPONSE_TOO_LARGE`, cause `tools`.
+pub const MAX_TOOLS_BYTES: usize = 8 * 1024 * 1024;
 const FLAGS: &[&str] = &["untrusted_content"];
 const MAX_ERROR_TEXT: usize = 4096;
 
@@ -61,11 +65,13 @@ pub fn tools_sha256(tools: &[Value]) -> Result<String, Refusal> {
 ///
 /// # Errors
 ///
-/// The session's faults, or `X_HOST_UNREACHABLE` for an answer that is not a tool list.
+/// The session's faults, `X_HOST_UNREACHABLE` for an answer that is not a tool list,
+/// `X_HOST_RESPONSE_TOO_LARGE` cause `tools` past [`MAX_TOOLS_BYTES`].
 pub async fn list(rpc: &Rpc, timeout: Duration, cancel: &Cancel) -> Result<Json, Refusal> {
     let deadline = tokio::time::Instant::now() + timeout;
     let mut tools: Vec<Value> = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut bytes = 0usize;
     for _ in 0..MAX_PAGES {
         let params = match &cursor {
             Some(cursor) => json!({ "cursor": cursor }),
@@ -80,12 +86,16 @@ pub async fn list(rpc: &Rpc, timeout: Duration, cancel: &Cancel) -> Result<Json,
             .get("tools")
             .and_then(Value::as_array)
             .ok_or_else(bad_answer)?;
-        tools.extend(
-            listed
-                .iter()
-                .filter_map(tool_of)
-                .take(MAX_TOOLS - tools.len().min(MAX_TOOLS)),
-        );
+        for tool in listed.iter().filter_map(tool_of) {
+            if tools.len() >= MAX_TOOLS {
+                break;
+            }
+            bytes = bytes.saturating_add(serde_json::to_string(&tool).map_or(0, |t| t.len()));
+            if bytes > MAX_TOOLS_BYTES {
+                return Err(Refusal::from(Code::HostResponseTooLarge).with_cause("tools"));
+            }
+            tools.push(tool);
+        }
         cursor = page
             .get("nextCursor")
             .and_then(Value::as_str)

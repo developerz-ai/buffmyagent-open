@@ -6,6 +6,7 @@
 
 mod support;
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use bma_proc::{Ladder, StopMode};
@@ -163,4 +164,42 @@ async fn the_meter_counts_wall_and_cpu_time() {
     assert!(exit.wall >= exit.cpu / 2, "{exit:?}");
     assert_eq!(child.cpu_time(), exit.cpu);
     assert_eq!(child.wall_time(), exit.wall);
+}
+
+/// A process of the run that made itself not dumpable (its `/proc/<pid>` entries turn
+/// root-owned, as a setuid one's do) is still counted and stopped. The table keeping other
+/// users' processes at all is `procfs::tests::this_process_is_in_the_table` (pid 1).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_the_helper_cannot_read_the_owner_of_is_still_stopped() {
+    let Ok(python) = bma_proc::probe::find("python3", &[PathBuf::from("/usr/bin")]) else {
+        eprintln!("skipped: no python3 to call prctl with");
+        return;
+    };
+    let dir = scratch();
+    let mut cleanup = Cleanup::default();
+    let file = dir.path().join("hidden.pid");
+    let code = format!(
+        "import ctypes, os, time\nctypes.CDLL(None).prctl(4, 0, 0, 0, 0)\nopen({:?}, 'w').write(str(os.getpid()))\ntime.sleep(600)",
+        file.display().to_string()
+    );
+    let script = format!("{} -c \"$0\" & wait", python.path().display());
+    let mut spec = sh(dir.path(), "w", &script);
+    spec.args.push(code.into());
+    let child = spawner().spawn("hidden", spec).unwrap();
+    cleanup.session(child.pid());
+    let hidden = pid_in(&file).await;
+    cleanup.pid(hidden);
+    // Not dumpable: root owns its `/proc` files (the directory too, on some kernels).
+    let owner = std::os::unix::fs::MetadataExt::uid(
+        &std::fs::metadata(format!("/proc/{hidden}/status")).unwrap(),
+    );
+    assert_eq!(owner, 0, "the prctl took effect");
+    assert_eq!(
+        child.alive().survivors,
+        2,
+        "the shell and the hidden process"
+    );
+    let stopped = child.stop(StopMode::Kill).await;
+    assert_eq!(stopped.survivors, 0, "{stopped:?}");
+    assert!(!running(hidden));
 }

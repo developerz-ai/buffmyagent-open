@@ -1,7 +1,7 @@
 //! The `binary` runner: a file on this machine, by absolute path and the sha256 of its bytes.
 //!
 //! A frame never names a program on its own (`105/11`): the file must sit under a directory the
-//! person listed at this machine ([`crate::Config::binary_dirs`]); none listed refuses the
+//! person listed at this machine (`binary_dirs` of [`crate::local`]); none listed refuses the
 //! runner. The file is opened once, its metadata and its bytes read from that one handle, and
 //! it is hashed again right before every start.
 //!
@@ -32,7 +32,6 @@ fn refused(cause: &'static str) -> Refusal {
 fn allowed(ctx: &Ctx<'_>, path: &str) -> Result<PathBuf, Refusal> {
     let canonical = std::fs::canonicalize(path).map_err(|_| refused("binary"))?;
     let listed = ctx
-        .config
         .binary_dirs
         .iter()
         .filter_map(|dir| std::fs::canonicalize(dir).ok())

@@ -194,3 +194,44 @@ fn the_sink_and_the_capability_of_one_enrolment_share_one_store() {
         &bma_handles::store_for(&other).unwrap()
     ));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_or_session_handle_is_read_only_by_that_run_or_session() {
+    use bma_exec::{HandleOwner, HandleSession};
+    let world = World::new();
+    let cap = Handles::new(world.store.clone());
+    let base = owner(1, "p");
+    let of_run = HandleOwner {
+        session: Some(HandleSession::Run("run-1".into())),
+        ..base.clone()
+    };
+    let id = world.put(&of_run, BODY);
+    let read = |extra: serde_json::Value| {
+        let mut body = json!({ "handle": id, "project": "p", "mode": "bytes", "len": 4 });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let cap = &cap;
+        let scope = scope(1, &world.state());
+        async move { call(cap, &scope, "handle.read", body).await }
+    };
+    assert!(read(json!({ "run": "run-1" })).await.is_ok());
+    for other in [
+        json!({}),
+        json!({ "run": "run-2" }),
+        json!({ "client": "run-1" }),
+    ] {
+        let refused = read(other.clone()).await.unwrap_err();
+        assert_eq!(refused.code, Code::BrokerHandleNotFound, "{other}");
+    }
+    // Through the sink, the same: the session is part of the owner.
+    assert!(world.store.read(&base, &id, 0, 4, NOW).is_err());
+    let of_client = HandleOwner {
+        session: Some(HandleSession::Client("client-a".into())),
+        ..base
+    };
+    let id = world.put(&of_client, BODY);
+    let org = scope(1, &world.state());
+    let body = json!({ "handle": id, "project": "p", "client": "client-a" });
+    assert!(call(&cap, &org, "handle.stat", body).await.is_ok());
+}

@@ -1,9 +1,11 @@
 //! [`Child`]: one started run. Its own session and group, its output, its stop and its meter.
 //!
 //! The leader is reaped by a thread of its own: it waits without reaping (`waitid` with
-//! `WNOWAIT`), reads the leader's CPU time while it is still a zombie, then reaps it. Dropping a
-//! [`Child`] kills every process of the run that is still alive: a run never outlives its
-//! handle by accident.
+//! `WNOWAIT`), reads the leader's CPU time while it is still a zombie, then reaps it. The same
+//! thread then watches what the leader left: processes the helper adopted and the run claimed
+//! ([`crate::adopt`]), reaped as they exit, until none is left. Dropping a [`Child`] kills every
+//! process of the run that is still alive, on a thread of its own (the scan reads `/proc`): a
+//! run never outlives its handle by accident.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,6 +17,7 @@ use tokio::sync::watch;
 
 use crate::group::{Member, Tracker};
 use crate::output::{Lines, start as start_output};
+use crate::reaper::{drop_run, leader_cpu, reap, watch_left};
 use crate::records::Record;
 use crate::spawn::Spawner;
 use crate::stop::{Ladder, StopMode, Stopped, count, stop};
@@ -50,12 +53,17 @@ pub(crate) fn start(
     mut command: std::process::Command,
     redact: &Needles,
 ) -> Result<Child, Code> {
+    // The leader is registered before any claim can run, so it is never taken for an orphan.
+    let mut registry = crate::adopt::registry();
     let mut started_child = command.spawn().map_err(|_| Code::HelperUnsupported)?;
     let started = Instant::now();
     let pid = i32::try_from(started_child.id()).map_err(|_| Code::HelperUnsupported)?;
+    registry.leader(pid);
+    drop(registry);
     let start_ticks = leader_start(pid);
     let tracker = Arc::new(Mutex::new(Tracker::new(
         pid,
+        start_ticks,
         Some(Member {
             pid,
             start: start_ticks,
@@ -66,9 +74,14 @@ pub(crate) fn start(
     // The std handle is never waited on: the reaper thread below owns the pid.
     drop(started_child);
     let (exit_tx, exit) = watch::channel(None);
+    let watched = Arc::clone(&tracker);
     std::thread::Builder::new()
         .name(format!("bma-proc-reap-{pid}"))
-        .spawn(move || reap(pid, started, &exit_tx))
+        .spawn(move || {
+            reap(pid, started, &exit_tx, &watched);
+            crate::adopt::leader_gone(pid);
+            watch_left(&watched);
+        })
         .map_err(|_| Code::HelperUnsupported)?;
     let mut child = Child {
         pid,
@@ -99,6 +112,7 @@ pub(crate) fn start(
             pid,
             group: pid,
             start: start_ticks,
+            boot: crate::records::boot_id(),
         })?);
     }
     Ok(child)
@@ -112,41 +126,6 @@ fn leader_start(pid: i32) -> u64 {
 #[cfg(not(target_os = "linux"))]
 fn leader_start(_pid: i32) -> u64 {
     0
-}
-
-fn reap(pid: i32, started: Instant, exit: &watch::Sender<Option<Exit>>) {
-    use rustix::process::{Pid, WaitId, WaitIdOptions, WaitOptions, waitid, waitpid};
-    let Some(raw) = Pid::from_raw(pid) else {
-        return;
-    };
-    while let Err(rustix::io::Errno::INTR) = waitid(
-        WaitId::Pid(raw),
-        WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
-    ) {}
-    let wall = started.elapsed();
-    let cpu = leader_cpu(pid);
-    let status = loop {
-        match waitpid(Some(raw), WaitOptions::empty()) {
-            Err(rustix::io::Errno::INTR) => {}
-            other => break other.ok().flatten().map(|(_, status)| status),
-        }
-    };
-    let _ = exit.send(Some(Exit {
-        code: status.and_then(|status| status.exit_status()),
-        signal: status.and_then(|status| status.terminating_signal()),
-        wall,
-        cpu,
-    }));
-}
-
-#[cfg(target_os = "linux")]
-fn leader_cpu(pid: i32) -> Duration {
-    crate::procfs::stat(pid).map_or(Duration::ZERO, |stat| crate::procfs::ticks(stat.cpu_ticks))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn leader_cpu(_pid: i32) -> Duration {
-    Duration::ZERO
 }
 
 impl Child {
@@ -223,6 +202,11 @@ impl Child {
         stopped
     }
 
+    /// Freezes and kills every process of the run now, without waiting (a refused attach).
+    pub(crate) fn kill_now(&self) {
+        crate::reaper::lock(&self.tracker).kill_now();
+    }
+
     /// The run's live processes now, read from the kernel.
     #[must_use]
     pub fn alive(&self) -> Stopped {
@@ -237,17 +221,17 @@ impl Child {
 }
 
 impl Drop for Child {
+    /// The scan and the kill run on a thread of their own: a drop on the runtime never waits on
+    /// `/proc` or on the tracker's lock.
     fn drop(&mut self) {
-        let mut tracker = match self.tracker.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if tracker.members().is_empty() {
-            drop(tracker);
-            self.forget_record();
-            return;
+        let tracker = Arc::clone(&self.tracker);
+        let record = self.record.take();
+        let killed = std::thread::Builder::new()
+            .name(format!("bma-proc-drop-{}", self.pid))
+            .spawn(move || drop_run(&tracker, record.as_deref()));
+        if killed.is_err() {
+            tracing::warn!("no thread for a dropped run: killing its processes here");
+            drop_run(&self.tracker, self.record.as_deref());
         }
-        tracing::warn!("a run was dropped while alive: killing its processes");
-        tracker.kill_now();
     }
 }

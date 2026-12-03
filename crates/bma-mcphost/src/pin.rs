@@ -17,12 +17,12 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use bma_broker::Refusal;
 use bma_types::Code;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub use crate::names::{is_docker_image, is_label, is_npm_name, is_pep440, is_py_name, is_semver};
 
 /// Which program runs a server.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Runner {
     /// An npm package, run by `node`.
@@ -45,6 +45,14 @@ impl Runner {
             Runner::Docker => "docker",
             Runner::Binary => "binary",
         }
+    }
+
+    /// The runner a word names (`npx`, `uvx`, `docker`, `binary`), for the local commands.
+    #[must_use]
+    pub fn from_name(word: &str) -> Option<Self> {
+        [Runner::Npx, Runner::Uvx, Runner::Docker, Runner::Binary]
+            .into_iter()
+            .find(|runner| runner.name() == word)
     }
 }
 

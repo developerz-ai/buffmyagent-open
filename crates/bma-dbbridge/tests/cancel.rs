@@ -1,6 +1,9 @@
 //! `105/07` step 6: a request that goes away cancels the running query on the server. The call
-//! is dropped mid-statement, as the daemon drops a call whose tunnel request was cancelled, and
-//! 3 s later the server runs no query of it (`pg_stat_activity`, MySQL's processlist).
+//! is dropped mid-statement, as the daemon drops a call whose tunnel request was cancelled. The
+//! executor handed exactly one cancel to the runtime and it confirmed the statement gone (a
+//! settle counts no survivor), and the server runs no query of it (`pg_stat_activity`, MySQL's
+//! processlist). Postgres would also end `pg_sleep` on its own once it sees the client gone
+//! (`client_connection_check_interval`): the count of cancels is what proves the guard ran.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -15,11 +18,20 @@ use serde_json::json;
 async fn dropped_after_a_second(host: &db_support::TestHost, call: serde_json::Value) {
     let id: bma_types::ConnectionId = sql::CONNECTION.parse().unwrap();
     let executor = bma_capability::Host::executor(host, id);
-    let running = tokio::spawn(async move { sql::run(&executor, &call).await });
+    assert_eq!(executor.cancels_handed(), 0);
+    let running = {
+        let executor = std::sync::Arc::clone(&executor);
+        tokio::spawn(async move { sql::run(&executor, &call).await })
+    };
     tokio::time::sleep(Duration::from_secs(1)).await;
     running.abort();
     assert!(running.await.unwrap_err().is_cancelled());
-    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(executor.cancels_handed(), 1, "no cancel was handed over");
+    assert_eq!(
+        executor.settle_cancels(Duration::from_secs(5)).await,
+        0,
+        "the cancel did not confirm the statement gone"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

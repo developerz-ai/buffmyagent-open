@@ -20,6 +20,8 @@ bma-egress = { workspace = true }
 bma-exec = { workspace = true }
 bma-handles = { workspace = true }
 bma-pairing = { workspace = true }
+# The daemon is the child subreaper: a run's process its leader left is re-parented here (105/11).
+bma-proc = { workspace = true }
 bma-proto = { workspace = true }
 bma-resolve = { workspace = true }
 bma-shim = { workspace = true }

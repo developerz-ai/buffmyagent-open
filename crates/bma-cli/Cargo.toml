@@ -16,6 +16,7 @@ bma-daemon = { workspace = true }
 bma-dbbridge = { workspace = true }
 bma-egress = { workspace = true }
 bma-exec = { workspace = true }
+bma-mcphost = { workspace = true }
 bma-pairing = { workspace = true }
 bma-resolve = { workspace = true }
 bma-types = { workspace = true }

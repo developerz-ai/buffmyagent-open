@@ -5,6 +5,8 @@
 //! message type the protocol registers, and made-up ones, try to write `local.json` and
 //! `grants.json`: both stay byte for byte as the person left them.
 
+// The daemon's Unix socket, `/proc` and the fake cloud's device socket: Linux only.
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
@@ -40,9 +42,18 @@ async fn cloud_marks_local_is_refused_and_leaves_the_files() {
         ORG_A,
         vec![pin(&passkey, "passkey-1", Tier::High)],
     );
-    // The person marked one other host at the machine, with the real command.
+    // The person marked another connection local at the machine, for one host, with the real
+    // command.
     let (status, _) = world
-        .cli(&["local", "add", "nas.example.com", "--org", "acme"])
+        .cli(&[
+            "local",
+            "add",
+            "0192f0c0-3333-7000-8000-0000000000ff",
+            "--host",
+            "nas.example.com",
+            "--org",
+            "acme",
+        ])
         .await;
     assert_eq!(status, 0);
     let local = world.enrolment("acme").join("local.json");

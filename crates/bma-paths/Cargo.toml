@@ -13,6 +13,8 @@ publish.workspace = true
 bma-capability = { workspace = true }
 bma-types = { workspace = true }
 thiserror = { workspace = true }
+# A directory sync that failed after a write landed is logged.
+tracing = { workspace = true }
 # Temp file names an attacker cannot guess ahead of a write.
 getrandom = { workspace = true }
 

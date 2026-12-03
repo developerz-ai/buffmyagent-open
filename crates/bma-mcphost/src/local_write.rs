@@ -1,0 +1,154 @@
+//! The writers of `stdio.json`, for `buffmyagent stdio` at the machine only: no message type
+//! reaches them. Each reads the file, changes one thing, and writes it whole by atomic rename
+//! (a new file, mode 0600, synced, then renamed over the old one). A file that does not read is
+//! never clobbered; a value that is not valid is never written.
+
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use bma_types::ConnectionId;
+
+use crate::env::allowed_name;
+use crate::local::{Approval, File, STDIO_FILE, read};
+use crate::pin::Runner;
+
+/// Why `stdio.json` was not written.
+#[derive(Debug, thiserror::Error)]
+pub enum WriteError {
+    /// The file is there but could not be read: fix or remove it first.
+    #[error("stdio.json could not be read: fix or remove it first")]
+    Unreadable,
+    /// The pin, path or name is not one a server may run with.
+    #[error("not an exact pin, an absolute directory or an allowed variable name")]
+    Invalid,
+    /// The disk refused.
+    #[error("stdio.json could not be written")]
+    Io(#[from] io::Error),
+}
+
+fn change(dir: &Path, edit: impl FnOnce(&mut File) -> bool) -> Result<bool, WriteError> {
+    let mut file = read(dir)
+        .map_err(|()| WriteError::Unreadable)?
+        .unwrap_or_default();
+    if !edit(&mut file) {
+        return Ok(false);
+    }
+    let mut bytes = serde_json::to_vec_pretty(&file).map_err(|_| WriteError::Invalid)?;
+    bytes.push(b'\n');
+    write_atomic(dir, &bytes)?;
+    Ok(true)
+}
+
+/// Turns `runner` on or off. `false` when it already was.
+///
+/// # Errors
+///
+/// [`WriteError`].
+pub fn set_runner(dir: &Path, runner: Runner, on: bool) -> Result<bool, WriteError> {
+    change(dir, |file| {
+        let held = file.runners.contains(&runner);
+        match (on, held) {
+            (true, false) => file.runners.push(runner),
+            (false, true) => file.runners.retain(|r| *r != runner),
+            _ => return false,
+        }
+        true
+    })
+}
+
+/// Approves `approval` for its connection. `false` when the same approval is already there.
+///
+/// # Errors
+///
+/// [`WriteError::Invalid`] for a pin that is not exact, an argument the pin refuses, or a
+/// variable name a server may not be given; else [`WriteError`].
+pub fn add_pin(dir: &Path, approval: &Approval) -> Result<bool, WriteError> {
+    approval.pin().map_err(|_| WriteError::Invalid)?;
+    let names = approval.names();
+    if names.len() != approval.env.len() || !names.iter().all(|name| allowed_name(name)) {
+        return Err(WriteError::Invalid);
+    }
+    change(dir, |file| {
+        if file.pins.contains(approval) {
+            return false;
+        }
+        file.pins.push(approval.clone());
+        true
+    })
+}
+
+/// Removes every approval of `connection`. `false` when there was none.
+///
+/// # Errors
+///
+/// [`WriteError`].
+pub fn remove_pins(dir: &Path, connection: ConnectionId) -> Result<bool, WriteError> {
+    change(dir, |file| {
+        let before = file.pins.len();
+        file.pins
+            .retain(|approval| approval.connection != connection);
+        file.pins.len() != before
+    })
+}
+
+/// Lists `path` as a directory `binary` pins may sit under.
+///
+/// # Errors
+///
+/// [`WriteError::Invalid`] for a path that is not an absolute, existing directory; else
+/// [`WriteError`].
+pub fn add_binary_dir(dir: &Path, path: &Path) -> Result<bool, WriteError> {
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(WriteError::Invalid);
+    }
+    let path = std::fs::canonicalize(path).map_err(|_| WriteError::Invalid)?;
+    change(dir, |file| {
+        if file.binary_dirs.contains(&path) {
+            return false;
+        }
+        file.binary_dirs.push(path);
+        true
+    })
+}
+
+/// Stops listing `path`. `false` when it was not listed.
+///
+/// # Errors
+///
+/// [`WriteError`].
+pub fn remove_binary_dir(dir: &Path, path: &Path) -> Result<bool, WriteError> {
+    let path: PathBuf = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    change(dir, |file| {
+        let before = file.binary_dirs.len();
+        file.binary_dirs.retain(|listed| *listed != path);
+        file.binary_dirs.len() != before
+    })
+}
+
+static NEXT: AtomicU32 = AtomicU32::new(0);
+
+fn write_atomic(dir: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temp = dir.join(format!(
+        ".{STDIO_FILE}.{}.{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = options.open(&temp).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    let renamed = written.and_then(|()| std::fs::rename(&temp, dir.join(STDIO_FILE)));
+    if renamed.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    renamed
+}

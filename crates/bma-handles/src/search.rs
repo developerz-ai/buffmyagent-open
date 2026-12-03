@@ -6,7 +6,12 @@
 //! resumes.
 //!
 //! Matches are found within a line. A line longer than 1 MiB is searched in 1 MiB pieces, and a
-//! match across the boundary of two pieces is not found.
+//! match across the boundary of two pieces is not found. A search stopped by the clock inside a
+//! long line resumes where it stopped (`next.from`, the byte offset; that point is a piece
+//! boundary too), and a call stops for the clock only after it searched something, so paging
+//! always advances.
+//! Every number of a `next` comes from the caller: one that does not fit the body (`at` or
+//! `from` past its end, `from` before `at`) is refused, and the counters saturate.
 
 use std::time::Instant;
 
@@ -25,7 +30,8 @@ pub const QUERY_MAX: usize = 256;
 const CONTEXT: usize = 200;
 const SEGMENT: usize = 1024 * 1024;
 
-/// Where a search resumes: the line, the byte offset its line starts at, the first column.
+/// Where a search resumes: the line, the byte offset its line starts at, the first column, and
+/// the byte offset scanning resumes at (the line's start unless a search stopped inside it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Resume {
     /// 0-based line.
@@ -34,6 +40,8 @@ pub struct Resume {
     pub at: u64,
     /// Matches before this column of that line were returned already.
     pub column: u64,
+    /// Byte offset scanning resumes at, at least `at`; `None` is `at`.
+    pub from: Option<u64>,
 }
 
 /// A `handle.search` request, past the handle and project.
@@ -86,7 +94,7 @@ impl Scan {
     /// Searches one piece of the current line, whose first byte is at column `base`.
     fn piece(&mut self, piece: &[u8], base: u64) {
         for m in self.regex.find_iter(piece) {
-            let column = base + m.start() as u64;
+            let column = base.saturating_add(m.start() as u64);
             if column < self.skip {
                 continue;
             }
@@ -95,10 +103,11 @@ impl Scan {
                     line: self.line,
                     at: self.line_at,
                     column,
+                    from: None,
                 });
                 return;
             }
-            self.skip = column + 1;
+            self.skip = column.saturating_add(1);
             let context = context(piece, m.start(), m.end());
             self.found
                 .push(json!({ "line": self.line, "column": column, "context": context }));
@@ -136,6 +145,11 @@ pub(crate) fn search(
         _ => return Err(invalid("max is 1 to 50")),
     };
     let after = query.after.unwrap_or_default();
+    let size = src.size();
+    let from = after.from.unwrap_or(after.at);
+    if after.at > size || from < after.at || from > size {
+        return Err(invalid("next does not fit the body"));
+    }
     let mut scan = Scan {
         regex: compile(query)?,
         max,
@@ -145,14 +159,19 @@ pub(crate) fn search(
         line_at: after.at,
         skip: after.column,
     };
-    let size = src.size();
-    let mut c = Cursor::new(src, after.at.min(size));
+    let mut c = Cursor::new(src, from);
     let mut piece: Vec<u8> = Vec::new();
-    let mut base = 0u64;
+    // The column of the first byte not yet searched.
+    let mut base = from - after.at;
     let mut timed_out = false;
     while scan.next.is_none() {
-        if Instant::now() >= deadline || cancel.is_cancelled() {
-            timed_out = true;
+        // The clock stops a call only once it searched something, so paging always advances.
+        let late = Instant::now() >= deadline && c.pos > from;
+        if late || cancel.is_cancelled() {
+            // What was gathered of this line is searched before stopping: the next call
+            // resumes after it, as at a piece boundary.
+            scan.piece(&piece, base);
+            timed_out = scan.next.is_none();
             break;
         }
         let (used, newline) = {
@@ -173,11 +192,11 @@ pub(crate) fn search(
         c.pos += used as u64;
         if piece.len() == SEGMENT || newline {
             scan.piece(&piece, base);
-            base += piece.len() as u64;
+            base = base.saturating_add(piece.len() as u64);
             piece.clear();
         }
         if newline {
-            scan.line += 1;
+            scan.line = scan.line.saturating_add(1);
             scan.line_at = c.pos;
             scan.skip = 0;
             base = 0;
@@ -189,10 +208,12 @@ pub(crate) fn search(
         answer.insert("next".into(), resume(next));
         answer.insert("cut".into(), Value::from("max"));
     } else if timed_out {
+        // Resumes at the first byte not searched, in the same line.
         let next = Resume {
             line: scan.line,
             at: scan.line_at,
             column: scan.skip,
+            from: Some(c.pos),
         };
         answer.insert("next".into(), resume(next));
         answer.insert("cut".into(), Value::from("time"));
@@ -201,5 +222,9 @@ pub(crate) fn search(
 }
 
 fn resume(next: Resume) -> Value {
-    json!({ "line": next.line, "at": next.at, "column": next.column })
+    let mut value = json!({ "line": next.line, "at": next.at, "column": next.column });
+    if let Some(from) = next.from.filter(|from| *from != next.at) {
+        value["from"] = Value::from(from);
+    }
+    value
 }

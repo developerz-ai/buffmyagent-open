@@ -8,6 +8,17 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# The trampoline binary of this crate's tests (`src/bin`) reads its argv, as the helper binary's
+# own trampoline does: it is built only for the tests (the feature, turned on by the dev
+# dependency on this crate), never shipped as a binary of a library.
+[features]
+test-trampoline = []
+
+[[bin]]
+name = "bma-control-trampoline"
+path = "src/bin/bma-control-trampoline.rs"
+required-features = ["test-trampoline"]
+
 # The kill capability orders and bounds `Host::stop`; the log layer writes JSON lines under the
 # field rules of `bma_broker::SafeFields`; `report` packs those lines and doctor's text, read back
 # through the same rules, into a local archive. Nothing here dials, uploads or reads a key.
@@ -30,6 +41,7 @@ tracing-subscriber = { workspace = true }
 rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+bma-control = { workspace = true, features = ["test-trampoline"] }
 base64 = { workspace = true }
 bma-approval = { workspace = true }
 bma-daemon = { workspace = true }

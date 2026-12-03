@@ -28,9 +28,13 @@ async fn a_refused_gate_starts_and_writes_nothing() {
     assert!(world.mcp.servers().is_empty());
     assert!(running_under(world.dir.path()).is_empty());
     let urls = world.gate.urls.lock().unwrap().clone();
+    let spec = serde_json::from_value(world.binary("normal")).unwrap();
+    let digest = bma_mcphost::digest::server_digest(&spec).unwrap();
     assert_eq!(
         urls,
-        [format!("mcp+https://stdio-{CONNECTION}.invalid/#hello")]
+        [format!(
+            "mcp+https://stdio-{CONNECTION}.invalid/{digest}#hello"
+        )]
     );
 }
 
@@ -71,7 +75,8 @@ async fn a_bad_call_is_refused_before_the_gate() {
     nonce["nonce"] = json!("short");
     let cases = [
         (expired, Code::BrokerRequestExpired),
-        (actor, Code::BrokerRequestInvalid),
+        // Whose call it is is decided first (`crate::owner`): a person who is not the owner.
+        (actor, Code::SecretNotGranted),
         (nonce, Code::BrokerRequestInvalid),
         (
             call_body(CONNECTION, server.clone(), "a b"),
@@ -130,7 +135,7 @@ async fn an_unconfigured_host_answers_unsupported_and_the_types_are_registered()
         scope: &world.scope,
         cancel: Cancel::never(),
     };
-    let body = json!({ "runner": "npx", "package": "x", "version": "1.0.0" });
+    let body = resolve_body("npx", "x", Some("1.0.0"));
     let refused = bare
         .handle(&ctx, "mcp.resolve", body.as_object().unwrap().clone())
         .await

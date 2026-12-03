@@ -71,4 +71,8 @@ impl Child {
     pub async fn stop(&self, _mode: StopMode) -> Stopped {
         match self.never {}
     }
+    /// Kills the run now.
+    pub(crate) fn kill_now(&self) {
+        match self.never {}
+    }
 }

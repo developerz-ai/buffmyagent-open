@@ -1,6 +1,7 @@
-//! The two calls the daemon makes on its `exec` path, so the daemon's side stays two lines:
-//! [`admit_request`] before the executor runs, [`record_result`] after. Both read the files of
-//! one enrolment's directory fresh on every call: a change at the machine counts at once.
+//! The calls the daemon makes on its `exec` path: [`admit_request`] before the executor runs,
+//! [`local_dial`] to pick the executor, and after a call that ran (`status: ok`), [`host_of`] and
+//! [`bytes_of`] for `crate::activity::record`, on the blocking pool. Each reads the files of one
+//! enrolment's directory fresh on every call: a change at the machine counts at once.
 
 use std::path::Path;
 
@@ -8,14 +9,12 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::{BoundUrl, Refusal};
 use bma_exec::message::{HttpRequest, Kind};
-use bma_exec::{BodyResult, ExecRequest, ExecResult, Status};
-use bma_types::ConnectionId;
+use bma_exec::{BodyResult, ExecRequest, ExecResult};
 
-use crate::activity;
 use crate::admit::{Call, admit};
 use crate::grants::Grants;
+use crate::marks::LocalMarks;
 use crate::owner::Owner;
-use crate::store::WriteError;
 
 /// The facts of `request` that [`admit`] reads.
 #[must_use]
@@ -35,9 +34,49 @@ pub fn call_of(request: &ExecRequest) -> Call<'_> {
 ///
 /// [`admit`]'s refusals.
 pub fn admit_request(enrolment_dir: &Path, request: &ExecRequest) -> Result<(), Refusal> {
+    admit_in(enrolment_dir, &call_of(request))
+}
+
+/// Admits `call` on the enrolment in `enrolment_dir`: what [`admit_request`] does, for a message
+/// that is not an `exec` (a stdio MCP server's `mcp.list` and `mcp.call`).
+///
+/// # Errors
+///
+/// [`admit`]'s refusals.
+pub fn admit_in(enrolment_dir: &Path, call: &Call<'_>) -> Result<(), Refusal> {
     let owner = Owner::load(enrolment_dir);
     let grants = Grants::load(enrolment_dir);
-    admit(&owner, &grants, &call_of(request))
+    admit(&owner, &grants, call)
+}
+
+/// Admits owner-only work on the enrolment in `enrolment_dir` ([`crate::admit::admit_owner`]).
+///
+/// # Errors
+///
+/// [`crate::admit::admit_owner`]'s refusals.
+pub fn admit_owner(enrolment_dir: &Path, person: Option<&str>) -> Result<(), Refusal> {
+    crate::admit::admit_owner(&Owner::load(enrolment_dir), person)
+}
+
+/// True when `request` may run on the executor that dials loopback and private addresses:
+/// [`LocalMarks::admits_private`] for its connection, the host it dials ([`host_of`]) and the
+/// row's hosts, and no fallback reference. A fallback item is not compared with the row (only
+/// the connection's own item is), so its binding could name a host the person never marked.
+///
+/// What this cannot check: the sealed item names hosts, not the connection it was made for
+/// (`bma-vault`'s binding has no connection field), so another item of the org bound to the
+/// same marked hosts with `allow_private` would be accepted under this connection. Every dial
+/// still stays on a host the person marked for this connection.
+#[must_use]
+pub fn local_dial(marks: &LocalMarks, request: &ExecRequest) -> bool {
+    let connection = &request.connection;
+    let no_fallback = connection
+        .secret
+        .as_ref()
+        .is_none_or(|secret| secret.fallback.is_empty());
+    no_fallback
+        && host_of(request)
+            .is_some_and(|host| marks.admits_private(connection.id, &host, &connection.hosts))
 }
 
 /// The host a call reached: the URL's host for `http` and `mcp_http`, the row's one host for
@@ -73,24 +112,6 @@ pub fn bytes_of(result: &ExecResult) -> u64 {
     body.saturating_add(sql)
 }
 
-/// Counts a call that ran (`status: ok`) in the enrolment's activity: `connection` and `host`
-/// are read with [`host_of`] before the request is handed to the executor. Refused and failed
-/// calls are not counted: they moved nothing.
-///
-/// # Errors
-///
-/// The activity file could not be written.
-pub fn record_result(
-    enrolment_dir: &Path,
-    now: u64,
-    connection: ConnectionId,
-    host: Option<&str>,
-    result: &ExecResult,
-) -> Result<(), WriteError> {
-    match host {
-        Some(host) if result.status == Status::Ok => {
-            activity::record(enrolment_dir, now, connection, host, bytes_of(result))
-        }
-        _ => Ok(()),
-    }
-}
+#[cfg(test)]
+#[path = "hook_tests.rs"]
+mod tests;

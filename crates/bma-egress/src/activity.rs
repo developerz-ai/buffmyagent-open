@@ -6,8 +6,9 @@
 //! [`MAX_ROWS`] rows (the row idle longest goes first), so the file stays under about 0.5 MB.
 //! A file that does not read starts over: activity is advice, not a record anyone relies on.
 
-use std::path::Path;
-use std::sync::Mutex;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bma_types::ConnectionId;
 use serde::{Deserialize, Serialize};
@@ -59,8 +60,15 @@ pub struct Summary {
     pub bytes_30d: u64,
 }
 
-// One writer at a time in this process: the daemon records from concurrent calls.
-static LOCK: Mutex<()> = Mutex::new(());
+// One writer at a time per enrolment in this process: the daemon records from concurrent calls,
+// and one enrolment's disk never waits on another's.
+static LOCKS: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+
+/// The writer lock of the enrolment in `dir`.
+fn lock_for(dir: &Path) -> Arc<Mutex<()>> {
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    Arc::clone(locks.entry(dir.to_path_buf()).or_default())
+}
 
 fn load(dir: &Path) -> File {
     read_bounded(&dir.join(ACTIVITY_FILE), MAX_BYTES)
@@ -71,7 +79,8 @@ fn load(dir: &Path) -> File {
 }
 
 fn bump(buckets: &mut Vec<Bucket>, at: u64, keep: u64, bytes: u64) {
-    buckets.retain(|(bucket, _, _)| bucket + keep > at && *bucket <= at);
+    // Saturating: the numbers come from a file.
+    buckets.retain(|(bucket, _, _)| bucket.saturating_add(keep) > at && *bucket <= at);
     match buckets.iter_mut().find(|(bucket, _, _)| *bucket == at) {
         Some(found) => {
             found.1 = found.1.saturating_add(1);
@@ -84,12 +93,14 @@ fn bump(buckets: &mut Vec<Bucket>, at: u64, keep: u64, bytes: u64) {
 fn last(row: &Row) -> u64 {
     row.hours
         .iter()
-        .map(|(at, _, _)| at * HOUR)
+        .map(|(at, _, _)| at.saturating_mul(HOUR))
         .max()
         .unwrap_or(0)
 }
 
-/// Counts one call of `connection` to `host` that moved `bytes`, at unix second `now`.
+/// Counts one call of `connection` to `host` that moved `bytes`, at unix second `now`. It
+/// reads, writes and syncs a file: call it off an async runtime's workers (the daemon runs it on
+/// the blocking pool).
 ///
 /// # Errors
 ///
@@ -102,9 +113,8 @@ pub fn record(
     bytes: u64,
 ) -> Result<(), WriteError> {
     let host = host_text(host).ok_or(WriteError::Invalid)?;
-    let _held = LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let lock = lock_for(dir);
+    let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let mut file = load(dir);
     let at = file
         .rows
@@ -139,7 +149,7 @@ pub fn record(
 fn sum(buckets: &[Bucket], now: u64, keep: u64) -> (u64, u64) {
     buckets
         .iter()
-        .filter(|(at, _, _)| at + keep > now && *at <= now)
+        .filter(|(at, _, _)| at.saturating_add(keep) > now && *at <= now)
         .fold((0, 0), |(calls, bytes), (_, c, b)| {
             (calls.saturating_add(*c), bytes.saturating_add(*b))
         })

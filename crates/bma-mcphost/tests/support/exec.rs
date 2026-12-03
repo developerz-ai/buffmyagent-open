@@ -26,6 +26,8 @@ pub const PROJECT: &str = "0192f0c0-2222-7000-8000-000000000002";
 pub const CONNECTION: &str = "0192f0c0-3333-7000-8000-000000000003";
 pub const OTHER_CONNECTION: &str = "0192f0c0-3333-7000-8000-000000000004";
 pub const PERSON: &str = "0192f0c0-4444-7000-8000-000000000004";
+/// A teammate of [`PERSON`] in the same org.
+pub const MATE: &str = "0192f0c0-4444-7000-8000-000000000009";
 pub const NOW: u64 = 1_900_000_000;
 pub const NONCE: &str = "AAAAAAAAAAAAAAAAAAAAAA";
 
@@ -58,11 +60,19 @@ static WRITERS: LazyLock<TrustedSigners> = LazyLock::new(|| {
 });
 static HELPER: LazyLock<KeyPair> = LazyLock::new(|| KeyPair::derive(&[0x61; 32]).unwrap());
 
+/// The executor's clock: [`NOW`] until a test moves it ([`set_exec_now`]), in its own binary.
+static EXEC_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(NOW);
+
+/// Moves the executor's clock of every world of this test binary.
+pub fn set_exec_now(now: u64) {
+    EXEC_NOW.store(now, Ordering::SeqCst);
+}
+
 struct FixedClock;
 
 impl Clock for FixedClock {
     fn now(&self) -> u64 {
-        NOW
+        EXEC_NOW.load(Ordering::SeqCst)
     }
 }
 
@@ -89,6 +99,8 @@ pub struct TestGate {
     pub refuse: AtomicBool,
     pub seen: AtomicUsize,
     pub urls: Mutex<Vec<String>>,
+    /// The sealed tags of each call it saw.
+    pub tags: Mutex<Vec<Vec<String>>>,
 }
 
 impl GateCheck for TestGate {
@@ -96,6 +108,7 @@ impl GateCheck for TestGate {
         self.seen.fetch_add(1, Ordering::SeqCst);
         assert_eq!(input.canonical.method, "MCP");
         self.urls.lock().unwrap().push(input.canonical.url.clone());
+        self.tags.lock().unwrap().push(input.tags.to_vec());
         if self.refuse.load(Ordering::SeqCst) {
             return Err(Code::HelperApprovalRefused.into());
         }
@@ -133,6 +146,17 @@ pub fn item_id(n: u8) -> ItemId {
 
 /// A private-vault value bound to `hosts`, injected as `inject`, as a frame's `items` entry.
 pub fn sealed(item: ItemId, value: &[u8], hosts: &[&str], inject: Injection) -> Value {
+    sealed_tagged(item, value, hosts, inject, &[])
+}
+
+/// As [`sealed`], with the sealed `tags`.
+pub fn sealed_tagged(
+    item: ItemId,
+    value: &[u8],
+    hosts: &[&str],
+    inject: Injection,
+    tags: &[&str],
+) -> Value {
     let plain = ItemPlain {
         content: Content::Value(SecretValue::new(Zeroizing::new(value.to_vec())).unwrap()),
         binding: ItemBinding {
@@ -142,7 +166,7 @@ pub fn sealed(item: ItemId, value: &[u8], hosts: &[&str], inject: Injection) -> 
             database: None,
         },
         inject,
-        tags: Vec::new(),
+        tags: tags.iter().map(|t| (*t).to_owned()).collect(),
         created_by: PERSON.into(),
         created_at: 1_893_456_000,
     };
@@ -185,4 +209,26 @@ pub fn canary() -> String {
         .unwrap()
         .subsec_nanos();
     format!("canary{}x{nanos}y", std::process::id())
+}
+
+/// The `actor` of a frame: `person` with an api token.
+pub fn actor(person: &str) -> Value {
+    json!({ "person": person, "agent": null, "client": null, "run": null, "token_kind": "api" })
+}
+
+/// An `mcp.resolve` body, asked by [`PERSON`].
+pub fn resolve_body(runner: &str, package: &str, version: Option<&str>) -> Value {
+    let mut body = json!({ "runner": runner, "package": package, "actor": actor(PERSON) });
+    if let Some(version) = version {
+        body["version"] = json!(version);
+    }
+    body
+}
+
+/// Pins [`PERSON`] as the helper's owner in `enrolment`, as pairing does (`bma_egress::Owner`).
+pub fn seed_owner(enrolment: &std::path::Path) {
+    let pins = format!(
+        r#"{{"pins":[{{"device":"pk","user":"{PERSON}","name":"a passkey","keys":[],"added_by":"pair"}}],"origins":[],"rp_id":"x"}}"#
+    );
+    std::fs::write(enrolment.join("pins.json"), pins).unwrap();
 }

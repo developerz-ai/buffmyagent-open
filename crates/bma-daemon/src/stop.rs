@@ -6,8 +6,11 @@
 //! the server-side cancels of dropped SQL statements are awaited until [`STATEMENTS_GONE`] after
 //! the stop began, and every pooled entry of the org is drained (104/19.7). Row `requests`: a request still running, or a statement not confirmed gone
 //! from its server, is a survivor.
+//!
+//! A project or run kill cancels only the requests whose body names that project or run (and
+//! waits for them, bounded the same), and answers their own `requests` row.
 
-use bma_capability::{Shutdown, Stopped};
+use bma_capability::{KillScope, Shutdown, Stopped};
 
 use crate::enrolment::EnrolmentCtx;
 
@@ -34,6 +37,10 @@ pub async fn stop(ctx: &EnrolmentCtx, reason: &Shutdown) -> Vec<(&'static str, S
         tracing::debug!(target: "bma.stop", cancelled, "stop: requests cancelled");
         let _ = tokio::time::timeout(REQUESTS_GONE, ctx.flight.idle()).await;
         tracing::debug!(target: "bma.stop", left = ctx.flight.count(), ms = ms_since(began), "stop: requests waited");
+    } else if let Shutdown::Kill(scope) = reason {
+        // A project or run kill cancels the requests naming it and waits for them, bounded.
+        cancelled = ctx.flight.cancel_scope(scope);
+        let _ = tokio::time::timeout(REQUESTS_GONE, ctx.flight.idle_scope(scope)).await;
     } else if let Shutdown::Evict(items) = reason {
         // A revoked or rotated item: its pooled connections and sessions go, and a call still
         // running with it is stopped after the pools' hard stop (104/19.7).
@@ -46,6 +53,18 @@ pub async fn stop(ctx: &EnrolmentCtx, reason: &Shutdown) -> Vec<(&'static str, S
         ctx.executors.kill(ctx.org, &scope).await;
     }
     let requests = async {
+        if let Shutdown::Kill(scope @ (KillScope::Project(_) | KillScope::Runs(_))) = reason {
+            let cancelled = u32::try_from(cancelled).unwrap_or(u32::MAX);
+            let left = u32::try_from(ctx.flight.count_scope(scope)).unwrap_or(u32::MAX);
+            let stopped = cancelled.saturating_sub(left);
+            return Some((
+                "requests",
+                Stopped {
+                    stopped,
+                    survivors: left,
+                },
+            ));
+        }
         if !everything {
             return None;
         }

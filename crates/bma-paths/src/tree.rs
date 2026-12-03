@@ -36,31 +36,46 @@ fn names(dir: BorrowedFd<'_>) -> Result<Vec<String>, Refusal> {
     Ok(found)
 }
 
-/// Counts the entries that are not directories under `dir`, stopping once past `cap`.
-pub(crate) fn count_files(dir: BorrowedFd<'_>, cap: usize) -> Result<usize, Refusal> {
-    let mut count = 0;
-    count_into(dir, cap, 0, &mut count)?;
-    Ok(count)
+/// What is under a directory: entries that are not directories, and directories.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Counts {
+    pub(crate) files: usize,
+    pub(crate) dirs: usize,
+}
+
+/// Counts what is under `dir`, stopping once either count passes `cap`. A temp file a crashed
+/// write left (`.bma-tmp-*`, a regular file) is removed, not counted: the caller holds the
+/// process's write turn, so no write of its own is in flight.
+pub(crate) fn count(dir: BorrowedFd<'_>, cap: usize) -> Result<Counts, Refusal> {
+    let mut counts = Counts::default();
+    count_into(dir, cap, 0, &mut counts)?;
+    Ok(counts)
 }
 
 fn count_into(
     dir: BorrowedFd<'_>,
     cap: usize,
     depth: usize,
-    count: &mut usize,
+    counts: &mut Counts,
 ) -> Result<(), Refusal> {
     for name in names(dir)? {
-        if *count > cap {
+        if counts.files > cap || counts.dirs > cap {
             return Ok(());
         }
         match kind_of(dir, &name, "path")? {
-            Some(FileType::Directory) if depth < MAX_DEPTH => {
-                if let Some(child) = open_dir(dir, &name, "path")? {
-                    count_into(child.as_fd(), cap, depth + 1, count)?;
+            Some(FileType::Directory) => {
+                counts.dirs += 1;
+                if depth < MAX_DEPTH
+                    && let Some(child) = open_dir(dir, &name, "path")?
+                {
+                    count_into(child.as_fd(), cap, depth + 1, counts)?;
                 }
             }
-            Some(FileType::Directory) | None => {}
-            Some(_) => *count += 1,
+            Some(FileType::RegularFile) if name.starts_with(crate::atomic::TEMP_PREFIX) => {
+                unlink(dir, &name, AtFlags::empty())?;
+            }
+            None => {}
+            Some(_) => counts.files += 1,
         }
     }
     Ok(())

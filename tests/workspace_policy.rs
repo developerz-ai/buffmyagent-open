@@ -12,8 +12,13 @@
 //! - No file under `crates/` is longer than 300 lines.
 //! - Every action a workflow uses is pinned by a full commit id. A tag or a branch can be moved to
 //!   new code after it was reviewed.
-//! - No crate but `bma-paths` creates files under a `.claude` path (105/13): the helper writes
-//!   only `.claude/skills/` and `.claude/agents/`, and that rule is enforced in one crate.
+//! - No crate but `bma-paths` both names a `.claude` path and calls a file-creating API
+//!   (105/13): the helper writes only `.claude/skills/` and `.claude/agents/`, through that one
+//!   crate. A text check: it finds a `.claude` literal, `claude` in any string literal (a path
+//!   built by `concat!` or `format!`) and the listed APIs, not a path assembled from bytes or
+//!   read from input. Review covers the rest.
+//! - No library code under `crates/` reads the environment or the arguments (`std::env`): the
+//!   binaries under `bins/` read them and pass values in. The test trampolines are listed.
 //!
 //! Each rule is a function, tested on a planted case before it is run on the workspace: a rule
 //! that stopped matching would otherwise pass everything.
@@ -526,6 +531,10 @@ const CREATE_APIS: &[&str] = &[
     "linkat",
     "tempfile",
     "persist",
+    "DirBuilder",
+    "mkdir",
+    "fs::open(",
+    "OFlags::CREATE",
 ];
 
 /// Source text without comments: a line whose first token is `//` (doc comments included) is
@@ -539,12 +548,19 @@ fn code_of(text: &str) -> String {
 }
 
 /// True when code names a `.claude` path: `.claude` not followed by an identifier character or
-/// `(`, so `self.claude()` and `.claude_dir` are not paths.
+/// `(`, so `self.claude()` and `.claude_dir` are not paths; or a string literal holds `claude`
+/// in any case (`concat!(".", "claude")`, `format!(".{}", "Claude")`).
 fn names_claude_path(code: &str) -> bool {
-    code.match_indices(".claude").any(|(at, word)| {
+    let dotted = code.match_indices(".claude").any(|(at, word)| {
         let next = code[at + word.len()..].chars().next();
         !next.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '(')
-    })
+    });
+    let in_literal = code
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .any(|literal| literal.to_ascii_lowercase().contains("claude"));
+    dotted || in_literal
 }
 
 /// The crates under `root` (`crates/*`, `bins/*`) whose library sources, taken together, both
@@ -613,6 +629,22 @@ fn a_planted_claude_writer_is_found() {
             "fn t() { fs::write(\".claude/x\", b\"\"); }\n",
         ),
         ("crates/tests-only/src/lib.rs", "fn n() {}\n"),
+        (
+            "crates/builder/src/lib.rs",
+            "fn b(h: &Path) { DirBuilder::new().create(h.join(\".claude/agents\")); }\n",
+        ),
+        (
+            "crates/concat/src/lib.rs",
+            "const D: &str = concat!(\".\", \"claude\");\nfn c() { fs::write(D, b\"\"); }\n",
+        ),
+        (
+            "crates/formatted/src/lib.rs",
+            "fn f() { rustix::fs::open(format!(\".{}\", \"Claude\"), OFlags::CREATE, m); }\n",
+        ),
+        (
+            "crates/mkdir/src/lib.rs",
+            "fn k() { rustix::fs::mkdir(\"/h/.claude/skills\", m); }\n",
+        ),
     ] {
         let path = dir.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -620,7 +652,18 @@ fn a_planted_claude_writer_is_found() {
     }
     let found = claude_writers(&dir);
     fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(found, ["bins/tool", "crates/direct", "crates/split"]);
+    assert_eq!(
+        found,
+        [
+            "bins/tool",
+            "crates/builder",
+            "crates/concat",
+            "crates/direct",
+            "crates/formatted",
+            "crates/mkdir",
+            "crates/split",
+        ]
+    );
 }
 
 #[test]
@@ -630,5 +673,79 @@ fn only_bma_paths_creates_files_under_dot_claude() {
         claude_writers(&root()),
         CLAUDE_WRITERS,
         "a crate other than bma-paths creates files under .claude: use bma_paths::ContainedRoot"
+    );
+}
+
+/// Library files that read the environment or the arguments although under `crates/`, each
+/// with why: the trampolines built only for a crate's own tests (the helper binary routes the
+/// same function).
+const ENV_READERS: &[&str] = &[
+    "crates/bma-control/src/bin/bma-control-trampoline.rs",
+    "crates/bma-mcphost/src/bin/bma-mcphost-trampoline.rs",
+    "crates/bma-proc/src/bin/bma-proc-trampoline.rs",
+];
+const ENV_READS: &[&str] = &["env::var", "env::args", "env::vars", "var_os(", "args_os("];
+
+/// Files under `root/crates/*/src` (relative, `/`-separated) whose code before any
+/// `#[cfg(test)]` reads the environment or the arguments, and that are not listed. A file named
+/// `*_tests.rs` is test code.
+fn env_readers(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    files_under(&root.join("crates"), &mut files);
+    let mut found: Vec<String> = files
+        .into_iter()
+        .filter_map(|path| {
+            let relative = path
+                .strip_prefix(root)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let library = relative.contains("/src/")
+                && relative.ends_with(".rs")
+                && !relative.ends_with("_tests.rs");
+            let text = fs::read_to_string(&path).ok()?;
+            let code = code_of(text.split("#[cfg(test)]").next().unwrap_or(""));
+            let reads = ENV_READS.iter().any(|read| code.contains(read));
+            (library && reads && !ENV_READERS.contains(&relative.as_str())).then_some(relative)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_planted_env_reader_is_found() {
+    let dir = std::env::temp_dir().join(format!("bma-env-{}", std::process::id()));
+    for (file, text) in [
+        ("crates/a/src/lib.rs", "fn a() { std::env::var(\"X\"); }\n"),
+        (
+            "crates/b/src/lib.rs",
+            "fn b() {}\n#[cfg(test)]\nmod t { fn t() { std::env::var(\"X\"); } }\n",
+        ),
+        (
+            "crates/c/src/x_tests.rs",
+            "fn c() { std::env::var(\"X\"); }\n",
+        ),
+        ("crates/d/tests/t.rs", "fn d() { std::env::args_os(); }\n"),
+        (
+            "crates/e/src/bin/tool.rs",
+            "fn main() { std::env::args_os(); }\n",
+        ),
+    ] {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let found = env_readers(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(found, ["crates/a/src/lib.rs", "crates/e/src/bin/tool.rs"]);
+}
+
+#[test]
+fn no_library_code_reads_the_environment() {
+    assert_eq!(
+        env_readers(&root()),
+        Vec::<String>::new(),
+        "read the environment in bins/ and pass the value in"
     );
 }

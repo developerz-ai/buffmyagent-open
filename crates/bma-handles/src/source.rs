@@ -21,6 +21,14 @@ use crate::store::Store;
 
 const NOT_FOUND: Code = Code::BrokerHandleNotFound;
 
+/// Why a chunk could not be read.
+enum Failed {
+    /// The body is gone or changed: the handle is forgotten.
+    Body,
+    /// The file provider refused or did not answer: its code is the answer, the handle stays.
+    Provider(Code),
+}
+
 enum Backing {
     Local {
         file: File,
@@ -85,12 +93,13 @@ impl<'a> Source<'a> {
     /// The plaintext of chunk `index` (empty past the end).
     pub(crate) fn chunk(&mut self, index: u64) -> Result<&[u8], Code> {
         if self.cached.as_ref().is_none_or(|(at, _)| *at != index) {
-            let plain = self.load(index);
-            match plain {
+            self.cached = None;
+            match self.load(index) {
                 Ok(plain) => self.cached = Some((index, plain)),
-                Err(_) => {
+                // The provider did not answer: the handle stays, the caller may retry.
+                Err(Failed::Provider(code)) => return Err(code),
+                Err(Failed::Body) => {
                     self.store.forget(&self.entry.id);
-                    self.cached = None;
                     return Err(NOT_FOUND);
                 }
             }
@@ -101,7 +110,7 @@ impl<'a> Source<'a> {
             .map_or(&[][..], |(_, plain)| plain.as_slice()))
     }
 
-    fn load(&self, index: u64) -> Result<Zeroizing<Vec<u8>>, Code> {
+    fn load(&self, index: u64) -> Result<Zeroizing<Vec<u8>>, Failed> {
         let start = index.saturating_mul(CHUNK as u64);
         let size = self.size();
         if start >= size {
@@ -112,14 +121,17 @@ impl<'a> Source<'a> {
             Backing::Local { file, key } => {
                 let at = index.saturating_mul((CHUNK + TAG) as u64);
                 let mut sealed =
-                    vec![0u8; usize::try_from(plain_len).map_err(|_| NOT_FOUND)? + TAG];
-                read_at(file, &mut sealed, at).map_err(|_| NOT_FOUND)?;
-                key.open(index, &sealed)
+                    vec![0u8; usize::try_from(plain_len).map_err(|_| Failed::Body)? + TAG];
+                read_at(file, &mut sealed, at).map_err(|_| Failed::Body)?;
+                key.open(index, &sealed).map_err(|_| Failed::Body)
             }
             Backing::Object { provider, object } => {
-                let bytes = provider.get(object, start, plain_len)?;
+                let bytes = provider
+                    .get(object, start, plain_len)
+                    .map_err(Failed::Provider)?;
+                // A short object is not the one stored.
                 if bytes.len() as u64 != plain_len {
-                    return Err(NOT_FOUND);
+                    return Err(Failed::Body);
                 }
                 Ok(Zeroizing::new(bytes))
             }

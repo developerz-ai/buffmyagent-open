@@ -146,6 +146,19 @@ impl Store {
         found.ok_or(Code::BrokerHandleNotFound)
     }
 
+    /// Drops every handle expired now, with its file, and says how many went. The capability's
+    /// probe calls it, so the daemon's status tick sweeps even when nothing is read or written.
+    pub fn sweep(&self) -> usize {
+        let now = self.now();
+        let expired = self
+            .index()
+            .map(|mut index| index.expire(now))
+            .unwrap_or_default();
+        let count = expired.len();
+        self.delete(expired);
+        count
+    }
+
     /// Drops `id` whatever its owner: its file failed a check and nothing of it is answered again.
     pub(crate) fn forget(&self, id: &str) {
         let removed = self.index().ok().and_then(|mut index| index.remove(id));

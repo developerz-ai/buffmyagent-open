@@ -40,10 +40,21 @@ pub const DENIED_NAMES: &[&str] = &[
     "CURL_CA_BUNDLE",
     "REQUESTS_CA_BUNDLE",
     "VIRTUAL_ENV",
+    "SSLKEYLOGFILE",
+    "GLIBC_TUNABLES",
+    "HOSTALIASES",
+    "LOCALDOMAIN",
+    "RES_OPTIONS",
+    "CLASSPATH",
+    "PHPRC",
+    "PHP_INI_SCAN_DIR",
+    "GODEBUG",
+    "GOFLAGS",
 ];
 
-/// Name prefixes refused (compared in upper case): the loader, locales, the runners' own
-/// configuration, our own names.
+/// Name prefixes refused (compared in upper case): the loader, the allocator, locales, TLS and
+/// resolver settings, the runners' and the interpreters' own configuration (any name a runtime
+/// documents as changing what code it loads), our own names.
 pub const DENIED_PREFIXES: &[&str] = &[
     "LD_",
     "DYLD_",
@@ -61,6 +72,20 @@ pub const DENIED_PREFIXES: &[&str] = &[
     "GIT_",
     "XDG_",
     "BMA_",
+    "MALLOC_",
+    "OPENSSL_",
+    "BUN_",
+    "DENO_",
+    "ELECTRON_",
+    "DOTNET_",
+    "CORECLR_",
+    "COMPLUS_",
+    "LUA_",
+    "GEM_",
+    "RUBY",
+    "PERL",
+    "JAVA_",
+    "JDK_",
 ];
 
 /// Name suffixes refused: every proxy setting (`HTTP_PROXY`, `NO_PROXY`, ...).
@@ -168,6 +193,33 @@ mod tests {
         }
         for name in ["API_TOKEN", "GITHUB_TOKEN", "MY_SETTING_2"] {
             assert!(allowed_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn names_that_load_code_or_steer_tls_and_dns_are_refused() {
+        for name in [
+            "OPENSSL_CONF",
+            "OPENSSL_MODULES",
+            "SSLKEYLOGFILE",
+            "GLIBC_TUNABLES",
+            "MALLOC_CHECK_",
+            "MALLOC_ARENA_MAX",
+            "HOSTALIASES",
+            "LOCALDOMAIN",
+            "RES_OPTIONS",
+            "BUN_CONFIG_REGISTRY",
+            "DENO_DIR",
+            "ELECTRON_RUN_AS_NODE",
+            "CLASSPATH",
+            "DOTNET_STARTUP_HOOKS",
+            "CORECLR_PROFILER_PATH",
+            "LUA_INIT",
+            "PHPRC",
+            "GEM_PATH",
+            "GODEBUG",
+        ] {
+            assert!(!allowed_name(name), "{name}");
         }
     }
 }

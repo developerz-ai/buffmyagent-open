@@ -1,7 +1,9 @@
 //! [`Handles`]: the `handle.stat`, `handle.read`, `handle.search` and `handle.drop` capability.
 //!
-//! The org is the enrolment's, never the body's; the project is the body's `project`. A handle of
-//! another project or org, an expired, evicted, dropped or unknown one, a malformed id and one
+//! The org is the enrolment's, never the body's; the project is the body's `project`, and the run
+//! or client session the body's `run`, else its `client`: a handle made in a run is read only
+//! with that `run`, one made by a client outside a run only with that `client`, and a kill of a
+//! run drops that run's handles. A handle of another session, project or org, an expired, evicted, dropped or unknown one, a malformed id and one
 //! from before a restart all answer the same `X_BROKER_HANDLE_NOT_FOUND`, with no cause, before
 //! any file is opened. Everything read from a handle carries `flags: ["untrusted_content"]`.
 //! The work runs on a blocking thread: a search may take up to its 5 s cap.
@@ -13,7 +15,7 @@ use bma_broker::Flag;
 use bma_capability::{
     BoxFuture, Cancel, Capability, Ctx, Json, KillScope, Probe, Refusal, Shutdown, Stopped,
 };
-use bma_exec::HandleOwner;
+use bma_exec::{HandleOwner, HandleSession};
 use bma_types::{Code, OrgId};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -50,6 +52,11 @@ impl Handles {
 struct Target {
     handle: String,
     project: String,
+    /// The run of the call that made the handle; else `client`, its OAuth client.
+    #[serde(default)]
+    run: Option<String>,
+    #[serde(default)]
+    client: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +83,8 @@ struct ResumeBody {
     line: u64,
     at: u64,
     column: u64,
+    #[serde(default)]
+    from: Option<u64>,
 }
 
 fn invalid() -> Refusal {
@@ -132,12 +141,23 @@ pub(crate) fn answer(
     cancel: &Cancel,
 ) -> Result<Json, Refusal> {
     let target: Target = parse(body)?;
-    if target.project.is_empty() || target.project.len() > 128 {
+    let too_long = |field: &Option<String>| field.as_ref().is_some_and(|f| f.len() > 128);
+    if target.project.is_empty()
+        || target.project.len() > 128
+        || too_long(&target.run)
+        || too_long(&target.client)
+    {
         return Err(invalid());
     }
+    let session = match (target.run, target.client) {
+        (Some(run), _) => Some(HandleSession::Run(run)),
+        (None, Some(client)) => Some(HandleSession::Client(client)),
+        (None, None) => None,
+    };
     let owner = HandleOwner {
         org,
         project: target.project,
+        session,
     };
     let id = target.handle;
     if t == "handle.drop" {
@@ -164,6 +184,7 @@ pub(crate) fn answer(
                     line: n.line,
                     at: n.at,
                     column: n.column,
+                    from: n.from,
                 }),
             };
             crate::search::compile(&query)?;
@@ -250,8 +271,11 @@ impl Capability for Handles {
                 Shutdown::Kill(KillScope::Project(project)) => {
                     store.drop_where(|owner| owner.project == project);
                 }
-                // Handles carry no run: `HandleOwner` has org and project only.
-                Shutdown::Kill(KillScope::Runs(_)) => {}
+                Shutdown::Kill(KillScope::Runs(runs)) => {
+                    store.drop_where(|owner| {
+                        matches!(&owner.session, Some(HandleSession::Run(run)) if runs.contains(run))
+                    });
+                }
             })
             .await;
             // Handles are not running work: nothing was stopped and nothing survives.
@@ -260,6 +284,7 @@ impl Capability for Handles {
     }
 
     fn probe(&self) -> Probe {
+        self.store.sweep();
         Probe {
             handles_bytes: self.store.bytes(),
             ..Probe::default()

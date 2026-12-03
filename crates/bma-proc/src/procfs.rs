@@ -47,16 +47,16 @@ pub(crate) fn stat(pid: i32) -> Option<Stat> {
     parse(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
-/// Every process of user `uid`.
-pub(crate) fn table(uid: u32) -> Vec<Stat> {
-    use std::os::unix::fs::MetadataExt;
+/// Every process the kernel shows, of every user: a run's process that turned setuid, or that
+/// is not dumpable, is still the run's (its `stat` stays readable). Under a `hidepid` mount the
+/// processes of other users are not shown at all (stated residual).
+pub(crate) fn table() -> Vec<Stat> {
     let Ok(entries) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
     entries
         .filter_map(Result::ok)
         .filter(|entry| entry.file_name().to_str().is_some_and(is_pid))
-        .filter(|entry| entry.metadata().is_ok_and(|meta| meta.uid() == uid))
         .filter_map(|entry| {
             let pid = entry.file_name().to_str()?.parse().ok()?;
             stat(pid)
@@ -99,8 +99,9 @@ mod tests {
     #[test]
     fn this_process_is_in_the_table() {
         let me = std::process::id() as i32;
-        let uid = rustix::process::getuid().as_raw();
-        assert!(table(uid).iter().any(|stat| stat.pid == me));
+        assert!(table().iter().any(|stat| stat.pid == me));
+        // Not only ours: pid 1 belongs to root.
+        assert!(table().iter().any(|stat| stat.pid == 1));
         assert!(stat(me).is_some_and(|stat| stat.start > 0));
     }
 }

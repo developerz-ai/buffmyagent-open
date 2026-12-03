@@ -253,6 +253,8 @@ async fn write(
         identity_key: material.keys()?.identity.id(),
         pairing_digest: checked.digest.clone(),
         phrase_confirmed: checked.phrase_confirmed,
+        // The person whose passkey approved: the helper's owner (`bma_egress::Owner`).
+        owner: EnrolmentRecord::owner_of(&checked),
     };
     let dir = env.config_dir.clone();
     let layout = layout(env);

@@ -1,6 +1,10 @@
 //! One server process: started through `bma-proc` (own session and group, environment from
 //! nothing, a working directory and a `HOME` the daemon made for it), then `initialize`. Its
 //! stop takes the whole group, its container if any, and its directories.
+//!
+//! A stop counts by the kernel, never by belief: a container `docker rm -f` did not confirm gone
+//! is a survivor. A second stop waits for the first, then kills what is left and says what is
+//! still alive. The pool place is released only once nothing survives.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -23,6 +27,10 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// The longest a stop waits for its cleanup, so an eviction stays within 5 s.
 const CLEANUP: Duration = Duration::from_secs(4);
+
+/// Removes a `docker` server's container; `true` once it is confirmed gone. Called again by a
+/// later stop while it is not.
+pub type Cleanup = Arc<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>;
 
 /// Releases one place of the pool exactly once.
 pub struct Place(Option<Arc<AtomicUsize>>);
@@ -58,13 +66,15 @@ pub struct Server {
     pub items: Vec<ItemId>,
     /// Calls in flight: an idle stop skips a busy server.
     pub in_flight: AtomicUsize,
-    /// Projects it served, for the record.
-    pub projects: Mutex<HashSet<String>>,
+    /// Projects and runs it served: a project or run kill stops it.
+    served: Mutex<(HashSet<String>, HashSet<String>)>,
     container: Option<String>,
     dirs: Vec<PathBuf>,
     stopping: AtomicBool,
+    stop_one: tokio::sync::Mutex<()>,
+    container_gone: AtomicBool,
     place: Mutex<Place>,
-    on_stop: Mutex<Option<BoxFuture<'static, ()>>>,
+    on_stop: Option<Cleanup>,
 }
 
 /// What a start needs besides the launch.
@@ -84,7 +94,7 @@ pub struct StartSpec {
     /// The pool place this server holds.
     pub place: Place,
     /// Runs once the processes are gone (a `docker` server's `docker rm -f`).
-    pub on_stop: Option<BoxFuture<'static, ()>>,
+    pub on_stop: Option<Cleanup>,
 }
 
 impl Server {
@@ -130,12 +140,14 @@ impl Server {
             rpc,
             items: spec.env.items,
             in_flight: AtomicUsize::new(0),
-            projects: Mutex::new(HashSet::new()),
+            served: Mutex::new((HashSet::new(), HashSet::new())),
+            container_gone: AtomicBool::new(spec.launch.container.is_none()),
             container: spec.launch.container,
             dirs,
             stopping: AtomicBool::new(false),
+            stop_one: tokio::sync::Mutex::new(()),
             place: Mutex::new(spec.place),
-            on_stop: Mutex::new(spec.on_stop),
+            on_stop: spec.on_stop,
         }))
     }
 
@@ -199,27 +211,65 @@ impl Server {
         self.container.as_deref()
     }
 
-    /// Stops every process of its group (and anything that left it), then removes its
-    /// directories. A second call reports what is still alive.
-    pub async fn stop(&self, mode: StopMode) -> Stopped {
-        if self.stopping.swap(true, Ordering::SeqCst) {
-            return self.child.alive();
+    /// Records that it served `project` (and `run`, when the call was in one).
+    pub fn served(&self, project: &str, run: Option<&str>) {
+        if let Ok(mut served) = self.served.lock() {
+            served.0.insert(project.to_owned());
+            if let Some(run) = run {
+                served.1.insert(run.to_owned());
+            }
         }
-        // The group is stopped before its input closes: a leader that exits on end of input
-        // first would orphan, unseen, any descendant that left its session.
-        let stopped = self.child.stop(mode).await;
-        self.rpc.close().await;
-        let on_stop = self.on_stop.lock().ok().and_then(|mut slot| slot.take());
-        if let Some(cleanup) = on_stop
-            && tokio::time::timeout(CLEANUP, cleanup).await.is_err()
+    }
+
+    /// It served `project`.
+    #[must_use]
+    pub fn served_project(&self, project: &str) -> bool {
+        self.served.lock().is_ok_and(|s| s.0.contains(project))
+    }
+
+    /// It served one of `runs`.
+    #[must_use]
+    pub fn served_run(&self, runs: &[String]) -> bool {
+        self.served
+            .lock()
+            .is_ok_and(|s| runs.iter().any(|run| s.1.contains(run)))
+    }
+
+    /// Stops every process of its group (and anything that left it), its container, then removes
+    /// its directories and frees its pool place once nothing survives. A second call waits for
+    /// the first, kills whatever is left, and reports what the kernel (and `docker`) still show.
+    pub async fn stop(&self, mode: StopMode) -> Stopped {
+        let _one = self.stop_one.lock().await;
+        let mut stopped = if self.stopping.swap(true, Ordering::SeqCst) {
+            let left = self.child.alive();
+            if left.survivors == 0 {
+                Stopped::default()
+            } else {
+                self.child.stop(StopMode::Kill).await
+            }
+        } else {
+            // The group is stopped before its input closes: a leader that exits on end of input
+            // first would orphan, unseen, any descendant that left its session.
+            let stopped = self.child.stop(mode).await;
+            self.rpc.close().await;
+            stopped
+        };
+        if !self.container_gone.load(Ordering::SeqCst)
+            && let Some(cleanup) = &self.on_stop
         {
-            tracing::warn!("a stdio server's cleanup did not finish in time");
+            match tokio::time::timeout(CLEANUP, cleanup()).await {
+                Ok(true) => self.container_gone.store(true, Ordering::SeqCst),
+                _ => tracing::warn!("a stdio server's container is not confirmed gone"),
+            }
+        }
+        if !self.container_gone.load(Ordering::SeqCst) {
+            stopped.survivors = stopped.survivors.saturating_add(1);
         }
         if stopped.survivors == 0 {
             remove_dirs(&self.dirs);
-        }
-        if let Ok(mut place) = self.place.lock() {
-            place.release();
+            if let Ok(mut place) = self.place.lock() {
+                place.release();
+            }
         }
         stopped
     }

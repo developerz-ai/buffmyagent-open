@@ -12,8 +12,9 @@
 //! | owner, team switch, activity | `bma_egress::hook` (`105/18`): admit before the executor, count after |
 //!
 //! Two executors per enrolment share one replay record and one value cache
-//! (`Executor::with_profile`): `local` may dial a private address, and is picked only for a
-//! connection the person marked local at this machine (`bma_egress::LocalMarks`).
+//! (`Executor::with_profile`): `local` may dial a private address, and is picked only for a call
+//! whose dial host and row hosts the person marked local for its connection at this machine
+//! (`bma_egress::LocalMarks`, [`Executors::for_request`]).
 //!
 //! Each has its own pools (`104/19`) and its own work in flight: a connection screened under one
 //! profile is never handed to the other. A drain (`secret.evict`, `Shutdown::Evict`, the kill
@@ -35,7 +36,7 @@ use bma_broker::{Broker, Direct, HickoryResolve, Profile};
 use bma_capability::Scope;
 use bma_egress::LocalMarks;
 use bma_exec::oauth::OAuthCustody;
-use bma_exec::{Executor, HandleSink, Parts};
+use bma_exec::{ExecRequest, Executor, HandleSink, Parts};
 use bma_resolve::{BwRegion, BwSource, Clock, HelperKeyring, Keyring, OpRegion, OpSource};
 use bma_resolve::{SealedItem, Source};
 use bma_types::{Code, ConnectionId, OrgId};
@@ -79,17 +80,18 @@ impl Keyring for VaultKeyring {
 }
 
 /// Where results over `inline_bytes` go: the enrolment's `bma-handles` store, the same one its
-/// `handle.*` capability reads (`105/10`). `scope` needs only the enrolment's directories.
+/// `handle.*` capability reads (`105/10`), opened with the person's local `settings` (the
+/// capability, built after, finds this store and keeps them). `scope` needs only the
+/// enrolment's directories.
 ///
 /// # Errors
 ///
 /// The store's directory cannot be used.
-pub fn handle_sink(scope: &Scope) -> Result<Arc<dyn HandleSink>, Code> {
-    let store = bma_handles::open_for(
-        scope,
-        bma_handles::Settings::default(),
-        Arc::new(bma_handles::SystemClock),
-    )?;
+pub fn handle_sink(
+    scope: &Scope,
+    settings: bma_handles::Settings,
+) -> Result<Arc<dyn HandleSink>, Code> {
+    let store = bma_handles::open_for(scope, settings, Arc::new(bma_handles::SystemClock))?;
     Ok(store)
 }
 
@@ -178,10 +180,23 @@ impl Executors {
         })
     }
 
-    /// The executor for `connection`: `local` only when the person marked it local here.
+    /// The executor for `request`: `local` only when the person marked its connection local
+    /// here with the host it dials and every host of its row (`bma_egress::hook::local_dial`).
+    #[must_use]
+    pub fn for_request(&self, marks: &LocalMarks, request: &ExecRequest) -> Arc<Executor> {
+        if bma_egress::hook::local_dial(marks, request) {
+            Arc::clone(&self.local)
+        } else {
+            Arc::clone(&self.plain)
+        }
+    }
+
+    /// The executor a capability gets for `connection` (`Host::executor`): `local` only when the
+    /// person marked it local here with at least one host. A capability that dials through it
+    /// checks the request's hosts against the mark itself (`bma-dbbridge`'s `db.probe` does).
     #[must_use]
     pub fn for_connection(&self, marks: &LocalMarks, connection: ConnectionId) -> Arc<Executor> {
-        if marks.is_marked(connection) {
+        if marks.lends_local(connection) {
             Arc::clone(&self.local)
         } else {
             Arc::clone(&self.plain)
@@ -208,5 +223,31 @@ impl Executors {
     /// dropped (both executors share them). Answers how many were not confirmed gone.
     pub async fn settle(&self, bound: std::time::Duration) -> usize {
         self.plain.settle_cancels(bound).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn the_store_keeps_the_local_settings_it_was_opened_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = Scope {
+            org: OrgId::from_u128(7),
+            org_slug: "org-7".into(),
+            helper_id: "helper".into(),
+            dirs: bma_capability::Dirs {
+                enrolment: dir.path().join("enrolment"),
+                state: dir.path().join("state"),
+            },
+            host: std::sync::Weak::<crate::EnrolmentCtx>::new(),
+        };
+        let mib = bma_handles::settings::MIB;
+        let settings = bma_handles::Settings::new(120, 64 * mib, 8 * mib).unwrap();
+        let _sink = handle_sink(&scope, settings).unwrap();
+        // The capability's own open finds the same store, with the same bounds.
+        assert_eq!(bma_handles::store_for(&scope).unwrap().settings(), settings);
     }
 }

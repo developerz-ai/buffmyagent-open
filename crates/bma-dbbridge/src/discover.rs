@@ -9,7 +9,9 @@
 //! | `mysqld.sock` in `/var/run/mysqld`, `/run/mysqld`; `/tmp/mysql.sock` | the greeting | from the greeting |
 //!
 //! A socket is reported with whether it passes [`crate::socket`]'s checks; one that fails is
-//! listed, with the check's cause, so the person knows why it cannot be used.
+//! listed, with the check's cause, so the person knows why it cannot be used. A socket in a
+//! world-writable directory (`/tmp`) is flagged: anyone on this machine could have put it there,
+//! so it is offered only when its owner and its server are root or a database service account.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
@@ -30,6 +32,8 @@ pub struct Places {
     pub pg_dirs: Vec<PathBuf>,
     /// MySQL socket files.
     pub mysql_sockets: Vec<PathBuf>,
+    /// The uids a socket may belong to besides root ([`crate::socket::system_service_uids`]).
+    pub services: Vec<u32>,
 }
 
 impl Default for Places {
@@ -56,6 +60,7 @@ impl Default for Places {
             ]
             .map(PathBuf::from)
             .to_vec(),
+            services: crate::socket::system_service_uids(),
         }
     }
 }
@@ -73,6 +78,8 @@ pub struct Found {
     pub tls: Option<bool>,
     /// A socket that fails a check: why it cannot be used.
     pub refused: Option<String>,
+    /// A socket in a directory anyone on this machine may write to.
+    pub world_writable: bool,
 }
 
 /// The MySQL server version in a greeting packet: protocol 10, then a NUL-terminated string.
@@ -123,19 +130,37 @@ fn tcp(addr: SocketAddr, dialect: &'static str) -> Option<Found> {
         version,
         tls,
         refused: None,
+        world_writable: false,
     })
 }
 
-fn socket(path: &Path, dialect: &'static str) -> Found {
+/// True when the directory holding `path` may be written by anyone (mode `o+w`).
+fn world_writable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.parent()
+            .and_then(|dir| std::fs::metadata(dir).ok())
+            .is_some_and(|meta| meta.permissions().mode() & 0o002 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn socket(path: &Path, dialect: &'static str, services: &[u32]) -> Found {
     let mut found = Found {
         dialect,
         address: format!("{}{}", crate::socket::UNIX_PREFIX, path.display()),
         version: None,
         tls: None,
         refused: None,
+        world_writable: world_writable(path),
     };
     #[cfg(unix)]
-    match crate::socket::open(path) {
+    match crate::socket::open_trusting(path, services) {
         Ok(mut opened) => {
             if dialect == "mysql" {
                 let _ = opened.stream.set_read_timeout(Some(PROBE_TIMEOUT));
@@ -146,6 +171,7 @@ fn socket(path: &Path, dialect: &'static str) -> Found {
     }
     #[cfg(not(unix))]
     {
+        let _ = services;
         found.refused = Some("Windows dials TCP only".to_owned());
     }
     found
@@ -178,11 +204,16 @@ pub fn discover(places: &Places) -> Vec<Found> {
         .filter_map(|(addr, dialect)| tcp(*addr, dialect))
         .collect();
     for dir in &places.pg_dirs {
-        found.extend(pg_sockets(dir).iter().map(|path| socket(path, "postgres")));
+        let services = &places.services;
+        found.extend(
+            pg_sockets(dir)
+                .iter()
+                .map(|path| socket(path, "postgres", services)),
+        );
     }
     for path in &places.mysql_sockets {
         if std::fs::symlink_metadata(path).is_ok() {
-            found.push(socket(path, "mysql"));
+            found.push(socket(path, "mysql", &places.services));
         }
     }
     found

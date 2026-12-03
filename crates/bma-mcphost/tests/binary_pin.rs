@@ -55,7 +55,7 @@ async fn a_binary_outside_the_listed_directories_or_writable_by_others_is_refuse
     let resolved = world
         .send(
             "mcp.resolve",
-            json!({ "runner": "binary", "package": world.server.to_str().unwrap() }),
+            resolve_body("binary", world.server.to_str().unwrap(), None),
         )
         .await
         .unwrap();

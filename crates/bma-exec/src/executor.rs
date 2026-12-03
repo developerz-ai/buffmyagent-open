@@ -197,6 +197,13 @@ impl Executor {
         self.cancels.settle(bound).await
     }
 
+    /// How many server-side cancels this executor and its siblings handed to the runtime so far
+    /// (a statement past its deadline, a dropped call), for `doctor` and tests.
+    #[must_use]
+    pub fn cancels_handed(&self) -> u64 {
+        self.cancels.handed()
+    }
+
     /// Parses `bytes` strictly, then runs it. A `v` other than 1 is `X_HELPER_UNSUPPORTED`
     /// before anything else is read; any other parse failure `X_BROKER_REQUEST_INVALID`.
     pub async fn run_json(&self, bytes: &[u8]) -> ExecResult {

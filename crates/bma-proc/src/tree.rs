@@ -80,11 +80,23 @@ impl RunTree {
     }
 
     /// Links `run`'s started process. Set once.
+    ///
+    /// # Errors
+    ///
+    /// [`Code::HelperRunLimit`] when `run` is stopping (a stop of it or of a run above it began
+    /// between `register` and here): every process of `child` is killed before the answer, so
+    /// nothing runs unsupervised after the stop. [`Code::HelperBusy`] for a run not registered
+    /// or already attached.
     pub fn attach(&self, run: &str, child: Arc<Child>) -> Result<(), Code> {
         let mut nodes = self.nodes()?;
         let node = nodes.get_mut(run).ok_or(Code::HelperBusy)?;
         if node.child.is_some() {
             return Err(Code::HelperBusy);
+        }
+        if node.stopping {
+            drop(nodes);
+            child.kill_now();
+            return Err(Code::HelperRunLimit);
         }
         node.child = Some(child);
         Ok(())

@@ -22,6 +22,7 @@ fn none() -> Places {
         tcp: Vec::new(),
         pg_dirs: Vec::new(),
         mysql_sockets: Vec::new(),
+        services: Vec::new(),
     }
 }
 
@@ -84,18 +85,34 @@ fn listeners_are_told_apart_by_what_they_answer() {
 #[cfg(target_os = "linux")]
 #[test]
 fn sockets_are_listed_with_their_check() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().join(".s.PGSQL.5432");
     let _listener = std::os::unix::net::UnixListener::bind(&real).unwrap();
     std::os::unix::fs::symlink(&real, dir.path().join(".s.PGSQL.5433")).unwrap();
     std::fs::write(dir.path().join(".s.PGSQL.x"), "").unwrap();
+    let me = std::fs::metadata(&real).unwrap().uid();
+    // This test's own uid stands for the database's service account.
     let places = Places {
         pg_dirs: vec![dir.path().canonicalize().unwrap()],
+        services: vec![me],
         ..none()
     };
     let found = discover(&places);
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found[0].address.ends_with(".s.PGSQL.5432"));
     assert_eq!(found[0].refused, None, "{found:?}");
+    assert!(!found[0].world_writable);
     assert!(found[1].refused.is_some(), "{found:?}");
+    // The same socket in a world-writable directory, planted by a user who is not a database
+    // service account: flagged, and never offered as usable.
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o1777)).unwrap();
+    let planted = discover(&Places {
+        services: Vec::new(),
+        ..places
+    });
+    assert!(planted[0].world_writable, "{planted:?}");
+    if me != 0 {
+        assert!(planted[0].refused.is_some(), "{planted:?}");
+    }
 }

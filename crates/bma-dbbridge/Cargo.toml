@@ -16,8 +16,10 @@ bma-egress = { workspace = true }
 bma-exec = { workspace = true }
 bma-types = { workspace = true }
 getrandom = { workspace = true }
+hmac = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 tokio = { workspace = true, features = ["macros", "time"] }
 zeroize = { workspace = true }
 

@@ -32,6 +32,8 @@ pub struct ResolveBody {
     /// Exact version (`npx`, `uvx`), tag (`docker`), or empty (`binary`).
     #[serde(default)]
     pub version: String,
+    /// Who asked: the helper's owner only (`crate::owner`).
+    pub actor: Actor,
 }
 
 /// A connector's server, as 103 stores it.
@@ -94,6 +96,8 @@ pub struct ListBody {
     /// The sealed items its variables name.
     #[serde(default)]
     pub items: Vec<WireItem>,
+    /// Who asked: admitted as `mcp.call` is (`crate::owner`).
+    pub actor: Actor,
     /// Caps and timers.
     #[serde(default)]
     pub limits: LimitsInput,

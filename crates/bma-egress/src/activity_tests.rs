@@ -62,3 +62,28 @@ fn a_broken_file_starts_over() {
     record(dir.path(), T0, id(), "api.example.com", 1).unwrap();
     assert_eq!(summary(dir.path(), T0).len(), 1);
 }
+
+#[test]
+fn numbers_from_the_file_never_overflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let max = u64::MAX;
+    let file = format!(
+        r#"{{"rows":[{{"connection":"{A}","host":"api.example.com","hours":[[{max},{max},{max}]],"days":[[{max},1,1]]}}]}}"#
+    );
+    std::fs::write(dir.path().join(ACTIVITY_FILE), file).unwrap();
+    assert!(summary(dir.path(), max).len() <= 1);
+    record(dir.path(), T0, id(), "other.example.com", 1).unwrap();
+    record(dir.path(), max, id(), "api.example.com", max).unwrap();
+    assert!(!summary(dir.path(), T0).is_empty());
+}
+
+#[test]
+fn each_enrolment_has_its_own_writer_lock() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let held = lock_for(a.path());
+    let _a = held.lock().unwrap();
+    // Another enrolment records while the first one's lock is held.
+    record(b.path(), T0, id(), "api.example.com", 1).unwrap();
+    assert!(Arc::ptr_eq(&held, &lock_for(a.path())));
+    assert!(!Arc::ptr_eq(&held, &lock_for(b.path())));
+}

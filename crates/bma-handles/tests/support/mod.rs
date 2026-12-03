@@ -39,6 +39,7 @@ pub fn owner(org: u128, project: &str) -> HandleOwner {
     HandleOwner {
         org: OrgId::from_u128(org),
         project: project.into(),
+        session: None,
     }
 }
 

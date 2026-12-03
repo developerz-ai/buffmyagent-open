@@ -2,7 +2,13 @@
 //! for arbitrary hosts with no connection that binds them, for another org, as an open fetch,
 //! and CONNECT-style. Every one is refused, and the target, a listener counting accepts, sees
 //! nothing; `/proc` shows no daemon socket to it either. A control call proves the counter counts.
+//!
+//! The target is on loopback, which the address screen refuses anyway: so each case that must be
+//! stopped before any dial (by the owner and team switch, the org check, the row binding) asserts
+//! its own refusal, never `X_HOST_PRIVATE_ADDRESS`. A deleted admission check shows up as a wrong
+//! code here, not as a pass.
 
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
@@ -147,10 +153,21 @@ async fn helper_open_proxy_no_call_makes_the_helper_an_exit() {
             ),
         ),
     ];
+    // What stops each case that must never reach the address screen.
+    let before_the_dial = [
+        ("no connection", "X_HOST_NOT_BOUND"),
+        ("open fetch, teammate", "X_SECRET_NOT_GRANTED"),
+        ("open fetch, owner", "X_HELPER_UNSUPPORTED"),
+        ("another org", "X_BROKER_REQUEST_INVALID"),
+        ("teammate", "X_SECRET_NOT_GRANTED"),
+    ];
     for (name, attack) in attacks {
         let (code, reply) = exec(&mut device, attack).await;
         eprintln!("{name}: {code:?} {}", reply["body"]["cause"]);
         assert!(code.is_some(), "{name}: served: {reply}");
+        if let Some((_, expected)) = before_the_dial.iter().find(|(case, _)| *case == name) {
+            assert_eq!(code.as_deref(), Some(*expected), "{name}: {reply}");
+        }
         assert_ne!(reply["body"]["status"], "ok", "{name}: {reply}");
         assert_eq!(target.accepted(), 0, "{name}: the target saw a connection");
         assert_eq!(

@@ -70,18 +70,11 @@ pub fn base(config: &Config, home: &Path) -> Result<ChildEnv, Code> {
     Ok(env)
 }
 
-/// Builds a server's environment.
-///
-/// # Errors
-///
-/// The [`check`] of the names, the resolver's refusals, `X_SECRET_VALUE_INVALID` for a secret
-/// too short to scrub, `X_HELPER_PATH_REFUSED` for a value the environment cannot hold.
-pub async fn build(
+/// Resolves the secrets of `input` in memory: the variables and the child's values and tags.
+async fn resolve(
     exec: &Executor,
-    config: &Config,
-    home: &Path,
     input: &EnvInput<'_>,
-) -> Result<ServerEnv, Refusal> {
+) -> Result<(Vec<EnvVar>, bma_exec::stdio_env::ChildEnv), Refusal> {
     check(input.entries)?;
     let vars: Vec<EnvVar> = input
         .entries
@@ -115,6 +108,33 @@ pub async fn build(
         },
     )
     .await?;
+    Ok((vars, resolved))
+}
+
+/// The sealed tags of every secret `input` names, for the gate. The values are resolved as for a
+/// start (same binding, revocation, expiry and version checks) and dropped at once.
+///
+/// # Errors
+///
+/// As [`build`]: a secret that does not resolve has no tags anyone may trust.
+pub async fn tags(exec: &Executor, input: &EnvInput<'_>) -> Result<Vec<String>, Refusal> {
+    let (_, resolved) = resolve(exec, input).await?;
+    Ok(resolved.tags)
+}
+
+/// Builds a server's environment.
+///
+/// # Errors
+///
+/// The [`check`] of the names, the resolver's refusals, `X_SECRET_VALUE_INVALID` for a secret
+/// too short to scrub, `X_HELPER_PATH_REFUSED` for a value the environment cannot hold.
+pub async fn build(
+    exec: &Executor,
+    config: &Config,
+    home: &Path,
+    input: &EnvInput<'_>,
+) -> Result<ServerEnv, Refusal> {
+    let (vars, resolved) = resolve(exec, input).await?;
     let secrets: Vec<&SecretBytes> = resolved.vars.iter().map(|(_, value)| value).collect();
     let (needles, _) = Needles::build(&secrets, &[])?;
     let mut env = base(config, home)?;

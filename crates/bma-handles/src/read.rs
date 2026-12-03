@@ -1,6 +1,7 @@
-//! `handle.read` modes. Each answers at most 128 KiB of content and a `next` that is the
-//! following call's arguments when more is there. A single line or value over 128 KiB is never
-//! cut silently: its first 128 KiB come back with `partial: true` and a `bytes` read for the rest.
+//! `handle.read` modes. Each answers at most 128 KiB of content, counted as the JSON it becomes in
+//! the reply ([`crate::budget`]), and a `next` that is the following call's arguments when more
+//! is there. A single line or value over that is never cut silently: as much of it as fits comes
+//! back as `text` with `partial: true` and a `bytes` read for the rest.
 //!
 //! | Mode | Arguments | Returns |
 //! |---|---|---|
@@ -15,6 +16,7 @@ use bma_capability::{Json, Refusal};
 use bma_types::Code;
 use serde_json::{Value, json};
 
+use crate::budget::{escaped_len, fit, value_len};
 use crate::json::{
     no_value, not_json, pointer_tokens, seek_element, seek_pointer, skip_value, skip_ws,
 };
@@ -153,32 +155,32 @@ fn lines(src: &mut Source<'_>, start: u64, count: u64, rows: bool) -> Result<Jso
     while (out.len() as u64) < count && c.pos < size {
         let at = c.pos;
         let mut text = Vec::new();
-        match take_line(&mut c, &mut text, CAP.saturating_sub(used))? {
-            End::Cut if out.is_empty() => {
-                answer.insert("partial".into(), Value::Bool(true));
-                answer.insert(
-                    "text".into(),
-                    Value::String(String::from_utf8_lossy(&text).into_owned()),
-                );
-                answer.insert("next".into(), json!({ "mode": "bytes", "offset": c.pos }));
-                return Ok(answer);
+        let end = take_line(&mut c, &mut text, CAP.saturating_sub(used))?;
+        let item = match end {
+            End::Cut => None,
+            End::Newline | End::Eof if rows => {
+                Some(serde_json::from_slice(&text).map_err(|_| {
+                    Refusal::from(Code::BrokerRequestInvalid).with_cause("a row is not JSON")
+                })?)
             }
-            End::Cut => {
-                c.pos = at;
-                break;
+            End::Newline | End::Eof => {
+                Some(Value::String(String::from_utf8_lossy(&text).into_owned()))
             }
-            End::Newline | End::Eof => {}
+        };
+        let cost = item
+            .as_ref()
+            .map_or(u64::MAX, |item| value_len(item).saturating_add(1));
+        if used.saturating_add(cost) > CAP {
+            if out.is_empty() {
+                return Ok(partial(answer, &text, at));
+            }
+            c.pos = at;
+            break;
         }
-        used += text.len() as u64 + 1;
-        out.push(if rows {
-            serde_json::from_slice(&text).map_err(|_| {
-                Refusal::from(Code::BrokerRequestInvalid).with_cause("a row is not JSON")
-            })?
-        } else {
-            Value::String(String::from_utf8_lossy(&text).into_owned())
-        });
+        used += cost;
+        out.extend(item);
     }
-    let next = start + out.len() as u64;
+    let next = start.saturating_add(out.len() as u64);
     answer.insert(mode.into(), Value::Array(out));
     if c.pos < size {
         answer.insert("next".into(), json!({ "mode": mode, "start": next }));
@@ -201,25 +203,17 @@ fn pointer_read(
         let start = c.pos;
         skip_value(&mut c)?;
         let len = c.pos - start;
-        if len > CAP {
-            let text = c.src.read(start, CAP)?;
-            answer.insert("partial".into(), Value::Bool(true));
-            answer.insert(
-                "text".into(),
-                Value::String(String::from_utf8_lossy(&text).into_owned()),
-            );
-            answer.insert(
-                "next".into(),
-                json!({ "mode": "bytes", "offset": start + CAP }),
-            );
-        } else {
-            let raw = c.src.read(start, len)?;
-            answer.insert(
-                "value".into(),
-                serde_json::from_slice(&raw).map_err(|_| not_json())?,
-            );
-        }
-        return Ok(answer);
+        let raw = c.src.read(start, len.min(CAP))?;
+        let value = (len <= CAP)
+            .then(|| serde_json::from_slice::<Value>(&raw).map_err(|_| not_json()))
+            .transpose()?;
+        return Ok(match value {
+            Some(value) if value_len(&value) <= CAP => {
+                answer.insert("value".into(), value);
+                answer
+            }
+            _ => partial(answer, &raw, start),
+        });
     }
     if c.peek()? != Some(b'[') {
         return Err(no_value());
@@ -229,30 +223,26 @@ fn pointer_read(
     let samples = tokens.is_empty().then_some(&elements);
     let mut items = Vec::new();
     let mut more = seek_element(&mut c, offset, samples)?;
-    let mut used = 0;
+    let mut used = 0u64;
     while more && (items.len() as u64) < count {
         let start = c.pos;
         skip_value(&mut c)?;
         let len = c.pos - start;
-        if used + len > CAP {
+        let raw = c.src.read(start, len.min(CAP))?;
+        let item = (len <= CAP)
+            .then(|| serde_json::from_slice::<Value>(&raw).map_err(|_| not_json()))
+            .transpose()?;
+        let cost = item
+            .as_ref()
+            .map_or(u64::MAX, |item| value_len(item).saturating_add(1));
+        if used.saturating_add(cost) > CAP {
             if items.is_empty() {
-                let text = c.src.read(start, CAP)?;
-                answer.insert("partial".into(), Value::Bool(true));
-                answer.insert(
-                    "text".into(),
-                    Value::String(String::from_utf8_lossy(&text).into_owned()),
-                );
-                answer.insert(
-                    "next".into(),
-                    json!({ "mode": "bytes", "offset": start + CAP }),
-                );
-                return Ok(answer);
+                return Ok(partial(answer, &raw, start));
             }
             break;
         }
-        used += len;
-        let raw = c.src.read(start, len)?;
-        items.push(serde_json::from_slice::<Value>(&raw).map_err(|_| not_json())?);
+        used += cost;
+        items.extend(item);
         more = match skip_ws(&mut c)? {
             Some(b',') => {
                 c.pos += 1;
@@ -263,7 +253,7 @@ fn pointer_read(
             _ => return Err(not_json()),
         };
     }
-    let next = offset + items.len() as u64;
+    let next = offset.saturating_add(items.len() as u64);
     answer.insert("offset".into(), json!(offset));
     answer.insert("value".into(), Value::Array(items));
     if more {
@@ -273,6 +263,21 @@ fn pointer_read(
         );
     }
     Ok(answer)
+}
+
+/// The first part of a line or value that does not fit one answer: as much of `raw` (read from
+/// `at`) as fits as `text`, and a `bytes` read from where it stops.
+fn partial(mut answer: Json, raw: &[u8], at: u64) -> Json {
+    let kept = fit(raw, CAP);
+    let text = String::from_utf8_lossy(&raw[..kept]).into_owned();
+    debug_assert!(escaped_len(&raw[..kept]) <= CAP);
+    answer.insert("partial".into(), Value::Bool(true));
+    answer.insert("text".into(), Value::String(text));
+    answer.insert(
+        "next".into(),
+        json!({ "mode": "bytes", "offset": at.saturating_add(kept as u64) }),
+    );
+    answer
 }
 
 fn obj(value: Value) -> Json {

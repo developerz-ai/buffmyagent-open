@@ -107,7 +107,10 @@ pub async fn handle(ctx: &Arc<EnrolmentCtx>, frame: Value, mut request_cancel: C
     }
     // Stopping is checked under the in-flight lock, so nothing is admitted after a shutdown
     // began its drain.
-    let mut slot = match ctx.flight.admit() {
+    let mut slot = match ctx
+        .flight
+        .admit_work(crate::flight::Work::of(&envelope.body))
+    {
         Ok(slot) => slot,
         Err(Full::Stopping) => return reply(&t, Err(Refusal::from(Code::HelperOffline))),
         Err(Full::Busy) => return reply(&t, Err(Refusal::from(Code::HelperBusy))),

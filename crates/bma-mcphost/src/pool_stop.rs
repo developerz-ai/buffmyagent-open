@@ -1,0 +1,149 @@
+//! The pool's stops: idle, by pick, by evicted item, by kill scope, one key.
+//!
+//! | Stop | Servers |
+//! |---|---|
+//! | [`Pool::reap_idle`] | unused for the idle period, none in flight |
+//! | `mcp.stop` ([`Pool::stop_where`]) | one connection's, or all; their slots are forgotten (breaker reset) and retired |
+//! | [`Pool::evict`] | those whose environment holds an evicted item |
+//! | [`Pool::kill`] | all; or those that served the project; or one of the runs |
+//! | [`Pool::retire`] | one key's (an expired or revoked secret) |
+//!
+//! A server something of survived (a process, a container) stays in the pool's list with its
+//! place, and the next stop tries it again.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use bma_capability::{KillScope, Stopped};
+use bma_proc::StopMode;
+use bma_types::ItemId;
+
+use crate::pool::{Key, Pool};
+use crate::process::Server;
+
+impl Pool {
+    /// Keeps `server` while `stopped` shows survivors; forgets it once none is left.
+    pub(crate) fn keep_if_survived(&self, server: &Arc<Server>, stopped: Stopped) {
+        if let Ok(mut kept) = self.survivors.lock() {
+            kept.retain(|held| !Arc::ptr_eq(held, server));
+            if stopped.survivors > 0 {
+                kept.push(Arc::clone(server));
+            }
+        }
+    }
+
+    /// Stops the servers idle for the idle period. Returns how many stopped.
+    pub async fn reap_idle(&self) -> u32 {
+        let now = self.clock.now();
+        let slots: Vec<_> = self
+            .slots
+            .lock()
+            .map(|slots| slots.values().cloned().collect())
+            .unwrap_or_default();
+        let mut stopped = 0;
+        for slot in slots {
+            let Ok(mut state) = slot.state.try_lock() else {
+                continue;
+            };
+            let idle = now.saturating_sub(state.last_used) >= self.limits.idle;
+            let busy = state
+                .server
+                .as_ref()
+                .is_some_and(|s| s.in_flight.load(Ordering::SeqCst) > 0);
+            if idle
+                && !busy
+                && let Some(server) = state.server.take()
+            {
+                let result = server.stop(StopMode::Graceful).await;
+                self.keep_if_survived(&server, result);
+                stopped += 1;
+            }
+        }
+        stopped
+    }
+
+    /// Stops the servers `pick` selects, all at once, and forgets (and retires) the slots for
+    /// which `reset` holds, failures included.
+    pub async fn stop_where(
+        &self,
+        pick: impl Fn(&Server) -> bool,
+        reset: impl Fn(&Key) -> bool,
+        mode: StopMode,
+    ) -> Stopped {
+        // Held here first: forgetting a slot drops its server, which would kill it unreported.
+        let targets: Vec<Arc<Server>> = self.servers().into_iter().filter(|s| pick(s)).collect();
+        if let Ok(mut slots) = self.slots.lock() {
+            slots.retain(|key, slot| {
+                let forget = reset(key);
+                if forget {
+                    slot.retired.store(true, Ordering::SeqCst);
+                }
+                !forget
+            });
+        }
+        let mut tasks = tokio::task::JoinSet::new();
+        for server in targets {
+            tasks.spawn(async move {
+                let stopped = server.stop(mode).await;
+                (server, stopped)
+            });
+        }
+        let mut total = Stopped::default();
+        while let Some(done) = tasks.join_next().await {
+            let one = match done {
+                Ok((server, stopped)) => {
+                    self.keep_if_survived(&server, stopped);
+                    stopped
+                }
+                Err(_) => Stopped {
+                    stopped: 0,
+                    survivors: 1,
+                },
+            };
+            total.stopped = total.stopped.saturating_add(one.stopped);
+            total.survivors = total.survivors.saturating_add(one.survivors);
+        }
+        total
+    }
+
+    /// Stops every server whose environment holds one of `items`.
+    pub async fn evict(&self, items: &[ItemId]) -> Stopped {
+        self.stop_where(
+            |s| s.items.iter().any(|item| items.contains(item)),
+            |_| false,
+            StopMode::Kill,
+        )
+        .await
+    }
+
+    /// The kill switch: every server, or those that served the project or one of the runs.
+    pub async fn kill(&self, scope: &KillScope) -> Stopped {
+        match scope {
+            KillScope::All => self.stop_where(|_| true, |_| true, StopMode::Kill).await,
+            KillScope::Project(project) => {
+                self.stop_where(|s| s.served_project(project), |_| false, StopMode::Kill)
+                    .await
+            }
+            KillScope::Runs(runs) => {
+                self.stop_where(|s| s.served_run(runs), |_| false, StopMode::Kill)
+                    .await
+            }
+        }
+    }
+
+    /// Stops `key`'s server, if it has one.
+    pub async fn retire(&self, key: &Key) -> Stopped {
+        let Ok(slot) = self.slot(key) else {
+            return Stopped::default();
+        };
+        let server = slot.state.lock().await.server.take();
+        match server {
+            Some(server) => {
+                let stopped = server.stop(StopMode::Kill).await;
+                self.keep_if_survived(&server, stopped);
+                stopped
+            }
+            None => Stopped::default(),
+        }
+    }
+}

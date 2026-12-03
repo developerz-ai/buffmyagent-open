@@ -14,22 +14,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use bma_broker::{Limits, Refusal};
-use bma_capability::{BoxFuture, Cancel, Scope};
-use bma_exec::message::WireItem;
+use bma_broker::Refusal;
+use bma_capability::Scope;
 use bma_proc::{Ladder, OutputLimits, Records, Spawner, StopMode};
+use bma_resolve::resolver::EXPIRY_SKEW_SECONDS;
 use bma_types::{Code, ConnectionId};
-use sha2::{Digest, Sha256};
 
-use crate::command::{fresh_dir, private_dir};
 use crate::config::Config;
 use crate::ledger::Ledger;
+use crate::local::Local;
 use crate::message::ServerSpec;
 use crate::pin::Pin;
 use crate::pool::{Key, Pool};
-use crate::process::{Server, StartSpec};
-use crate::runners::{self, Ctx, docker};
-use crate::secret_env::{self, EnvInput};
+use crate::process::Server;
+use crate::runners::Ctx;
 
 /// The pieces of one configured enrolment.
 pub(crate) struct Inner {
@@ -39,9 +37,9 @@ pub(crate) struct Inner {
     pub(crate) ledger: Ledger,
     pub(crate) cache: PathBuf,
     pub(crate) scratch: PathBuf,
-    work: PathBuf,
-    homes: PathBuf,
-    installs: tokio::sync::Mutex<()>,
+    pub(crate) work: PathBuf,
+    pub(crate) homes: PathBuf,
+    pub(crate) installs: tokio::sync::Mutex<()>,
     pub(crate) runners: Mutex<Vec<String>>,
     sweeping: AtomicBool,
     pub(crate) detecting: AtomicBool,
@@ -118,17 +116,63 @@ impl McpHost {
 }
 
 impl Inner {
-    pub(crate) fn ctx(&self) -> Ctx<'_> {
+    pub(crate) fn ctx<'a>(&'a self, local: &'a Local) -> Ctx<'a> {
         Ctx {
             spawner: &self.spawner,
             config: &self.config,
             cache: &self.cache,
             scratch: &self.scratch,
             ledger: &self.ledger,
+            binary_dirs: local.binary_dirs(),
         }
     }
 
-    fn sweep(self: &Arc<Self>) {
+    /// After a list or a call: records the use, and stops a server that broke while serving it
+    /// (an over-long line, a flood of requests), so nothing it holds outlives the answer.
+    pub(crate) async fn release(&self, connection: ConnectionId, pin: Pin, server: &Arc<Server>) {
+        self.pool.touch(&Key { connection, pin }).await;
+        if server.rpc.broken() {
+            let stopped = server.stop(StopMode::Kill).await;
+            self.pool.keep_if_survived(server, stopped);
+        }
+    }
+
+    /// Stops the server of (`connection`, `pin`) when a secret of `spec` expired or was revoked
+    /// (`now`, Unix seconds; the resolver's own rule and skew), and refuses: a warm server never
+    /// outlives its secrets.
+    ///
+    /// # Errors
+    ///
+    /// `X_SECRET_EXPIRED`, `X_SECRET_REVOKED`.
+    pub(crate) async fn retire_spent(
+        &self,
+        connection: ConnectionId,
+        pin: &Pin,
+        spec: &ServerSpec,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        let spent = spec.env.iter().find_map(|entry| {
+            if entry.revoked {
+                Some(Code::SecretRevoked)
+            } else if entry
+                .expires_at
+                .is_some_and(|at| now.saturating_add(EXPIRY_SKEW_SECONDS) >= at)
+            {
+                Some(Code::SecretExpired)
+            } else {
+                None
+            }
+        });
+        let Some(code) = spent else { return Ok(()) };
+        let key = Key {
+            connection,
+            pin: pin.clone(),
+        };
+        self.pool.retire(&key).await;
+        Err(code.into())
+    }
+
+    pub(crate) fn sweep(self: &Arc<Self>) {
         if self.sweeping.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -141,130 +185,5 @@ impl Inner {
                 inner.pool.reap_idle().await;
             }
         });
-    }
-}
-
-/// What tells two configurations of one key apart: the environment as declared and the item
-/// versions. Literal values are hashed, never kept.
-fn fingerprint(spec: &ServerSpec, items: &[WireItem]) -> [u8; 32] {
-    let mut hash = Sha256::new();
-    for entry in &spec.env {
-        for part in [
-            Some(entry.name.as_str()),
-            entry.value.as_deref(),
-            entry.reference.as_deref(),
-        ] {
-            hash.update(part.unwrap_or("\u{0}none").as_bytes());
-            hash.update([0u8]);
-        }
-        hash.update(
-            entry
-                .item
-                .map(|item| item.as_u128())
-                .unwrap_or(0)
-                .to_be_bytes(),
-        );
-        hash.update([u8::from(entry.revoked)]);
-        hash.update(entry.expires_at.unwrap_or(0).to_be_bytes());
-    }
-    for item in items {
-        hash.update(item.item_id.as_u128().to_be_bytes());
-        hash.update(item.version.to_be_bytes());
-    }
-    hash.finalize().into()
-}
-
-/// One server start, owned so the pool can run it under the key's lock.
-pub(crate) struct Start<'a> {
-    pub(crate) inner: &'a Arc<Inner>,
-    pub(crate) scope: &'a Scope,
-    pub(crate) connection: ConnectionId,
-    pub(crate) pin: &'a Pin,
-    pub(crate) spec: &'a ServerSpec,
-    pub(crate) items: &'a [WireItem],
-    pub(crate) limits: Limits,
-    pub(crate) cancel: Cancel,
-}
-
-impl Start<'_> {
-    /// The warm server of the key, or a new one: install, environment, spawn, `initialize`.
-    pub(crate) async fn server(self) -> Result<Arc<Server>, Refusal> {
-        crate::env::check(&self.spec.env)?;
-        let inner = self.inner;
-        let key = Key {
-            connection: self.connection,
-            pin: self.pin.clone(),
-        };
-        let exec = self.scope.host()?.executor(self.connection);
-        let fingerprint = fingerprint(self.spec, self.items);
-        inner.sweep();
-        let server = inner
-            .pool
-            .acquire(&key, fingerprint, |place, register| async move {
-                let dir = {
-                    let _one = inner.installs.lock().await;
-                    runners::install(&inner.ctx(), self.pin).await?
-                };
-                let cwd = fresh_dir(&inner.work, "srv")?;
-                let slug = cwd
-                    .path()
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .map(str::to_owned)
-                    .ok_or(Code::HelperPathRefused)?;
-                let home = inner.homes.join(&slug);
-                let made = async {
-                    private_dir(&home)?;
-                    let input = EnvInput {
-                        org: self.scope.org,
-                        connector: self.connection,
-                        entries: &self.spec.env,
-                        items: self.items,
-                    };
-                    let env = secret_env::build(&exec, &inner.config, &home, &input).await?;
-                    let launch = runners::launch(&inner.ctx(), self.pin, &dir, &env.names, &slug)?;
-                    Ok::<_, Refusal>((env, launch))
-                }
-                .await;
-                let (env, launch) = match made {
-                    Ok(made) => made,
-                    Err(refusal) => {
-                        runners::discard(cwd.path());
-                        runners::discard(&home);
-                        return Err(refusal);
-                    }
-                };
-                let on_stop = launch.container.clone().map(|name| {
-                    let cleanup = docker::remove(
-                        inner.spawner.clone(),
-                        inner.config.clone(),
-                        inner.scratch.clone(),
-                        name,
-                    );
-                    Box::pin(cleanup) as BoxFuture<'static, ()>
-                });
-                let server = Server::spawn(
-                    &inner.spawner,
-                    StartSpec {
-                        connection: self.connection,
-                        slug,
-                        cwd,
-                        home,
-                        env,
-                        launch,
-                        place,
-                        on_stop,
-                    },
-                )?;
-                register(&server);
-                let timeout = inner.config.limits.start_timeout.min(self.limits.deadline);
-                if let Err(refusal) = server.initialize(timeout, self.cancel.clone()).await {
-                    server.stop(StopMode::Kill).await;
-                    return Err(refusal);
-                }
-                Ok(server)
-            })
-            .await?;
-        Ok(server)
     }
 }

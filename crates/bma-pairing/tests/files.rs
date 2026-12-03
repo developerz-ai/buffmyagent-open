@@ -44,8 +44,11 @@ fn a_confirmed_enrolment_writes_pins_gates_and_its_record() {
         identity_key: helper.key.id(),
         pairing_digest: checked.digest.clone(),
         phrase_confirmed: checked.phrase_confirmed,
+        owner: EnrolmentRecord::owner_of(&checked),
     };
     assert!(checked.phrase_confirmed);
+    // The person who approved is recorded as the helper's owner.
+    assert_eq!(record.owner.as_deref(), Some(support::USER));
     write(&dir, &key, &ledger, &checked, &record).unwrap();
 
     assert_eq!(
@@ -95,6 +98,7 @@ fn a_code_file_enrolment_pins_nothing_and_records_the_words_unconfirmed() {
     answer.assertion = None;
     let checked = helper.enrolment().check_preapproved(&answer).unwrap();
     assert!(checked.pins.pins.is_empty());
+    assert_eq!(EnrolmentRecord::owner_of(&checked), None);
     assert!(!checked.phrase_confirmed);
     assert_eq!(checked.phrase.join(" "), browser.words());
     answer.org_slug = "../x".to_owned();
@@ -134,6 +138,7 @@ fn pairing_again_keeps_tombstones_and_a_revoked_key_cannot_return() {
         identity_key: helper.key.id(),
         pairing_digest: checked.digest.clone(),
         phrase_confirmed: true,
+        owner: EnrolmentRecord::owner_of(&checked),
     };
     write(&dir, &key, &ledger, &checked, &record).unwrap();
     let Opened::Ok(read) = dir.load_pins(&key, &ledger).unwrap() else {
@@ -171,4 +176,21 @@ fn pairing_again_keeps_tombstones_and_a_revoked_key_cannot_return() {
             .iter()
             .any(|pin| pin.device == person.device && pin.revoked_at.is_some())
     );
+}
+
+#[test]
+fn a_record_written_before_the_owner_was_kept_still_reads() {
+    let old = r#"{"helper_id":"hlp_1","org":"o","org_slug":"acme","enrolment_id":"enr_1",
+        "origin":"https://app.example.com","identity_key":"k","pairing_digest":"d",
+        "phrase_confirmed":true}"#;
+    let record: EnrolmentRecord = serde_json::from_str(old).unwrap();
+    assert_eq!(record.owner, None);
+    // And a record without an owner is written exactly as before.
+    let again = serde_json::to_value(&record).unwrap();
+    assert!(again.get("owner").is_none());
+    let unknown = old.replace(
+        "\"phrase_confirmed\":true",
+        "\"phrase_confirmed\":true,\"x\":1",
+    );
+    assert!(serde_json::from_str::<EnrolmentRecord>(&unknown).is_err());
 }

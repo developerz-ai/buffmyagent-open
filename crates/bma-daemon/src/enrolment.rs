@@ -38,6 +38,8 @@ pub struct Options {
     pub net: Net,
     /// Directories searched for `op` and `bws`.
     pub cli_dirs: Vec<PathBuf>,
+    /// The result handle store's local bounds (`105/10`: life, bytes per enrolment and handle).
+    pub handles: bma_handles::Settings,
     /// Debug builds only, for the end-to-end tests that read the daemon's `/proc` entries: skip
     /// `PR_SET_DUMPABLE` 0. A release build has no such field.
     #[cfg(debug_assertions)]
@@ -102,13 +104,16 @@ impl EnrolmentCtx {
         let identity = Arc::new(keys.identity);
         // The store is found by the enrolment's directories alone; its capability, built below
         // with the full scope, reads the same one.
-        let handles = handle_sink(&Scope {
-            org,
-            org_slug: record.org_slug.clone(),
-            helper_id: record.helper_id.clone(),
-            dirs: dirs.clone(),
-            host: std::sync::Weak::<Self>::new(),
-        })?;
+        let handles = handle_sink(
+            &Scope {
+                org,
+                org_slug: record.org_slug.clone(),
+                helper_id: record.helper_id.clone(),
+                dirs: dirs.clone(),
+                host: std::sync::Weak::<Self>::new(),
+            },
+            options.handles,
+        )?;
         let executors = Executors::build(ExecSetup {
             handles,
             net: &options.net,

@@ -38,11 +38,16 @@ pub struct Finding {
     pub offset: usize,
 }
 
-/// Scans `bytes` and returns the findings in order, at most [`MAX_FINDINGS`].
+/// Scans `bytes` and returns the findings in order, at most [`MAX_FINDINGS`]. Linear in the
+/// input: the text is walked once for characters and once per marker within each run between
+/// whitespace, and each kind keeps only its first [`MAX_FINDINGS`] (the earliest of all are
+/// among them).
 #[must_use]
 pub fn scan(bytes: &[u8]) -> Vec<Finding> {
     let text = String::from_utf8_lossy(bytes);
     let mut found = Vec::new();
+    let mut hidden = 0;
+    let mut run_start = 0;
     for (offset, c) in text.char_indices() {
         let kind = if is_zero_width(c) {
             Some(FindingKind::ZeroWidth)
@@ -51,32 +56,53 @@ pub fn scan(bytes: &[u8]) -> Vec<Finding> {
         } else {
             None
         };
-        if let Some(kind) = kind {
+        if let Some(kind) = kind
+            && hidden < MAX_FINDINGS
+        {
+            hidden += 1;
             found.push(Finding { kind, offset });
         }
-    }
-    for (offset, _) in text.match_indices("<!--") {
-        found.push(Finding {
-            kind: FindingKind::HtmlComment,
-            offset,
-        });
-    }
-    for marker in ["data:", "base64,"] {
-        for (offset, _) in text.match_indices(marker) {
-            let rest = &text[offset + marker.len()..];
-            let run = rest.find(char::is_whitespace).unwrap_or(rest.len());
-            if run > BLOB_BYTES {
-                found.push(Finding {
-                    kind: FindingKind::DataBlob,
-                    offset,
-                });
-            }
+        if c.is_whitespace() {
+            blobs(&text[run_start..offset], run_start, &mut found);
+            run_start = offset + c.len_utf8();
         }
     }
+    blobs(&text[run_start..], run_start, &mut found);
+    found.extend(
+        text.match_indices("<!--")
+            .take(MAX_FINDINGS)
+            .map(|(offset, _)| Finding {
+                kind: FindingKind::HtmlComment,
+                offset,
+            }),
+    );
     found.sort_by_key(|finding| finding.offset);
     found.dedup_by_key(|finding| (finding.offset, finding.kind));
     found.truncate(MAX_FINDINGS);
     found
+}
+
+/// The blobs of `run` (text with no whitespace, starting at `base`): a marker with more than
+/// [`BLOB_BYTES`] after it, to the run's end. At most [`MAX_FINDINGS`] in all.
+fn blobs(run: &str, base: usize, found: &mut Vec<Finding>) {
+    for marker in ["data:", "base64,"] {
+        let room = MAX_FINDINGS.saturating_sub(
+            found
+                .iter()
+                .filter(|f| f.kind == FindingKind::DataBlob)
+                .count(),
+        );
+        let blobs: Vec<Finding> = run
+            .match_indices(marker)
+            .take_while(|(at, _)| run.len() - at - marker.len() > BLOB_BYTES)
+            .take(room)
+            .map(|(at, _)| Finding {
+                kind: FindingKind::DataBlob,
+                offset: base + at,
+            })
+            .collect();
+        found.extend(blobs);
+    }
 }
 
 fn is_zero_width(c: char) -> bool {

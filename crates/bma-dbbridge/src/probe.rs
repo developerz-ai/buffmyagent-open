@@ -2,11 +2,14 @@
 //! is an `exec` request whose `request` is `{ "dialect": ... }` (`bma_exec::sql::probe`'s form).
 //!
 //! In order: strict parse; the enrolment's org; whose call it is (`bma_egress`'s owner and team
-//! switch); the target's kind ([`crate::target`]); then `bma_exec::sql::probe` on the executor
-//! the daemon lends for the connection, which re-checks the sealed binding and screens the
-//! address under the local mark. The answer: server version, `is_superuser`, `can_create`,
-//! `can_write_any`, the TLS policy of the target, and for a read connection whose role can
-//! write, the warning plus the command that prints a narrower role. It does not block.
+//! switch); the target's kind ([`crate::target`]): a `unix:` host is refused here, before any
+//! path is looked at, while `bma-exec` dials TCP only; for a connection marked local, the row's
+//! host must be one the person marked for it (`bma_egress::hook::local_dial`), else a loopback,
+//! private or named target is refused; then `bma_exec::sql::probe_tls` on the executor the
+//! daemon lends for the connection, which re-checks the sealed binding and screens the address.
+//! The answer: server version, `is_superuser`, `can_create`, `can_write_any`, the TLS mode the
+//! dial used (read from the screened address), and for a read connection whose role can write,
+//! the warning plus the command that prints a narrower role. It does not block.
 //!
 //! A request that goes away (the tunnel dropped it, the kill switch) drops the probe: the
 //! executor's cancel guard cancels the statement on the server.
@@ -34,25 +37,13 @@ pub fn role_command(dialect: Dialect) -> &'static str {
     }
 }
 
-/// The TLS policy the executor applies to a target admitted for `kind`, as `bma-exec` dials it
-/// today: a private address is TLS-required but unverified there (no CA field yet).
-#[must_use]
-pub fn tls_policy(kind: &Kind) -> &'static str {
-    match kind {
-        Kind::Loopback(_) => "optional",
-        Kind::Unix(_) => "local",
-        Kind::Private(_) => "required-unverified",
-        Kind::Public(_) | Kind::Name(_) => "verify-full",
-    }
-}
-
 /// Everything before the dial: parse, org, owner and switch, target kind.
 ///
 /// # Errors
 ///
-/// `X_BROKER_REQUEST_INVALID`, `X_SECRET_NOT_GRANTED`, `X_HELPER_PATH_REFUSED`,
-/// `X_HOST_PRIVATE_ADDRESS`, and `X_HELPER_UNSUPPORTED` for a Unix socket: `bma-exec`'s SQL
-/// target dials TCP only.
+/// `X_BROKER_REQUEST_INVALID`, `X_SECRET_NOT_GRANTED`, `X_HELPER_PATH_REFUSED` for a bad
+/// `unix:` text, `X_HOST_PRIVATE_ADDRESS` for a host not marked for a marked connection, and
+/// `X_HELPER_UNSUPPORTED` for any Unix socket: `bma-exec`'s SQL target dials TCP only.
 pub fn prepare(scope: &bma_capability::Scope, body: Json) -> Result<(ExecRequest, Kind), Refusal> {
     let bytes = serde_json::to_vec(&Value::Object(body))
         .map_err(|_| Refusal::from(Code::BrokerRequestInvalid))?;
@@ -67,24 +58,25 @@ pub fn prepare(scope: &bma_capability::Scope, body: Json) -> Result<(ExecRequest
         .first()
         .ok_or_else(|| Refusal::from(Code::SecretBindingMismatch).with_cause("one host"))?;
     let kind = target::kind(host)?;
-    if let Kind::Unix(path) = &kind {
-        let marks = bma_egress::LocalMarks::load(&scope.dirs.enrolment);
-        if !target::local_marked(&marks, request.connection.id) {
-            return Err(Refusal::from(Code::HostPrivateAddress));
-        }
-        #[cfg(unix)]
-        let _checked = crate::socket::open(path)?;
-        #[cfg(not(unix))]
-        let _ = path;
+    if matches!(kind, Kind::Unix(_)) {
+        // Nothing is opened or looked up: which paths exist is not the cloud's to learn.
         return Err(Refusal::from(Code::HelperUnsupported)
             .with_cause("a unix socket needs bma-exec's SQL target to dial it"));
+    }
+    let marks = bma_egress::LocalMarks::load(&scope.dirs.enrolment);
+    let lent_local = marks.lends_local(request.connection.id);
+    if lent_local
+        && !bma_egress::hook::local_dial(&marks, &request)
+        && !matches!(kind, Kind::Public(_))
+    {
+        return Err(Refusal::from(Code::HostPrivateAddress).with_cause("host not marked local"));
     }
     Ok((request, kind))
 }
 
 /// Runs the probe; `cancel` stops it.
 async fn probe(ctx: &Ctx<'_>, body: Json) -> Result<Json, Refusal> {
-    let (request, kind) = prepare(ctx.scope, body)?;
+    let (request, _kind) = prepare(ctx.scope, body)?;
     let dialect = request
         .request
         .get("dialect")
@@ -92,15 +84,15 @@ async fn probe(ctx: &Ctx<'_>, body: Json) -> Result<Json, Refusal> {
         .ok_or_else(|| Refusal::from(Code::BrokerRequestInvalid).with_cause("dialect"))?;
     let executor = ctx.scope.host()?.executor(request.connection.id);
     let mut cancel = ctx.cancel.clone();
-    let report = tokio::select! {
-        report = bma_exec::sql::probe(&executor, &request) => report?,
+    let (report, tls) = tokio::select! {
+        probed = bma_exec::sql::probe_tls(&executor, &request) => probed?,
         () = cancel.cancelled() => return Err(Refusal::from(Code::HelperTimeout).with_cause("cancelled")),
     };
     let mut answer = match serde_json::to_value(&report) {
         Ok(Value::Object(map)) => map,
         _ => return Err(Refusal::from(Code::HelperUnsupported)),
     };
-    answer.insert("tls".into(), tls_policy(&kind).into());
+    answer.insert("tls".into(), target::tls_word(tls).into());
     if !report.warnings.is_empty() {
         answer.insert("role_command".into(), role_command(dialect).into());
     }

@@ -126,9 +126,11 @@ pub async fn handles_read(State(state): State<Arc<AppState>>, body: Body) -> Res
         Ok(read) => read,
         Err(error) => return counted(&state, "handles_read", NO_KIND, started, error),
     };
+    // The read carries no run or session (`104/12`): the memory store matches org and project.
     let owner = HandleOwner {
         org: read.org,
         project: read.project,
+        session: None,
     };
     let now = state.exec.now();
     let handles = &state.exec.parts().handles;

@@ -35,6 +35,9 @@ pub struct Env {
     pub state_dir: PathBuf,
     /// The daemon's local socket.
     pub daemon_socket: PathBuf,
+    /// The person's home directory (`HOME`), when known: never bound as a workspace, wherever
+    /// the config and state directories are.
+    pub home: Option<PathBuf>,
 }
 
 /// Exit statuses.

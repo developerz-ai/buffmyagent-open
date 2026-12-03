@@ -1,17 +1,21 @@
 //! Which database targets a helper may reach that the cloud profile may not (`105/07` step 1),
-//! and how each is encrypted.
+//! and how each is encrypted, as `bma-exec`'s SQL target enforces it today.
 //!
-//! | Target | Needs | TLS |
+//! | Target | Needs | TLS, as enforced |
 //! |---|---|---|
-//! | loopback TCP (`127.0.0.1`, `::1`) | sealed `allow_private` and the local mark | optional |
-//! | Unix socket (`unix:<absolute path>`) | the same, and [`crate::socket`]'s checks | none (same machine) |
-//! | private network address | the same | `verify-full`, or the person's "no TLS on my network" tick |
+//! | loopback TCP (`127.0.0.1`, `::1`) | sealed `allow_private` and the local mark naming that host | when offered, unverified (`optional`) |
+//! | Unix socket (`unix:<absolute path>`) | refused by `db.probe` while `bma-exec` dials TCP only; [`crate::socket`] holds the checks | none (same machine) |
+//! | private network address | sealed `allow_private` and the local mark naming that host | required, unverified (`required-unverified`): no CA field yet |
 //! | public address | nothing more | `verify-full`, as the cloud |
-//! | a name | what it resolves to, screened by the broker at dial time | by the address |
+//! | a name | what it resolves to, screened by the broker at dial time | by the address it resolved to |
 //!
-//! Windows dials TCP only. The local mark is never in the request: [`local_marked`] reads
-//! `local.json`, and the executor the daemon lends for a marked connection is the only one whose
-//! broker admits a private address (`bma_broker::Profile::Helper`).
+//! The person's "no TLS on my network" tick (`local tls off`) is recorded and shown, and changes
+//! nothing yet: the executor requires TLS on every private address. The TLS a probe reports is
+//! read from the screened target, never from how the binding host looks.
+//!
+//! Windows dials TCP only. The local mark is never in the request: `local.json` is read on every
+//! call, and the executor the daemon lends for a connection marked with hosts is the only one
+//! whose broker admits a private address (`bma_broker::Profile::Helper`).
 
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -20,7 +24,6 @@ use bma_broker::{AddrClass, Profile, classify};
 use bma_capability::Refusal;
 use bma_egress::LocalMarks;
 use bma_types::{Code, ConnectionId};
-use serde::Serialize;
 
 use crate::socket;
 
@@ -37,20 +40,6 @@ pub enum Kind {
     Public(IpAddr),
     /// A DNS name: its class is known once the broker resolved and screened it.
     Name(String),
-}
-
-/// How the connection to a target is encrypted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Tls {
-    /// Chain and name verified (`sslmode=verify-full`).
-    VerifyFull,
-    /// TLS when the server offers it: whoever answers runs on this machine.
-    Optional,
-    /// A Unix socket: nothing crosses a network.
-    Local,
-    /// The person ticked "no TLS on my network" for this connection, at this machine.
-    NoneTicked,
 }
 
 /// The kind of `host` (a binding host as the connection row names it).
@@ -79,42 +68,22 @@ pub fn kind(host: &str) -> Result<Kind, Refusal> {
     })
 }
 
-/// True when the person marked `connection` local at this machine: the half of the rule the
-/// cloud cannot set.
-#[must_use]
-pub fn local_marked(marks: &LocalMarks, connection: ConnectionId) -> bool {
-    marks.is_marked(connection)
-}
-
-/// The broker profile a connection's calls run under on this helper.
+/// The broker profile `Host::executor` lends `connection` on this helper: local only for a
+/// connection marked with at least one host ([`LocalMarks::lends_local`]).
 #[must_use]
 pub fn profile(marks: &LocalMarks, connection: ConnectionId) -> Profile {
     Profile::Helper {
-        local_marked: local_marked(marks, connection),
+        local_marked: marks.lends_local(connection),
     }
 }
 
-/// Admits `kind` for `connection`, given the sealed binding's `allow_private`, and says how it
-/// is encrypted.
-///
-/// # Errors
-///
-/// `X_HOST_PRIVATE_ADDRESS` for a loopback, socket or private target when the sealed flag or the
-/// local mark is missing.
-pub fn admit(
-    kind: &Kind,
-    marks: &LocalMarks,
-    connection: ConnectionId,
-    allow_private: bool,
-) -> Result<Tls, Refusal> {
-    let local = local_marked(marks, connection) && allow_private;
-    match kind {
-        Kind::Public(_) | Kind::Name(_) => Ok(Tls::VerifyFull),
-        _ if !local => Err(Refusal::from(Code::HostPrivateAddress)),
-        Kind::Loopback(_) => Ok(Tls::Optional),
-        Kind::Unix(_) => Ok(Tls::Local),
-        Kind::Private(_) if marks.no_tls(connection) => Ok(Tls::NoneTicked),
-        Kind::Private(_) => Ok(Tls::VerifyFull),
+/// The TLS words a probe answers, for the mode `bma-exec` used.
+#[must_use]
+pub const fn tls_word(tls: bma_exec::sql::Tls) -> &'static str {
+    match tls {
+        bma_exec::sql::Tls::Loopback => "optional",
+        bma_exec::sql::Tls::Private => "required-unverified",
+        bma_exec::sql::Tls::VerifyFull => "verify-full",
     }
 }
 
@@ -128,53 +97,23 @@ mod tests {
 
     const A: &str = "0192f0c0-3333-7000-8000-000000000001";
 
-    fn marks(marked: bool, no_tls: bool) -> (tempfile::TempDir, LocalMarks) {
+    fn marks(hosts: Option<&[&str]>) -> (tempfile::TempDir, LocalMarks) {
         let dir = tempfile::tempdir().unwrap();
         let id = ConnectionId::from_str(A).unwrap();
-        if marked {
-            bma_egress::local::add(dir.path(), &bma_egress::Mark::Connection(id)).unwrap();
-        }
-        if no_tls {
-            bma_egress::local::set_no_tls(dir.path(), id, true).unwrap();
+        if let Some(hosts) = hosts {
+            let hosts: Vec<String> = hosts.iter().map(|h| (*h).to_owned()).collect();
+            bma_egress::local::add(dir.path(), id, &hosts).unwrap();
         }
         let marks = LocalMarks::load(dir.path());
         (dir, marks)
     }
 
     #[test]
-    fn every_local_target_needs_both_halves() {
-        let id = ConnectionId::from_str(A).unwrap();
-        for host in [
-            "127.0.0.1",
-            "[::1]",
-            "192.168.1.1",
-            "10.0.0.5",
-            "unix:/run/pg/.s.PGSQL.5432",
-        ] {
-            let kind = kind(host).unwrap();
-            for (marked, sealed) in [(false, false), (true, false), (false, true)] {
-                let (_dir, marks) = marks(marked, false);
-                let refused = admit(&kind, &marks, id, sealed).unwrap_err();
-                assert_eq!(refused.code, Code::HostPrivateAddress, "{host}");
-            }
-            let (_dir, marks) = marks(true, false);
-            assert!(admit(&kind, &marks, id, true).is_ok(), "{host}");
-        }
-    }
-
-    #[test]
-    fn tls_by_target() {
-        let id = ConnectionId::from_str(A).unwrap();
-        let (_dir, marked) = marks(true, false);
-        let tls = |host: &str, marks: &LocalMarks| admit(&kind(host).unwrap(), marks, id, true);
-        assert_eq!(tls("127.0.0.1", &marked).unwrap(), Tls::Optional);
-        assert_eq!(tls("192.168.1.1", &marked).unwrap(), Tls::VerifyFull);
-        assert_eq!(tls("93.184.216.34", &marked).unwrap(), Tls::VerifyFull);
-        assert_eq!(tls("db.example.com", &marked).unwrap(), Tls::VerifyFull);
-        let (_dir, ticked) = marks(true, true);
-        assert_eq!(tls("192.168.1.1", &ticked).unwrap(), Tls::NoneTicked);
-        // The tick never weakens a public address.
-        assert_eq!(tls("93.184.216.34", &ticked).unwrap(), Tls::VerifyFull);
+    fn the_reported_tls_is_the_enforced_one() {
+        use bma_exec::sql::Tls;
+        assert_eq!(tls_word(Tls::Loopback), "optional");
+        assert_eq!(tls_word(Tls::Private), "required-unverified");
+        assert_eq!(tls_word(Tls::VerifyFull), "verify-full");
     }
 
     #[test]
@@ -202,16 +141,16 @@ mod tests {
     }
 
     #[test]
-    fn the_profile_follows_the_mark_only() {
+    fn the_profile_needs_a_mark_with_hosts() {
         let id = ConnectionId::from_str(A).unwrap();
-        let (_dir, unmarked) = marks(false, false);
-        assert_eq!(
-            profile(&unmarked, id),
-            Profile::Helper {
-                local_marked: false
-            }
-        );
-        let (_dir, marked) = marks(true, false);
+        let plain = Profile::Helper {
+            local_marked: false,
+        };
+        let (_dir, unmarked) = marks(None);
+        assert_eq!(profile(&unmarked, id), plain);
+        let (_dir, bare) = marks(Some(&[]));
+        assert_eq!(profile(&bare, id), plain);
+        let (_dir, marked) = marks(Some(&["127.0.0.1"]));
         assert_eq!(profile(&marked, id), Profile::Helper { local_marked: true });
     }
 }

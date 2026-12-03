@@ -8,8 +8,9 @@
 //! | `workspace remove <org/project>` | removes the project's binding |
 //!
 //! The file is `<config_dir>/enrolments/<org-slug>/workspaces.json`, the org slug taken from the
-//! project. The helper's config and state directories, anything above them (the home directory
-//! included) and `/` are refused, after links are resolved.
+//! project. The helper's config and state directories, anything above them, the home directory
+//! (`Env::home`, even when config and state are elsewhere) and `/` are refused, after links are
+//! resolved.
 
 use std::io::Write as _;
 use std::path::Path;
@@ -49,7 +50,7 @@ fn workspaces(env: &Env, project: &ProjectRef) -> Workspaces {
     let enrolment = env.config_dir.join("enrolments").join(project.org());
     Workspaces::open(
         &enrolment,
-        Forbidden::new(None, &env.config_dir, &env.state_dir),
+        Forbidden::new(env.home.as_deref(), &env.config_dir, &env.state_dir),
     )
 }
 
@@ -90,7 +91,7 @@ fn list(env: &Env) -> i32 {
     for entry in entries.filter_map(Result::ok) {
         let open = Workspaces::open(
             &entry.path(),
-            Forbidden::new(None, &env.config_dir, &env.state_dir),
+            Forbidden::new(env.home.as_deref(), &env.config_dir, &env.state_dir),
         );
         match open.list() {
             Ok(found) => rows.extend(found),
@@ -156,6 +157,7 @@ mod tests {
             config_dir: root.join("config"),
             state_dir: root.join("state"),
             daemon_socket: root.join("none.sock"),
+            home: None,
         }
     }
 
@@ -201,5 +203,20 @@ mod tests {
         assert_eq!(run(&["add", "not-a-project", "/tmp"], &env), exit::USAGE);
         assert_eq!(run(&["frobnicate"], &env), exit::USAGE);
         assert_eq!(run(&["list"], &env), exit::OK);
+    }
+
+    #[test]
+    fn the_home_directory_is_refused_when_config_and_state_are_elsewhere() {
+        let root = root("home");
+        // Config and state live outside the home: only `Env::home` names it.
+        let home = root.join("code");
+        let env = Env {
+            home: Some(home.clone()),
+            ..env(&root)
+        };
+        assert_eq!(
+            run(&["add", "acme/app", home.to_str().unwrap()], &env),
+            exit::REFUSED
+        );
     }
 }

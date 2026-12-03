@@ -2,12 +2,12 @@
 //! capability of this crate, `Host::stop` fanned out to every capability. Processes are counted
 //! from `/proc` by session, never from what the helper believes.
 //!
-//! What is real here: 2 runs (one with a delegate) and 3 stdio servers, each a child started
-//! through `bma_proc`, held by the scripted capability of `support::fixture`; a run that ignores
-//! TERM and forks again during the kill. The stdio servers of `bma-mcphost` (`105/09`) are a stub
-//! in this tree: they are reached by the same fan-out (`Capability::shutdown`) and stopped by
-//! their own pool, which slice 09's tests cover. `watch.*` is `104/21`'s and not built. The long
-//! SQL query is `kill_sql.rs` (a real database when one is configured) and a stand-in task here.
+//! What is real here: 2 runs (one with a delegate), each a child started through `bma_proc` and
+//! held by the scripted capability of `support::fixture`; a run that ignores TERM and forks again
+//! during the kill; and 3 stdio servers of the helper's own `McpHost` (`105/09`), started by
+//! `mcp.list` frames through the dispatch (`support::stdio`), each ignoring INT and TERM with a
+//! child of its own. `watch.*` is `104/21`'s and not built. The long SQL query is `kill_sql.rs`
+//! (a real database when one is configured) and a stand-in task here.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(target_os = "linux")]
@@ -27,13 +27,16 @@ const STUBBORN: &str = "trap '' INT TERM; sleep 600 & sleep 600";
 /// Ignores INT and TERM and keeps forking children that ignore them too.
 const FORKER: &str =
     "trap '' INT TERM; while :; do sh -c 'trap \"\" INT TERM; sleep 600' & sleep 0.05; done";
-const SERVER: &str = "trap '' INT; exec sleep 600";
 const P1: &str = "0192f0c0-2222-7000-8000-0000000000a1";
 const P2: &str = "0192f0c0-2222-7000-8000-0000000000a2";
 
 /// Starts, on `ctx`'s fixture: `run-a` (project P1) with delegate `run-a-d`, `run-b` (project P2,
-/// the forker), 3 stdio servers and a long query stand-in. Returns every session.
-async fn busy(world: &World, ctx: &bma_daemon::EnrolmentCtx, cleanup: &mut Cleanup) -> Vec<i32> {
+/// the forker), and a long query stand-in; and 3 real stdio servers. Returns every session.
+async fn busy(
+    world: &World,
+    ctx: &Arc<bma_daemon::EnrolmentCtx>,
+    cleanup: &mut Cleanup,
+) -> Vec<i32> {
     let fx = fixture::of(&ctx.dirs.state);
     let spawner = spawner();
     let dir = world.dir.path();
@@ -47,12 +50,9 @@ async fn busy(world: &World, ctx: &bma_daemon::EnrolmentCtx, cleanup: &mut Clean
         cleanup.session(child.pid());
         sessions.push(fx.start_run(run, parent, project, child));
     }
-    for n in 1..=3 {
-        let name = format!("srv-{n}");
-        let child = spawner.spawn(&name, sh(dir, &name, SERVER)).unwrap();
-        cleanup.session(child.pid());
-        sessions.push(child.pid());
-        fx.servers.lock().unwrap().push(Arc::new(child));
+    for session in support::stdio::servers(ctx, dir, 3).await {
+        cleanup.session(session);
+        sessions.push(session);
     }
     let query = tokio::spawn(tokio::time::sleep(Duration::from_secs(600)));
     *fx.query.lock().unwrap() = Some(query);
@@ -70,6 +70,7 @@ async fn kill(ctx: &Arc<bma_daemon::EnrolmentCtx>, body: Value) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_kill_leaves_no_process_by_proc_and_counts_each_capability() {
+    support::stdio::configure();
     let world = World::new();
     world.seed("acme", ORG_A, Vec::new(), None);
     let ctx = world.open("acme");
@@ -102,8 +103,18 @@ async fn a_kill_leaves_no_process_by_proc_and_counts_each_capability() {
         .find(|row| row["name"] == "test-fixture")
         .unwrap()
         .clone();
-    // 3 runs (each at least its shell), 3 servers, 1 query.
-    assert!(row["stopped"].as_u64().unwrap() >= 7, "{row}");
+    // 3 runs (each at least its shell), 1 query.
+    assert!(row["stopped"].as_u64().unwrap() >= 4, "{row}");
+    assert_eq!(row["survivors"], 0);
+    let row = answer["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "bma-mcphost")
+        .unwrap()
+        .clone();
+    // 3 servers, each its shell and its child, counted by the kernel.
+    assert!(row["stopped"].as_u64().unwrap() >= 3, "{row}");
     assert_eq!(row["survivors"], 0);
     let names: Vec<&str> = answer["capabilities"]
         .as_array()
@@ -126,6 +137,7 @@ async fn a_kill_leaves_no_process_by_proc_and_counts_each_capability() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn runs_are_answered_per_item_and_another_orgs_run_is_untouched() {
+    support::stdio::configure();
     let world = World::new();
     world.seed("acme", ORG_A, Vec::new(), None);
     world.seed("bravo", ORG_B, Vec::new(), None);
@@ -172,7 +184,7 @@ async fn runs_are_answered_per_item_and_another_orgs_run_is_untouched() {
     );
     assert!(
         sessions[3..].iter().all(|s| !in_session(*s).is_empty()),
-        "a project kill stopped servers"
+        "a project kill stopped servers that served no call of it"
     );
     let _ = kill(&acme, json!({ "scope": "all" })).await;
     let _ = kill(&bravo, json!({ "scope": "all" })).await;

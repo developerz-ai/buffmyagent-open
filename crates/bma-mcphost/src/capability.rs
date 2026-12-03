@@ -6,23 +6,28 @@
 //! | `mcp.list` | `tools` (as data), `tools_sha256`, `flags: ["untrusted_content"]` |
 //! | `mcp.call` | `content` inline or `handle` and `bytes`, `is_error`, `omitted`, `flags` |
 //! | `mcp.stop` | `stopped`, `survivors` |
+//!
+//! Before anything else of `mcp.resolve`, `mcp.list` and `mcp.call` runs, [`crate::owner`]
+//! decides whose call it is.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bma_broker::{Limits, Refusal};
-use bma_capability::{BoxFuture, Capability, Ctx, Json, Probe, Shutdown, Stopped};
-use bma_exec::HandleOwner;
+use bma_capability::{BoxFuture, Capability, Ctx, Json, KillScope, Probe, Shutdown, Stopped};
+use bma_exec::{HandleOwner, HandleSession};
 use bma_proc::{StopMode, probe};
 use bma_types::Code;
 use serde_json::{Value, json};
 
 use crate::command::{fresh_dir, run};
-use crate::host::{Inner, McpHost, Start};
+use crate::host::{Inner, McpHost};
+use crate::local::Local;
 use crate::message::{CallBody, ListBody, ResolveBody, StopBody, parse};
 use crate::runners::{self, discard};
 use crate::secret_env::base;
+use crate::start::Start;
 use crate::tools::{self, Sink};
 
 /// The runner programs reported in `hello`.
@@ -32,8 +37,16 @@ impl McpHost {
     async fn resolve(&self, body: Json) -> Result<Json, Refusal> {
         let inner = self.inner()?;
         let body: ResolveBody = parse(body)?;
-        let resolved =
-            runners::resolve(&inner.ctx(), body.runner, &body.package, &body.version).await?;
+        crate::owner::admit_resolve(&self.scope, &body.actor)?;
+        let local = Local::load(&self.scope.dirs.enrolment)?;
+        local.runner(body.runner)?;
+        let resolved = runners::resolve(
+            &inner.ctx(&local),
+            body.runner,
+            &body.package,
+            &body.version,
+        )
+        .await?;
         let out = json!({
             "name": resolved.name,
             "version": resolved.version,
@@ -47,7 +60,10 @@ impl McpHost {
     async fn list(&self, ctx: &Ctx<'_>, body: Json) -> Result<Json, Refusal> {
         let inner = self.inner()?;
         let body: ListBody = parse(body)?;
+        crate::owner::admit(&self.scope, &body.actor, body.connection, &body.server.env)?;
         let pin = body.server.pin()?;
+        let local = Local::load(&self.scope.dirs.enrolment)?;
+        local.admit(body.connection, &body.server, &pin)?;
         let limits = Limits::from(body.limits);
         let server = Start {
             inner,
@@ -58,31 +74,33 @@ impl McpHost {
             items: &body.items,
             limits,
             cancel: ctx.cancel.clone(),
+            local: &local,
         }
         .server()
         .await?;
         server.in_flight.fetch_add(1, Ordering::SeqCst);
         let listed = tools::list(&server.rpc, limits.deadline, &ctx.cancel).await;
         server.in_flight.fetch_sub(1, Ordering::SeqCst);
-        inner
-            .pool
-            .touch(&crate::pool::Key {
-                connection: body.connection,
-                pin,
-            })
-            .await;
+        inner.release(body.connection, pin, &server).await;
         listed
     }
 
     async fn call(&self, ctx: &Ctx<'_>, body: Json) -> Result<Json, Refusal> {
         let inner = self.inner()?;
         let body: CallBody = parse(body)?;
+        crate::owner::admit(&self.scope, &body.actor, body.connection, &body.server.env)?;
         let pin = body.server.pin()?;
         crate::env::check(&body.server.env)?;
+        let local = Local::load(&self.scope.dirs.enrolment)?;
+        local.admit(body.connection, &body.server, &pin)?;
         let exec = self.scope.host()?.executor(body.connection);
-        // The gate runs before the server is started or written to, on the params it is sent.
+        inner
+            .retire_spent(body.connection, &pin, &body.server, exec.now())
+            .await?;
+        // The gate runs before the server is started or written to, on the params it is sent;
+        // an approval is spent once the server is up, right before the write.
         let params = crate::gate::tool_params(&body)?;
-        crate::gate::admit(&exec, self.scope.org, &body, &params)?;
+        crate::gate::check(&exec, self.scope.org, &body, &params).await?;
         let limits = Limits::from(body.limits);
         let started = tokio::time::Instant::now();
         let server = Start {
@@ -94,31 +112,26 @@ impl McpHost {
             items: &body.items,
             limits,
             cancel: ctx.cancel.clone(),
+            local: &local,
         }
         .server()
         .await?;
-        if let Ok(mut projects) = server.projects.lock() {
-            projects.insert(body.project.id.clone());
-        }
+        server.served(&body.project.id, body.actor.run.as_deref());
+        crate::gate::spend(&exec, self.scope.org, &body)?;
         let left = limits.deadline.saturating_sub(started.elapsed());
         server.in_flight.fetch_add(1, Ordering::SeqCst);
         let reply = server
             .rpc
-            .request("tools/call", params.as_str(), left, ctx.cancel.clone())
+            .call("tools/call", params.as_str(), left, ctx.cancel.clone())
             .await;
         server.in_flight.fetch_sub(1, Ordering::SeqCst);
-        inner
-            .pool
-            .touch(&crate::pool::Key {
-                connection: body.connection,
-                pin,
-            })
-            .await;
+        inner.release(body.connection, pin, &server).await;
         let sink = Sink {
             handles: exec.parts().handles.as_ref(),
             owner: HandleOwner {
                 org: self.scope.org,
                 project: body.project.id.clone(),
+                session: HandleSession::of(&body.actor),
             },
             now: exec.now(),
             inline_bytes: limits.inline_bytes,
@@ -236,12 +249,9 @@ impl Capability for McpHost {
             };
             match reason {
                 Shutdown::Evict(items) => inner.pool.evict(items).await,
-                Shutdown::Exit | Shutdown::Kill(_) => {
-                    inner
-                        .pool
-                        .stop_where(|_| true, |_| true, StopMode::Kill)
-                        .await
-                }
+                Shutdown::Exit => inner.pool.kill(&KillScope::All).await,
+                // A project or run kill stops only the servers that served it.
+                Shutdown::Kill(scope) => inner.pool.kill(scope).await,
             }
         })
     }

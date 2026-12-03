@@ -1,4 +1,5 @@
-//! The class limits (files per skill, bytes per file), modes, the scan hold, list and remove.
+//! The class limits (files per skill, bytes per file), modes (0600 files, 0700 directories),
+//! the scan hold, list and remove.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -59,7 +60,7 @@ fn a_file_over_256_kib_is_refused_and_one_at_the_limit_is_written() {
 }
 
 #[test]
-fn files_are_never_executable_and_dirs_are_at_most_0755() {
+fn files_are_owner_only_never_executable_and_dirs_0700() {
     let world = World::new();
     let skills = world.open(PathClass::Skills);
     let script = world.claude().join("skills/s/scripts/run.sh");
@@ -72,9 +73,11 @@ fn files_are_never_executable_and_dirs_are_at_most_0755() {
     skills.write("t/a/b/c.md", b"c\n", Flagged::Write).unwrap();
     let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o7777;
     assert_eq!(mode(&script) & 0o111, 0, "executable bit set");
-    assert_eq!(mode(&script) & !0o644, 0);
+    // Only the person's own account reads them (the client runs as that user).
+    assert_eq!(mode(&script) & !0o600, 0);
+    assert_eq!(mode(&world.claude().join("skills/t/a/b/c.md")), 0o600);
     for dir in ["skills/t", "skills/t/a", "skills/t/a/b"] {
-        assert_eq!(mode(&world.claude().join(dir)) & !0o755, 0, "{dir}");
+        assert_eq!(mode(&world.claude().join(dir)), 0o700, "{dir}");
     }
 }
 
