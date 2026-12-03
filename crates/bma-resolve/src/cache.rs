@@ -2,8 +2,14 @@
 //! version, at most 256 entries, zeroized when evicted (the broker's `SecretBytes` zeroizes on
 //! drop). `evict_all` serves `secret.evict` and the kill switch. Values we hold (`bma://`) are
 //! never cached: they are opened for the call and dropped with it.
+//!
+//! The cache locks inside, for one lookup or one store at a time: an executor shares one cache
+//! between concurrent calls, and a vendor fetch (a child process, up to 10 s) runs with no lock
+//! held, so one slow source never stalls another call. Two calls that miss the same entry at
+//! once both fetch it; the second store replaces the first.
 
 use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use bma_broker::SecretBytes;
 use bma_types::ItemId;
@@ -24,13 +30,17 @@ pub trait Clock {
 }
 
 /// What a cached value belongs to: the org, item and version, and the exact ciphertext that was
-/// authenticated and opened. Another ciphertext under the same ids is another entry.
+/// authenticated and opened, and the same for the adapter item whose token fetched it. Another
+/// ciphertext under the same ids, or another adapter version, is another entry: a rotated or
+/// withdrawn adapter token is never bypassed by a cached value.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CacheKey {
     /// Org, item and version.
     pub address: ItemAddress,
     /// SHA-256 of the item ciphertext, lowercase hex.
     pub ciphertext_sha256: String,
+    /// The adapter item's address and ciphertext hash, for an external value.
+    pub adapter: Option<(ItemAddress, String)>,
 }
 
 impl CacheKey {
@@ -40,7 +50,15 @@ impl CacheKey {
         Self {
             address: item.address,
             ciphertext_sha256: sha256_hex(&item.ciphertext),
+            adapter: None,
         }
+    }
+
+    /// This key, for the value fetched with `adapter`'s token.
+    #[must_use]
+    pub fn with_adapter(mut self, adapter: &SealedItem) -> Self {
+        self.adapter = Some((adapter.address, sha256_hex(&adapter.ciphertext)));
+        self
     }
 }
 
@@ -49,10 +67,10 @@ struct Entry {
     stored_at: u64,
 }
 
-/// The cache, keyed by [`CacheKey`].
+/// The cache, keyed by [`CacheKey`]. Shared by reference: every method takes `&self`.
 #[derive(Default)]
 pub struct Cache {
-    entries: HashMap<CacheKey, Entry>,
+    entries: Mutex<HashMap<CacheKey, Entry>>,
 }
 
 impl Cache {
@@ -62,39 +80,46 @@ impl Cache {
         Self::default()
     }
 
+    /// The table. A panic while it was held leaves whole entries behind (every change is one
+    /// `HashMap` call), so a poisoned lock is still a consistent table.
+    fn entries(&self) -> MutexGuard<'_, HashMap<CacheKey, Entry>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// A copy of a live entry, or nothing. An expired entry is dropped, and so zeroized, here.
     #[allow(clippy::disallowed_methods)] // A resolver crate: copies a cached value out.
-    pub(crate) fn get(&mut self, key: &CacheKey, now: u64) -> Option<SecretBytes> {
-        let live = self.entries.get(key).is_some_and(|entry| {
+    pub(crate) fn get(&self, key: &CacheKey, now: u64) -> Option<SecretBytes> {
+        let mut entries = self.entries();
+        let live = entries.get(key).is_some_and(|entry| {
             now.saturating_sub(entry.stored_at) < TTL_SECONDS && now >= entry.stored_at
         });
         if !live {
-            self.entries.remove(key);
+            entries.remove(key);
             return None;
         }
-        let bytes = self.entries.get(key)?.value.expose().to_vec();
+        let bytes = entries.get(key)?.value.expose().to_vec();
         Some(SecretBytes::new(bytes))
     }
 
     /// Stores a value, first dropping expired entries and then the oldest when full.
     #[allow(clippy::disallowed_methods)] // A resolver crate: keeps its own copy of a value.
-    pub(crate) fn put(&mut self, key: CacheKey, value: &SecretBytes, now: u64) {
+    pub(crate) fn put(&self, key: CacheKey, value: &SecretBytes, now: u64) {
         let value = SecretBytes::new(value.expose().to_vec());
-        self.entries.retain(|_, entry| {
+        let mut entries = self.entries();
+        entries.retain(|_, entry| {
             now.saturating_sub(entry.stored_at) < TTL_SECONDS && now >= entry.stored_at
         });
-        while self.entries.len() >= MAX_ENTRIES {
-            let oldest = self
-                .entries
+        while entries.len() >= MAX_ENTRIES {
+            let oldest = entries
                 .iter()
                 .min_by_key(|(_, entry)| entry.stored_at)
                 .map(|(key, _)| key.clone());
             match oldest {
-                Some(oldest) => self.entries.remove(&oldest),
+                Some(oldest) => entries.remove(&oldest),
                 None => break,
             };
         }
-        self.entries.insert(
+        entries.insert(
             key,
             Entry {
                 value,
@@ -103,26 +128,32 @@ impl Cache {
         );
     }
 
-    /// Drops one item's entries (`secret.evict`).
-    pub fn evict(&mut self, item: ItemId) {
-        self.entries.retain(|key, _| key.address.item != item);
+    /// Drops one item's entries, and every value fetched with it as the adapter (`secret.evict`).
+    pub fn evict(&self, item: ItemId) {
+        self.entries().retain(|key, _| {
+            key.address.item != item
+                && key
+                    .adapter
+                    .as_ref()
+                    .is_none_or(|(adapter, _)| adapter.item != item)
+        });
     }
 
     /// Drops everything (the kill switch).
-    pub fn evict_all(&mut self) {
-        self.entries.clear();
+    pub fn evict_all(&self) {
+        self.entries().clear();
     }
 
     /// How many entries are held.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries().len()
     }
 
     /// True when nothing is held.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries().is_empty()
     }
 }
 
@@ -141,6 +172,7 @@ mod tests {
                 version,
             },
             ciphertext_sha256: ciphertext.to_owned(),
+            adapter: None,
         }
     }
 
@@ -150,7 +182,7 @@ mod tests {
 
     #[test]
     fn full_drops_the_oldest_and_expired_entries_go_first() {
-        let mut cache = Cache::new();
+        let cache = Cache::new();
         for n in 0..300u64 {
             cache.put(key(u128::from(n), 1, "c"), &value(1), 1_000 + n / 10);
         }

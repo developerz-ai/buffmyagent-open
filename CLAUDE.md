@@ -2,7 +2,7 @@
 
 The open-source parts of BuffMyAgent: the credential broker core, the cloud sidecar and the desktop helper. One Rust workspace. The broker lets an agent reach an API or a database without ever holding the secret: it resolves the credential, checks that the request goes only to the host the credential is bound to, and makes the call itself.
 
-Status: bootstrap. The workspace, the gate and one crate (`bma-types`) exist. The broker, the vault and the binaries arrive crate by crate.
+Status: the broker core, the vault, the resolver, the executor (`bma-exec`) and the cloud sidecar exist; the helper binary and the managed vault arrive next.
 
 This file is the contract for anyone, person or agent, who changes this repository. `AGENTS.md` points here.
 
@@ -13,7 +13,7 @@ This file is the contract for anyone, person or agent, who changes this reposito
 | Set up a fresh clone | `bin/setup` |
 | The gate, the same one CI runs | `bin/check` |
 | Tests only | `bin/test` (arguments go to `cargo test`) |
-| Inner loop | `bin/dev` (type-checks every crate and test; starts the sidecar once it exists) |
+| Inner loop | `bin/dev` (type-checks every crate and test, then runs the sidecar with a bearer drawn for the run; `--check` stops after the type-check) |
 | Vectors hash | `bin/vectors --check` |
 | The browser build of the vault | `bin/wasm` (needs Chrome; CI runs it as the `wasm` job) |
 | Secret scan | `bin/secrets` |
@@ -27,14 +27,15 @@ This file is the contract for anyone, person or agent, who changes this reposito
 |---|---|
 | `Cargo.toml` | The workspace: members by glob, shared dependency versions, shared lints, the release profile |
 | `crates/bma-broker` | `BoundUrl`, `Binding`, `Scope` (104/03); `Broker::fetch`, the only HTTP client: resolve, screen by `Profile`, dial, re-check every redirect (104/04); `SecretBytes`, `Injection`, `Needles`/`Redactor`, header rules, `Limits`, taint `Flag`, `SafeFields` for logs (104/05). `tests/support/` holds the hostile TLS servers and the scripted network a broker test copies |
-| `crates/*` | Libraries. `bma-types`: identifiers and the refusal code list. `bma-proto`: the helper message protocol v1. `bma-tunnel`: the helper's device socket client (Ultimate's wire). `bma-canon`: the canonical request, its RFC 8785 text and SHA-256 hash, run against `vectors/`. `bma-vault`: the private vault format (sealed items, key wraps, envelopes, attestations), native and wasm32. `bma-resolve`: secret references, the executor keyrings, the resolver and its cache |
+| `crates/*` | Libraries. `bma-types`: identifiers and the refusal code list. `bma-proto`: the helper message protocol v1. `bma-tunnel`: the helper's device socket client (Ultimate's wire). `bma-canon`: the canonical request, its RFC 8785 text and SHA-256 hash, run against `vectors/`. `bma-vault`: the private vault format (sealed items, key wraps, envelopes, attestations), native and wasm32. `bma-resolve`: secret references, the executor keyrings, the resolver and its cache, the 1Password and Bitwarden CLI sources (104/08, `docs/adapters.md`). `bma-exec`: `ExecRequest`/`ExecResult` v1 and the `Executor` both binaries run: the `http` kind (104/09), `sql` (104/10, `docs/sql-roles.md`), `mcp_http`, reference placeholders, upstream OAuth custody and stdio env (104/11) |
 | `crates/bma-shim` | The stdio shim (105/08): `serve` (newline JSON-RPC, 4 MiB lines, protocol lines only on stdout), `Forwarder` (one `POST /mcp` per message through `App`, the broker bound to exactly the app's host; ids byte for byte, `tools/list` cached 60 s, one refresh on a 401), `SignIn`/`login`/`logout` (OAuth 2.1, PKCE, loopback redirect, OS keystore `shim/<origin>`, refresh under a file lock), `RunHandles` and `run_mode` (a run's handle admitted only from its process group; the daemon holds the token). `tests/support/` is a fake hub on TLS a shim test copies |
 | `crates/bma-cli` | The command tree, one file per command under `cmd/`: `mcp` (105/08). Slice 06 adds the daemon's |
 | `bins/helper` | The `buffmyagent` binary: reads the environment (`BMA_ORIGIN`, `BMA_STATE_DIR`, `BMA_DAEMON_SOCKET`, `BMA_LOG`) into `bma_cli::Env`, logs to stderr, runs the command |
 | `crates/bma-approval` | Trust roots on the executor (105/05): the sealed pin store and gate set (`pins.json`, `gates.json`), match language v1, `ApprovalProof` verification (p256 and passkey evidence), `Gate::check`, the single-use ledger `consumed.redb`, gate and approver changes from the tunnel, the local commands. `docs/trust.md` says what it trusts. 108/08 adds device statements here |
 | `crates/bma-pairing` | Helper enrolment (105/04), sans I/O: the pairing digest and its four words (`src/wordlist.txt`, 1024 words), the identity key and the `X-BMA-Signature` header of signed calls, the calls to send and the checks of an approved answer before anything is pinned, `enrolment.json`. Run against `vectors/pairing-v1.json` |
+| `bins/*` | Binaries. `bma-sidecar` (104/12): the cloud executor behind `proto/sidecar.v1.openapi.json` (pinned by its `.sha256`), its image `Dockerfile.sidecar`, `bin/sidecar-smoke` and `bin/probe-kind`; see `bins/README.md` |
 | `tests/workspace_policy.rs` | Rules over the whole workspace |
-| `proto/` | `helper.v1.schema.json`, generated from `bma-proto` and pinned by its `.sha256`; `examples/` validate against it. Rewrite both with `BMA_PROTO_WRITE=1 cargo test -p bma-proto --test schema_roundtrip` |
+| `proto/` | `helper.v1.schema.json`, generated from `bma-proto` and pinned by its `.sha256`; `examples/` validate against it. Rewrite both with `BMA_PROTO_WRITE=1 cargo test -p bma-proto --test schema_roundtrip`. `exec.v1.schema.json` and `oauth.v1.schema.json` come from `bma-exec` the same way (`--test schema_roundtrip`, `--test oauth_schema`); `sidecar.v1.openapi.json` is the sidecar's contract |
 | `tests/conformance/app/` | A minimal Ultimate app (one `deviceSocket`, `@ultimat3/realtime` pinned exact) that `bma-tunnel`'s conformance test runs on Bun |
 | `fuzz/` | cargo-fuzz targets on their own pinned nightly, outside the workspace; run with `bin/fuzz` |
 | `vectors/` | The canonical request and pairing vectors, copied by hash, and the vault vectors, pinned by hash |

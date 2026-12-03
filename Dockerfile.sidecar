@@ -1,0 +1,58 @@
+# The cloud sidecar image (plan 104, slice 12): distroless, non-root (uid 65532), no shell.
+#
+#   docker build -f Dockerfile.sidecar -t bma-sidecar .   then   bin/sidecar-smoke
+#
+# Every base image is pinned by digest. To move one: `docker buildx imagetools inspect <tag>`,
+# copy the index digest, and say why in the pull request.
+#
+# Vendor CLIs:
+# - `op` 2.x (1Password) is pinned by the SHA-256 of its release zip. The hashes below were taken
+#   from zips downloaded from cache.agilebits.com on 2026-12-02 whose `op` binary verified with
+#   `gpg --verify op.sig op` against 1Password's code-signing key, fingerprint
+#   3FEF 9748 469A DBE1 5DA7 CA80 AC2D 6274 2012 EA22 (1Password publishes no checksum file; the
+#   signature is its documented verification). A new version repeats that check.
+# - `bws` (Bitwarden Secrets Manager) is NOT in the image: it is built from the Bitwarden SDK
+#   repository under the Bitwarden SDK License, which does not grant redistribution. Shipping it
+#   waits on the owner's license decision; until then the sidecar has no `bw` source.
+
+ARG RUST_IMAGE=rust:1.100.0-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126
+ARG FETCH_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ARG RUNTIME_IMAGE=gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+
+# --- op, downloaded and checked --------------------------------------------------------------
+FROM ${FETCH_IMAGE} AS op
+ARG TARGETARCH
+ARG OP_VERSION=2.43.0
+ARG OP_SHA256_AMD64=bf8618bc435d44f024459f31c7e6c55f7497dcc4f05caf0168c59edd1facc751
+ARG OP_SHA256_ARM64=1c346b87679da8e9457a0a2895501c5a3b9289f00f3bfdfdfdffd485eddf9857
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl unzip \
+ && rm -rf /var/lib/apt/lists/*
+RUN set -eu; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) sum="${OP_SHA256_AMD64}" ;; \
+      arm64) sum="${OP_SHA256_ARM64}" ;; \
+      *) echo "no pinned op for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/op.zip \
+      "https://cache.agilebits.com/dist/1P/op2/pkg/v${OP_VERSION}/op_linux_${TARGETARCH:-amd64}_v${OP_VERSION}.zip"; \
+    echo "${sum}  /tmp/op.zip" | sha256sum -c -; \
+    unzip -q /tmp/op.zip op -d /out; \
+    chmod 0755 /out/op
+
+# --- the binary --------------------------------------------------------------------------------
+FROM ${RUST_IMAGE} AS build
+WORKDIR /src
+# The image's toolchain is the pinned one: never let rust-toolchain.toml download another.
+ENV RUSTUP_TOOLCHAIN=1.100.0 CARGO_TERM_COLOR=never
+COPY . .
+RUN cargo build --release --locked -p bma-sidecar \
+ && cp target/release/bma-sidecar /bma-sidecar
+
+# --- the image ---------------------------------------------------------------------------------
+FROM ${RUNTIME_IMAGE}
+COPY --from=op --chown=0:0 /out/op /usr/local/bin/op
+COPY --from=build --chown=0:0 /bma-sidecar /usr/local/bin/bma-sidecar
+USER 65532:65532
+EXPOSE 8443 9090
+ENTRYPOINT ["/usr/local/bin/bma-sidecar"]

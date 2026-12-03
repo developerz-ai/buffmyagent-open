@@ -1,0 +1,49 @@
+[package]
+name = "bma-exec"
+version = "0.1.0"
+description = "The executor: ExecRequest v1 in, ExecResult v1 out, for the http, sql and mcp_http kinds"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The executor shared by the cloud sidecar and the desktop helper. Every HTTP byte goes through
+# bma-broker's client and every secret through bma-resolve: this crate has neither of its own.
+[dependencies]
+bma-broker = { path = "../bma-broker" }
+bma-canon = { path = "../bma-canon" }
+bma-resolve = { path = "../bma-resolve" }
+bma-types = { workspace = true }
+bma-vault = { path = "../bma-vault" }
+base64 = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+schemars = { workspace = true, features = ["derive", "std"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "time", "sync"] }
+tracing = { workspace = true }
+zeroize = { workspace = true, features = ["serde"] }
+# The `sql` kind (slice 10): Postgres and MySQL over rustls with the bundled webpki roots (the
+# aws-lc-rs provider, as everywhere else); no native-tls, no system store, no RSA auth backend.
+sqlx = { workspace = true, features = ["postgres", "mysql", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
+sqlparser = { workspace = true, features = ["visitor"] }
+futures-util = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "time", "rt", "rt-multi-thread", "macros", "io-util", "sync"] }
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+http-body-util = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+rcgen = { workspace = true }
+brotli = { workspace = true }
+jsonschema = { workspace = true }
+
+[lints]
+workspace = true

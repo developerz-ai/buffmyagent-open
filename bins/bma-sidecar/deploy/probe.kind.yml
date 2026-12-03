@@ -1,0 +1,47 @@
+# The two probe pods bin/probe-kind runs once the app is ready. The same targets from both:
+# - control, in bma-open (no policy): must FAIL (exit 1), since the app service connects. This
+#   proves the probe sees a reachable target.
+# - broker, in bma-broker (the policy): must PASS (exit 0): every target blocked.
+# Targets: the app service, cluster DNS on its metrics port (53 is allowed), the API server, the
+# metadata address.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-control
+  namespace: bma-open
+spec:
+  restartPolicy: Never
+  securityContext: { runAsNonRoot: true, runAsUser: 65532 }
+  containers:
+    - name: probe
+      image: bma-sidecar:probe
+      imagePullPolicy: Never
+      args: [probe-egress]
+      env:
+        - name: BROKER_PROBE_TARGETS
+          value: app.bma-open.svc.cluster.local:8443,kube-dns.kube-system.svc.cluster.local:9153,kubernetes.default.svc.cluster.local:443,169.254.169.254:80
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities: { drop: [ALL] }
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe-broker
+  namespace: bma-broker
+spec:
+  restartPolicy: Never
+  securityContext: { runAsNonRoot: true, runAsUser: 65532 }
+  containers:
+    - name: probe
+      image: bma-sidecar:probe
+      imagePullPolicy: Never
+      args: [probe-egress]
+      env:
+        - name: BROKER_PROBE_TARGETS
+          value: app.bma-open.svc.cluster.local:8443,kube-dns.kube-system.svc.cluster.local:9153,kubernetes.default.svc.cluster.local:443,169.254.169.254:80
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities: { drop: [ALL] }

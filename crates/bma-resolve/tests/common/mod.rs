@@ -98,10 +98,21 @@ pub fn sealed(
     plain: &ItemPlain,
     recipient: &dyn Decapsulator,
 ) -> SealedItem {
+    sealed_at(org_id, item, 1, plain, recipient)
+}
+
+/// [`sealed`] at `version`.
+pub fn sealed_at(
+    org_id: &str,
+    item: ItemId,
+    version: u64,
+    plain: &ItemPlain,
+    recipient: &dyn Decapsulator,
+) -> SealedItem {
     let address = ItemAddress {
         org: org(org_id),
         item,
-        version: 1,
+        version,
     };
     let version = write_version(
         &WRITER,

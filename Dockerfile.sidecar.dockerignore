@@ -1,0 +1,14 @@
+# The build context of Dockerfile.sidecar (BuildKit reads <Dockerfile>.dockerignore): the
+# workspace sources only, never target/, tmp/, .git or an .env file.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!clippy.toml
+!src/
+!crates/
+!bins/
+!proto/
+!vectors/
+**/target
+**/.env*

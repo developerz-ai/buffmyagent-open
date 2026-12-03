@@ -1,0 +1,124 @@
+# SQL connections: roles and how a statement runs
+
+An agent can run one SQL statement at a time against your Postgres or MySQL database without ever holding the password. The executor (the desktop helper or the cloud sidecar) opens the connection, runs the statement and returns the rows. This page is the role setup to copy, then what the executor does and does not promise.
+
+Code: `crates/bma-exec/src/sql/`. Tests: `crates/bma-exec/tests/sql_pg.rs`, `sql_mysql.rs`, `classify_cases.rs`.
+
+## The four layers
+
+Each layer holds on its own. The strongest is the one you set up.
+
+| # | Layer | Read connection | Write connection |
+|---|---|---|---|
+| 1 | The database role, below | `SELECT` only, on the schemas you choose | The grants you choose. Never a superuser, never the schema's owner |
+| 2 | The transaction | Postgres: the session starts with `default_transaction_read_only = on`, then `BEGIN READ ONLY`. MySQL: `SET SESSION transaction_read_only = ON`, then `START TRANSACTION READ ONLY` (the session setting is what refuses DDL: MySQL commits a transaction before a DDL statement and runs it outside). Always `ROLLBACK` | `BEGIN`, `COMMIT` on success, `ROLLBACK` on error |
+| 3 | Timeouts | Postgres: `SET LOCAL statement_timeout` (the call's deadline), `lock_timeout = 5s`, `idle_in_transaction_session_timeout`. MySQL: `max_execution_time`, `innodb_lock_wait_timeout = 5`, `lock_wait_timeout = 5`, and a client timer that sends `KILL QUERY` | Same |
+| 4 | The classifier | Only `read` runs | `admin` is refused, `destructive` and `unknown` pass the "Destroying data" gate first, and so does any statement that calls a function off the pure list (below) |
+
+A function called from a `SELECT` can write (`SELECT my_func()`, `SELECT lo_unlink(1)`). `dblink*` is not in that group: it opens its own session, where this call's read-only transaction does not reach, so a call to it is `admin` on every connection. The classifier cannot see into it. On a read connection layers 1 and 2 stop it: `sql_pg.rs` and `sql_mysql.rs` prove layer 2 alone, a role that owns the table runs a writing function on a read connection and gets `X_SQL_READ_ONLY`, and `src/sql/read_only_tests.rs` sends a plain `INSERT` (and, on MySQL, `CREATE TABLE` and `DROP TABLE`) straight into a read session past the classifier, refused the same way. A statement classed `read` runs in a read-only transaction on a write connection as well, which also stops a pure-looking call that resolves to a user's own function (`lower(1)` when the role defines `lower(integer)`). On a write connection nothing below the classifier would stop a call in any other statement, so a `read`, `write` or `ddl` statement that calls a function outside `PURE_FUNCTIONS` (`crates/bma-exec/src/sql/calls.rs`: aggregates, window functions, text, numbers, dates, JSON accessors, `generate_series`; not `nextval`, which advances a sequence; unqualified or `pg_catalog.` names only) is treated as `unknown`: gated as `destructive`, and its result's class is `unknown`. `Classified.calls_functions` says so. If this fires on ordinary work, widen the list; do not loosen the rule.
+
+## Postgres roles
+
+Run these as the database's owner, not through an agent. Replace `app`, `public` and the passwords.
+
+A read connection:
+
+```sql
+CREATE ROLE agent_read LOGIN PASSWORD 'choose-a-long-password';
+GRANT CONNECT ON DATABASE app TO agent_read;
+GRANT USAGE ON SCHEMA public TO agent_read;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_read;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO agent_read;
+ALTER ROLE agent_read SET default_transaction_read_only = on;
+```
+
+A write connection, with only the grants it needs:
+
+```sql
+CREATE ROLE agent_write LOGIN PASSWORD 'choose-another-long-password';
+GRANT CONNECT ON DATABASE app TO agent_write;
+GRANT USAGE ON SCHEMA public TO agent_write;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO agent_write;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO agent_write;
+```
+
+Do not grant `CREATE` on the schema, `TRUNCATE`, ownership of any table, `pg_read_server_files`, `pg_write_server_files`, `pg_execute_server_program` or membership in another role.
+
+## MySQL users
+
+```sql
+CREATE USER 'agent_read'@'%' IDENTIFIED BY 'choose-a-long-password';
+GRANT SELECT ON app.* TO 'agent_read'@'%';
+
+CREATE USER 'agent_write'@'%' IDENTIFIED BY 'choose-another-long-password';
+GRANT SELECT, INSERT, UPDATE, DELETE ON app.* TO 'agent_write'@'%';
+```
+
+Do not grant `FILE`, `SUPER`, `PROCESS`, `CREATE USER`, `GRANT OPTION`, `DROP` or `ALTER`. Narrow `'%'` to the executor's address when you can.
+
+"Test connection" (`probe`) reports `is_superuser`, `can_create`, `can_write_any` and the server version, in a read-only session. A read connection whose role can write, create or administer gets a warning pointing here. It does not block.
+
+## The sealed item
+
+| Field | Value |
+|---|---|
+| Injection | `sql_password`. Any other injection is `X_SECRET_FORMAT_UNSUPPORTED` |
+| Value | The JSON object `{"user": "agent_read", "password": "..."}`. The vault's binding has no user field, so the user travels inside the sealed value, as the `aws_sigv4` value does. Any other shape is `X_SECRET_FORMAT_UNSUPPORTED`; a password under 4 bytes is `X_SECRET_VALUE_INVALID` (it could not be scrubbed) |
+| Binding | Exactly one host and one port, and the database. No database is `X_SECRET_FORMAT_UNSUPPORTED` |
+| `allow_private` | Only for a database on your own machine or network, used through the desktop helper with the connection marked local on that PC |
+
+The connection row names the same one host and port; the resolver refuses a row whose hosts differ from the sealed ones, and the sealed binding must admit the row's host and port. A connection without a secret is refused for SQL with `X_SECRET_NOT_FOUND` (cause `sql needs a secret`). The connection's scope `mode` (`read` or `write`) decides which column of the tables here applies.
+
+## What each class does
+
+The classes are the vocabulary the gate matches on. `crates/bma-exec/tests/classify_cases.rs` holds the table of statements.
+
+| Class | Statements | Read connection | Write connection |
+|---|---|---|---|
+| `read` | `SELECT` without `INTO` and without a locking clause, `SHOW`, `DESCRIBE`, `EXPLAIN` whose every option only shapes the plan (`FORMAT`, `VERBOSE`, `COSTS`, `SETTINGS`, `BUFFERS`, `WAL`, `TIMING`, `SUMMARY`, `MEMORY`, `SERIALIZE`, `GENERIC_PLAN`), `VALUES`, `WITH` whose every part reads | Runs | Runs in a read-only transaction (`unknown`, and writable past the gate, when it calls a function off the pure list) |
+| `write` | `INSERT`, `UPDATE` or `DELETE` with a `WHERE`, `MERGE`, `SELECT ... FOR UPDATE` or `FOR SHARE`, `LOCK`, `EXPLAIN` of a write with `ANALYZE`, `ANALYSE` (any value) or an option not in the plan-only list | `X_SQL_READ_ONLY` | Runs |
+| `ddl` | `CREATE` of a table, view, index, schema, sequence, type, domain or policy (not `OR REPLACE` or `OR ALTER`), `ALTER TABLE` that only adds, `COMMENT`, `SELECT INTO` | `X_SQL_READ_ONLY` | Runs |
+| `destructive` | `DROP`, `TRUNCATE`, `RENAME`, `DELETE` or `UPDATE` with no `WHERE`, `MERGE ... ON TRUE` with an unconditioned `WHEN MATCHED THEN DELETE` (another always-true join, such as `ON 1 = 1`, stays `write`), `CREATE OR REPLACE` or `OR ALTER` of a view (the old definition is lost), any other `ALTER`, `ALTER VIEW` included | `X_SQL_READ_ONLY` | Runs past the "Destroying data" gate |
+| `admin` | `GRANT`, `REVOKE`, `SET ROLE`, `SET SESSION AUTHORIZATION`, `SET GLOBAL`, roles and users, `ALTER SYSTEM`, extensions, `COPY` to or from a file or program, `LOAD DATA`, `INTO OUTFILE` and `DUMPFILE`, `CALL`, `DO`, `LISTEN`, `NOTIFY`, `VACUUM`, `ANALYZE`, `KILL` | `X_SQL_READ_ONLY` | `X_SQL_DIALECT`: run these yourself |
+| `unknown` | Did not parse, or not in this table (`SET`, `BEGIN`, `PREPARE`, `EXECUTE`); a definition of code run later (`CREATE FUNCTION`, `PROCEDURE`, `TRIGGER`, `RULE`, `OPERATOR`, `CAST`, `AGGREGATE`, MySQL's `CREATE TRIGGER ... FOR EACH ROW DELETE ...`), whose body acts on a later call or event out of the classifier's sight; on a write connection, a `read`, `write` or `ddl` statement that calls a function off the pure list | `X_SQL_UNPARSEABLE` | Gated as `destructive`, then runs. The result's class stays `unknown` |
+
+- `bma_exec::sql::classify_for(dialect, sql, mode)` is the one classification: the executor runs a call under exactly the class it answers, and `POST /v1/classify/sql` answers with it. `classify(dialect, sql)` is `classify_for` on a write connection, the class a gate sees. A `CREATE EVENT` is `admin`.
+- The text is parsed with `sqlparser` in the request's dialect and the whole tree is walked: a `DELETE` inside a `WITH`, a locking clause in a subquery, a `SELECT INTO` anywhere raises the class. Keywords in strings, quoted names, comments and dollar-quoted bodies are not keywords. MySQL's executable comments (`/*!50000 DROP TABLE t */`) are read as the code the server runs. MariaDB's (`/*M!100100 ... */`), which the parser cannot expand, make the statement `unknown`.
+- The server reads quotes and backslashes as the classifier did. Every Postgres session starts with `standard_conforming_strings = on` (a startup option, which wins over a database or role setting). Every MySQL session pins `sql_mode` to MySQL 8's default (`ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION`), so a global `NO_BACKSLASH_ESCAPES`, `ANSI_QUOTES` or `ANSI` cannot end a string literal where the classifier saw it go on. A statement that relied on a different global mode behaves as under the default.
+- More than one statement is `X_SQL_MULTI_STATEMENT` before anything is resolved or dialed. The text is then sent as one prepared statement (Postgres extended protocol, MySQL binary protocol), which refuses a second statement on its own.
+- `COPY ... FROM STDIN` and `TO STDOUT` are classified but refused with `X_SQL_DIALECT`: there is no stream to carry them.
+- The parsed tree only classifies. The database receives the caller's exact text.
+
+## Parameters and rows
+
+Parameters are the canonical request's own form: `[{"t": "int8", "v": "42"}, {"t": "null", "v": null}]`, with `t` one of `null`, `bool`, `int8`, `float8`, `numeric`, `text`, `bytea` (base64url), `timestamptz` (`YYYY-MM-DDTHH:MM:SS.ffffffZ`) and `jsonb` (canonical JSON text). Every value is a string in its one spelling, so the hash an approval binds and the value the database receives come from the same text. On Postgres each value is bound under its type's oid (a null under oid 0, so the server infers its type); on MySQL a `numeric` or `timestamptz` is bound as text, which the server converts exactly (the session's time zone is UTC).
+
+Rows: `max_rows` defaults to 1000, ceiling 100000, zero is refused. Numbers beyond 2^53 and decimals are strings, bytes base64url, timestamps ISO 8601 (`Z` when the value is an instant: Postgres `timestamptz`, MySQL `TIMESTAMP`), JSON parsed. A type the encoder does not read is `{"unsupported_type": "<name>"}`: cast it to text in the statement. A cut set has `truncated: true` and `next: "add LIMIT and OFFSET or raise max_rows"`. Rows are scrubbed and written as JSON lines while they are read, and the lines never pass `limits.max_response_bytes`: a row that would pass it ends the read, the rows before it are kept (they are valid), and the result has `truncated: true` with `next: "add LIMIT and OFFSET or select fewer columns: the rows passed max_response_bytes"`. A call so holds at most that many bytes of lines, plus the rows it keeps as values (all of them while they fit in `inline_bytes`, then only the first 20). One row is the exception: the driver decodes it whole before its line is measured, so a single wide row (a large `text`, `bytea` or `json` value) sits in memory at its full size before the cap refuses it. The bound is the server's: up to 1 GB per field on Postgres, `max_allowed_packet` on MySQL (64 MB by default). Size the executor's memory for a few such rows per concurrent call (plan 112), or keep wide columns out of agent-facing roles. A per-session `temp_file_limit` would not help (it bounds the server's temporary files, not a row on the wire, and needs a superuser), so none is set. Over `inline_bytes`, every line goes to a handle and the result keeps the first 20. Every string value, every JSON object key and every column name is scrubbed of the password's forms.
+
+## Connection and TLS
+
+- The address goes through the broker's resolver and screen (`bma_broker::screen`, slice 04) before any socket is opened. On the cloud profile a metadata, link-local, loopback or private answer is `X_HOST_PRIVATE_ADDRESS`; one refused answer refuses the call.
+- The driver dials the screened address only: Postgres with `hostaddr`, MySQL with the address as host. TLS still verifies the bound name: Postgres `host` is the bound name, MySQL `tls_sni_servername` is. So a name is resolved once, by the broker, and there is no window between the check and the dial. This needs `sqlx` 0.9.1 or later (`Cargo.lock` pins 0.9.1).
+- TLS is required, `sslmode=verify-full` equivalent: the chain against the bundled webpki roots (rustls, aws-lc-rs; never the system store), the name against the bound host.
+- The one exception: a loopback or private address on the helper profile, with `allow_private` in the sealed binding and the connection marked local at that PC. On a loopback address the connection uses TLS when the server offers it, unverified, and plain TCP when it does not. On any other private address (the LAN, a VPN) TLS is required, unverified: Postgres `sslmode=require`, MySQL `REQUIRED`. A public address is always verified, even on the helper.
+- Residual risk on a private address: `sqlx` 0.9.1 answers whatever password challenge the server sends (Postgres cleartext and MD5, MySQL `mysql_native_password`) and offers no hook to refuse all but SCRAM, and with no CA field there is nothing to verify the server's certificate against. Required TLS keeps the password off the wire for a passive listener, but an active impostor at that address, with any certificate, can ask for the password in cleartext (Postgres) or for a challenge response it can attack offline. Mitigation on your side: set `password_encryption = scram-sha-256` and `scram-sha-256` in `pg_hba.conf` (MySQL: `caching_sha2_password`), and bind `allow_private` only to addresses you control. Follow-up: verify a private server's certificate once the vault carries a CA, and refuse non-SCRAM authentication when the driver allows it.
+- Errors while connecting are fixed causes (`unreachable`, `authentication failed`, `database not found`, `tls handshake failed` as `X_HOST_TLS`), never the driver's text, the host or the connection string. A statement's error is its SQLSTATE (and MySQL's error number) with a fixed description of that code or its class, such as `22P02: invalid value for the type`: never the server's message, which quotes row data and object names. A syntax error keeps only its position.
+- Postgres options read nothing from the executor's environment: `sqlx` starts them from `PGHOST`, `PGHOSTADDR`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `PGSSLMODE`, `PGSSLROOTCERT`, `PGAPPNAME`, `PGSSLCERT`, `PGSSLKEY` and `PGOPTIONS`, and the executor replaces every one it can (the root certificate with an empty PEM, so no root joins the bundled ones). `PGSSLCERT`, `PGSSLKEY` and `PGOPTIONS` have no setter that clears them, so when one is set the call is refused, `X_SQL_CONNECT` with cause `PGOPTIONS, PGSSLCERT or PGSSLKEY is set in the executor's environment`. Unset them for the helper. MySQL's options read no environment.
+
+## Timeouts and cancelling
+
+The deadline is `limits.deadline_ms`: 30 s by default, 600 s at most. On Postgres the server's `statement_timeout` is the deadline and fires first; a client timer 1.5 s later cancels from a second connection (`pg_cancel_backend`). On MySQL the client timer is the deadline and sends `KILL QUERY` from a second connection, because an interrupted `SLEEP` returns instead of failing; `max_execution_time` (1.5 s later, `SELECT` only) is the server's backstop. Either way the answer is `X_SQL_TIMEOUT`. The whole session, from the dial through the setup statements, the caller's statement and `COMMIT`, runs inside the deadline plus that 1.5 s: past it the cancel runs. Postgres never applies `statement_timeout` to `COMMIT` (deferred triggers run there too), so `COMMIT` has only what is left of the client's deadline and a cancel rolls it back (`sql_pg.rs`, `commit_runs_inside_the_deadline`). "Test connection" runs inside the same deadline. When the call itself is dropped mid-statement (the tunnel request was cancelled), the same cancel runs in the background.
+
+## Pools and the password's lifetime
+
+Nothing is pooled yet: each call opens one connection and closes it at its end, so a session never crosses an org, a connection, a role or a secret version, and `secret.evict`, a version change and the kill switch need nothing extra. Slice 19 owns pools keyed by org, connection, role and secret version, with a reset before reuse and a drop when the reset fails.
+
+The stated exception to "a secret lives for one call": the driver takes the password as text. It is copied out of the sealed value once into a zeroized string, and the driver's connect options hold a copy (not zeroized) until the connection is open; the cancel guard keeps a clone of those options until the statement ends or the cancel has run. With slice 19 the options live as long as the pool.
+
+## Known limits and follow-ups
+
+- **CA certificate in the sealed item.** The spec allows an optional CA (at most 16 KiB PEM) for a private CA. The vault format has no field for it yet; until it does, only certificates that chain to the bundled webpki roots are accepted. Follow-up: add the field in `bma-vault`, then pass it as the driver's root certificate.
+- **Unix sockets.** The sealed binding names hosts and ports only, so a Unix socket target is not supported.
+- **MySQL on a local server without TLS.** No RSA backend is compiled in (the `rsa` crate has an open advisory), so `caching_sha2_password` full authentication needs TLS. A local server without TLS works once its password cache is warm, or with TLS turned on, which MySQL 8 does by default.
+- **MariaDB** has no `max_execution_time`; the client timer and `KILL QUERY` still hold.
+- **Statements `sqlparser` 0.64 does not parse** (`TABLE t`, MySQL's `LOCK IN SHARE MODE`) are `unknown`: refused on a read connection, gated on a write connection. Fix the classifier rather than loosen the rule.

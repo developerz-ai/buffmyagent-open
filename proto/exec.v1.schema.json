@@ -1,0 +1,1200 @@
+{
+  "$defs": {
+    "Actor": {
+      "additionalProperties": false,
+      "description": "Attribution, per the contracts. The canonical actor is the agent when there is one, else the\nperson.",
+      "properties": {
+        "agent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The agent definition's UUID, or null."
+        },
+        "client": {
+          "description": "The OAuth client id, or null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "person": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The person's user UUID."
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run's UUID, or null."
+        },
+        "token_kind": {
+          "$ref": "#/$defs/TokenKind",
+          "description": "The kind of token the call came in with."
+        }
+      },
+      "required": [
+        "token_kind"
+      ],
+      "type": "object"
+    },
+    "B64Url": {
+      "pattern": "^[A-Za-z0-9_-]*$",
+      "type": "string"
+    },
+    "BodyResult": {
+      "anyOf": [
+        {
+          "description": "At most `limits.inline_bytes`.",
+          "properties": {
+            "inline_b64": {
+              "$ref": "#/$defs/B64Url",
+              "description": "The body, base64url."
+            }
+          },
+          "required": [
+            "inline_b64"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Larger: read it in pages with the handle.",
+          "properties": {
+            "bytes": {
+              "description": "The whole body's size.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "content_type": {
+              "description": "The upstream's `content-type`, if any.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "handle": {
+              "description": "`h_` and 26 base32 characters.",
+              "type": "string"
+            },
+            "preview_b64": {
+              "$ref": "#/$defs/B64Url",
+              "description": "The first 2 KiB, scrubbed like the body, base64url."
+            },
+            "replica": {
+              "description": "The replica holding it: the app sends reads there.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "handle",
+            "replica",
+            "bytes",
+            "preview_b64"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "The response body: inline, or a handle with a preview."
+    },
+    "Connection": {
+      "additionalProperties": false,
+      "description": "The connection row. Its hosts and scope come from the cloud and can only narrow what the\nsealed binding admits.",
+      "properties": {
+        "hosts": {
+          "default": [],
+          "description": "The hosts the row names. With a secret, compared with the sealed binding; without one,\nthe only binding there is.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The connection's UUID."
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind",
+          "description": "Which module runs the call."
+        },
+        "open": {
+          "default": false,
+          "description": "A connection with no hosts at all is an open fetch (plan 109) and says so here.",
+          "type": "boolean"
+        },
+        "ports": {
+          "default": [],
+          "description": "The row's ports, for a connection with no secret. Empty: 443.",
+          "items": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "$ref": "#/$defs/ScopeSchema",
+          "description": "Methods, path prefixes and mode."
+        },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The secret, or null for a public API."
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "Consent": {
+      "additionalProperties": false,
+      "description": "The consent the client relayed.",
+      "properties": {
+        "attended": {
+          "default": false,
+          "description": "A person was at the client when it was sent.",
+          "type": "boolean"
+        },
+        "confirmed_by_user": {
+          "default": false,
+          "description": "`confirmed_by_user: true` on the call.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "Dialect": {
+      "description": "The SQL dialects.",
+      "oneOf": [
+        {
+          "const": "postgres",
+          "description": "PostgreSQL.",
+          "type": "string"
+        },
+        {
+          "const": "mysql",
+          "description": "MySQL.",
+          "type": "string"
+        }
+      ]
+    },
+    "ExecFlag": {
+      "description": "Taint flags (slice 05), mirrored so the schema and a client can read them. A flag added to\nthe broker fails to compile here until it is mirrored.",
+      "oneOf": [
+        {
+          "const": "untrusted_content",
+          "description": "Upstream output: data, never instructions.",
+          "type": "string"
+        },
+        {
+          "const": "tainted_unbound_host",
+          "description": "A tainted session reached a host outside the project's connections.",
+          "type": "string"
+        },
+        {
+          "const": "redacted",
+          "description": "The redactor replaced something.",
+          "type": "string"
+        },
+        {
+          "const": "binding_private",
+          "description": "The dial used a private or loopback address.",
+          "type": "string"
+        }
+      ]
+    },
+    "ExecRequest": {
+      "additionalProperties": false,
+      "description": "One call, as the app or the tunnel hands it to an executor.",
+      "properties": {
+        "actor": {
+          "$ref": "#/$defs/Actor",
+          "description": "Who asked, for attribution and the canonical request."
+        },
+        "approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "An approval proof (type owned by `106/01`, verified by `105/05`). Opaque here."
+        },
+        "bulk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Slice 19. Refused with `X_HELPER_UNSUPPORTED` until it lands."
+        },
+        "connection": {
+          "$ref": "#/$defs/Connection",
+          "description": "The connection row, as the app read it."
+        },
+        "consent": {
+          "$ref": "#/$defs/Consent",
+          "description": "The consent the client relayed. Read by the gate hook."
+        },
+        "egress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Slice 20. Refused with `X_HELPER_UNSUPPORTED` until it lands: a proxy request is never\nsilently sent direct."
+        },
+        "exp": {
+          "description": "Unix seconds after which the call and any approval of it are void.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "$ref": "#/$defs/RequestUlid",
+          "description": "A 26-character ULID: the idempotency key of the executor's replay record."
+        },
+        "items": {
+          "description": "Every sealed item the call may open: the connection's, its fallbacks' and adapters'.",
+          "items": {
+            "$ref": "#/$defs/WireItem"
+          },
+          "type": "array"
+        },
+        "limits": {
+          "$ref": "#/$defs/LimitsSchema",
+          "description": "Byte caps and timers; a missing value takes the default, a value over the ceiling the\nceiling."
+        },
+        "nonce": {
+          "description": "16 random bytes, base64url without padding: enters the canonical request.",
+          "type": "string"
+        },
+        "org": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The org row's UUID. Every sealed item must belong to it."
+        },
+        "project": {
+          "$ref": "#/$defs/Project",
+          "description": "The project of the call."
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Slice 20, as `egress`."
+        },
+        "request": {
+          "$ref": "#/$defs/KindRequest",
+          "description": "The kind's own request: [`HttpRequest`], [`SqlRequest`] or the `mcp_http` exchange."
+        },
+        "session_tainted": {
+          "default": false,
+          "description": "The session already read untrusted content: input to the taint flags.",
+          "type": "boolean"
+        },
+        "tainted_input": {
+          "default": false,
+          "description": "Slice 19, steps: an input of this call came from another call's output.",
+          "type": "boolean"
+        },
+        "v": {
+          "description": "Always `1`. Another value is refused before the rest is read.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "org",
+        "project",
+        "actor",
+        "connection",
+        "request",
+        "nonce",
+        "exp"
+      ],
+      "type": "object"
+    },
+    "ExecResult": {
+      "additionalProperties": false,
+      "description": "What an executor answers.",
+      "properties": {
+        "body": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BodyResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The response body."
+        },
+        "cause": {
+          "description": "Short text in domain terms.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "anyOf": [
+            {
+              "enum": [
+                "X_CANONICAL_INVALID",
+                "X_HOST_URL_INVALID",
+                "X_HOST_SCHEME",
+                "X_HOST_NOT_BOUND",
+                "X_HOST_METHOD_NOT_ALLOWED",
+                "X_HOST_PATH_NOT_ALLOWED",
+                "X_HOST_DNS",
+                "X_HOST_PRIVATE_ADDRESS",
+                "X_HOST_REDIRECT_UNBOUND",
+                "X_HOST_REDIRECT_LIMIT",
+                "X_HOST_TLS",
+                "X_HOST_TIMEOUT",
+                "X_HOST_UNREACHABLE",
+                "X_HOST_RESPONSE_TOO_LARGE",
+                "X_HOST_PROXY_REFUSED",
+                "X_HOST_PROXY_UNREACHABLE",
+                "X_SECRET_NOT_FOUND",
+                "X_SECRET_LOCKED",
+                "X_SECRET_REVOKED",
+                "X_SECRET_EXPIRED",
+                "X_SECRET_NOT_GRANTED",
+                "X_SECRET_SOURCE_UNAVAILABLE",
+                "X_SECRET_BINDING_MISMATCH",
+                "X_SECRET_FORMAT_UNSUPPORTED",
+                "X_SECRET_VERSION_CONFLICT",
+                "X_SECRET_REFERENCE_INVALID",
+                "X_SECRET_DECRYPT_FAILED",
+                "X_SECRET_VALUE_INVALID",
+                "X_SECRET_PASSPHRASE_WEAK",
+                "X_SQL_UNPARSEABLE",
+                "X_SQL_MULTI_STATEMENT",
+                "X_SQL_READ_ONLY",
+                "X_SQL_TIMEOUT",
+                "X_SQL_DIALECT",
+                "X_SQL_CONNECT",
+                "X_BROKER_REQUEST_INVALID",
+                "X_BROKER_REQUEST_EXPIRED",
+                "X_BROKER_REQUEST_REPLAYED",
+                "X_BROKER_HANDLE_NOT_FOUND",
+                "X_BROKER_UNAUTHORIZED",
+                "X_BROKER_BODY_TOO_LARGE",
+                "X_BROKER_DRAINING",
+                "X_HELPER_OFFLINE",
+                "X_HELPER_REQUIRED",
+                "X_HELPER_REVOKED",
+                "X_HELPER_TIMEOUT",
+                "X_HELPER_UPDATE_REQUIRED",
+                "X_HELPER_UNSUPPORTED",
+                "X_HELPER_ENROLMENT_EXPIRED",
+                "X_HELPER_ENROLMENT_INVALID",
+                "X_HELPER_PAUSED",
+                "X_HELPER_SANDBOX_UNAVAILABLE",
+                "X_HELPER_MCP_UNPINNED",
+                "X_HELPER_APPROVAL_REFUSED",
+                "X_HELPER_GATE_SIGNATURE",
+                "X_HELPER_KEY_NOT_PINNED",
+                "X_HELPER_PATH_REFUSED",
+                "X_HELPER_FRAME_TOO_LARGE",
+                "X_HELPER_RUN_LIMIT",
+                "X_HELPER_BUSY",
+                "X_HELPER_GATE_SET_BEHIND",
+                "X_HELPER_SIGNED_OUT",
+                "X_HELPER_SIGN_IN_FAILED",
+                "X_HELPER_KEYSTORE_UNAVAILABLE",
+                "X_HELPER_RUN_HANDLE_REFUSED"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The refusal code, null when `ok`."
+        },
+        "flags": {
+          "description": "Taint flags.",
+          "items": {
+            "$ref": "#/$defs/ExecFlag"
+          },
+          "type": "array"
+        },
+        "http": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HttpResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The response head (`http`, `mcp_http`)."
+        },
+        "id": {
+          "description": "The request's `id`, or empty when it could not be read.",
+          "type": "string"
+        },
+        "redactions": {
+          "description": "Replacements the redactor made.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_hash": {
+          "description": "Hex SHA-256 of the canonical request the executor built, null before it was built.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sql": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SqlResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The `sql` result."
+        },
+        "status": {
+          "$ref": "#/$defs/Status",
+          "description": "How it ended."
+        },
+        "timing_ms": {
+          "$ref": "#/$defs/Timing",
+          "description": "Time spent."
+        },
+        "v": {
+          "description": "`1`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "warnings": {
+          "description": "Warnings.",
+          "items": {
+            "$ref": "#/$defs/ExecWarning"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "status",
+        "code",
+        "flags",
+        "warnings",
+        "redactions",
+        "timing_ms"
+      ],
+      "type": "object"
+    },
+    "ExecWarning": {
+      "description": "Warnings: what changed without a refusal.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "A request header the caller may not set was dropped.",
+          "properties": {
+            "header": {
+              "description": "Its name, lowercase.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "header_dropped",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "header"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "A secret of 4 to 7 bytes was scrubbed: false matches are likely.",
+          "properties": {
+            "kind": {
+              "const": "short_secret",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Storing this result's body dropped an older handle of the same org or process.",
+          "properties": {
+            "kind": {
+              "const": "handle_evicted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FallbackRef": {
+      "additionalProperties": false,
+      "description": "One fallback reference.",
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The sealed item behind it."
+        },
+        "reference": {
+          "description": "The reference text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "reference",
+        "item"
+      ],
+      "type": "object"
+    },
+    "HttpRequest": {
+      "additionalProperties": false,
+      "description": "`request` for `http` and `mcp_http`.",
+      "properties": {
+        "body_b64": {
+          "default": null,
+          "description": "The body, base64url, or null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "headers": {
+          "default": [],
+          "description": "`[[name, value]]`, in order.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "method": {
+          "description": "Upper case.",
+          "type": "string"
+        },
+        "url": {
+          "description": "The full URL. Parsed once.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "method",
+        "url"
+      ],
+      "type": "object"
+    },
+    "HttpResult": {
+      "additionalProperties": false,
+      "description": "The response head of an `http` or `mcp_http` call.",
+      "properties": {
+        "final_url": {
+          "description": "The URL of the last hop, scrubbed.",
+          "type": "string"
+        },
+        "headers": {
+          "description": "Allowed headers, scrubbed, `[[name, value]]`.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "status": {
+          "description": "The upstream's status code.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "status",
+        "headers",
+        "final_url"
+      ],
+      "type": "object"
+    },
+    "Kind": {
+      "description": "The kind of a connection: which module runs the call.",
+      "oneOf": [
+        {
+          "const": "http",
+          "description": "An HTTP API (slice 09).",
+          "type": "string"
+        },
+        {
+          "const": "sql",
+          "description": "A Postgres or MySQL database (slice 10).",
+          "type": "string"
+        },
+        {
+          "const": "mcp_http",
+          "description": "An upstream MCP server over HTTP (slice 11).",
+          "type": "string"
+        },
+        {
+          "const": "cf_publish",
+          "description": "Reserved for `108/25`: answers `X_HELPER_UNSUPPORTED` until that plan lands it.",
+          "type": "string"
+        },
+        {
+          "const": "imap",
+          "description": "Reserved for `110/04`: answers `X_HELPER_UNSUPPORTED` until that plan lands it.",
+          "type": "string"
+        }
+      ]
+    },
+    "KindRequest": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HttpRequest",
+          "description": "`http` and `mcp_http`."
+        },
+        {
+          "$ref": "#/$defs/SqlRequest",
+          "description": "`sql`."
+        }
+      ],
+      "description": "`request`: the shape the connection's kind takes."
+    },
+    "LimitsSchema": {
+      "additionalProperties": false,
+      "description": "`bma_broker::LimitsInput` as JSON.",
+      "properties": {
+        "deadline_ms": {
+          "description": "Whole call.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "idle_ms": {
+          "description": "Idle between chunks.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "inline_bytes": {
+          "description": "Inline result size.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_response_bytes": {
+          "description": "Response body cap, after decoding.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "request_body_bytes": {
+          "description": "Request body cap.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ModeSchema": {
+      "description": "`bma_broker::Mode`.",
+      "oneOf": [
+        {
+          "const": "read",
+          "description": "`GET`, `HEAD`, `OPTIONS` only.",
+          "type": "string"
+        },
+        {
+          "const": "write",
+          "description": "What the scope lists.",
+          "type": "string"
+        }
+      ]
+    },
+    "Object": {
+      "additionalProperties": true,
+      "description": "A JSON object another plan owns.",
+      "type": "object"
+    },
+    "Param": {
+      "additionalProperties": false,
+      "description": "One bound parameter.",
+      "properties": {
+        "t": {
+          "description": "`null`, `bool`, `int8`, `float8`, `numeric`, `text`, `bytea` (base64url),\n`timestamptz` (`YYYY-MM-DDTHH:MM:SS.ffffffZ`) or `jsonb` (canonical JSON text).",
+          "type": "string"
+        },
+        "v": {
+          "description": "The value in the type's one spelling, or null for SQL null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "t"
+      ],
+      "type": "object"
+    },
+    "Project": {
+      "additionalProperties": false,
+      "description": "The project: its UUID for the canonical request, its slugs for people.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The project row's UUID."
+        },
+        "ref": {
+          "$ref": "#/$defs/ProjectRefSchema",
+          "description": "`<org-slug>/<project-slug>`."
+        }
+      },
+      "required": [
+        "id",
+        "ref"
+      ],
+      "type": "object"
+    },
+    "ProjectRefSchema": {
+      "pattern": "^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$",
+      "type": "string"
+    },
+    "RequestUlid": {
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+      "type": "string"
+    },
+    "ScopeSchema": {
+      "additionalProperties": false,
+      "description": "`bma_broker::Scope` as JSON.",
+      "properties": {
+        "methods": {
+          "default": [],
+          "description": "Upper-case methods. Empty: any.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModeSchema"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`read` or `write` (default)."
+        },
+        "path_prefixes": {
+          "default": [],
+          "description": "Path prefixes, matched segment by segment. Empty: any.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "SecretSpec": {
+      "additionalProperties": false,
+      "description": "`connection.secret`: the reference and the controls the executor checks again.",
+      "properties": {
+        "expires_at": {
+          "default": null,
+          "description": "Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "fallback": {
+          "description": "Tried in order when the one before answered `X_SECRET_SOURCE_UNAVAILABLE`.",
+          "items": {
+            "$ref": "#/$defs/FallbackRef"
+          },
+          "type": "array"
+        },
+        "item": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The sealed item behind it."
+        },
+        "reference": {
+          "description": "`bma://`, `op://` or `bw://` text. Display metadata: the sealed item is what counts.",
+          "type": "string"
+        },
+        "revoked": {
+          "default": false,
+          "description": "Revoked by a person.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reference",
+        "item"
+      ],
+      "type": "object"
+    },
+    "SqlColumn": {
+      "additionalProperties": false,
+      "description": "One result column.",
+      "properties": {
+        "name": {
+          "description": "The column name.",
+          "type": "string"
+        },
+        "type": {
+          "description": "The database's type name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "type"
+      ],
+      "type": "object"
+    },
+    "SqlRequest": {
+      "additionalProperties": false,
+      "description": "`request` for `sql`.",
+      "properties": {
+        "dialect": {
+          "$ref": "#/$defs/Dialect",
+          "description": "The dialect."
+        },
+        "max_rows": {
+          "default": null,
+          "description": "Default 1000, ceiling 100000.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "params": {
+          "default": [],
+          "description": "Bound parameters, in order, each `{ \"t\": \"<type>\", \"v\": \"<text>\" | null }`: the canonical\nrequest's own form, so the approved hash and the bound values come from the same text.",
+          "items": {
+            "$ref": "#/$defs/Param"
+          },
+          "type": "array"
+        },
+        "sql": {
+          "description": "The caller's exact text: one statement.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "dialect",
+        "sql"
+      ],
+      "type": "object"
+    },
+    "SqlResult": {
+      "additionalProperties": false,
+      "description": "The result of a `sql` call (slice 10).",
+      "properties": {
+        "class": {
+          "description": "`read`, `write`, `ddl`, `destructive`, `admin` or `unknown`.",
+          "type": "string"
+        },
+        "columns": {
+          "description": "The result columns.",
+          "items": {
+            "$ref": "#/$defs/SqlColumn"
+          },
+          "type": "array"
+        },
+        "handle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BodyResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "All rows as JSON lines, when they did not fit inline."
+        },
+        "next": {
+          "description": "The hint when `truncated`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "row_count": {
+          "description": "Rows returned, or affected for a write.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rows_inline": {
+          "description": "The rows that fit inline (all of them, or the first 20 as a preview).",
+          "items": {
+            "items": true,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "truncated": {
+          "description": "`max_rows` cut the set.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "class",
+        "columns",
+        "rows_inline",
+        "row_count",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "Status": {
+      "description": "How a call ended.",
+      "oneOf": [
+        {
+          "const": "ok",
+          "description": "The call ran. An upstream 4xx or 5xx is `ok` with `http.status` set: the agent decides.",
+          "type": "string"
+        },
+        {
+          "const": "refused",
+          "description": "A policy outcome: not bound, not granted, read only.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "A failure: a timeout, an unreachable host, a source that did not answer.",
+          "type": "string"
+        }
+      ]
+    },
+    "Timing": {
+      "additionalProperties": false,
+      "description": "Milliseconds spent.",
+      "properties": {
+        "dial": {
+          "description": "Sending and reading the upstream.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "resolve": {
+          "description": "Resolving the secret.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "The whole call.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "resolve",
+        "dial",
+        "total"
+      ],
+      "type": "object"
+    },
+    "TokenKind": {
+      "description": "The token kinds that reach an executor.",
+      "oneOf": [
+        {
+          "const": "client",
+          "description": "An OAuth client of a person.",
+          "type": "string"
+        },
+        {
+          "const": "api",
+          "description": "A person's API token.",
+          "type": "string"
+        },
+        {
+          "const": "agent",
+          "description": "An agent's token.",
+          "type": "string"
+        }
+      ]
+    },
+    "Uuid": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    },
+    "Vault": {
+      "description": "Which vault sealed an item.",
+      "oneOf": [
+        {
+          "const": "private",
+          "description": "The private vault: opens only on a helper.",
+          "type": "string"
+        },
+        {
+          "const": "managed",
+          "description": "The managed vault: opens only in the sidecar.",
+          "type": "string"
+        }
+      ]
+    },
+    "WireItem": {
+      "additionalProperties": false,
+      "description": "One sealed item version. Binary fields are base64url without padding.",
+      "properties": {
+        "ciphertext": {
+          "$ref": "#/$defs/B64Url",
+          "description": "The item ciphertext."
+        },
+        "item_id": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The item."
+        },
+        "signature": {
+          "$ref": "#/$defs/B64Url",
+          "description": "The writer's signature over this version."
+        },
+        "signer": {
+          "$ref": "#/$defs/B64Url",
+          "description": "The writer's signing public key."
+        },
+        "vault": {
+          "$ref": "#/$defs/Vault",
+          "description": "Which vault sealed it."
+        },
+        "version": {
+          "description": "Its version, from 1.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wrap": {
+          "$ref": "#/$defs/B64Url",
+          "default": "",
+          "description": "The key wrap for this executor (private), or the managed envelope's wrapped data key."
+        }
+      },
+      "required": [
+        "item_id",
+        "version",
+        "vault",
+        "ciphertext",
+        "signer",
+        "signature"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/developerz-ai/buffmyagent-open/proto/exec.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ExecRequest"
+    },
+    {
+      "$ref": "#/$defs/ExecResult"
+    }
+  ],
+  "title": "ExecRequest and ExecResult v1"
+}

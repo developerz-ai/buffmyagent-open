@@ -1,0 +1,161 @@
+//! The exec message is strict: an unknown field, another version, a missing field, a replayed
+//! or expired request are refused before anything is resolved or dialed.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+#[path = "../../bma-broker/tests/support/mod.rs"]
+mod support;
+
+mod exec_support;
+
+use std::sync::Arc;
+
+use bma_exec::Status;
+use bma_types::Code;
+use exec_support::{NOW, bytes, executor, http_request};
+use serde_json::{Value, json};
+use support::{Net, Pki, broker};
+
+fn exec_on_nothing() -> (bma_exec::Executor, Arc<Net>) {
+    let net = Arc::new(Net::default());
+    (executor(broker(&net, &Pki::new()), "replica-a"), net)
+}
+
+fn request() -> Value {
+    http_request("https://api.example.com/", &["api.example.com"])
+}
+
+async fn code_of(exec: &bma_exec::Executor, request: &Value) -> Option<Code> {
+    exec.run_json(&bytes(request)).await.code
+}
+
+#[tokio::test]
+async fn an_unknown_top_level_field_is_refused() {
+    let (exec, net) = exec_on_nothing();
+    let mut message = request();
+    message["extra"] = json!(true);
+    let result = exec.run_json(&bytes(&message)).await;
+    assert_eq!(result.code, Some(Code::BrokerRequestInvalid));
+    assert_eq!(result.status, Status::Refused);
+    // The id is echoed when it reads as one, so the caller can match the answer.
+    assert_eq!(result.id, message["id"].as_str().unwrap());
+    assert!(net.dialed.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_nested_field_is_refused() {
+    let (exec, _) = exec_on_nothing();
+    for path in ["connection", "actor", "project", "limits", "request"] {
+        let mut message = request();
+        message[path]["sneaky"] = json!("x");
+        // `request` is parsed by its kind, as strictly as the rest.
+        assert_eq!(
+            code_of(&exec, &message).await,
+            Some(Code::BrokerRequestInvalid),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn another_version_is_unsupported_even_with_new_fields() {
+    let (exec, _) = exec_on_nothing();
+    let mut message = request();
+    message["v"] = json!(2);
+    message["field_of_v2"] = json!({});
+    assert_eq!(
+        code_of(&exec, &message).await,
+        Some(Code::HelperUnsupported)
+    );
+    message.as_object_mut().unwrap().remove("v");
+    assert_eq!(
+        code_of(&exec, &message).await,
+        Some(Code::HelperUnsupported)
+    );
+}
+
+#[tokio::test]
+async fn a_missing_nonce_or_a_bad_shape_is_refused() {
+    let (exec, _) = exec_on_nothing();
+    let mut message = request();
+    message.as_object_mut().unwrap().remove("nonce");
+    assert_eq!(
+        code_of(&exec, &message).await,
+        Some(Code::BrokerRequestInvalid)
+    );
+    for (field, value) in [
+        ("nonce", json!("short")),
+        ("id", json!("not-a-ulid")),
+        ("org", json!("ORG")),
+    ] {
+        let mut message = request();
+        message[field] = value;
+        assert_eq!(
+            code_of(&exec, &message).await,
+            Some(Code::BrokerRequestInvalid),
+            "{field}"
+        );
+    }
+    assert_eq!(
+        exec.run_json(b"{not json").await.code,
+        Some(Code::BrokerRequestInvalid)
+    );
+}
+
+#[tokio::test]
+async fn a_replayed_id_is_refused() {
+    let (exec, _) = exec_on_nothing();
+    let message = request();
+    let first = exec.run_json(&bytes(&message)).await;
+    assert_ne!(first.code, Some(Code::BrokerRequestReplayed));
+    let second = exec.run_json(&bytes(&message)).await;
+    assert_eq!(second.code, Some(Code::BrokerRequestReplayed));
+}
+
+#[tokio::test]
+async fn an_expired_request_is_refused_and_not_recorded() {
+    let (exec, _) = exec_on_nothing();
+    let mut message = request();
+    message["exp"] = json!(NOW);
+    assert_eq!(
+        code_of(&exec, &message).await,
+        Some(Code::BrokerRequestExpired)
+    );
+    message["exp"] = json!(NOW + 60);
+    assert_ne!(
+        code_of(&exec, &message).await,
+        Some(Code::BrokerRequestReplayed)
+    );
+}
+
+#[tokio::test]
+async fn bulk_egress_and_proxy_are_never_silently_ignored() {
+    let (exec, net) = exec_on_nothing();
+    for field in ["bulk", "egress", "proxy"] {
+        let mut message = request();
+        message[field] = json!({ "mode": "byo" });
+        assert_eq!(
+            code_of(&exec, &message).await,
+            Some(Code::HelperUnsupported),
+            "{field}"
+        );
+    }
+    assert!(net.dialed.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_actor_without_a_person_or_agent_is_refused() {
+    let (exec, _) = exec_on_nothing();
+    let mut message = request();
+    message["actor"]["person"] = Value::Null;
+    assert_eq!(
+        code_of(&exec, &message).await,
+        Some(Code::BrokerRequestInvalid)
+    );
+    let mut message = request();
+    message["actor"]["token_kind"] = json!("agent");
+    assert_eq!(
+        code_of(&exec, &message).await,
+        Some(Code::BrokerRequestInvalid)
+    );
+}

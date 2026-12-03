@@ -1,0 +1,240 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "BuffMyAgent cloud sidecar",
+    "version": "1.0.0",
+    "description": "The contract between the app and the cloud sidecar (plan 104, slice 12). Port $PORT (default 8443). Prometheus text at GET /metrics on $METRICS_PORT (default 9090), outside this document. Every /v1 route needs a bearer token (BROKER_APP_TOKEN or BROKER_APP_TOKEN_NEXT). Transport errors are HTTP statuses with the body {code, cause}: 400 malformed, 401 bearer, 404 unknown route or handle, 405 method, 408 a body not read within 30 s, 413 over 40 MiB, 503 draining or busy (X_HELPER_BUSY, retry later: more than $BROKER_MAX_IN_FLIGHT /v1 calls at once, default 256, or a body that would take the bodies in flight past $BROKER_MAX_BODY_BYTES_IN_FLIGHT bytes, default 512 MiB; a body reserves its Content-Length, or 40 MiB without one). The sidecar enforces no gate: until slice 25's signed gates the app's policy decides, and every call the app sends is run. An execution outcome is HTTP 200 with ExecResult.status. Until slice 25's approval store shared by every replica, an ExecRequest carrying an approval is refused with X_HELPER_UNSUPPORTED and nothing is dialed. Not served yet: /v1/exec/batch (slice 19), the vault and key routes (25, 27), /v1/watch/tick (21), /v1/egress/* (22), /v1/proxyprov/* (26)."
+  },
+  "components": {
+    "securitySchemes": {
+      "app": { "type": "http", "scheme": "bearer" }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["code", "cause"],
+        "additionalProperties": false,
+        "properties": {
+          "code": { "type": "string", "pattern": "^X_[A-Z_]+$" },
+          "cause": { "type": "string" }
+        }
+      },
+      "ExecRequest": {
+        "description": "ExecRequest v1, proto/exec.v1.schema.json (bma-exec).",
+        "type": "object"
+      },
+      "ExecResult": {
+        "description": "ExecResult v1, proto/exec.v1.schema.json (bma-exec).",
+        "type": "object",
+        "required": ["v", "id", "status"],
+        "properties": {
+          "v": { "const": 1 },
+          "id": { "type": "string" },
+          "status": { "enum": ["ok", "refused", "error"] },
+          "code": { "type": ["string", "null"] },
+          "cause": { "type": ["string", "null"] }
+        }
+      },
+      "Outcome": {
+        "description": "A value or a refusal: status as in ExecResult; result when ok, else code and cause.",
+        "type": "object",
+        "required": ["status", "code", "cause", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "status": { "enum": ["ok", "refused", "error"] },
+          "code": { "type": ["string", "null"] },
+          "cause": { "type": ["string", "null"] },
+          "result": {}
+        }
+      },
+      "HandleRead": {
+        "type": "object",
+        "required": ["handle", "org", "project", "offset", "len"],
+        "additionalProperties": false,
+        "properties": {
+          "handle": { "type": "string", "pattern": "^h_[0-9a-z]{26}$" },
+          "org": { "type": "string", "format": "uuid" },
+          "project": { "type": "string", "format": "uuid" },
+          "offset": { "type": "integer", "minimum": 0 },
+          "len": { "type": "integer", "minimum": 0, "description": "At most 131072 bytes are returned." }
+        }
+      },
+      "ClassifyInput": {
+        "type": "object",
+        "required": ["dialect", "sql"],
+        "additionalProperties": false,
+        "properties": {
+          "dialect": { "enum": ["postgres", "mysql"] },
+          "sql": { "type": "string" },
+          "mode": { "enum": ["read", "write"], "default": "write", "description": "The connection's scope mode: the class answered is the one the executor enforces on such a connection" }
+        }
+      },
+      "Classified": {
+        "type": "object",
+        "required": ["class", "statement", "objects", "unbounded", "calls_functions", "statements"],
+        "properties": {
+          "class": { "enum": ["read", "write", "ddl", "destructive", "admin", "unknown"] },
+          "statement": { "type": "string" },
+          "objects": { "type": "array", "items": { "type": "string" } },
+          "unbounded": { "type": "boolean" },
+          "calls_functions": { "type": "boolean", "description": "Calls a function outside the pure list: on a write connection the statement is gated as unknown" },
+          "statements": { "type": "integer", "minimum": 0, "description": "Statements in the text: anything but 1 is refused by exec with X_SQL_MULTI_STATEMENT" }
+        }
+      },
+      "Evict": {
+        "type": "object",
+        "required": ["org", "item_ids"],
+        "additionalProperties": false,
+        "properties": {
+          "org": { "type": "string", "format": "uuid" },
+          "item_ids": { "type": "array", "items": { "type": "string", "format": "uuid" } }
+        }
+      }
+    },
+    "responses": {
+      "Malformed": { "description": "X_BROKER_REQUEST_INVALID", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Unauthorized": { "description": "X_BROKER_UNAUTHORIZED", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "TooLarge": { "description": "X_BROKER_BODY_TOO_LARGE: over 40 MiB", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Timeout": { "description": "X_BROKER_REQUEST_INVALID, cause timeout: the body did not arrive within 30 s", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Draining": { "description": "X_BROKER_DRAINING while draining, or X_HELPER_BUSY past the in-flight limit or the body byte budget", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+    }
+  },
+  "paths": {
+    "/healthz": {
+      "get": {
+        "summary": "The process answers.",
+        "responses": { "200": { "description": "{\"status\":\"ok\"}" } }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "summary": "Ready for calls. 503 while draining. The key service check arrives with slice 25.",
+        "responses": {
+          "200": { "description": "{\"status\":\"ready\"}" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/exec": {
+      "post": {
+        "summary": "Runs one call. A v other than 1, or an approval (until slice 25), is an ExecResult with X_HELPER_UNSUPPORTED.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecRequest" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecResult" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/handles/read": {
+      "post": {
+        "summary": "Reads a page of a large result. Send it to the replica the result names.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HandleRead" } } } },
+        "responses": {
+          "200": { "description": "The bytes, at most 128 KiB", "content": { "application/octet-stream": {} } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": { "description": "X_BROKER_HANDLE_NOT_FOUND: unknown, expired, evicted or another owner's", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/classify/sql": {
+      "post": {
+        "summary": "Classifies one statement as a connection of mode (default write) enforces it: the same class /v1/exec runs it under. Pure.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ClassifyInput" } } } },
+        "responses": {
+          "200": { "description": "The class", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Classified" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/probe/sql": {
+      "post": {
+        "summary": "Probes a sql connection's role. The body is an ExecRequest whose request is exactly {\"dialect\": \"postgres\"} or {\"dialect\": \"mysql\"}: any other request, or none, is 400 with cause request.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecRequest" } } } },
+        "responses": {
+          "200": { "description": "result is the probe report", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/oauth/exchange": {
+      "post": {
+        "summary": "Exchanges an authorization code and seals the token set (proto/oauth.v1.schema.json). Answers references only. Until slice 25 gives the sidecar a token vault, every OAuth route answers status refused, X_HELPER_UNSUPPORTED.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/oauth/refresh": {
+      "post": {
+        "summary": "Refreshes a sealed token set. Answers references only.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/oauth/forget": {
+      "post": {
+        "summary": "Revokes and destroys a sealed token set.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/evict": {
+      "post": {
+        "summary": "Drops the items' cached values and every handle of the org on this replica. Send it to each replica.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Evict" } } } },
+        "responses": {
+          "204": { "description": "Dropped" },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    }
+  }
+}

@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# bin/dev: the inner loop. No binary exists yet, so there is nothing to serve: this type-checks
-# every crate and every test. The slice that adds the sidecar makes this command start it.
+# bin/dev: the inner loop. Type-checks every crate and every test, then runs the cloud sidecar on
+# $PORT (default 8443) with a bearer drawn for this run, printed once. `bin/dev --check` stops
+# after the type-check.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . bin/lib.sh
 use_pinned_tools
 need cargo
-exec cargo check --workspace --all-targets --locked "$@"
+cargo check --workspace --all-targets --locked
+[ "${1:-}" = --check ] && exit 0
+# A throwaway token for this process only: never a real one, never written to disk.
+token="dev-$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
+echo "sidecar bearer for this run: $token"
+exec env BROKER_APP_TOKEN="$token" cargo run --locked -p bma-sidecar

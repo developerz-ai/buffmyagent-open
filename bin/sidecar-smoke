@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# bin/sidecar-smoke: the sidecar image holds what it must and nothing else.
+#
+#   docker build -f Dockerfile.sidecar . && bin/sidecar-smoke     # builds again (cached) to get the id
+#   bin/sidecar-smoke --image bma-sidecar:local                   # an image already tagged
+#
+# Checks: the configured user is a non-root uid; no shell starts (/bin/sh, /bin/bash, /busybox/sh);
+# `op` 2.x is installed; started as the pod runs it (read-only root, every capability dropped, no
+# new privileges, a tmpfs /tmp) with a token, the process runs as that uid, /healthz and /readyz
+# answer 200, /v1/exec without a bearer answers 401 X_BROKER_UNAUTHORIZED, /metrics answers;
+# started with DATABASE_URL it exits 2; started read-only without the /tmp mount (where `op`'s
+# per-call HOME goes, BROKER_SCRATCH_DIR) it exits 2.
+#
+# Needs docker and curl: exit 75 when either is missing. Exit 1 when a check fails, 2 on bad usage.
+# Removes the containers it started; never an image.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+
+usage() {
+  echo 'usage: bin/sidecar-smoke [--image <ref>]' >&2
+  exit 2
+}
+
+image="${BMA_SIDECAR_IMAGE:-}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --image) [ "$#" -ge 2 ] || usage; image="$2"; shift 2 ;;
+    *) usage ;;
+  esac
+done
+
+need docker curl
+docker info >/dev/null 2>&1 || unavailable 'the docker daemon does not answer'
+
+fail() {
+  printf 'sidecar-smoke: FAIL %s\n' "$1" >&2
+  exit 1
+}
+pass() {
+  printf 'sidecar-smoke: ok   %s\n' "$1"
+}
+
+if [ -z "$image" ]; then
+  image="$(docker build -q -f Dockerfile.sidecar .)" || fail 'docker build -f Dockerfile.sidecar .'
+fi
+docker image inspect "$image" >/dev/null 2>&1 || fail "no image $image"
+
+containers=()
+cleanup() {
+  local id
+  for id in "${containers[@]}"; do docker rm -f "$id" >/dev/null 2>&1 || true; done
+}
+trap cleanup EXIT
+
+# 1. A non-root user in the image config.
+user="$(docker image inspect -f '{{.Config.User}}' "$image")"
+uid="${user%%:*}"
+case "$uid" in
+  '' | 0 | root) fail "the image user is '${user}': it must be a non-root uid" ;;
+  *[!0-9]*) fail "the image user is '${user}': name a numeric uid so runAsNonRoot can check it" ;;
+esac
+pass "image user is $user"
+
+# 2. No shell.
+for shell in /bin/sh /bin/bash /busybox/sh /usr/bin/sh; do
+  if docker run --rm --entrypoint "$shell" "$image" -c true >/dev/null 2>&1; then
+    fail "$shell starts in the image"
+  fi
+done
+pass 'no shell starts'
+
+# 3. op 2.x.
+op_version="$(docker run --rm --entrypoint /usr/local/bin/op "$image" --version 2>/dev/null)" \
+  || fail '/usr/local/bin/op does not run'
+case "$op_version" in 2.*) pass "op $op_version" ;; *) fail "op reports '$op_version', not 2.x" ;; esac
+
+# 4. Started as the pod runs it.
+token="$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')"
+id="$(docker run -d --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+  -e BROKER_APP_TOKEN="$token" -p 127.0.0.1::8443 -p 127.0.0.1::9090 "$image")" \
+  || fail 'the container does not start'
+containers+=("$id")
+port="$(docker port "$id" 8443/tcp | head -n1)"
+metrics="$(docker port "$id" 9090/tcp | head -n1)"
+if [ -z "$port" ] || [ -z "$metrics" ]; then fail 'no published port'; fi
+get() { curl -sS -o /dev/null -w '%{http_code}' --retry 20 --retry-all-errors --retry-delay 1 --retry-max-time 30 "$@"; }
+[ "$(get "http://$port/healthz")" = 200 ] || { docker logs "$id" >&2; fail '/healthz is not 200'; }
+pass '/healthz 200'
+[ "$(get "http://$port/readyz")" = 200 ] || fail '/readyz is not 200'
+pass '/readyz 200'
+answer="$(curl -sS -w ' %{http_code}' -X POST -H 'content-type: application/json' -d '{}' "http://$port/v1/exec")"
+case "$answer" in
+  *X_BROKER_UNAUTHORIZED*' 401') pass '/v1/exec without a bearer is 401 X_BROKER_UNAUTHORIZED' ;;
+  *) fail "/v1/exec without a bearer answered: $answer" ;;
+esac
+[ "$(get "http://$metrics/metrics")" = 200 ] || fail '/metrics is not 200'
+pass '/metrics 200'
+running_uid="$(docker top "$id" -eo pid,uid | awk 'NR == 2 { print $2 }')" || fail 'docker top cannot list the process'
+[ "$running_uid" = "$uid" ] || fail "the process runs as uid '$running_uid', not $uid"
+pass "the process runs as uid $running_uid"
+if docker logs "$id" 2>&1 | grep -q "$token"; then
+  fail 'the token is in the log'
+fi
+pass 'the token is not in the log'
+
+# 5. A database variable stops it.
+set +e
+out="$(docker run --rm -e BROKER_APP_TOKEN="$token" -e DATABASE_URL=postgres://db/x "$image" 2>&1)"
+code=$?
+set -e
+[ "$code" = 2 ] || fail "with DATABASE_URL it exited $code, not 2: $out"
+case "$out" in *'DATABASE_URL is set'*) ;; *) fail "with DATABASE_URL it said: $out" ;; esac
+pass 'DATABASE_URL refuses to start'
+
+# 6. A read-only root without the scratch mount stops it: op would have nowhere for its HOME.
+set +e
+out="$(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -e BROKER_APP_TOKEN="$token" "$image" 2>&1)"
+code=$?
+set -e
+[ "$code" = 2 ] || fail "read-only without /tmp it exited $code, not 2: $out"
+case "$out" in *'BROKER_SCRATCH_DIR'*) ;; *) fail "read-only without /tmp it said: $out" ;; esac
+pass 'a read-only scratch directory refuses to start'
+
+echo 'sidecar-smoke: passed'
