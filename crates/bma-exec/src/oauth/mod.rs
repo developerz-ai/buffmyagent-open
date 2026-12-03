@@ -55,7 +55,6 @@ use crate::executor::Executor;
 use crate::message::VERSION;
 use crate::oauth::endpoint::Origin;
 use crate::oauth::form::{CodeGrant, exchange_form};
-use crate::oauth::token::endpoint_binding;
 use crate::secret::resolve_wire;
 
 /// The prefix of every custodied set's name.
@@ -208,22 +207,7 @@ pub async fn forget(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
     };
     let (mut revoked, mut proxy_fallback) = (false, false);
     if let Some(url) = revocation {
-        // The refresh token goes only to the token endpoint's host: metadata that points the
-        // revocation elsewhere is refused, not followed.
-        endpoint_binding(&held.set.token_endpoint)?.check(&url)?;
-        let auth = held
-            .set
-            .client
-            .as_ref()
-            .map(|c| (c, held.set.client_id.as_str()));
-        // A bad login refuses, nothing forgotten; a proxy that fails is a revocation not done.
-        let login = way.login(exec).await?;
-        let hop = way.hop(login.as_ref())?;
-        let form = held.set.revoke_form();
-        if let Ok(answer) = endpoint::post(exec, &url, form, auth, hop.as_ref()).await {
-            revoked = (200..300).contains(&answer.status);
-            proxy_fallback = answer.fallback;
-        }
+        (revoked, proxy_fallback) = endpoint::revoke(exec, &held.set, &url, &way).await?;
     }
     let forgotten = custody.vault.forget(&key).await?;
     to_value(&Forgotten {

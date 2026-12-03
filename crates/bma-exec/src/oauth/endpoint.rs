@@ -15,6 +15,7 @@ use http::Method;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
+use crate::egress::Way;
 use crate::executor::Executor;
 use crate::oauth::client::ClientCredential;
 use crate::oauth::token::{self, BindingItem, TokenSet, copy_secret, endpoint_binding};
@@ -113,6 +114,39 @@ pub(crate) async fn post(
         body,
         fallback,
     })
+}
+
+/// Revokes `set` at `url` (RFC 7009), once, through `way`'s proxy. A revocation endpoint off the
+/// token endpoint's host and port is refused. Anything else that keeps the revocation from going
+/// (a proxy login that cannot be resolved, a bad hop, a proxy that fails, the provider's
+/// refusal) answers `(false, _)`: the caller forgets the set whatever happens. Never direct
+/// unless `fallback_direct`, which the second value reports.
+///
+/// # Errors
+///
+/// `X_HOST_NOT_BOUND` for a revocation endpoint off the token endpoint's host.
+pub(crate) async fn revoke(
+    exec: &Executor,
+    set: &TokenSet,
+    url: &BoundUrl,
+    way: &Way<'_>,
+) -> Result<(bool, bool), Refusal> {
+    // The refresh token goes only to the token endpoint's host: metadata that points the
+    // revocation elsewhere is refused, not followed.
+    endpoint_binding(&set.token_endpoint)?.check(url)?;
+    let auth = set.client.as_ref().map(|c| (c, set.client_id.as_str()));
+    let Ok(login) = way.login(exec).await else {
+        return Ok((false, false));
+    };
+    let Ok(hop) = way.hop(login.as_ref()) else {
+        return Ok((false, false));
+    };
+    Ok(
+        match post(exec, url, set.revoke_form(), auth, hop.as_ref()).await {
+            Ok(answer) => ((200..300).contains(&answer.status), answer.fallback),
+            Err(_) => (false, false),
+        },
+    )
 }
 
 /// A successful token answer.

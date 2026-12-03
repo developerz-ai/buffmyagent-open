@@ -259,3 +259,33 @@ async fn proxy_the_messages_obey_the_egress_rules_before_anything_is_dialed() {
     assert!(world.net.dialed.lock().unwrap().is_empty());
     assert!(world.auth.requests().is_empty());
 }
+
+#[tokio::test]
+async fn proxy_a_forget_whose_proxy_login_is_revoked_still_destroys_the_set() {
+    let world = World::new(Provider::new(3600, true), echo()).await;
+    let reference = world.exchange().await["secret_ref"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    world.net.dialed.lock().unwrap().clear();
+    let _proxy = proxy(&world).await;
+    // The person deleted the proxy connection: its login is revoked.
+    let mut forget = forget_message(&reference, false);
+    forget["proxy"]["secret"]["revoked"] = json!(true);
+    let forgotten = oauth::forget(&world.exec, &bytes(&forget)).await.unwrap();
+    let destroyed = json!({ "forgotten": true, "revoked": false, "proxy_fallback": false });
+    assert_eq!(forgotten, destroyed);
+    assert_eq!(world.provider.revocations.load(Ordering::SeqCst), 0);
+    assert_eq!(dialed_auth(&world), 0, "the revocation never went direct");
+    assert_eq!(
+        world.auth.requests().len(),
+        1,
+        "only the exchange reached the provider"
+    );
+    // The set is gone: a refresh of it finds nothing.
+    let refreshed = oauth::refresh(&world.exec, &bytes(&refresh_message(&reference, false))).await;
+    assert_eq!(
+        refreshed.err().map(|refusal| refusal.code),
+        Some(Code::SecretNotFound)
+    );
+}
