@@ -21,6 +21,14 @@ This file is the contract for anyone, person or agent, who changes this reposito
 
 `bin/check` runs `cargo fmt --check`, `cargo clippy` with warnings as errors, `cargo deny check`, `cargo test --workspace --locked` and `bin/vectors --check`. Run it before every commit. Exit code 75 means the environment cannot run the gate: run `bin/setup`.
 
+## Disk and build cache
+
+A Rust target directory is the biggest thing a checkout owns. The dev and test profiles keep line tables only (`[profile.dev]` in `Cargo.toml`), so a backtrace still names file and line and the directory stays a fraction of a full-debuginfo one.
+
+- One target directory per lane: `export CARGO_TARGET_DIR=$HOME/.cache/bma-target/<lane>`, and `rm -rf` it when the lane ends. Never share one between lanes running at once.
+- `sccache` is optional: `export RUSTC_WRAPPER=sccache` in your shell, never in a committed file, so a contributor without it still builds.
+- Remove a worktree (`git worktree remove`) and its target directory when its PR merges.
+
 ## Structure
 
 | Path | Holds |

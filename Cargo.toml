@@ -120,6 +120,15 @@ panic = "deny"
 print_stdout = "deny"
 dbg_macro = "deny"
 
+# Dev and test builds keep file:line in backtraces and nothing else: line tables for our crates, no
+# debuginfo for dependencies. A full debuginfo target dir is 13 to 36 GB per worktree; this is a
+# fraction of that. Debug a dependency with `CARGO_PROFILE_DEV_PACKAGE_<name>_DEBUG=2`.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
