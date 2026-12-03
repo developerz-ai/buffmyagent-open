@@ -1,0 +1,176 @@
+name: release-sidecar
+
+# The cloud sidecar image, published to GHCR when a `sidecar-vX.Y.Z` tag is pushed.
+#
+#   build     Dockerfile.sidecar with buildx (linux/amd64), then bin/sidecar-smoke against that
+#             exact image; the image travels to `publish` as an artifact, so what is pushed is
+#             what the smoke passed
+#   publish   tags only: push ghcr.io/developerz-ai/bma-sidecar:<X.Y.Z> and :<commit sha>, sign
+#             the digest with cosign keyless (Sigstore, this workflow's OIDC identity), attach
+#             SLSA build provenance, print image@digest in the job summary
+#
+# `workflow_dispatch` builds and smoke-tests any ref; it publishes only when the ref it runs on
+# is a `sidecar-v*` tag. Nothing is ever tagged `latest`: consumers pin by digest.
+# How to cut a release and verify one: bins/README.md.
+#
+# arm64 is not built: the Dockerfile pins `op` for it, but compiling the sidecar under emulation
+# takes far longer than the whole amd64 job.
+
+on:
+  push:
+    tags: ["sidecar-v*"]
+  workflow_dispatch:
+
+# One release per ref at a time, and never cancelled halfway through a push.
+concurrency:
+  group: release-sidecar-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/developerz-ai/bma-sidecar
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      tar-sha256: ${{ steps.tar.outputs.sha256 }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # Full history: a release tag must point at a commit on main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # On a tag: the version is the tag without its prefix, X.Y.Z, and the tagged commit is on
+      # main, so only reviewed code is ever published. Elsewhere: no version, nothing published.
+      - id: version
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          case "$REF" in
+            refs/tags/sidecar-v*) ;;
+            *) echo "not a release tag ($REF): build and smoke only"; exit 0 ;;
+          esac
+          version="${REF_NAME#sidecar-v}"
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::tag $REF_NAME is not sidecar-vX.Y.Z"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::tag $REF_NAME points at $GITHUB_SHA, which is not on main"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # No cache: a release is built from the sources alone. Provenance comes from the attest
+      # step below, so buildx adds none of its own and the image stays one manifest.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile.sidecar
+          platforms: linux/amd64
+          push: false
+          provenance: false
+          sbom: false
+          tags: bma-sidecar:ci
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version || github.sha }}
+            org.opencontainers.image.licenses=MIT
+            org.opencontainers.image.title=bma-sidecar
+          outputs: type=docker,dest=${{ runner.temp }}/bma-sidecar.tar
+      - id: tar
+        run: |
+          docker load --input "$RUNNER_TEMP/bma-sidecar.tar"
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/bma-sidecar.tar" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - run: bin/sidecar-smoke --image bma-sidecar:ci
+      - if: steps.version.outputs.version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bma-sidecar-image
+          path: ${{ runner.temp }}/bma-sidecar.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: ${{ needs.build.outputs.version != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # Push to GHCR, and the signature and the provenance next to the image.
+      packages: write
+      # The OIDC token cosign and the attestation are signed with.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bma-sidecar-image
+          path: ${{ runner.temp }}
+      # The archive the smoke passed, byte for byte: a different one stops here.
+      - env:
+          WANT: ${{ needs.build.outputs.tar-sha256 }}
+        run: |
+          echo "$WANT  $RUNNER_TEMP/bma-sidecar.tar" | sha256sum --check -
+          docker load --input "$RUNNER_TEMP/bma-sidecar.tar"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # Two tags, one digest: the version and the full commit id. Never `latest`.
+      - id: push
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          for tag in "$VERSION" "$GITHUB_SHA"; do
+            docker tag bma-sidecar:ci "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done
+          digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)"
+          other="$(docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" --format '{{json .Manifest}}' | jq -r .digest)"
+          case "$digest" in sha256:*) ;; *) echo "::error::no digest for $IMAGE:$VERSION"; exit 1 ;; esac
+          if [ "$digest" != "$other" ]; then
+            echo "::error::$IMAGE:$VERSION is $digest but $IMAGE:$GITHUB_SHA is $other"
+            exit 1
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      # Keyless: the certificate names this workflow at this tag; the entry is in Rekor.
+      - env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          cosign sign --yes "$IMAGE@$DIGEST"
+          cosign verify "$IMAGE@$DIGEST" \
+            --certificate-identity "$GITHUB_SERVER_URL/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - env:
+          VERSION: ${{ needs.build.outputs.version }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          {
+            echo "## bma-sidecar $VERSION"
+            echo
+            echo "Pin this:"
+            echo
+            echo '```'
+            echo "$IMAGE@$DIGEST"
+            echo '```'
+            echo
+            echo "Tags: \`$VERSION\`, \`$GITHUB_SHA\`. Signed with cosign keyless; SLSA build provenance attached."
+          } >> "$GITHUB_STEP_SUMMARY"

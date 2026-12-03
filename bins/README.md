@@ -64,3 +64,29 @@ the owner decides on its license; `BROKER_APP_TOKEN` is taken out of the configu
 zeroized after parsing, but stays in the process environment: removing it needs
 `std::env::remove_var`, which is `unsafe` in edition 2024 (security rule 7). The process is not
 dumpable, so `/proc/<pid>/environ` is readable by root only; `op` runs with one region (`my.1password.com`) for every org.
+
+### Releasing the image
+
+Push a tag `sidecar-vX.Y.Z` on a commit that is already on `main`:
+
+```sh
+git tag -a sidecar-v0.1.0 -m 'sidecar 0.1.0' <commit on main> && git push origin sidecar-v0.1.0
+```
+
+[`.github/workflows/release-sidecar.yml`](../.github/workflows/release-sidecar.yml) builds
+`Dockerfile.sidecar` for `linux/amd64`, runs `bin/sidecar-smoke` against that image and only
+then pushes it to `ghcr.io/developerz-ai/bma-sidecar` with two tags, `X.Y.Z` and the full commit
+id. There is no `latest`. It signs the digest with cosign keyless (Sigstore, the workflow's
+GitHub OIDC identity) and attaches SLSA build provenance; the run's summary prints
+`ghcr.io/developerz-ai/bma-sidecar@sha256:…`. A tag that is not `sidecar-vX.Y.Z` or points off
+`main` publishes nothing. Running the workflow by hand on a branch builds and smoke-tests only.
+
+Consumers pin the digest, never a tag, and verify it before rolling it out:
+
+```sh
+image=ghcr.io/developerz-ai/bma-sidecar@sha256:<digest>
+cosign verify "$image" \
+  --certificate-identity-regexp '^https://github\.com/developerz-ai/buffmyagent-open/\.github/workflows/release-sidecar\.yml@refs/tags/sidecar-v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify "oci://$image" --repo developerz-ai/buffmyagent-open
+```
