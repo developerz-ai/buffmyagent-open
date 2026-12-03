@@ -1,135 +1,275 @@
-//! The batch record (slice 19): a batch id is its idempotency key. Sent again (with its `resume`
-//! token or without), it runs only the steps that did not finish. A finished step answers its recorded result and is never run again.
-//! Kept in this executor's memory until the latest `exp` of the batch's steps.
+//! The batch record (slice 19). A batch is recorded under its org, its project and its id, bound
+//! to the digest of its content: sent again, the same batch runs only the steps that did not
+//! finish, and a finished step answers its recorded result and never runs twice. Another org or
+//! project with the same id has a record of its own; a different batch under a known id is
+//! refused.
+//!
+//! Bounded (review round 1): at most [`RecordLimits::max_batches`] records and
+//! [`RecordLimits::max_bytes`], one org a tenth of each, each record kept at most
+//! [`RecordLimits::retain_secs`]. Room is made by closing the oldest idle record (of the org at
+//! its share, else of any org); a running one is never closed, so only a full house of running
+//! batches answers `X_HELPER_BUSY`.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::Refusal;
-use bma_types::Code;
-use serde::{Deserialize, Serialize};
+use bma_types::{Code, OrgId};
 
+use crate::batch_digest::token_of;
+pub use crate::batch_digest::{digest, token, trimmed};
 use crate::batch_message::{Outcome, StepResult};
 
-/// The most batches one executor remembers. Past it, expired ones go; then new ones are refused.
-pub const MAX_BATCHES: usize = 10_000;
+/// The `meta.reason` of a step refused before anything was sent: it did not finish, so a resend
+/// runs it again.
+pub const NOT_SENT: &str = "not_sent";
 
-/// What a `resume` token says: the batch and the steps left.
-#[derive(Serialize, Deserialize)]
-struct Token {
-    b: String,
-    s: Vec<String>,
+/// Whose batch.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RecordKey {
+    /// The org.
+    pub org: OrgId,
+    /// The project's UUID.
+    pub project: String,
+    /// The batch id.
+    pub id: String,
 }
 
-/// The `resume` token of batch `id` with `pending` steps left.
-#[must_use]
-pub fn token(id: &str, pending: Vec<String>) -> Option<String> {
-    let text = serde_json::to_vec(&Token {
-        b: id.to_owned(),
-        s: pending,
-    })
-    .ok()?;
-    Some(URL_SAFE_NO_PAD.encode(text))
+/// The record's bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordLimits {
+    /// Records in the process.
+    pub max_batches: usize,
+    /// Bytes of recorded steps in the process.
+    pub max_bytes: usize,
+    /// The longest a record is kept, whatever `exp` its steps carry.
+    pub retain_secs: u64,
 }
 
-fn token_of(text: &str) -> Option<Token> {
-    let bytes = URL_SAFE_NO_PAD.decode(text.as_bytes()).ok()?;
-    serde_json::from_slice(&bytes).ok()
+impl Default for RecordLimits {
+    fn default() -> Self {
+        Self {
+            max_batches: 10_000,
+            max_bytes: 64 << 20,
+            retain_secs: 15 * 60,
+        }
+    }
+}
+
+impl RecordLimits {
+    fn org_batches(&self) -> usize {
+        (self.max_batches / 10).max(1)
+    }
+
+    fn org_bytes(&self) -> usize {
+        (self.max_bytes / 10).max(1)
+    }
 }
 
 struct Record {
+    digest: [u8; 32],
     exp: u64,
     running: bool,
+    /// When it was last begun or finished, in record order: the oldest idle one goes first.
+    touched: u64,
+    bytes: usize,
     done: HashMap<String, StepResult>,
+}
+
+#[derive(Default)]
+struct State {
+    records: HashMap<RecordKey, Record>,
+    clock: u64,
 }
 
 /// The batches this executor ran.
 #[derive(Default)]
 pub struct BatchRecords {
-    records: Mutex<HashMap<String, Record>>,
+    limits: RecordLimits,
+    state: Mutex<State>,
 }
 
-/// A step that finished: done, whatever its status. A skipped step or one that needs a decision
-/// did not.
+/// A step that finished: done, whatever its status, unless it was refused before anything was
+/// sent. A skipped step or one that needs a decision did not finish either.
 #[must_use]
 pub fn finished(step: &StepResult) -> bool {
-    step.outcome == Outcome::Done
+    step.outcome == Outcome::Done && step.meta.reason.as_deref() != Some(NOT_SENT)
+}
+
+fn busy(cause: &'static str) -> Refusal {
+    Refusal::from(Code::HelperBusy).with_cause(cause)
 }
 
 impl BatchRecords {
-    /// Starts batch `id`. A new id answers nothing recorded. A known one (sent again with the
-    /// same idempotency key, with or without its `resume` token) answers what finished: only the
-    /// rest runs.
+    /// An empty record within `limits`.
+    #[must_use]
+    pub fn new(limits: RecordLimits) -> Self {
+        Self {
+            limits,
+            state: Mutex::default(),
+        }
+    }
+
+    /// Starts batch `key` whose content is `digest`. A new batch answers nothing recorded; the
+    /// same batch sent again (with its `resume` token or without) answers what finished.
     ///
     /// # Errors
     ///
-    /// `X_BROKER_REQUEST_INVALID` for a token that is not this batch's or names a batch not known,
-    /// `X_HELPER_BUSY` while the same batch runs or when the record is full.
+    /// `X_BROKER_REQUEST_INVALID` (cause `resume`) for another batch under a known id, a token
+    /// that is not this batch's, or a token for a batch not recorded; `X_HELPER_BUSY` while the
+    /// same batch runs, or when only running batches hold the room.
     pub fn begin(
         &self,
-        id: &str,
+        key: &RecordKey,
+        digest: [u8; 32],
         resume: Option<&str>,
         exp: u64,
         now: u64,
     ) -> Result<HashMap<String, StepResult>, Refusal> {
-        let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
-        let token_ok = resume.is_none_or(|text| token_of(text).is_some_and(|token| token.b == id));
-        if !token_ok || (resume.is_some() && !records.contains_key(id)) {
-            return Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("resume"));
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.clock += 1;
+        let clock = state.clock;
+        state
+            .records
+            .retain(|_, record| record.running || record.exp >= now);
+        let invalid = || Refusal::from(Code::BrokerRequestInvalid).with_cause("resume");
+        let token_ok = resume.is_none_or(|text| token_of(text).is_some_and(|t| t.b == key.id));
+        let known = state.records.get_mut(key);
+        if !token_ok || (resume.is_some() && known.is_none()) {
+            return Err(invalid());
         }
-        if let Some(record) = records.get_mut(id) {
+        if let Some(record) = known {
+            if record.digest != digest {
+                return Err(invalid());
+            }
             if record.running {
-                return Err(Refusal::from(Code::HelperBusy).with_cause("batch running"));
+                return Err(busy("batch running"));
             }
             record.running = true;
+            record.touched = clock;
             return Ok(record.done.clone());
         }
-        if records.len() >= MAX_BATCHES {
-            records.retain(|_, record| record.running || record.exp >= now);
-            if records.len() >= MAX_BATCHES {
-                return Err(Refusal::from(Code::HelperBusy).with_cause("batch record"));
-            }
-        }
+        self.make_room(&mut state, key.org)?;
         let record = Record {
-            exp,
+            digest,
+            exp: exp.min(now.saturating_add(self.limits.retain_secs)),
             running: true,
+            touched: clock,
+            bytes: 0,
             done: HashMap::new(),
         };
-        records.insert(id.to_owned(), record);
+        state.records.insert(key.clone(), record);
         Ok(HashMap::new())
     }
 
-    /// Records one finished step of batch `id` as soon as it finished, so a run that is dropped
-    /// halfway never runs it again.
-    pub fn record(&self, id: &str, step: &StepResult) {
+    /// Room for one more record of `org`: under its share, then under the process's bounds.
+    fn make_room(&self, state: &mut State, org: OrgId) -> Result<(), Refusal> {
+        let limits = &self.limits;
+        loop {
+            let (count, bytes) = usage(state, Some(org));
+            if count < limits.org_batches() && bytes < limits.org_bytes() {
+                break;
+            }
+            if !evict_oldest(state, Some(org)) {
+                return Err(busy("batch record"));
+            }
+        }
+        loop {
+            let (count, bytes) = usage(state, None);
+            if count < limits.max_batches && bytes < limits.max_bytes {
+                return Ok(());
+            }
+            if !evict_oldest(state, None) {
+                return Err(busy("batch record"));
+            }
+        }
+    }
+
+    /// Records one finished step of batch `key` as soon as it finished, so a run that is dropped
+    /// halfway never runs it again. Kept trimmed ([`trimmed`]).
+    pub fn record(&self, key: &RecordKey, step: &StepResult) {
         if !finished(step) {
             return;
         }
-        let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(record) = records.get_mut(id) {
-            record.done.insert(step.id.clone(), step.clone());
+        let (kept, bytes) = trimmed(step);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(record) = state.records.get_mut(key) {
+            record.bytes = record.bytes.saturating_add(bytes);
+            if let Some(old) = record.done.insert(step.id.clone(), kept) {
+                record.bytes = record.bytes.saturating_sub(trimmed(&old).1);
+            }
         }
     }
 
     /// Ends a run that stopped before [`BatchRecords::finish`] (its caller went away): what it
-    /// had not recorded runs on the next `resume`.
-    pub fn abandon(&self, id: &str) {
-        let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(record) = records.get_mut(id) {
+    /// had not recorded runs on the next resend.
+    pub fn abandon(&self, key: &RecordKey) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.clock += 1;
+        let clock = state.clock;
+        if let Some(record) = state.records.get_mut(key) {
             record.running = false;
+            record.touched = clock;
         }
     }
 
-    /// Records the finished steps of batch `id` and ends its run.
-    pub fn finish(&self, id: &str, steps: &[StepResult]) {
-        let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(record) = records.get_mut(id) {
-            record.running = false;
-            for step in steps.iter().filter(|step| finished(step)) {
-                record.done.insert(step.id.clone(), step.clone());
-            }
+    /// Records the finished steps of batch `key` and ends its run.
+    pub fn finish(&self, key: &RecordKey, steps: &[StepResult]) {
+        for step in steps {
+            self.record(key, step);
         }
+        self.abandon(key);
     }
+
+    /// Records held.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .records
+            .len()
+    }
+
+    /// True when no record is held.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Bytes of recorded steps held.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        usage(&state, None).1
+    }
+
+    /// Records held for `org`.
+    #[must_use]
+    pub fn of_org(&self, org: OrgId) -> usize {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        usage(&state, Some(org)).0
+    }
+}
+
+/// Records and bytes, of `org` or of everyone.
+fn usage(state: &State, org: Option<OrgId>) -> (usize, usize) {
+    state
+        .records
+        .iter()
+        .filter(|(key, _)| org.is_none_or(|org| key.org == org))
+        .fold((0, 0), |(count, bytes), (_, record)| {
+            (count + 1, bytes.saturating_add(record.bytes))
+        })
+}
+
+/// Closes the idle record touched longest ago, of `org` or of anyone. False when none is idle.
+fn evict_oldest(state: &mut State, org: Option<OrgId>) -> bool {
+    let oldest = state
+        .records
+        .iter()
+        .filter(|(key, record)| !record.running && org.is_none_or(|org| key.org == org))
+        .min_by_key(|(_, record)| record.touched)
+        .map(|(key, _)| key.clone());
+    oldest.is_some_and(|key| state.records.remove(&key).is_some())
 }

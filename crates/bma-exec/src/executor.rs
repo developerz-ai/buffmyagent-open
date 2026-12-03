@@ -19,7 +19,7 @@ use crate::message::{ExecRequest, Kind, VERSION};
 use crate::oauth::OAuthCustody;
 use crate::pools::{DrainReport, Pools, PoolsConfig, full};
 use crate::result::{ExecFlag, ExecResult};
-use crate::work::{Cancel, WorkFacts};
+use crate::work::{Cancel, Entered, WorkFacts};
 use crate::{check, http, mcp_http, sql};
 
 /// What an executor is built from. The sidecar and the helper differ only here.
@@ -136,12 +136,22 @@ impl Executor {
 
     /// Runs one parsed request.
     pub async fn run(&self, request: ExecRequest) -> ExecResult {
+        self.run_entered(request, None).await
+    }
+
+    /// [`Executor::run`] for a call already registered as work (a batch step registers when its
+    /// batch starts, so a cancel reaches it while it waits for a worker).
+    pub(crate) async fn run_entered(
+        &self,
+        request: ExecRequest,
+        entered: Option<Entered>,
+    ) -> ExecResult {
         let started = std::time::Instant::now();
         if let Err(refusal) = check::admit(self, &request) {
             return ExecResult::refusal(&request.id, &refusal);
         }
         // Registered before it waits for a lane: a queued call is cancelled like a running one.
-        let entered = self.pools.works.enter(facts(&request));
+        let entered = entered.unwrap_or_else(|| self.pools.works.enter(facts(&request)));
         let stopped = entered.stop.stopped();
         let mut result = tokio::select! {
             result = self.dispatch(&request) => result,
@@ -150,6 +160,10 @@ impl Executor {
                 ExecResult::refusal(&request.id, &Refusal::from(code).with_cause(cause))
             }
         };
+        // A full pool or lane, or an open breaker, sent nothing: the id may be sent again.
+        if result.meta.pool || result.meta.breaker {
+            self.seen.forget(&request.id);
+        }
         // An input filled from another call's output (a step, or the app's own graph): its
         // result says so, whatever kind ran it.
         if request.tainted_input && !result.flags.contains(&ExecFlag::TaintedInput) {
@@ -188,7 +202,7 @@ impl Executor {
 }
 
 /// Who and what a call is for, for `cancel` and a drain's hard stop.
-fn facts(request: &ExecRequest) -> WorkFacts {
+pub(crate) fn facts(request: &ExecRequest) -> WorkFacts {
     let mut items: Vec<bma_types::ItemId> = request.items.iter().map(|item| item.item_id).collect();
     if let Some(secret) = &request.connection.secret {
         items.push(secret.item);

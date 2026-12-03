@@ -122,4 +122,12 @@ impl SeenIds {
         ids.insert(id.to_owned(), exp);
         Ok(())
     }
+
+    /// Forgets `id`: its call was refused before anything was sent (a full pool or lane, an open
+    /// breaker), so sending it again is not a replay.
+    pub fn forget(&self, id: &str) {
+        if let Ok(mut ids) = self.ids.lock() {
+            ids.remove(id);
+        }
+    }
 }

@@ -23,7 +23,7 @@ use tokio::time::Instant;
 
 pub use bma_broker::pool::Bounds;
 
-use crate::batch_record::BatchRecords;
+use crate::batch_record::{BatchRecords, RecordLimits};
 use crate::lanes::{Fair, Lanes};
 use crate::mcp_session::{McpKey, McpSession};
 use crate::sql::pool::{SqlConn, SqlKey};
@@ -49,6 +49,10 @@ pub struct PoolsConfig {
     pub batch_workers: usize,
     /// Batch steps one org may have waiting for a worker.
     pub batch_queue: usize,
+    /// Batch workers one org may hold at once: a tenth of them, at least a lane's width.
+    pub batch_org_cap: usize,
+    /// The batch record's bounds.
+    pub batch_records: RecordLimits,
     /// How long a drain waits before it stops what still runs.
     pub hard_stop: Duration,
     /// The breakers' numbers.
@@ -71,6 +75,12 @@ impl PoolsConfig {
                 Site::Helper => 8,
             },
             batch_queue: 256,
+            batch_org_cap: match site {
+                Site::Sidecar => 64 / 10,
+                Site::Helper => 8,
+            }
+            .max(LANE_WIDTH),
+            batch_records: RecordLimits::default(),
             hard_stop: HARD_STOP,
             breaker: BreakerConfig::default(),
             clock: Arc::new(SystemMonotonic::default()),
@@ -142,9 +152,9 @@ impl Pools {
             mcp: Pool::new(config.mcp),
             breakers: Breakers::new(config.clock.clone(), config.breaker),
             lanes: Lanes::new(config.lane_width),
-            fair: Fair::new(config.batch_workers, config.batch_queue),
+            fair: Fair::new(config.batch_workers, config.batch_queue, config.batch_org_cap),
             works: Works::default(),
-            batches: BatchRecords::default(),
+            batches: BatchRecords::new(config.batch_records),
             hard_stop: config.hard_stop,
             acquire_wait: config.http.acquire_wait,
         }

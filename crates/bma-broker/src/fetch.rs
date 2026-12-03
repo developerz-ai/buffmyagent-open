@@ -200,7 +200,9 @@ impl Broker {
                 body: body.clone(),
             };
             let (response, mut held, routed) =
-                exchange(self, pooling, &url, call.binding, wire, proxy).await?;
+                exchange(self, pooling, &url, call.binding, wire, proxy)
+                    .await
+                    .map_err(|refusal| after_hop(refusal, hop))?;
             dialed_private |= routed.private;
             (direct, fallback) = (direct | !routed.via_proxy, fallback | routed.fallback);
             let via_proxy = routed.via_proxy;
@@ -281,6 +283,15 @@ fn scrub_refusal(mut refusal: Refusal, needles: &Needles) -> Refusal {
     refusal.cause = refusal.cause.map(|cause| needles.scrub_str(&cause).0);
     for (_, value) in &mut refusal.meta {
         *value = needles.scrub_str(value).0;
+    }
+    refusal
+}
+
+/// `meta.pool` says nothing was sent. After a redirect the first hop was, so a full pool on a
+/// later hop keeps its code and retry time but not that claim.
+fn after_hop(mut refusal: Refusal, hop: usize) -> Refusal {
+    if hop > 0 {
+        refusal.meta.retain(|(name, _)| *name != "pool");
     }
     refusal
 }

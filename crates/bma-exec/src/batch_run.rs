@@ -10,19 +10,21 @@
 //! - A `resolved` step answers `needs_decision` with its facts and sends nothing.
 
 use bma_broker::Refusal;
-use bma_types::{Code, OrgId};
+use bma_types::Code;
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use serde_json::Value;
 use tokio::time::{Duration, Instant};
 
 use crate::batch::Plan;
-use crate::batch_message::{BatchResult, ExecBatch, Outcome, Policy, StepResult};
-use crate::batch_record::{finished, token};
+use crate::batch_message::{BatchResult, ExecBatch, Outcome, StepResult};
+use crate::batch_record::{NOT_SENT, RecordKey, digest, finished, token};
+use crate::batch_step::{Job, one};
 use crate::executor::Executor;
-use crate::message::VERSION;
+use crate::message::{ExecRequest, VERSION};
 use crate::pointer::{apply, source};
 use crate::result::{ExecResult, ResultMeta, Status};
+use crate::work::Entered;
 
 /// Runs `batch` as `plan` orders it.
 pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> BatchResult {
@@ -33,15 +35,40 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
         .max()
         .unwrap_or(0);
     let records = &exec.pools.batches;
-    let recorded = match records.begin(&batch.id, batch.resume.as_deref(), exp, exec.now()) {
+    let key = RecordKey {
+        org: batch.org,
+        project: batch.project.clone(),
+        id: batch.id.clone(),
+    };
+    let begun = records.begin(
+        &key,
+        digest(batch),
+        batch.resume.as_deref(),
+        exp,
+        exec.now(),
+    );
+    let recorded = match begun {
         Ok(recorded) => recorded,
         Err(refusal) => return crate::batch::refused(&batch.id, &refusal),
     };
     let mut running_guard = Running {
         records,
-        id: &batch.id,
+        key: &key,
         done: false,
     };
+    // Every step to run is registered work from now on, waiting or running: `cancel` and a
+    // drain's hard stop reach it before it is sent (review round 1, S3).
+    let mut entered: Vec<Option<Entered>> = batch
+        .steps
+        .iter()
+        .map(|step| {
+            if recorded.contains_key(&step.id) {
+                return None;
+            }
+            let request: ExecRequest = serde_json::from_value(step.exec.clone()).ok()?;
+            Some(exec.pools.works.enter(crate::executor::facts(&request)))
+        })
+        .collect();
     let deadline = Instant::now() + Duration::from_millis(plan.deadline_ms);
     let mut slots: Vec<Option<StepResult>> = vec![None; plan.steps.len()];
     let mut started = vec![false; plan.steps.len()];
@@ -82,6 +109,7 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
                         started[index] = true;
                         running.push(one(
                             exec,
+                            entered[index].take(),
                             Job {
                                 index,
                                 id: step.id.clone(),
@@ -100,8 +128,9 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
             };
             if let Some(outcome) = outcome {
                 started[index] = true;
+                entered[index] = None;
                 stop |= batch.stop_on_error && failed(&outcome);
-                records.record(&batch.id, &outcome);
+                records.record(&key, &outcome);
                 slots[index] = Some(outcome);
             }
         }
@@ -109,7 +138,7 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
             break;
         };
         stop |= batch.stop_on_error && failed(&outcome);
-        records.record(&batch.id, &outcome);
+        records.record(&key, &outcome);
         slots[index] = Some(outcome);
     }
     let steps: Vec<StepResult> = slots
@@ -117,7 +146,7 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
         .zip(&batch.steps)
         .map(|(slot, step)| slot.unwrap_or_else(|| skipped(&step.id, "dependency", false)))
         .collect();
-    records.finish(&batch.id, &steps);
+    records.finish(&key, &steps);
     running_guard.done = true;
     let pending: Vec<String> = steps
         .iter()
@@ -143,14 +172,14 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
 /// Ends the record's run if the batch's future is dropped before it finished.
 struct Running<'a> {
     records: &'a crate::batch_record::BatchRecords,
-    id: &'a str,
+    key: &'a RecordKey,
     done: bool,
 }
 
 impl Drop for Running<'_> {
     fn drop(&mut self) {
         if !self.done {
-            self.records.abandon(self.id);
+            self.records.abandon(self.key);
         }
     }
 }
@@ -170,7 +199,7 @@ fn ok(step: &StepResult) -> bool {
             .is_some_and(|result| result.status == Status::Ok)
 }
 
-fn skipped(id: &str, reason: &str, tainted: bool) -> StepResult {
+pub(crate) fn skipped(id: &str, reason: &str, tainted: bool) -> StepResult {
     StepResult {
         id: id.to_owned(),
         outcome: Outcome::Skipped,
@@ -184,20 +213,29 @@ fn skipped(id: &str, reason: &str, tainted: bool) -> StepResult {
     }
 }
 
+/// A step that ran, or was refused. A full pool or lane or an open breaker sent nothing: the step
+/// is `not_sent`, so a resend runs it again (review round 1, M3).
 pub(crate) fn done(id: &str, result: ExecResult, tainted: bool) -> StepResult {
+    let not_sent = result.meta.pool || result.meta.breaker;
     StepResult {
         id: id.to_owned(),
         outcome: Outcome::Done,
         result: Some(result),
         decision: None,
-        meta: ResultMeta::default(),
+        meta: ResultMeta {
+            reason: not_sent.then(|| NOT_SENT.to_owned()),
+            ..ResultMeta::default()
+        },
         session_tainted: tainted,
     }
 }
 
-/// A step refused before it was sent (a fill that could not be taken): done, refused.
+/// A step refused by the batch before anything was sent (a fill that could not be taken, no
+/// worker in time, a cancel while it waited): `not_sent`.
 pub(crate) fn refused(id: &str, refusal: &Refusal, tainted: bool) -> StepResult {
-    done(id, ExecResult::refusal("", refusal), tainted)
+    let mut step = done(id, ExecResult::refusal("", refusal), tainted);
+    step.meta.reason = Some(NOT_SENT.to_owned());
+    step
 }
 
 /// Step `index`'s `exec` with its fills written in and its taint set.
@@ -218,63 +256,4 @@ fn filled(
         apply(&mut json, &fill.target, &value)?;
     }
     Ok(json)
-}
-
-/// One step ready to start.
-struct Job {
-    index: usize,
-    id: String,
-    org: OrgId,
-    json: Value,
-    policy: Policy,
-    filled: bool,
-    tainted: bool,
-    deadline: Instant,
-}
-
-/// One step: a worker's turn, then the call or its decision.
-async fn one(exec: &Executor, job: Job) -> (usize, StepResult) {
-    let Job {
-        index,
-        id,
-        org,
-        mut json,
-        policy,
-        filled,
-        deadline,
-        ..
-    } = job;
-    let tainted = job.tainted || filled;
-    if let Some(object) = json.as_object_mut() {
-        if filled {
-            object.insert("tainted_input".into(), Value::Bool(true));
-        }
-        if tainted {
-            object.insert("session_tainted".into(), Value::Bool(true));
-        }
-    }
-    let _turn = match exec.pools.fair.turn(org).await {
-        Ok(turn) => turn,
-        Err(refusal) => return (index, refused(&id, &refusal, tainted)),
-    };
-    if Instant::now() >= deadline {
-        return (index, skipped(&id, "deadline", tainted));
-    }
-    let bytes = serde_json::to_vec(&json).unwrap_or_default();
-    let request = match crate::executor::parse(&bytes) {
-        Ok(request) => request,
-        Err((request_id, refusal)) => {
-            let result = ExecResult::refusal(&request_id, &refusal);
-            return (index, done(&id, result, tainted));
-        }
-    };
-    if policy == Policy::Resolved {
-        return (
-            index,
-            crate::batch_decide::decide(exec, &request, id, tainted).await,
-        );
-    }
-    // `Executor::run` flags the result of a call whose input was filled.
-    let result = exec.run(request).await;
-    (index, done(&id, result, tainted))
 }
