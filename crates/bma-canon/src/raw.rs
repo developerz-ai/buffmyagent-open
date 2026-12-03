@@ -52,6 +52,17 @@ fn lone_in(value: &Raw, path: &Path<'_>) -> Option<Fault> {
     }
 }
 
+/// UTF-16 units as a string, lone surrogates as U+FFFD, into a buffer sized once (a unit is at
+/// most 3 UTF-8 bytes), so no growth frees a copy unwiped.
+pub(crate) fn text_of(units: &[u16]) -> String {
+    let mut out = String::with_capacity(units.len() * 3);
+    out.extend(
+        char::decode_utf16(units.iter().copied())
+            .map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER)),
+    );
+    out
+}
+
 /// The value with every lone surrogate replaced by U+FFFD. Used only after
 /// [`first_lone_surrogate`] answered, or where every string is checked against an ASCII rule.
 pub(crate) fn lossy(value: &Raw) -> Json {
@@ -59,12 +70,12 @@ pub(crate) fn lossy(value: &Raw) -> Json {
         Raw::Null => Json::Null,
         Raw::Bool(flag) => Json::Bool(*flag),
         Raw::Number(number) => Json::Number(*number),
-        Raw::String(units) => Json::String(String::from_utf16_lossy(units)),
+        Raw::String(units) => Json::String(text_of(units)),
         Raw::Array(items) => Json::Array(items.iter().map(lossy).collect()),
         Raw::Object(members) => Json::Object(
             members
                 .iter()
-                .map(|(key, member)| (String::from_utf16_lossy(key), lossy(member)))
+                .map(|(key, member)| (text_of(key), lossy(member)))
                 .collect(),
         ),
     }

@@ -130,6 +130,7 @@ impl Clock for FakeClock {
 
 /// A vendor source that records each call and answers from a script.
 pub struct FakeSource {
+    pub endpoints: Vec<(String, u16)>,
     pub calls: RefCell<Vec<(String, Vec<u8>)>>,
     pub answer: Result<&'static [u8], Code>,
 }
@@ -137,6 +138,7 @@ pub struct FakeSource {
 impl FakeSource {
     pub fn answering(answer: Result<&'static [u8], Code>) -> Self {
         Self {
+            endpoints: vec![("my.1password.com".into(), 443)],
             calls: RefCell::new(Vec::new()),
             answer,
         }
@@ -144,8 +146,8 @@ impl FakeSource {
 }
 
 impl Source for FakeSource {
-    fn hosts(&self) -> Vec<String> {
-        vec!["my.1password.com".into()]
+    fn endpoints(&self) -> Vec<(String, u16)> {
+        self.endpoints.clone()
     }
 
     fn fetch(

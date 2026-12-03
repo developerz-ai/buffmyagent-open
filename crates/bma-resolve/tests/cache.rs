@@ -39,6 +39,7 @@ fn call(
         control: SecretControl::default(),
         row_hosts: &[],
         items,
+        current: &[],
         deadline: Instant::now() + Duration::from_secs(10),
     };
     assert_eq!(

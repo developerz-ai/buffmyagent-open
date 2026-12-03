@@ -62,11 +62,22 @@ pub enum Skipped {
     UnknownSigner,
     /// The signature does not verify over this row, item and org, or the row is malformed.
     BadSignature,
+    /// This client revoked the row's key.
+    Revoked,
 }
 
-/// The signing keys this client trusts: its own, and the ones it attested itself.
+/// The signing keys this client trusts (its own, and the ones it attested itself), and the keys
+/// it revoked. Both are the client's own record, never read from the cloud.
+///
+/// A revocation must be remembered here: the server deletes a revoked helper's wraps, but the
+/// row's old attestation stays a valid signature, and a cloud that serves it again would get the
+/// next rotated value wrapped to the revoked key. A revoked key is never a recipient and never a
+/// signer again. Carrying revocations to the person's other devices is slice 104/16's.
 #[derive(Clone, Debug, Default)]
-pub struct TrustedSigners(HashSet<PublicKeyBytes>);
+pub struct TrustedSigners {
+    trusted: HashSet<PublicKeyBytes>,
+    revoked: HashSet<PublicKeyBytes>,
+}
 
 impl TrustedSigners {
     /// Trusts no key yet.
@@ -75,15 +86,30 @@ impl TrustedSigners {
         Self::default()
     }
 
-    /// Trusts `key`.
+    /// Trusts `key`, unless it was revoked.
     pub fn trust(&mut self, key: PublicKeyBytes) {
-        self.0.insert(key);
+        if !self.revoked.contains(&key) {
+            self.trusted.insert(key);
+        }
+    }
+
+    /// Revokes `key` for good: a helper's or user's HPKE key, or a signing key (a lost device,
+    /// a rotated user vault key).
+    pub fn revoke(&mut self, key: PublicKeyBytes) {
+        self.trusted.remove(&key);
+        self.revoked.insert(key);
     }
 
     /// True when `key` is trusted.
     #[must_use]
     pub fn contains(&self, key: &PublicKeyBytes) -> bool {
-        self.0.contains(key)
+        self.trusted.contains(key)
+    }
+
+    /// True when `key` was revoked.
+    #[must_use]
+    pub fn is_revoked(&self, key: &PublicKeyBytes) -> bool {
+        self.revoked.contains(key)
     }
 }
 
@@ -155,6 +181,11 @@ pub fn check_recipient(
     row: &Recipient,
     trusted: &TrustedSigners,
 ) -> Result<(), Skipped> {
+    if trusted.is_revoked(&row.public_key)
+        || row.signing_key.is_some_and(|key| trusted.is_revoked(&key))
+    {
+        return Err(Skipped::Revoked);
+    }
     if row.signature.is_empty() {
         return Err(Skipped::Unattested);
     }

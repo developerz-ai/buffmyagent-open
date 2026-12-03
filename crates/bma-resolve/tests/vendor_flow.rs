@@ -112,7 +112,7 @@ fn a_fallback_is_tried_on_source_unavailable_only() {
 }
 
 #[test]
-fn an_adapter_that_is_itself_external_is_refused_at_depth_two() {
+fn an_adapter_must_be_a_value_so_depth_stops_at_two() {
     let world = World::new(Ok(FETCHED));
     let items = [
         sealed(

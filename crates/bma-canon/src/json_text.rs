@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 
 use crate::fault::{Fault, refuse};
 use crate::jcs::{Json, MAX_DEPTH};
-use crate::raw::{Raw, Units, first_lone_surrogate, lossy};
+use crate::raw::{Raw, Units, first_lone_surrogate, lossy, text_of};
 
 /// Parses JSON text into a [`Json`], refusing a duplicate key, text after the value and a lone
 /// surrogate. `field` names the text in a refusal.
@@ -31,7 +31,10 @@ pub fn parse_json_text(text: &str, field: &str) -> Result<Json, Fault> {
 /// Reads the text into strings of UTF-16 code units, so a lone surrogate is kept to be refused
 /// where the serializer would meet it.
 pub(crate) fn read_raw(text: &str, field: &str) -> Result<Raw, Fault> {
-    let units: Zeroizing<Vec<u16>> = Zeroizing::new(text.encode_utf16().collect());
+    // Sized once (a UTF-8 text never has more UTF-16 units than bytes), so growing it never frees
+    // a copy of the text unwiped.
+    let mut units: Zeroizing<Vec<u16>> = Zeroizing::new(Vec::with_capacity(text.len()));
+    units.extend(text.encode_utf16());
     let mut reader = Reader {
         units: &units,
         at: 0,
@@ -186,9 +189,7 @@ impl Reader<'_> {
                 end = self.digits(first);
             }
         }
-        let text = Zeroizing::new(String::from_utf16_lossy(
-            self.units.get(start..end).unwrap_or_default(),
-        ));
+        let text = Zeroizing::new(text_of(self.units.get(start..end).unwrap_or_default()));
         self.at = end;
         match text.parse::<f64>() {
             Ok(number) => Ok(Raw::Number(number)),

@@ -119,7 +119,7 @@ fn what_the_bindings_write_opens_with_the_plain_api() {
     let envelopes = setup.envelopes();
     assert_eq!(setup.take_recovery_text().len(), 64);
     assert!(setup.take_recovery_text().is_empty(), "shown once");
-    let vault = ok(setup.take_vault());
+    let mut vault = ok(setup.take_vault());
     assert!(setup.take_vault().is_err());
     let public = bma_vault::UvkPublic {
         hpke: vault.hpke_public().try_into().unwrap(),
@@ -164,7 +164,7 @@ fn what_the_bindings_write_opens_with_the_plain_api() {
         (vec![1], vec!["bad_signature".to_owned()])
     );
     let wraps = written.wraps();
-    assert_eq!(wraps.len(), 2, "own wrap, then the attested helper");
+    assert_eq!(wraps.len(), 1, "one wrap per accepted row");
 
     let home = address(ORG, ITEM, 1);
     let mut writers = TrustedSigners::new();
@@ -177,19 +177,24 @@ fn what_the_bindings_write_opens_with_the_plain_api() {
         &writers,
     )
     .unwrap();
-    let key = unwrap_item_key(&home, &wraps[1].bytes(), &helper).unwrap();
+    let key = unwrap_item_key(&home, &wraps[0].bytes(), &helper).unwrap();
     assert_eq!(
         value_of(&open_item(&home, &written.ciphertext(), &key).unwrap()),
         VALUE
     );
 
     let uvk = open_passphrase(&envelopes[0].bytes(), PASSPHRASE, &public).unwrap();
-    let own = unwrap_item_key(&home, &wraps[0].bytes(), uvk.decapsulator()).unwrap();
-    let rewrapped = ok(vault.rewrap(ORG, ITEM, 1, &wraps[0].bytes(), &rows));
+    let own = unwrap_item_key(&home, &written.own_wrap(), uvk.decapsulator()).unwrap();
+    let rewrapped = ok(vault.rewrap(ORG, ITEM, 1, &written.own_wrap(), &rows));
     assert_eq!(rewrapped.accepted(), [0]);
     let again = unwrap_item_key(&home, &rewrapped.wraps()[0].bytes(), &helper).unwrap();
     assert_eq!(
         value_of(&open_item(&home, &written.ciphertext(), &again).unwrap()),
         value_of(&open_item(&home, &written.ciphertext(), &own).unwrap())
     );
+    // Revoked on this device: the old row the cloud still serves is skipped.
+    ok(vault.revoke(helper.public_key()));
+    let after = ok(vault.rewrap(ORG, ITEM, 1, &written.own_wrap(), &rows));
+    assert!(after.accepted().is_empty());
+    assert_eq!(after.reasons(), ["revoked", "bad_signature"]);
 }

@@ -21,13 +21,13 @@ use crate::reference::Reference;
 
 /// How far an executor's clock may be behind: a secret this close to its expiry is expired.
 pub const EXPIRY_SKEW_SECONDS: u64 = 60;
-const MAX_DEPTH: usize = 2;
 
 /// A vendor's secret manager (slice 104/08): reads one value with the adapter token.
 pub trait Source {
-    /// The hosts this source sends the adapter token to. The adapter item's sealed binding must
-    /// admit each of them, or the token is not handed over.
-    fn hosts(&self) -> Vec<String>;
+    /// Every host and port this source sends the adapter token to. `fetch` dials nothing else.
+    /// The adapter item's sealed binding must admit each of them, or the token is not handed
+    /// over; a source that names none gets nothing.
+    fn endpoints(&self) -> Vec<(String, u16)>;
 
     /// The value at `path` (the reference's path, from the sealed item).
     ///
@@ -61,10 +61,6 @@ pub struct SecretControl {
     pub revoked: bool,
     /// Unix seconds, when the secret expires.
     pub expires_at: Option<u64>,
-    /// The version the app holds as current. An older sealed version is refused, so a version
-    /// from before a rotation is not replayed. (Rollback against the app itself needs the
-    /// helper's own record of the highest version seen, slice 105.)
-    pub version: Option<u64>,
 }
 
 /// What one call resolves.
@@ -81,8 +77,13 @@ pub struct ResolveInput<'a> {
     pub control: SecretControl,
     /// The hosts the connection row names, if any. Compared with the sealed binding.
     pub row_hosts: &'a [String],
-    /// Every sealed item the request carries.
+    /// Every sealed item the request carries, one version of each.
     pub items: &'a [SealedItem],
+    /// The version the app holds as current for each item it names: the connection's, its
+    /// fallbacks' and the adapters'. Another sealed version is refused, so a version from before
+    /// a rotation is not replayed. (Rollback against the app itself needs the helper's own
+    /// record of the highest version seen, slice 105.)
+    pub current: &'a [(ItemId, u64)],
     /// When a vendor source must have answered.
     pub deadline: Instant,
 }
@@ -156,13 +157,7 @@ impl Resolver<'_> {
             .chain(input.fallback)
             .enumerate()
         {
-            // The control's version names the connection's own secret, not its fallbacks.
-            let version = if index == 0 {
-                input.control.version
-            } else {
-                None
-            };
-            match self.one(input, reference, version, cache, now, 0) {
+            match self.one(input, reference, cache, now, 0) {
                 Ok(mut resolved) => {
                     resolved.answered_by = index;
                     return Ok(resolved);
@@ -174,18 +169,22 @@ impl Resolver<'_> {
         Err(last)
     }
 
-    fn open(
-        &self,
-        input: &ResolveInput<'_>,
-        item: ItemId,
-        version: Option<u64>,
-    ) -> Result<(ItemPlain, CacheKey), Code> {
-        let sealed = input
+    fn open(&self, input: &ResolveInput<'_>, item: ItemId) -> Result<(ItemPlain, CacheKey), Code> {
+        let mut found = input
             .items
             .iter()
-            .find(|sealed| sealed.address.org == input.org && sealed.address.item == item)
-            .ok_or(Code::SecretNotFound)?;
-        if version.is_some_and(|current| current != sealed.address.version) {
+            .filter(|sealed| sealed.address.org == input.org && sealed.address.item == item);
+        let sealed = found.next().ok_or(Code::SecretNotFound)?;
+        // Two versions of one item: which one is used must not depend on the cloud's order.
+        if found.next().is_some() {
+            return Err(Code::SecretVersionConflict);
+        }
+        let current = input
+            .current
+            .iter()
+            .find(|(id, _)| *id == item)
+            .map(|(_, version)| *version);
+        if current.is_some_and(|current| current != sealed.address.version) {
             return Err(Code::SecretVersionConflict);
         }
         let key = self.keyring.item_key(sealed)?;
@@ -197,12 +196,11 @@ impl Resolver<'_> {
         &self,
         input: &ResolveInput<'_>,
         reference: &SecretRef,
-        version: Option<u64>,
         cache: &mut Cache,
         now: u64,
         depth: usize,
     ) -> Result<Resolved, Code> {
-        let (plain, key) = self.open(input, reference.item, version)?;
+        let (plain, key) = self.open(input, reference.item)?;
         if depth == 0 && !row_agrees(input.row_hosts, &plain.binding) {
             return Err(Code::SecretBindingMismatch);
         }
@@ -243,9 +241,12 @@ impl Resolver<'_> {
         if let Some(value) = cache.get(key, now) {
             return Ok(value);
         }
-        if depth + 1 >= MAX_DEPTH {
-            return Err(Code::SecretReferenceInvalid);
-        }
+        // The sealed path, not the row's copy, is what is fetched: it must keep the grammar.
+        let scheme = match external.source {
+            ExternalSource::Op => "op://",
+            ExternalSource::Bw => "bw://",
+        };
+        format!("{scheme}{}", external.path).parse::<Reference>()?;
         let source = match external.source {
             ExternalSource::Op => self.op,
             ExternalSource::Bw => self.bw,
@@ -258,14 +259,17 @@ impl Resolver<'_> {
             },
             item: external.adapter_item,
         };
-        let token = self.one(input, &adapter, None, cache, now, depth + 1)?;
+        // The adapter is opened with a `bma` reference, so it must be a value: an external
+        // adapter is refused there, which bounds the depth at two.
+        let token = self.one(input, &adapter, cache, now, depth + 1)?;
         // The token goes only where its own sealed binding allows: an adapter item is a value we
         // hold like any other, and any value item of the org could be named as one.
-        if !source
-            .hosts()
-            .iter()
-            .all(|host| admits(&token.binding, host))
-        {
+        let endpoints = source.endpoints();
+        let allowed = !endpoints.is_empty()
+            && endpoints.iter().all(|(host, port)| {
+                admits(&token.binding, host) && token.binding.ports.contains(port)
+            });
+        if !allowed {
             return Err(Code::SecretBindingMismatch);
         }
         let value = source.fetch(&external.path, &token.secret, input.deadline)?;

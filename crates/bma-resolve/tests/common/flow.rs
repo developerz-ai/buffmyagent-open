@@ -39,6 +39,7 @@ pub fn input<'a>(
         control: SecretControl::default(),
         row_hosts: row,
         items,
+        current: &[],
         deadline: Instant::now() + Duration::from_secs(10),
     }
 }

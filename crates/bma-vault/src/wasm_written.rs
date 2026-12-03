@@ -11,6 +11,7 @@ pub struct Written {
     pub(crate) ciphertext: Vec<u8>,
     pub(crate) signature: Vec<u8>,
     pub(crate) signer: Vec<u8>,
+    pub(crate) own_wrap: Vec<u8>,
     pub(crate) wraps: Vec<Vec<u8>>,
     pub(crate) accepted: Vec<u32>,
     pub(crate) skipped: Vec<u32>,
@@ -34,8 +35,12 @@ impl Written {
     pub fn signer(&self) -> Vec<u8> {
         self.signer.clone()
     }
-    /// One wrap per accepted row, in [`Written::accepted`] order. A write puts the vault's own
-    /// wrap first.
+    /// The vault's own wrap (empty for a re-wrap).
+    #[must_use]
+    pub fn own_wrap(&self) -> Vec<u8> {
+        self.own_wrap.clone()
+    }
+    /// One wrap per accepted row: `wraps()[i]` belongs to row `accepted()[i]`.
     #[must_use]
     pub fn wraps(&self) -> Vec<js_value::Bytes> {
         self.wraps.iter().cloned().map(js_value::Bytes).collect()
@@ -50,7 +55,7 @@ impl Written {
     pub fn skipped(&self) -> Vec<u32> {
         self.skipped.clone()
     }
-    /// Why each skipped row was skipped: `unattested`, `unknown_signer` or `bad_signature`.
+    /// Why each skipped row was skipped: `unattested`, `unknown_signer`, `bad_signature` or `revoked`.
     #[must_use]
     pub fn reasons(&self) -> Vec<String> {
         self.reasons.clone()
@@ -63,6 +68,7 @@ pub(crate) fn empty() -> Written {
         ciphertext: Vec::new(),
         signature: Vec::new(),
         signer: Vec::new(),
+        own_wrap: Vec::new(),
         wraps: Vec::new(),
         accepted: Vec::new(),
         skipped: Vec::new(),

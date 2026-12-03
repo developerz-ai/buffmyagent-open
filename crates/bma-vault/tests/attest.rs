@@ -99,65 +99,6 @@ fn only_rows_attested_by_a_trusted_key_are_selected() {
 }
 
 #[test]
-fn trust_follows_a_chain_of_attested_users() {
-    let me = UserVaultKey::generate(&mut stream(1, 64)).unwrap();
-    let colleague = UserVaultKey::generate(&mut stream(3, 64)).unwrap();
-    let stranger = UserVaultKey::generate(&mut stream(2, 64)).unwrap();
-    let helper = KeyPair::derive(&[5; 32]).unwrap();
-    let (org, item) = ids(ORG, ITEM);
-    let public = colleague.public();
-    // The colleague's helper comes first in the list: the chain is found whatever the order.
-    let theirs = attest(
-        &colleague,
-        org,
-        item,
-        RecipientKind::Helper,
-        helper.public_key(),
-        None,
-        2,
-    )
-    .unwrap();
-    let colleague_row = attest(
-        &me,
-        org,
-        item,
-        RecipientKind::User,
-        &public.hpke,
-        Some(&public.signing),
-        1,
-    )
-    .unwrap();
-    let strangers = attest(
-        &stranger,
-        org,
-        item,
-        RecipientKind::Helper,
-        helper.public_key(),
-        None,
-        3,
-    )
-    .unwrap();
-    let rows = [theirs.clone(), colleague_row.clone(), strangers];
-    let (accepted, skipped) = select_recipients(org, item, &rows, &trusting(&me));
-    assert_eq!(accepted, [&theirs, &colleague_row]);
-    assert_eq!(skipped, [(2, Skipped::UnknownSigner)]);
-    // A helper row cannot extend trust: it names no signing key.
-    assert!(
-        attest(
-            &me,
-            org,
-            item,
-            RecipientKind::Helper,
-            helper.public_key(),
-            Some(&public.signing),
-            1
-        )
-        .is_err()
-    );
-    assert!(attest(&me, org, item, RecipientKind::User, &public.hpke, None, 1).is_err());
-}
-
-#[test]
 fn an_attestation_is_for_one_item_in_one_org() {
     let me = UserVaultKey::generate(&mut stream(1, 64)).unwrap();
     let helper = KeyPair::derive(&[5; 32]).unwrap();

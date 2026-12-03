@@ -137,7 +137,6 @@ fn control_fields_refuse_before_any_decryption_and_no_fallback_follows() {
     call.control = SecretControl {
         revoked: false,
         expires_at: Some(1_900_000_000 + 60),
-        version: None,
     };
     assert_eq!(
         world.resolve(&keyring, &call).unwrap_err(),
@@ -162,13 +161,22 @@ fn an_older_version_than_the_current_one_is_refused() {
     )];
     let primary = bma(item_id(1));
     let mut call = input(&primary, &[], &[], &items);
-    call.control.version = Some(2);
+    let rotated = [(item_id(9), 7), (item_id(1), 2)];
+    let current = [(item_id(1), 1)];
+    call.current = &rotated;
     assert_eq!(
         world.resolve(&keyring, &call).unwrap_err(),
         Code::SecretVersionConflict
     );
-    call.control.version = Some(1);
+    call.current = &current;
     assert!(world.resolve(&keyring, &call).is_ok());
+    // Two versions of one item in a request: refused, whatever their order.
+    let twice = [items[0].clone(), items[0].clone()];
+    let call = input(&primary, &[], &[], &twice);
+    assert_eq!(
+        world.resolve(&keyring, &call).unwrap_err(),
+        Code::SecretVersionConflict
+    );
 }
 
 #[test]
@@ -194,20 +202,27 @@ fn an_item_the_cloud_sealed_itself_is_refused() {
             .unwrap_err(),
         Code::SecretDecryptFailed
     );
-    // A trusted writer's signature moved onto another ciphertext fails too.
+    // A trusted writer's signature over one ciphertext, put on another ciphertext at the same
+    // address: only the ciphertext hash tells them apart.
     let genuine = sealed(
         ORG,
-        item_id(2),
+        item_id(1),
         &plain(value(VALUE), "api.example.com"),
         &world.helper,
     );
     items[0].signer = genuine.signer;
-    items[0].signature = genuine.signature;
+    items[0].signature = genuine.signature.clone();
+    assert_eq!(items[0].address, genuine.address);
     assert_eq!(
         world
             .resolve(&keyring, &input(&primary, &[], &[], &items))
             .unwrap_err(),
         Code::SecretDecryptFailed
+    );
+    assert!(
+        world
+            .resolve(&keyring, &input(&primary, &[], &[], &[genuine]))
+            .is_ok()
     );
 }
 

@@ -61,6 +61,7 @@ impl VaultHandle {
                 Skipped::Unattested => "unattested",
                 Skipped::UnknownSigner => "unknown_signer",
                 Skipped::BadSignature => "bad_signature",
+                Skipped::Revoked => "revoked",
             }));
         }
         Ok(())
@@ -116,6 +117,17 @@ impl VaultHandle {
         let expected = uvk_public(pinned_hpke, pinned_signing)?;
         let uvk = envelope::open_device(envelope, &dh, &expected).map_err(refuse)?;
         Ok(Self::from_uvk(uvk))
+    }
+
+    /// Revokes a key the page recorded as revoked (a helper, a user, an old signing key): it is
+    /// never wrapped to or trusted again by this handle.
+    ///
+    /// # Errors
+    ///
+    /// `X_SECRET_VALUE_INVALID` when it is not a P-256 point.
+    pub fn revoke(&mut self, key_bytes: &[u8]) -> Result<(), JsError> {
+        self.trusted.revoke(key(key_bytes)?);
+        Ok(())
     }
 
     /// Trusts a signing key the page pinned locally (one this user attested earlier).
@@ -221,9 +233,9 @@ impl VaultHandle {
         Ok(written)
     }
 
-    /// Writes an item version holding `value`, signed by this vault, wrapped to this vault first
-    /// and then to the attested rows of `rows_json`. `inject` is the JSON of the injection,
-    /// `{"type":"bearer"}`.
+    /// Writes an item version holding `value`, signed by this vault, wrapped to this vault
+    /// ([`Written::own_wrap`]) and to the attested rows of `rows_json`. `inject` is the JSON of
+    /// the injection, `{"type":"bearer"}`.
     ///
     /// # Errors
     ///
@@ -265,10 +277,9 @@ impl VaultHandle {
         written.signature =
             version_sig::sign_version(&self.uvk, &at, &ciphertext).map_err(refuse)?;
         written.signer = self.uvk.public().signing.to_vec();
-        written.wraps.push(
+        written.own_wrap =
             wrap::wrap_item_key(&at, &item_key, &self.uvk.public().hpke, &mut OsRandom)
-                .map_err(refuse)?,
-        );
+                .map_err(refuse)?;
         written.ciphertext = ciphertext;
         self.wrap_rows(&at, &item_key, rows_json, &mut written)?;
         Ok(written)

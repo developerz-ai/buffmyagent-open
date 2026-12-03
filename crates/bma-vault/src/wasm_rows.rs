@@ -9,8 +9,10 @@ use bma_types::Code;
 use crate::attest::{Recipient, RecipientKind};
 use crate::format::{MAX_INTEGER, PUBLIC_KEY_LEN};
 
+/// Lowercase hex only: one spelling per byte string.
 fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.len().is_multiple_of(2) {
+    let lower_hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    if !text.len().is_multiple_of(2) || !text.bytes().all(lower_hex) {
         return None;
     }
     (0..text.len())

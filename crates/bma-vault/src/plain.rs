@@ -175,7 +175,8 @@ pub struct ItemPlain {
     pub inject: Injection,
     /// `prod`, `payments`, `deploy` and free tags of `[a-z0-9-]{1,32}`, read by local gates.
     pub tags: Vec<String>,
-    /// The user who wrote this version, a lowercase UUID.
+    /// The user who wrote this version, a lowercase UUID, for display. The authority on who wrote
+    /// a version is its writer signature (`version_sig`), not this field.
     pub created_by: String,
     /// When, in Unix seconds.
     pub created_at: u64,

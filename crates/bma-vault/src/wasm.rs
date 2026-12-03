@@ -130,7 +130,9 @@ impl VaultSetupHandle {
         }
         self.inner
             .as_ref()
-            .map(|setup| setup.recovery.to_display().as_bytes().to_vec())
+            // Moved out, not copied. The binding's glue copies it into JS and frees the buffer
+            // without wiping it: that one copy is the cost of showing the key at all.
+            .map(|setup| std::mem::take(&mut *setup.recovery.to_display()).into_bytes())
             .unwrap_or_default()
     }
 
