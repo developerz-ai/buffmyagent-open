@@ -108,6 +108,10 @@ codes! {
     HelperRunLimit => "X_HELPER_RUN_LIMIT",
     HelperBusy => "X_HELPER_BUSY",
     HelperGateSetBehind => "X_HELPER_GATE_SET_BEHIND",
+    HelperSignedOut => "X_HELPER_SIGNED_OUT",
+    HelperSignInFailed => "X_HELPER_SIGN_IN_FAILED",
+    HelperKeystoreUnavailable => "X_HELPER_KEYSTORE_UNAVAILABLE",
+    HelperRunHandleRefused => "X_HELPER_RUN_HANDLE_REFUSED",
 }
 
 impl fmt::Display for Code {
