@@ -4,3 +4,17 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-print-in-tests = true
 allow-dbg-in-tests = true
+
+# A URL is parsed once, in crates/bma-broker/src/url.rs (and the helper's control-plane origin in
+# crates/bma-tunnel/src/dial.rs), and the parsed value is used from there
+# on (security rule 2). A second parse is where a checker and a client start to disagree.
+# A secret's bytes are read only where they are injected or scrubbed, and by the resolver crates.
+# Each allowed file says so with `#[allow(clippy::disallowed_methods)]`, and
+# tests/workspace_policy.rs refuses that allow anywhere else.
+disallowed-methods = [
+  { path = "url::Url::parse", reason = "parse a URL once, with bma_broker::BoundUrl::parse" },
+  { path = "url::Url::join", reason = "resolve a redirect with bma_broker::BoundUrl::join" },
+  { path = "url::Url::options", reason = "parse a URL once, with bma_broker::BoundUrl::parse" },
+  { path = "url::ParseOptions::parse", reason = "parse a URL once, with bma_broker::BoundUrl::parse" },
+  { path = "bma_broker::SecretBytes::expose", reason = "a secret's bytes are read only by inject.rs, redact.rs and the resolver crates" },
+]

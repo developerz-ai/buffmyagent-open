@@ -1,5 +1,9 @@
 //! One dial: TCP, TLS through the caller's rustls config, the websocket upgrade with the bearer
 //! token. No `Origin` header: the node refuses an upgrade that carries one.
+//!
+//! The control plane's origin is parsed here, once, in `for_origin` and `parse` (clippy
+//! `disallowed-methods` is allowed on those two only, `tests/workspace_policy.rs` lists this
+//! file). Upstream URLs that carry a credential are bma-broker's `BoundUrl`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,6 +44,7 @@ pub struct LinkUrl {
 
 impl LinkUrl {
     /// The link on a control plane origin: `https://app.example.com` → `wss://app.example.com/helpers/link`.
+    #[allow(clippy::disallowed_methods)]
     pub fn for_origin(origin: &str) -> Result<Self, Code> {
         let mut url = Url::parse(origin).map_err(|_| Code::HostUrlInvalid)?;
         let scheme = match url.scheme() {
@@ -53,6 +58,7 @@ impl LinkUrl {
     }
 
     /// A full `wss://` (or loopback `ws://`) URL.
+    #[allow(clippy::disallowed_methods)]
     pub fn parse(text: &str) -> Result<Self, Code> {
         Self::from_url(Url::parse(text).map_err(|_| Code::HostUrlInvalid)?)
     }

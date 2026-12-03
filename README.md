@@ -22,6 +22,7 @@ bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 | `crates/bma-types` | Identifiers and the refusal code list shared by every crate |
 | `crates/bma-proto` | The helper message protocol v1: envelope, versioning, sizes, chunked transfers |
 | `crates/bma-tunnel` | The helper's client for the control plane's device socket: dial out, beat, answer, pace, redial |
+| `crates/bma-broker` | The broker core: host binding and URL rules, the one HTTP client (address screening, redirects), secret memory, injection, redaction, limits and taint flags |
 | `bins/` | Binaries, none yet |
 | `vectors/` | The canonical request vectors every implementation must reproduce, copied by hash |
 | `proto/` | The helper protocol's JSON Schema, generated from `bma-proto`, its hash and examples |
