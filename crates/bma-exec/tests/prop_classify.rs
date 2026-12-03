@@ -195,12 +195,18 @@ fn prop_classify_regression_update_keeping_row_counts() {
     });
 }
 
-/// The shrunk case that caught the seeded `WITH x AS (DELETE …) SELECT` as `read` (104/18,
-/// "Tests to add").
+/// The shrunk cases that caught the seeded `WITH x AS (DELETE …) SELECT` as `read` (104/18,
+/// "Tests to add"): the DML inside `WITH`, and a call hidden behind a `WITH` wrapper.
 #[test]
 fn prop_classify_regression_delete_inside_with() {
-    let sql = "WITH x AS (DELETE FROM t RETURNING *) SELECT 1";
-    for mode in [Mode::Read, Mode::Write] {
-        assert_ne!(class(Postgres, sql, mode), "read");
+    for sql in [
+        "WITH x AS (DELETE FROM t WHERE id = 0 RETURNING *) SELECT * FROM x",
+        "WITH x AS (DELETE FROM t RETURNING *) SELECT 1",
+    ] {
+        for mode in [Mode::Read, Mode::Write] {
+            assert_ne!(class(Postgres, sql, mode), "read", "{sql}");
+        }
     }
+    let wrapped = "WITH w AS (SELECT 1 AS k) SELECT my_func()";
+    assert_eq!(class(Postgres, wrapped, Mode::Write), "unknown");
 }

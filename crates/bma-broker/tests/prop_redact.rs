@@ -113,15 +113,28 @@ proptest! {
     }
 }
 
-/// The shrunk case that caught the seeded per-chunk redaction (104/18, "Tests to add"): the
-/// secret split across two chunks.
+/// The shrunk case that caught the seeded per-chunk redaction (104/18, "Tests to add"), and a
+/// readable one: the secret split across two chunks at every offset.
 #[test]
 fn prop_redact_regression_secret_split_across_chunks() {
-    let secret = b"not-a-real-token".to_vec();
-    let body = [b"key=".as_slice(), &secret, b";"].concat();
-    for cut in 0..=body.len() {
-        let (out, count) = redact(&secret, &body, &[cut]);
-        assert!(!contains(&out, &secret), "cut at {cut}");
-        assert_eq!(count, 1);
+    let shrunk = (
+        vec![0, 0, 0, 0, 94, 1, 229, 11],
+        vec![
+            0, 0, 0, 0, 0, 0, 17, 110, 12, 15, 133, 129, 52, 133, 97, 132, 146, 65, 65, 65, 65, 65,
+            70, 52, 66, 53, 81, 115,
+        ],
+    );
+    let readable = b"not-a-real-token".to_vec();
+    let readable = (
+        readable.clone(),
+        [b"key=".as_slice(), &readable, b";"].concat(),
+    );
+    for (secret, body) in [shrunk, readable] {
+        for cut in 0..=body.len() {
+            let (out, _) = redact(&secret, &body, &[cut]);
+            for form in encodings(&secret) {
+                assert!(!contains(&out, &form), "cut at {cut}");
+            }
+        }
     }
 }

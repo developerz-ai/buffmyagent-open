@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# 104/18 "Tests to add": each seed below caught a bug planted on a throwaway branch and is
+# replayed first on every run. Its shrunk case is also a named #[test] in the same file.
+#
+# seeded bug: host matched with ends_with (prop_url_regression_ends_with_host_match)
+cc 4ddc97485240b477685ace3774056df8677edd207b2379a9a958f8eafea234be # shrinks to (input, patterns) = ("https://xAPI/", ["api"]), ports = []
