@@ -184,9 +184,11 @@ impl<K: Scoped, C: Pooled> Pool<K, C> {
     }
 
     /// Closes the idle entries inside `scope` at once and marks the ones in use to close when
-    /// they are released. Answers how many are still in use.
-    pub fn drain(&self, scope: &DrainScope) -> usize {
+    /// they are released. Answers how many are still in use, and the mark that tells them from
+    /// entries taken after the drain.
+    pub fn drain(&self, scope: &DrainScope) -> Drained {
         let mut state = self.inner.lock();
+        let mark = state.next_id;
         let keys: Vec<K> = state
             .idle
             .keys()
@@ -208,17 +210,21 @@ impl<K: Scoped, C: Pooled> Pool<K, C> {
         state.doomed.extend(marked.iter().copied());
         drop(state);
         self.inner.notify.notify_waiters();
-        marked.len()
+        Drained {
+            in_use: marked.len(),
+            mark,
+        }
     }
 
-    /// Entries inside `scope` still in use.
+    /// Entries inside `scope` still in use that were taken before `mark` ([`Drained::mark`]):
+    /// what a drain waits for, never an entry taken after it began.
     #[must_use]
-    pub fn in_use(&self, scope: &DrainScope) -> usize {
+    pub fn in_use(&self, scope: &DrainScope, mark: u64) -> usize {
         let state = self.inner.lock();
         state
             .in_use
-            .values()
-            .filter(|key| scope.matches(*key))
+            .iter()
+            .filter(|(id, key)| **id < mark && scope.matches(*key))
             .count()
     }
 
@@ -237,6 +243,15 @@ impl<K: Scoped, C: Pooled> Pool<K, C> {
             .counters
             .snapshot(state.in_use.len(), idle, waiting)
     }
+}
+
+/// What [`Pool::drain`] left behind.
+#[derive(Clone, Copy, Debug)]
+pub struct Drained {
+    /// Entries inside the scope still in use, to close on release.
+    pub in_use: usize,
+    /// Entries taken from here on came after the drain.
+    pub mark: u64,
 }
 
 /// What one look under the lock found.

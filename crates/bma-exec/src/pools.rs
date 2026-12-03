@@ -180,11 +180,25 @@ impl Pools {
 
     /// `drain(scope)`, on `secret.evict`, a version change, a helper revoke and the kill switch:
     /// idle entries close at once, in-use ones on release, and calls in scope still running
-    /// after the hard stop (5 s) are stopped, whether or not they hold a pooled entry.
+    /// after the hard stop (5 s) are stopped, whether or not they hold a pooled entry. Only what
+    /// started before the drain is waited for or stopped: a call that starts after it (with the
+    /// item's new value) runs on (review round 2, R2-9).
     pub async fn drain(&self, scope: &DrainScope) -> DrainReport {
-        let in_use = self.http.drain(scope) + self.sql.drain(scope) + self.mcp.drain(scope);
+        let works = self.works.mark();
+        let drained = [
+            self.http.drain(scope),
+            self.sql.drain(scope),
+            self.mcp.drain(scope),
+        ];
         let until = Instant::now() + self.hard_stop;
-        while (self.in_use(scope) > 0 || self.works.running(scope) > 0) && Instant::now() < until {
+        let waiting = || {
+            let [http, sql, mcp] = drained;
+            self.http.in_use(scope, http.mark)
+                + self.sql.in_use(scope, sql.mark)
+                + self.mcp.in_use(scope, mcp.mark)
+                + self.works.running_before(scope, works)
+        };
+        while waiting() > 0 && Instant::now() < until {
             tokio::select! {
                 () = self.http.changed(until) => {}
                 () = self.sql.changed(until) => {}
@@ -192,12 +206,9 @@ impl Pools {
                 () = self.works.changed(until) => {}
             }
         }
-        let stopped = self.works.stop(scope);
+        let stopped = self.works.stop(scope, works);
+        let in_use = drained.iter().map(|drained| drained.in_use).sum();
         DrainReport { in_use, stopped }
-    }
-
-    fn in_use(&self, scope: &DrainScope) -> usize {
-        self.http.in_use(scope) + self.sql.in_use(scope) + self.mcp.in_use(scope)
     }
 
     /// `cancel { actor | grant }`: stops that actor's or grant's queued and running calls, and

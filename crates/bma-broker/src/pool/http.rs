@@ -17,7 +17,7 @@ use http::Response;
 use hyper::body::Incoming;
 use tokio::time::Instant;
 
-use super::{Acquire, Bounds, DrainScope, HttpKey, HttpScope, Lease, Pool, Snapshot};
+use super::{Acquire, Bounds, DrainScope, Drained, HttpKey, HttpScope, Lease, Pool, Snapshot};
 use crate::binding::Binding;
 use crate::client::{Sender, Wire, handshake};
 use crate::dial::dial;
@@ -78,8 +78,8 @@ impl HttpPool {
     }
 
     /// Closes idle connections in `scope` and marks busy ones to close on release. Their pins
-    /// go too, so the next call screens again. Answers how many are still in use.
-    pub fn drain(&self, scope: &DrainScope) -> usize {
+    /// go too, so the next call screens again. Answers how many are still in use, and the mark.
+    pub fn drain(&self, scope: &DrainScope) -> Drained {
         self.pins
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -93,10 +93,10 @@ impl HttpPool {
         self.pool.drain(scope)
     }
 
-    /// Connections in `scope` still in use.
+    /// Connections in `scope` still in use, taken before `mark` ([`Drained::mark`]).
     #[must_use]
-    pub fn in_use(&self, scope: &DrainScope) -> usize {
-        self.pool.in_use(scope)
+    pub fn in_use(&self, scope: &DrainScope, mark: u64) -> usize {
+        self.pool.in_use(scope, mark)
     }
 
     /// Waits until a connection is released or closed, or `until` passes.

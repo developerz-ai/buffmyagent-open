@@ -163,7 +163,7 @@ impl Works {
     /// Stops the calls `cancel` names: `X_SECRET_NOT_GRANTED`, cause `cancelled`. Answers how
     /// many.
     pub fn cancel(&self, cancel: &Cancel) -> usize {
-        self.stop_where(Code::SecretNotGranted, |facts| {
+        self.stop_where(Code::SecretNotGranted, |_, facts| {
             facts.org == cancel.org
                 && match (&cancel.actor, &cancel.grant) {
                     (Some(actor), _) => {
@@ -179,18 +179,31 @@ impl Works {
         })
     }
 
-    /// The hard stop of a drain: the calls inside `scope` still running answer
-    /// `X_BROKER_DRAINING`.
-    pub fn stop(&self, scope: &DrainScope) -> usize {
-        self.stop_where(Code::BrokerDraining, |facts| in_scope(scope, facts))
+    /// Calls registered from here on came after a drain that starts now.
+    #[must_use]
+    pub fn mark(&self) -> u64 {
+        self.next.load(Ordering::Relaxed)
+    }
+
+    /// The hard stop of a drain: the calls inside `scope` registered before `mark` and still
+    /// running answer `X_BROKER_DRAINING`. A call that came after the drain runs on.
+    pub fn stop(&self, scope: &DrainScope, mark: u64) -> usize {
+        self.stop_where(Code::BrokerDraining, |id, facts| {
+            id < mark && in_scope(scope, facts)
+        })
     }
 
     /// The calls inside `scope` still registered.
     pub fn running(&self, scope: &DrainScope) -> usize {
+        self.running_before(scope, u64::MAX)
+    }
+
+    /// The calls inside `scope` registered before `mark` and still registered.
+    pub fn running_before(&self, scope: &DrainScope, mark: u64) -> usize {
         let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries
-            .values()
-            .filter(|(facts, _)| in_scope(scope, facts))
+            .iter()
+            .filter(|(id, (facts, _))| **id < mark && in_scope(scope, facts))
             .count()
     }
 
@@ -199,11 +212,11 @@ impl Works {
         let _ = tokio::time::timeout_at(until, self.left.notified()).await;
     }
 
-    fn stop_where(&self, code: Code, hit: impl Fn(&WorkFacts) -> bool) -> usize {
+    fn stop_where(&self, code: Code, hit: impl Fn(u64, &WorkFacts) -> bool) -> usize {
         let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         let mut count = 0;
-        for (facts, stop) in entries.values() {
-            if hit(facts) {
+        for (id, (facts, stop)) in entries.iter() {
+            if hit(*id, facts) {
                 stop.stop(code);
                 count += 1;
             }
