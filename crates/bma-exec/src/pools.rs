@@ -251,15 +251,18 @@ pub fn breaker_open(code: Code, retry_after: Duration) -> Refusal {
         .with_meta("retry_after_ms", retry_after.as_millis().max(1).to_string())
 }
 
-/// A connect failure or a 5xx answer: what the breaker counts. A full pool is neither.
-pub(crate) fn http_failed(fetched: &Result<Fetched, Refusal>) -> bool {
+/// What the breaker learns from a call: an answer reached the upstream (`Some(failed)`, a 5xx
+/// failed) or a connect failed (`Some(true)`). A full pool, or any other refusal, tells nothing
+/// (`None`): it neither closes an open breaker through its trial nor resets a closed one's
+/// failures (review round 3, R3-1).
+pub(crate) fn http_outcome(fetched: &Result<Fetched, Refusal>) -> Option<bool> {
     match fetched {
-        Ok(fetched) => fetched.status >= 500,
-        Err(refusal) => {
-            matches!(
-                refusal.code,
-                Code::HostUnreachable | Code::HostTls | Code::HostTimeout
-            ) && !refusal.meta.iter().any(|(name, _)| *name == "pool")
-        }
+        Ok(fetched) => Some(fetched.status >= 500),
+        Err(refusal) if refusal.meta.iter().any(|(name, _)| *name == "pool") => None,
+        Err(refusal) => matches!(
+            refusal.code,
+            Code::HostUnreachable | Code::HostTls | Code::HostTimeout
+        )
+        .then_some(true),
     }
 }

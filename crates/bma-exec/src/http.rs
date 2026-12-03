@@ -217,7 +217,9 @@ pub async fn send(
             hop,
         )
         .await;
-    breakers.record(org, connection, crate::pools::http_failed(&fetched));
+    if let Some(failed) = crate::pools::http_outcome(&fetched) {
+        breakers.record(org, connection, failed);
+    }
     fetched
 }
 

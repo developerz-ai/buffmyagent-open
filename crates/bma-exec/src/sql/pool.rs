@@ -133,10 +133,11 @@ pub(super) async fn run(
         let mut checkout: Checkout<SqlKey, SqlConn> = match checkout {
             Ok(checkout) => checkout,
             Err(Acquire::Full { retry_after }) => return Err(full(Code::SqlTimeout, retry_after)),
+            // Only a connect failure counts: any other refusal tells the breaker nothing (R3-1).
             Err(Acquire::Open(refusal)) => {
-                pools
-                    .breakers
-                    .record(org, connection, connect_failure(refusal.code));
+                if connect_failure(refusal.code) {
+                    pools.breakers.record(org, connection, true);
+                }
                 return Err(refusal);
             }
         };
