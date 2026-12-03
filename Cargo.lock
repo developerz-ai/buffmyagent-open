@@ -353,6 +353,7 @@ dependencies = [
 name = "bma-resolve"
 version = "0.1.0"
 dependencies = [
+ "bma-broker",
  "bma-types",
  "bma-vault",
  "zeroize",

@@ -218,14 +218,14 @@ fn forge(text: &str) -> Vec<u8> {
 fn an_authentic_plaintext_outside_the_rules_is_not_read() {
     let key = ItemKey::from_bytes(&[3; 32]).unwrap();
     let home = address(ORG, ITEM, 1);
-    let good = r#"{"binding":{"allow_private":false,"hosts":["api.example.com"],"ports":[443]},"created_at":1,"created_by":"0192f0c0-4444-7000-8000-000000000004","inject":{"type":"bearer"},"kind":"value","tags":[],"value":"AAAAAA"}"#;
+    let good = r#"{"binding":{"allow_private":false,"hosts":["api.example.com"],"ports":[443]},"created_at":1,"created_by":"0192f0c0-4444-7000-8000-000000000004","inject":{"kind":"bearer"},"kind":"value","tags":[],"value":"AAAAAA"}"#;
     assert!(open_item(&home, &forge(good), &key).is_ok());
     for bad in [
         good.replace(r#""tags":[]"#, r#""tags":[],"extra":1"#),
         good.replace(r#","value":"AAAAAA""#, ""),
         good.replace(r#""kind":"value""#, r#""kind":"external""#),
-        good.replace(r#""type":"bearer""#, r#""type":"bearer","name":"x""#),
-        good.replace(r#""type":"bearer""#, r#""type":"telepathy""#),
+        good.replace(r#""kind":"bearer""#, r#""kind":"bearer","name":"x""#),
+        good.replace(r#""kind":"bearer""#, r#""kind":"telepathy""#),
         good.replace("AAAAAA", "AAA"),
         good.replace("AAAAAA", "AAAAAA=="),
         good.replace(r#""ports":[443]"#, r#""ports":[443.5]"#),

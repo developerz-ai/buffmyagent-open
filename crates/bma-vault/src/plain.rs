@@ -7,13 +7,14 @@
 //! { "binding": { "allow_private": false, "database": "app", "hosts": ["api.example.com"], "ports": [443] },
 //!   "created_at": 1893456000, "created_by": "<user uuid>",
 //!   "external": { "adapter_item": "<item uuid>", "path": "vault/item/field", "source": "op" },
-//!   "inject": { "type": "header", "name": "x-api-key", "prefix": "" },
+//!   "inject": { "kind": "header", "name": "x-api-key", "prefix": "" },
 //!   "kind": "value" | "external", "tags": ["prod"], "value": "<base64url>" }
 //! ```
 //!
-//! `inject.type` is one of `bearer`, `basic` (`username`), `header` (`name`, `prefix`), `query`
+//! `inject.kind` is one of `bearer`, `basic` (`username`), `header` (`name`, `prefix`), `query`
 //! (`name`), `aws_sigv4` (`region`, `service`), `sql_password`, `oauth_access_token`, `xoauth2`,
-//! `env` (`name`). The broker (slice 104/05) parses this shape into its own `Injection`.
+//! `env` (`name`): the same tag and fields as `bma_broker::Injection`, which `bma-resolve` builds
+//! from it and validates.
 
 use std::fmt;
 

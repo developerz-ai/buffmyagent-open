@@ -1,6 +1,8 @@
 //! External values: cached 60 seconds per item version, 256 entries at most, and evicted on
 //! demand. Values we hold are never cached.
 #![cfg(test)]
+// A resolver crate's tests read the values it resolves.
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 
@@ -39,7 +41,14 @@ fn call(
         control: SecretControl::default(),
         row_hosts: &[],
         items,
-        current: &[],
+        // Every item at its sealed version, as the app sends it. Leaked: test lifetime only.
+        current: Box::leak(
+            items
+                .iter()
+                .map(|item| (item.address.item, item.address.version))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        ),
         deadline: Instant::now() + Duration::from_secs(10),
     };
     assert_eq!(

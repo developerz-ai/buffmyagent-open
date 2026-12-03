@@ -7,117 +7,19 @@
 //! the only binding the executors enforce.
 
 use std::collections::BTreeSet;
-use std::fmt;
-use std::time::Instant;
 
-use bma_types::{Code, ConnectionId, ItemId, OrgId};
-use bma_vault::{
-    Content, ExternalRef, ExternalSource, Injection, ItemBinding, ItemPlain, SecretValue, open_item,
-};
+use bma_broker::{BoundUrl, SecretBytes};
+use bma_types::{Code, ItemId};
+use bma_vault::{Content, ExternalRef, ExternalSource, ItemBinding, ItemPlain, open_item};
 
 use crate::cache::{Cache, CacheKey, Clock};
-use crate::keyring::{Keyring, SealedItem};
+use crate::convert;
+use crate::input::{ResolveInput, Resolved, SecretRef, Source};
+use crate::keyring::Keyring;
 use crate::reference::Reference;
 
 /// How far an executor's clock may be behind: a secret this close to its expiry is expired.
 pub const EXPIRY_SKEW_SECONDS: u64 = 60;
-
-/// A vendor's secret manager (slice 104/08): reads one value with the adapter token.
-pub trait Source {
-    /// Every host and port this source sends the adapter token to. `fetch` dials nothing else.
-    /// The adapter item's sealed binding must admit each of them, or the token is not handed
-    /// over; a source that names none gets nothing.
-    fn endpoints(&self) -> Vec<(String, u16)>;
-
-    /// The value at `path` (the reference's path, from the sealed item).
-    ///
-    /// # Errors
-    ///
-    /// `X_SECRET_NOT_FOUND`, or `X_SECRET_SOURCE_UNAVAILABLE` for anything that may pass: the
-    /// only refusal a fallback is tried on.
-    fn fetch(
-        &self,
-        path: &str,
-        token: &SecretValue,
-        deadline: Instant,
-    ) -> Result<SecretValue, Code>;
-}
-
-/// A reference with the item that backs it. The connection row's own reference text is display
-/// metadata; the sealed item is what counts.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SecretRef {
-    /// The parsed reference.
-    pub reference: Reference,
-    /// The sealed item behind it.
-    pub item: ItemId,
-}
-
-/// The control fields of `ExecRequest.connection.secret`, checked again here because the
-/// executor is the last line.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SecretControl {
-    /// Revoked by a person.
-    pub revoked: bool,
-    /// Unix seconds, when the secret expires.
-    pub expires_at: Option<u64>,
-}
-
-/// What one call resolves.
-pub struct ResolveInput<'a> {
-    /// The org of the call. Every item must belong to it.
-    pub org: OrgId,
-    /// The connection, for the caller's logs.
-    pub connection_id: ConnectionId,
-    /// The connection's reference.
-    pub reference: &'a SecretRef,
-    /// Tried in order, only when the one before answered `X_SECRET_SOURCE_UNAVAILABLE`.
-    pub fallback: &'a [SecretRef],
-    /// Revoked and expiry.
-    pub control: SecretControl,
-    /// The hosts the connection row names, if any. Compared with the sealed binding.
-    pub row_hosts: &'a [String],
-    /// Every sealed item the request carries, one version of each.
-    pub items: &'a [SealedItem],
-    /// The version the app holds as current for each item it names: the connection's, its
-    /// fallbacks' and the adapters'. Another sealed version is refused, so a version from before
-    /// a rotation is not replayed. (Rollback against the app itself needs the helper's own
-    /// record of the highest version seen, slice 105.)
-    pub current: &'a [(ItemId, u64)],
-    /// When a vendor source must have answered.
-    pub deadline: Instant,
-}
-
-/// A resolved secret. `Debug` leaves out the value.
-pub struct Resolved {
-    /// The value, for the injector only.
-    pub secret: SecretValue,
-    /// The sealed binding: the only one the executors enforce.
-    pub binding: ItemBinding,
-    /// The sealed injection.
-    pub inject: Injection,
-    /// The sealed tags.
-    pub tags: Vec<String>,
-    /// The item that answered.
-    pub item_id: ItemId,
-    /// Its version.
-    pub version: u64,
-    /// Which reference answered: 0 the connection's, 1 and up its fallbacks in order.
-    pub answered_by: usize,
-}
-
-impl fmt::Debug for Resolved {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Resolved")
-            .field("secret", &"[redacted]")
-            .field("binding", &self.binding)
-            .field("inject", &self.inject)
-            .field("item_id", &self.item_id)
-            .field("version", &self.version)
-            .field("answered_by", &self.answered_by)
-            .finish_non_exhaustive()
-    }
-}
 
 /// The executor's resolver: its keyring, the vendor sources it has, its cache and clock.
 pub struct Resolver<'a> {
@@ -139,7 +41,8 @@ impl Resolver<'_> {
     ///
     /// `X_SECRET_REVOKED`, `X_SECRET_EXPIRED`, `X_SECRET_NOT_FOUND`, `X_SECRET_BINDING_MISMATCH`,
     /// `X_SECRET_REFERENCE_INVALID`, `X_HELPER_REQUIRED`, `X_SECRET_DECRYPT_FAILED`,
-    /// `X_SECRET_FORMAT_UNSUPPORTED`, `X_SECRET_SOURCE_UNAVAILABLE`.
+    /// `X_SECRET_FORMAT_UNSUPPORTED`, `X_SECRET_SOURCE_UNAVAILABLE`, `X_SECRET_VERSION_CONFLICT`,
+    /// and the broker's refusal of a sealed binding or injection.
     pub fn resolve(&self, input: &ResolveInput<'_>, cache: &mut Cache) -> Result<Resolved, Code> {
         let now = self.clock.now();
         if input.control.revoked {
@@ -179,12 +82,12 @@ impl Resolver<'_> {
         if found.next().is_some() {
             return Err(Code::SecretVersionConflict);
         }
-        let current = input
-            .current
-            .iter()
-            .find(|(id, _)| *id == item)
-            .map(|(_, version)| *version);
-        if current.is_some_and(|current| current != sealed.address.version) {
+        // Exactly one current version for every item opened, and it is the sealed one.
+        let mut current = input.current.iter().filter(|(id, _)| *id == item);
+        let (Some((_, version)), None) = (current.next(), current.next()) else {
+            return Err(Code::SecretVersionConflict);
+        };
+        if *version != sealed.address.version {
             return Err(Code::SecretVersionConflict);
         }
         let key = self.keyring.item_key(sealed)?;
@@ -204,8 +107,13 @@ impl Resolver<'_> {
         if depth == 0 && !row_agrees(input.row_hosts, &plain.binding) {
             return Err(Code::SecretBindingMismatch);
         }
+        let binding = convert::binding(&plain.binding)?;
+        let inject = convert::injection(&plain.inject)?;
         let secret = match (&reference.reference, plain.content) {
-            (Reference::Bma { .. }, Content::Value(value)) => value,
+            // Moved into the broker's locked buffer without a copy.
+            (Reference::Bma { .. }, Content::Value(value)) => {
+                SecretBytes::new(std::mem::take(&mut *value.into_bytes()))
+            }
             (Reference::Op { .. }, Content::External(external))
                 if external.source == ExternalSource::Op =>
             {
@@ -220,8 +128,9 @@ impl Resolver<'_> {
         };
         Ok(Resolved {
             secret,
-            binding: plain.binding,
-            inject: plain.inject,
+            binding,
+            database: plain.binding.database,
+            inject,
             tags: plain.tags,
             item_id: key.address.item,
             version: key.address.version,
@@ -237,7 +146,9 @@ impl Resolver<'_> {
         cache: &mut Cache,
         now: u64,
         depth: usize,
-    ) -> Result<SecretValue, Code> {
+    ) -> Result<SecretBytes, Code> {
+        // A hit returns within the 60 seconds after a fetch even if the adapter changed since:
+        // no token is sent, and `secret.evict` drops the entry at once.
         if let Some(value) = cache.get(key, now) {
             return Ok(value);
         }
@@ -267,30 +178,16 @@ impl Resolver<'_> {
         let endpoints = source.endpoints();
         let allowed = !endpoints.is_empty()
             && endpoints.iter().all(|(host, port)| {
-                admits(&token.binding, host) && token.binding.ports.contains(port)
+                BoundUrl::parse(&format!("https://{host}:{port}/"))
+                    .is_ok_and(|url| token.binding.admits(&url))
             });
         if !allowed {
             return Err(Code::SecretBindingMismatch);
         }
         let value = source.fetch(&external.path, &token.secret, input.deadline)?;
-        let copy = SecretValue::new(zeroize::Zeroizing::new(value.expose().to_vec()))?;
-        cache.put(key.clone(), copy, now);
+        cache.put(key.clone(), &value, now);
         Ok(value)
     }
-}
-
-/// True when a sealed host pattern admits `host`: the same host, or `*.` and exactly one more
-/// left-most label (slice 104/03's rule; the broker's matcher replaces this once it lands).
-fn admits(binding: &ItemBinding, host: &str) -> bool {
-    binding
-        .hosts
-        .iter()
-        .any(|pattern| match pattern.strip_prefix("*.") {
-            Some(parent) => host
-                .split_once('.')
-                .is_some_and(|(label, rest)| !label.is_empty() && rest == parent),
-            None => pattern == host,
-        })
 }
 
 /// True when the row names no host, or exactly the sealed hosts (as sets).

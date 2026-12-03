@@ -39,7 +39,14 @@ pub fn input<'a>(
         control: SecretControl::default(),
         row_hosts: row,
         items,
-        current: &[],
+        // Every item at its sealed version, as the app sends it. Leaked: test lifetime only.
+        current: Box::leak(
+            items
+                .iter()
+                .map(|item| (item.address.item, item.address.version))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        ),
         deadline: Instant::now() + Duration::from_secs(10),
     }
 }

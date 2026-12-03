@@ -1,6 +1,8 @@
 //! Vendor references: the source is read with the adapter token, a fallback is tried on
 //! `X_SECRET_SOURCE_UNAVAILABLE` only, and an adapter is never itself external.
 #![cfg(test)]
+// A resolver crate's tests read the values it resolves.
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 

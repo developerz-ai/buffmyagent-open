@@ -1,0 +1,110 @@
+//! What a resolution takes and gives: the request's part ([`ResolveInput`]), the vendor seam
+//! ([`Source`]) and the result ([`Resolved`]).
+
+use std::fmt;
+use std::time::Instant;
+
+use bma_broker::{Binding, Injection, SecretBytes};
+use bma_types::{Code, ConnectionId, ItemId, OrgId};
+
+use crate::keyring::SealedItem;
+use crate::reference::Reference;
+
+/// A vendor's secret manager (slice 104/08): reads one value with the adapter token.
+pub trait Source {
+    /// Every host and port this source sends the adapter token to. `fetch` dials nothing else.
+    /// The adapter item's sealed binding must admit each of them, or the token is not handed
+    /// over; a source that names none gets nothing.
+    fn endpoints(&self) -> Vec<(String, u16)>;
+
+    /// The value at `path` (the reference's path, from the sealed item).
+    ///
+    /// # Errors
+    ///
+    /// `X_SECRET_NOT_FOUND`, or `X_SECRET_SOURCE_UNAVAILABLE` for anything that may pass: the
+    /// only refusal a fallback is tried on.
+    fn fetch(
+        &self,
+        path: &str,
+        token: &SecretBytes,
+        deadline: Instant,
+    ) -> Result<SecretBytes, Code>;
+}
+
+/// A reference with the item that backs it. The connection row's own reference text is display
+/// metadata; the sealed item is what counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecretRef {
+    /// The parsed reference.
+    pub reference: Reference,
+    /// The sealed item behind it.
+    pub item: ItemId,
+}
+
+/// The control fields of `ExecRequest.connection.secret`, checked again here because the
+/// executor is the last line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SecretControl {
+    /// Revoked by a person.
+    pub revoked: bool,
+    /// Unix seconds, when the secret expires.
+    pub expires_at: Option<u64>,
+}
+
+/// What one call resolves.
+pub struct ResolveInput<'a> {
+    /// The org of the call. Every item must belong to it.
+    pub org: OrgId,
+    /// The connection, for the caller's logs.
+    pub connection_id: ConnectionId,
+    /// The connection's reference.
+    pub reference: &'a SecretRef,
+    /// Tried in order, only when the one before answered `X_SECRET_SOURCE_UNAVAILABLE`.
+    pub fallback: &'a [SecretRef],
+    /// Revoked and expiry.
+    pub control: SecretControl,
+    /// The hosts the connection row names, if any. Compared with the sealed binding.
+    pub row_hosts: &'a [String],
+    /// Every sealed item the request carries, one version of each.
+    pub items: &'a [SealedItem],
+    /// The version the app holds as current for each item it names: the connection's, its
+    /// fallbacks' and the adapters'. An item with no entry, two entries, or another sealed version
+    /// is refused, so a version from before a rotation is not replayed. (Rollback against the app itself needs the helper's own
+    /// record of the highest version seen, slice 105.)
+    pub current: &'a [(ItemId, u64)],
+    /// When a vendor source must have answered.
+    pub deadline: Instant,
+}
+
+/// A resolved secret. `Debug` leaves out the value.
+pub struct Resolved {
+    /// The value, for the injector only.
+    pub secret: SecretBytes,
+    /// The sealed binding, as the broker enforces it: the only binding the executors enforce.
+    pub binding: Binding,
+    /// The sealed database, for a SQL connection (one host, one port).
+    pub database: Option<String>,
+    /// The sealed injection, checked by the broker.
+    pub inject: Injection,
+    /// The sealed tags.
+    pub tags: Vec<String>,
+    /// The item that answered.
+    pub item_id: ItemId,
+    /// Its version.
+    pub version: u64,
+    /// Which reference answered: 0 the connection's, 1 and up its fallbacks in order.
+    pub answered_by: usize,
+}
+
+impl fmt::Debug for Resolved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Resolved")
+            .field("secret", &"[redacted]")
+            .field("binding", &self.binding)
+            .field("inject", &self.inject)
+            .field("item_id", &self.item_id)
+            .field("version", &self.version)
+            .field("answered_by", &self.answered_by)
+            .finish_non_exhaustive()
+    }
+}

@@ -22,14 +22,10 @@ bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 | `crates/bma-types` | Identifiers and the refusal code list shared by every crate |
 | `crates/bma-proto` | The helper message protocol v1: envelope, versioning, sizes, chunked transfers |
 | `crates/bma-tunnel` | The helper's client for the control plane's device socket: dial out, beat, answer, pace, redial |
-<<<<<<< HEAD
 | `crates/bma-broker` | The broker core: host binding and URL rules, the one HTTP client (address screening, redirects), secret memory, injection, redaction, limits and taint flags |
-||||||| parent of 650a834 (feat: canonical request, vault format, reference resolution (104/02, 06, 07))
-=======
 | `crates/bma-canon` | The canonical request an approval binds to: RFC 8785 text, SHA-256 hash, builders from a prepared HTTP, SQL or MCP call |
 | `crates/bma-vault` | The private vault format: items sealed client-side, key wraps to recipients, key envelopes, recipient attestations. Built native and to WebAssembly |
 | `crates/bma-resolve` | Turns a `bma://`, `op://` or `bw://` reference into the value and its sealed binding, on the executor |
->>>>>>> 650a834 (feat: canonical request, vault format, reference resolution (104/02, 06, 07))
 | `bins/` | Binaries, none yet |
 | `proto/` | The helper protocol's JSON Schema, generated from `bma-proto`, its hash and examples |
 | `vectors/` | The canonical request vectors every implementation must reproduce, copied by hash, and the vault format's known answers |

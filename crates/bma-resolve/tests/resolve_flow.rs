@@ -1,6 +1,8 @@
 //! The flow: control fields before decryption, the sealed binding over the row's, which keyring
 //! opens what, vendor sources with their adapter token, and when a fallback is tried.
 #![cfg(test)]
+// A resolver crate's tests read the values it resolves.
+#![allow(clippy::disallowed_methods)]
 
 mod common;
 
@@ -43,7 +45,12 @@ fn the_sealed_binding_wins_over_the_connection_row() {
             .resolve(&keyring, &input(&bma(item_id(1)), &[], row, &items))
             .unwrap();
         assert_eq!(resolved.secret.expose(), VALUE);
-        assert_eq!(resolved.binding.hosts, ["api.example.com"]);
+        // The broker's binding, built from the sealed one: it admits the sealed host only.
+        let at = |url: &str| bma_broker::BoundUrl::parse(url).unwrap();
+        assert!(resolved.binding.admits(&at("https://api.example.com/v1")));
+        assert!(!resolved.binding.admits(&at("https://evil.example.com/v1")));
+        assert_eq!(resolved.inject, bma_broker::Injection::Bearer);
+        assert_eq!(resolved.database, None);
         assert_eq!(
             (resolved.item_id, resolved.version, resolved.answered_by),
             (item_id(1), 1, 0)
@@ -167,6 +174,12 @@ fn an_older_version_than_the_current_one_is_refused() {
     assert_eq!(
         world.resolve(&keyring, &call).unwrap_err(),
         Code::SecretVersionConflict
+    );
+    call.current = &[];
+    assert_eq!(
+        world.resolve(&keyring, &call).unwrap_err(),
+        Code::SecretVersionConflict,
+        "no current version"
     );
     call.current = &current;
     assert!(world.resolve(&keyring, &call).is_ok());

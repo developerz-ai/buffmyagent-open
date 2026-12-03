@@ -100,7 +100,7 @@ fn read_inject(json: &Json) -> Option<Injection> {
     let kind = string(
         members(
             json,
-            &["type"],
+            &["kind"],
             &["name", "prefix", "region", "service", "username"],
         )?[0],
     )?;
@@ -111,7 +111,7 @@ fn read_inject(json: &Json) -> Option<Injection> {
         "aws_sigv4" => &["region", "service"],
         _ => &[],
     };
-    let m = members(json, &[&["type"], fields].concat(), &[])?;
+    let m = members(json, &[&["kind"], fields].concat(), &[])?;
     let field = |at: usize| string(m.get(at).copied().flatten());
     Some(match kind.as_str() {
         "bearer" => Injection::Bearer,
@@ -192,7 +192,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<ItemPlain, Code> {
         .ok_or(Code::SecretFormatUnsupported)
 }
 
-/// An injection from its JSON text, `{"type":"bearer"}` and the like: for the browser binding,
+/// An injection from its JSON text, `{"kind":"bearer"}` and the like: for the browser binding,
 /// which builds a plaintext from form fields.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn inject_from_text(text: &str) -> Result<Injection, Code> {

@@ -9,6 +9,7 @@ use std::str::FromStr;
 use std::sync::LazyLock;
 use std::time::Instant;
 
+use bma_broker::SecretBytes;
 use bma_resolve::{Clock, SealedItem, Source, VaultKind};
 use bma_types::{Code, ItemId, OrgId};
 use bma_vault::hpke::{Decapsulator, KeyPair};
@@ -150,16 +151,16 @@ impl Source for FakeSource {
         self.endpoints.clone()
     }
 
+    #[allow(clippy::disallowed_methods)] // A test source reads the token it was handed.
     fn fetch(
         &self,
         path: &str,
-        token: &SecretValue,
+        token: &SecretBytes,
         _deadline: Instant,
-    ) -> Result<SecretValue, Code> {
+    ) -> Result<SecretBytes, Code> {
         self.calls
             .borrow_mut()
             .push((path.to_owned(), token.expose().to_vec()));
-        self.answer
-            .map(|bytes| SecretValue::new(Zeroizing::new(bytes.to_vec())).unwrap())
+        self.answer.map(|bytes| SecretBytes::new(bytes.to_vec()))
     }
 }

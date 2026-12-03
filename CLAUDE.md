@@ -26,14 +26,8 @@ This file is the contract for anyone, person or agent, who changes this reposito
 | Path | Holds |
 |---|---|
 | `Cargo.toml` | The workspace: members by glob, shared dependency versions, shared lints, the release profile |
-<<<<<<< HEAD
-| `crates/*` | Libraries. `bma-types`: identifiers and the refusal code list. `bma-proto`: the helper message protocol v1. `bma-tunnel`: the helper's device socket client (Ultimate's wire) |
 | `crates/bma-broker` | `BoundUrl`, `Binding`, `Scope` (104/03); `Broker::fetch`, the only HTTP client: resolve, screen by `Profile`, dial, re-check every redirect (104/04); `SecretBytes`, `Injection`, `Needles`/`Redactor`, header rules, `Limits`, taint `Flag`, `SafeFields` for logs (104/05). `tests/support/` holds the hostile TLS servers and the scripted network a broker test copies |
-||||||| parent of 650a834 (feat: canonical request, vault format, reference resolution (104/02, 06, 07))
-| `crates/*` | Libraries. `bma-types`: identifiers and the refusal code list. `bma-proto`: the helper message protocol v1. `bma-tunnel`: the helper's device socket client (Ultimate's wire) |
-=======
 | `crates/*` | Libraries. `bma-types`: identifiers and the refusal code list. `bma-proto`: the helper message protocol v1. `bma-tunnel`: the helper's device socket client (Ultimate's wire). `bma-canon`: the canonical request, its RFC 8785 text and SHA-256 hash, run against `vectors/`. `bma-vault`: the private vault format (sealed items, key wraps, envelopes, attestations), native and wasm32. `bma-resolve`: secret references, the executor keyrings, the resolver and its cache |
->>>>>>> 650a834 (feat: canonical request, vault format, reference resolution (104/02, 06, 07))
 | `bins/*` | Binaries. None yet |
 | `tests/workspace_policy.rs` | Rules over the whole workspace |
 | `proto/` | `helper.v1.schema.json`, generated from `bma-proto` and pinned by its `.sha256`; `examples/` validate against it. Rewrite both with `BMA_PROTO_WRITE=1 cargo test -p bma-proto --test schema_roundtrip` |

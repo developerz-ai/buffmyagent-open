@@ -152,7 +152,7 @@ fn what_the_bindings_write_opens_with_the_plain_api() {
         vec![443],
         false,
         None,
-        r#"{"type":"bearer"}"#,
+        r#"{"kind":"bearer"}"#,
         vec!["prod".into()],
         common::USER,
         1_893_456_000,

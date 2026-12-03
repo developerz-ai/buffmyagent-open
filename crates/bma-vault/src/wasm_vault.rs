@@ -235,7 +235,7 @@ impl VaultHandle {
 
     /// Writes an item version holding `value`, signed by this vault, wrapped to this vault
     /// ([`Written::own_wrap`]) and to the attested rows of `rows_json`. `inject` is the JSON of
-    /// the injection, `{"type":"bearer"}`.
+    /// the injection, `{"kind":"bearer"}`.
     ///
     /// # Errors
     ///

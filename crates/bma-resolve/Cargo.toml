@@ -8,9 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# No database and no HTTP client here: the executor hands the sealed items in, and a vendor
-# source (slice 104/08) reaches its manager through bma-broker.
+# No database and no HTTP client of its own: the executor hands the sealed items in, the result
+# is in bma-broker's types, and a vendor source (slice 104/08) reaches its manager through it.
 [dependencies]
+bma-broker = { path = "../bma-broker" }
 bma-types = { workspace = true }
 bma-vault = { path = "../bma-vault" }
 zeroize = { workspace = true }

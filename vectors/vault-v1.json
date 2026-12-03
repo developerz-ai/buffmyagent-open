@@ -69,8 +69,8 @@
       "name": "value-item",
       "nonce": "212121212121212121212121",
       "org": "0192f0c0-1111-7000-8000-000000000001",
-      "plain": "{\"binding\":{\"allow_private\":false,\"hosts\":[\"api.example.com\"],\"ports\":[443]},\"created_at\":1893456000,\"created_by\":\"0192f0c0-4444-7000-8000-000000000004\",\"inject\":{\"name\":\"x-api-key\",\"prefix\":\"\",\"type\":\"header\"},\"kind\":\"value\",\"tags\":[\"prod\",\"billing-api\"],\"value\":\"bm90LWEtcmVhbC10b2tlbi0wMDAx\"}",
-      "sealed": "0101212121212121212121212121139b7d851458a9b896d7b36c714dcd9f1ba5042b0ff774255d8584d29c91f0fcb47cd28c08d3ec276f9e657a87d3d3e184a4b79055b1308d2a6c6696c6e5ed05ab69f7023b1cd1a94d66487a29e73585769cbea22f1c2a2a3fd53ee7ea3ed72afbb340b618e82cf580c531e9e0194096f1d3400f77db9bec4520d1bb56164881641b1d39c9d212d451b58b73f1adff4af5cb560077ee02df62c8298661eebfcd895f7c4e1e6ee6b8889e1282b4ec0e1011426bf9c1dca06af51968864726e939c2ab128efb3f523d9331fc958bc316318a2efc3cc5e6b8ddc8265ae4beff2187f982479ac8badcb0330b24c8c209c238b10b0eaadc9f61329e500917c21f7b0c5bdf9ddd69409c3825fa93e74c09da496d5062448f7306a0e1ee9365796e12549640dd285a06c22d8600bdbfc01a953e657f95bf394863",
+      "plain": "{\"binding\":{\"allow_private\":false,\"hosts\":[\"api.example.com\"],\"ports\":[443]},\"created_at\":1893456000,\"created_by\":\"0192f0c0-4444-7000-8000-000000000004\",\"inject\":{\"kind\":\"header\",\"name\":\"x-api-key\",\"prefix\":\"\"},\"kind\":\"value\",\"tags\":[\"prod\",\"billing-api\"],\"value\":\"bm90LWEtcmVhbC10b2tlbi0wMDAx\"}",
+      "sealed": "0101212121212121212121212121139b7d851458a9b896d7b36c714dcd9f1ba5042b0ff774255d8584d29c91f0fcb47cd28c08d3ec276f9e657a87d3d3e184a4b79055b1308d2a6c6696c6e5ed05ab69f7023b1cd1a94d66487a29e73585769cbea22f1c2a2a3fd53ee7ea3ed72afbb340b618e82cf580c531e9e0194096f1d3400f77db9bec4520d1bb56164881641b1d39c9d212d451b58b73f1adff4af5cb560077ee02df62c8298661eebfcd895f7c4e1b66e5b9889e1292fcec1a1c4e0b22a28d91ef7fa5462c971265a372cdec5583a063156fdb76f299928549618a2efc3cc5e6b8ddc8265ae4beff2187f982479ac8badcb0330b24c8c209c238b10b0eaadc9f61329e500917c21f7b0c5bdf9ddd69409c3825fa93e74c09da496d5062448f7306a0e1ee9365796e12549640dd285a06c24061b63ca5084e5f40f714c7079ece22",
       "version": 3
     },
     {
@@ -80,8 +80,8 @@
       "name": "external-item",
       "nonce": "222222222222222222222222",
       "org": "0192f0c0-1111-7000-8000-000000000001",
-      "plain": "{\"binding\":{\"allow_private\":false,\"database\":\"app\",\"hosts\":[\"db.example.com\"],\"ports\":[5432]},\"created_at\":1893456000,\"created_by\":\"0192f0c0-4444-7000-8000-000000000004\",\"external\":{\"adapter_item\":\"0192f0c0-8888-7000-8000-000000000008\",\"path\":\"agents/example-api/credential\",\"source\":\"op\"},\"inject\":{\"type\":\"sql_password\"},\"kind\":\"external\",\"tags\":[]}",
-      "sealed": "01012222222222222222222222226cd56520aeabf631821de4476ac785b970e4929218e8da2a262a28d26f8009702053896632dc98bc2f2b880fdc7a2845c3f0b240fd1d098ac756d0a2c00f8d9c1df47d5521e9343c880e5bb34ac5dc7c8acfd74d21d480666d32e3f7438e23b7fa24326a1c33d42f28bed7264c62ac11562fda976003e55ef15e065a748b4bba3dbadadda93011417a7061e5d47b5a283c283ad7aac2103b3ca5556c5b22043d2b406b3768820bb9d708502d7589fa0bdb23ff802dad5070dc47908aeb129c039ce4afe36e126c38a1fa10275edff944c253286e7ed6d754a83e41ad66ee370b455ce3dee25b1f985bf4a90272511f6a151e16526769302f6b0239c4e9b36393b9b4068ec8bcc56303dd49389a829d7f1904d31804db956b4e279bdd443c0c740804210f9e0f0058b54dc337cfb1c762c974d001beae260fa43057234bbacbcbddd345e6ded08537e5e01407afe90158c676582e66d003b3508bffad08ea9402b0981643da4d36406a50a67abe6628",
+      "plain": "{\"binding\":{\"allow_private\":false,\"database\":\"app\",\"hosts\":[\"db.example.com\"],\"ports\":[5432]},\"created_at\":1893456000,\"created_by\":\"0192f0c0-4444-7000-8000-000000000004\",\"external\":{\"adapter_item\":\"0192f0c0-8888-7000-8000-000000000008\",\"path\":\"agents/example-api/credential\",\"source\":\"op\"},\"inject\":{\"kind\":\"sql_password\"},\"kind\":\"external\",\"tags\":[]}",
+      "sealed": "01012222222222222222222222226cd56520aeabf631821de4476ac785b970e4929218e8da2a262a28d26f8009702053896632dc98bc2f2b880fdc7a2845c3f0b240fd1d098ac756d0a2c00f8d9c1df47d5521e9343c880e5bb34ac5dc7c8acfd74d21d480666d32e3f7438e23b7fa24326a1c33d42f28bed7264c62ac11562fda976003e55ef15e065a748b4bba3dbadadda93011417a7061e5d47b5a283c283ad7aac2103b3ca5556c5b22043d2b406b3768820bb9d708502d7589fa0bdb23ff802dad5070dc47908aeb129c039ce4afe36e126c38a1fa10275edff944c253286e7ed6d754a83e41ad66ee370b455ce3dee25b1f985bf4a90272511f6a151e16526769302f6b0239c4e9b36393b9b4068ec8bcc56303dd49389a829d7f1904d31804db956b4e279bdd443c0c740804210f9e0f0058b54dc337cfaed77cc874d001beae260fa43057234bbacbcbddd345e6ded08537e5e01407afe90158c676582e66d003b3508bffad08ea94341d93b3a0ca3b4fe649187983303d84",
       "version": 3
     }
   ],
@@ -96,13 +96,13 @@
   },
   "versions": [
     {
-      "ciphertext_sha256": "7bf95dee1cc30f1cca0f29379e8470ca0544009e27667e4d0b521f3d751a841e",
+      "ciphertext_sha256": "c47057acd15d8c6d2666ca8dc5a300cc3ee82296bb0d26ecead6c752284d9a41",
       "item": "0192f0c0-7777-7000-8000-000000000007",
       "name": "value-item-version-signed-by-uvk",
       "org": "0192f0c0-1111-7000-8000-000000000001",
-      "signature_der": "3044022045bff00f1ccd74e5c54fd83f7f8ee106adeb8b9ead6ca90876ddc09cd58762870220360f42d499b43787ddcd4f3e14ad483a97a074ecc400f567bfc00c02e0683ca9",
+      "signature_der": "30440220120007eec7a82685dfd34611d4956a8c25ceb87a2ec924daa7588addfe1d439a02203cf451422ebc606016a1cf8a7476d299bb1ce754ced94fbf8bfec95203f4d097",
       "signer_public": "04a1abb7146f606c848904ea40caaefc0a6067b8f3dbde610e44a93878fe640f73703fa1adf550f00ba454f3966ceae7413688bed869d465eaa8adf9f5dfcbb571",
-      "statement": "{\"ciphertext_sha256\":\"7bf95dee1cc30f1cca0f29379e8470ca0544009e27667e4d0b521f3d751a841e\",\"ctx\":\"bma-vault/v1/item-version\",\"item\":\"0192f0c0-7777-7000-8000-000000000007\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"version\":3}",
+      "statement": "{\"ciphertext_sha256\":\"c47057acd15d8c6d2666ca8dc5a300cc3ee82296bb0d26ecead6c752284d9a41\",\"ctx\":\"bma-vault/v1/item-version\",\"item\":\"0192f0c0-7777-7000-8000-000000000007\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"version\":3}",
       "version": 3
     }
   ],

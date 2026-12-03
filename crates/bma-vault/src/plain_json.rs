@@ -85,7 +85,7 @@ fn inject_json(inject: &Injection) -> Json {
         Injection::Xoauth2 => ("xoauth2", vec![]),
         Injection::Env { name } => ("env", vec![("name", text(name))]),
     };
-    let mut members = vec![("type", text(kind))];
+    let mut members = vec![("kind", text(kind))];
     members.extend(extra);
     object(members)
 }
