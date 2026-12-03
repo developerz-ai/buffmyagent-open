@@ -1,0 +1,157 @@
+//! The daemon's run-handle table on its own: one run, one session; a handle admitted only from
+//! inside its run's session, by the daemon's user, after the tree is attached and until the run
+//! ends.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use bma_shim::run_gate::{RunTree, Seen};
+use bma_shim::{Peer, Processes, RunHandles};
+use bma_types::Code;
+
+/// A process table a test writes.
+#[derive(Default)]
+struct Table(Mutex<HashMap<i32, RunTree>>);
+
+impl Processes for Table {
+    fn tree_of(&self, pid: i32) -> Option<RunTree> {
+        self.0.lock().unwrap().get(&pid).copied()
+    }
+}
+
+const ME: u32 = 1000;
+const A: RunTree = RunTree {
+    session: 100,
+    group: 100,
+};
+
+#[test]
+fn a_handle_is_admitted_only_from_its_own_runs_tree_by_the_owner_while_it_runs() {
+    let table = Arc::new(Table::default());
+    table.0.lock().unwrap().extend([
+        (101, A),
+        // A process of run A that something inside the run moved into a group of its own.
+        (
+            102,
+            RunTree {
+                session: 100,
+                group: 150,
+            },
+        ),
+        (
+            201,
+            RunTree {
+                session: 200,
+                group: 200,
+            },
+        ),
+        // Run B's process that moved into A's group number from its own session.
+        (
+            202,
+            RunTree {
+                session: 200,
+                group: 100,
+            },
+        ),
+        (
+            301,
+            RunTree {
+                session: 1,
+                group: 300,
+            },
+        ),
+    ]);
+    let handles = RunHandles::new(ME, Some(1), table.clone());
+    let a = handles.issue("run-a").unwrap();
+    let seen = |pid, uid| {
+        handles.observe(Peer {
+            pid: Some(pid),
+            uid,
+        })
+    };
+    assert_eq!(
+        handles.admit(a.reveal(), seen(101, ME)).unwrap_err(),
+        Code::HelperRunHandleRefused,
+        "before the run's tree is attached"
+    );
+    for (tree, case) in [
+        (
+            RunTree {
+                session: 1,
+                group: 1,
+            },
+            "the daemon's own session",
+        ),
+        (
+            RunTree {
+                session: 100,
+                group: 101,
+            },
+            "a run that does not lead its session",
+        ),
+    ] {
+        let refused = handles.attach("run-a", tree).unwrap_err();
+        assert_eq!(refused, Code::HelperRunHandleRefused, "{case}");
+    }
+    handles.attach("run-a", A).unwrap();
+    let again = handles.attach("run-a", A).unwrap_err();
+    assert_eq!(again, Code::HelperRunHandleRefused);
+    // Run B started in A's session (a launcher that called setsid once) is refused, so no
+    // process of B can ever stand inside A's session.
+    let _b = handles.issue("run-b").unwrap();
+    let shared = handles.attach("run-b", A).unwrap_err();
+    assert_eq!(
+        shared,
+        Code::HelperRunHandleRefused,
+        "two runs in one session"
+    );
+    assert_eq!(
+        handles.admit(a.reveal(), seen(101, ME)).unwrap().run,
+        "run-a"
+    );
+    // A process of run A that something inside the run moved into a group of its own.
+    assert_eq!(
+        handles.admit(a.reveal(), seen(102, ME)).unwrap().run,
+        "run-a"
+    );
+    for (seen, case) in [
+        (seen(201, ME), "a process started for run B"),
+        (
+            seen(202, ME),
+            "run B's process in A's group number, from another session",
+        ),
+        (seen(301, ME), "an unrelated process of the same user"),
+        (seen(101, ME + 1), "another user"),
+        (
+            handles.observe(Peer { pid: None, uid: ME }),
+            "no peer process id",
+        ),
+        (seen(999, ME), "a process that is gone"),
+    ] {
+        let refused = handles.admit(a.reveal(), seen).unwrap_err();
+        assert_eq!(refused, Code::HelperRunHandleRefused, "{case}");
+    }
+    let from_a = Seen {
+        uid: ME,
+        tree: Some(A),
+    };
+    for garbage in ["", "not base64 !", "AAAA", &"A".repeat(43)] {
+        assert_eq!(
+            handles.admit(garbage, from_a).unwrap_err(),
+            Code::HelperRunHandleRefused
+        );
+    }
+    let mut admitted = handles.admit(a.reveal(), from_a).unwrap();
+    handles.end("run-a");
+    assert!(
+        *admitted.ended.borrow_and_update(),
+        "an admitted socket hears the end"
+    );
+    assert_eq!(
+        handles.admit(a.reveal(), from_a).unwrap_err(),
+        Code::HelperRunHandleRefused
+    );
+    assert_eq!(format!("{a:?}"), "RunHandle(<redacted>)");
+}

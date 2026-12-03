@@ -26,7 +26,9 @@ bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 | `crates/bma-canon` | The canonical request an approval binds to: RFC 8785 text, SHA-256 hash, builders from a prepared HTTP, SQL or MCP call |
 | `crates/bma-vault` | The private vault format: items sealed client-side, key wraps to recipients, key envelopes, recipient attestations. Built native and to WebAssembly |
 | `crates/bma-resolve` | Turns a `bma://`, `op://` or `bw://` reference into the value and its sealed binding, on the executor |
-| `bins/` | Binaries, none yet |
+| `crates/bma-shim` | The stdio MCP server desktop clients launch: forwards to the hub's `/mcp`, signs in with OAuth and the OS keystore, and in a headless run relays to the daemon, which holds the run's token |
+| `crates/bma-cli` | The helper's command tree |
+| `bins/helper` | The `buffmyagent` command |
 | `proto/` | The helper protocol's JSON Schema, generated from `bma-proto`, its hash and examples |
 | `vectors/` | The canonical request vectors every implementation must reproduce, copied by hash, and the vault format's known answers |
 | `tests/workspace_policy.rs` | Rules over the whole workspace |
