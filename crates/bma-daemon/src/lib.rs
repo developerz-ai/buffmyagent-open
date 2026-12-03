@@ -11,16 +11,19 @@
 //! | [`rest`], [`tokens`], [`net`] | The control plane's REST routes, the `bmh_` token, roots and links |
 //! | [`sealed`], [`runs`] | Messages sealed to this helper; a run's token, held for its shim session only |
 //! | [`ipc`], [`daemon`], [`harden`] | The local socket, the process, core dumps and the panic hook |
+//! | [`control`] | The socket's `stop-all` and `resume`: the kill switch and the resume at the machine |
 //!
 //! The daemon binds no TCP or UDP listener: its only listener is the Unix socket of [`ipc`].
 
 pub mod admit;
 pub mod changes;
+pub mod control;
 pub mod daemon;
 pub mod dispatch;
 pub mod enrolment;
 pub mod exec;
 pub mod exec_stop;
+mod exec_messages;
 pub mod facts;
 pub mod flight;
 pub mod gate;
@@ -33,11 +36,13 @@ pub mod keys;
 pub mod keystore;
 pub mod mcp_body;
 pub mod net;
+mod paused;
 pub mod rest;
 pub mod runs;
 pub mod sealed;
 pub mod settings;
 pub mod state;
+pub mod stop;
 pub mod tokens;
 pub mod transfer;
 pub mod trust;

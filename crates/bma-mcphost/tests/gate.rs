@@ -1,0 +1,145 @@
+//! The gate of `mcp.call`: a canonical `MCP` request with the tool name passes the executor's
+//! `GateCheck` before the server is started or written to. A refused gate writes nothing.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod support;
+
+use std::sync::atomic::Ordering;
+
+use bma_capability::{Cancel, Capability, Ctx};
+use bma_types::Code;
+use serde_json::json;
+use support::procs::running_under;
+use support::*;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_gate_starts_and_writes_nothing() {
+    let mut world = World::new();
+    world.gate.refuse.store(true, Ordering::SeqCst);
+    let refused = world
+        .send(
+            "mcp.call",
+            call_body(CONNECTION, world.binary("normal"), "hello"),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, Code::HelperApprovalRefused);
+    assert!(world.mcp.servers().is_empty());
+    assert!(running_under(world.dir.path()).is_empty());
+    let urls = world.gate.urls.lock().unwrap().clone();
+    assert_eq!(
+        urls,
+        [format!("mcp+https://stdio-{CONNECTION}.invalid/#hello")]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passed_gate_lets_the_call_through_once() {
+    let mut world = World::new();
+    world
+        .send("mcp.list", list_body(CONNECTION, world.binary("normal")))
+        .await
+        .unwrap();
+    assert_eq!(
+        world.gate.seen.load(Ordering::SeqCst),
+        0,
+        "a list is not a call"
+    );
+    world
+        .send(
+            "mcp.call",
+            call_body(CONNECTION, world.binary("normal"), "hello"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(world.gate.seen.load(Ordering::SeqCst), 1);
+    let pid = world.mcp.servers()[0].pid();
+    let seen = std::fs::read_to_string(world.workdir_of(pid).join("seen.log")).unwrap();
+    assert_eq!(seen.matches("tools/call").count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_call_is_refused_before_the_gate() {
+    let mut world = World::new();
+    let server = world.binary("normal");
+    let mut expired = call_body(CONNECTION, server.clone(), "hello");
+    expired["exp"] = json!(NOW);
+    let mut actor = call_body(CONNECTION, server.clone(), "hello");
+    actor["actor"]["person"] = json!("not-a-uuid");
+    let mut nonce = call_body(CONNECTION, server.clone(), "hello");
+    nonce["nonce"] = json!("short");
+    let cases = [
+        (expired, Code::BrokerRequestExpired),
+        (actor, Code::BrokerRequestInvalid),
+        (nonce, Code::BrokerRequestInvalid),
+        (
+            call_body(CONNECTION, server.clone(), "a b"),
+            Code::CanonicalInvalid,
+        ),
+        (
+            call_body(CONNECTION, server.clone(), "../x"),
+            Code::CanonicalInvalid,
+        ),
+    ];
+    for (body, code) in cases {
+        assert_eq!(world.send("mcp.call", body).await.unwrap_err().code, code);
+    }
+    assert_eq!(world.gate.seen.load(Ordering::SeqCst), 0);
+    assert!(world.mcp.servers().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_nonce_is_spent_once() {
+    let mut world = World::new();
+    let mut body = call_body(CONNECTION, world.binary("normal"), "hello");
+    body["approval"] = json!({ "kind": "test" });
+    world.send("mcp.call", body.clone()).await.unwrap();
+    let replay = world.send("mcp.call", body).await.unwrap_err();
+    assert_eq!(replay.code, Code::HelperApprovalRefused);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_body_with_an_unknown_field_is_refused_without_echo() {
+    let mut world = World::new();
+    let mut body = call_body(CONNECTION, world.binary("normal"), "hello");
+    body["shell"] = json!("rm -rf / # secret-looking-text");
+    let refused = world.send("mcp.call", body).await.unwrap_err();
+    assert_eq!(
+        (refused.code, refused.cause.as_deref()),
+        (Code::BrokerRequestInvalid, Some("shape"))
+    );
+    assert!(!format!("{refused:?}").contains("secret-looking-text"));
+    let mut sandboxed = world.binary("normal");
+    sandboxed["sandbox"] = json!("strict");
+    let refused = world
+        .send("mcp.list", list_body(CONNECTION, sandboxed))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, Code::HelperSandboxUnavailable);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unconfigured_host_answers_unsupported_and_the_types_are_registered() {
+    let world = World::new();
+    let bare = bma_mcphost::McpHost::new(&world.scope, None);
+    let ctx = Ctx {
+        scope: &world.scope,
+        cancel: Cancel::never(),
+    };
+    let body = json!({ "runner": "npx", "package": "x", "version": "1.0.0" });
+    let refused = bare
+        .handle(&ctx, "mcp.resolve", body.as_object().unwrap().clone())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, Code::HelperUnsupported);
+    let registration = bma_capability::registered()
+        .into_iter()
+        .find(|r| r.name == "bma-mcphost")
+        .unwrap();
+    assert_eq!(
+        registration.types,
+        ["mcp.resolve", "mcp.list", "mcp.call", "mcp.stop"]
+    );
+    assert_eq!(bma_mcphost::CAPABILITY, "bma-mcphost");
+}

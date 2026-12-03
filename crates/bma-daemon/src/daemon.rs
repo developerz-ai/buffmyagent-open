@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bma_capability::{Host, Shutdown};
+use bma_capability::{BoxFuture, Host, Shutdown};
 use bma_types::Code;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -65,35 +65,12 @@ impl Core {
     }
 
     fn doctor(&self) -> Value {
-        let rows: Vec<Value> = self
-            .enrolments
-            .iter()
-            .map(|ctx| {
-                let gate = ctx.trust().gate();
-                let marks = bma_egress::LocalMarks::load(&ctx.dirs.enrolment);
-                json!({
-                    "org": ctx.slug,
-                    "tunnel": tunnel::state_word(ctx),
-                    "token_error": ctx.tokens().last_error().map(Code::as_str),
-                    "skew_ms": ctx.link.skew_ms(),
-                    "messages": ctx.link.messages(),
-                    "pins": if gate.pins().is_some() { "ok" } else { "tampered" },
-                    "gates": if gate.gates().is_some() { "ok" } else { "tampered" },
-                    "local_marks": format!("{:?}", marks.loaded()).to_lowercase(),
-                    "dropped_frames": ctx.drops.total(),
-                    "capabilities": ctx.capabilities().iter().map(|b| b.registration.name).collect::<Vec<_>>(),
-                })
-            })
-            .collect();
-        json!({
-            "ok": true,
-            "version": HELPER_VERSION,
-            "keystore": self.store.map(StoreKind::as_str),
-            "core_limit": crate::harden::core_limit(),
-            "runs": self.runs.count(),
-            "enrolments": rows,
-            "failed": self.failed.iter().map(|(slug, code)| json!({ "org": slug, "code": code.as_str() })).collect::<Vec<_>>(),
-        })
+        crate::control::doctor(
+            &self.enrolments,
+            &self.failed,
+            self.store,
+            self.runs.count(),
+        )
     }
 }
 
@@ -110,6 +87,21 @@ impl ControlPlane for Core {
             "doctor" => self.doctor(),
             "stop" => json!({ "ok": true }),
             _ => json!({ "ok": false, "code": Code::HelperUnsupported }),
+        }
+    }
+
+    fn answer_async<'a>(&'a self, cmd: &'a str) -> Option<BoxFuture<'a, Value>> {
+        let mut words = cmd.split(' ');
+        let first = words.next()?;
+        let rest: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+        match first {
+            "stop-all" => Some(Box::pin(async move {
+                crate::control::stop_all(&self.enrolments, &rest).await
+            })),
+            "resume" => Some(Box::pin(async move {
+                crate::control::resume(&self.enrolments, &rest)
+            })),
+            _ => None,
         }
     }
 

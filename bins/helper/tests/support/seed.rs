@@ -14,7 +14,7 @@ use p256::ecdsa::SigningKey;
 use p256::pkcs8::EncodePublicKey;
 
 use super::World;
-use super::exec::writers;
+use super::exec::{PERSON, writers};
 
 /// One seeded enrolment.
 pub struct Seeded {
@@ -25,12 +25,13 @@ pub struct Seeded {
     pub identity_spki: Vec<u8>,
 }
 
-/// An approver device pinned at `tier`.
+/// An approver device of the person in [`PERSON`], pinned at `tier` by pairing: the first such
+/// pin names the helper's owner (`bma_egress::Owner`).
 pub fn pin(key: &SigningKey, device: &str, tier: Tier) -> Pin {
     let spki = key.verifying_key().to_public_key_der().unwrap().into_vec();
     Pin {
         device: device.to_owned(),
-        user: "person-1".to_owned(),
+        user: PERSON.to_owned(),
         name: "a phone".to_owned(),
         keys: vec![PinKey {
             tier,

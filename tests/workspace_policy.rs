@@ -12,6 +12,8 @@
 //! - No file under `crates/` is longer than 300 lines.
 //! - Every action a workflow uses is pinned by a full commit id. A tag or a branch can be moved to
 //!   new code after it was reviewed.
+//! - No crate but `bma-paths` creates files under a `.claude` path (105/13): the helper writes
+//!   only `.claude/skills/` and `.claude/agents/`, and that rule is enforced in one crate.
 //!
 //! Each rule is a function, tested on a planted case before it is run on the workspace: a rule
 //! that stopped matching would otherwise pass everything.
@@ -285,6 +287,9 @@ const DISALLOWED_ALLOWED: &[&str] = &[
     "crates/bma-exec/src/oauth/sealed.rs",
     // The `sql` kind's login: the driver takes the database password as text (slice 104/10).
     "crates/bma-exec/src/sql/credential.rs",
+    // A stdio MCP server's declared variable: the resolved secret becomes that one child's
+    // environment value, never its argv or a log (slice 105/09).
+    "crates/bma-mcphost/src/secret_env.rs",
 ];
 /// The crates that may depend on `url`, and the one file in each that may name its type.
 const URL_CRATES: &[(&str, &str)] = &[
@@ -498,4 +503,132 @@ fn secret_bytes_and_url_parsing_stay_in_their_files() {
             "clippy.toml no longer names {method}"
         );
     }
+}
+
+/// The crates that may create files under a `.claude` directory: the containment library alone
+/// (slice 105/13). Every other crate writes there through `bma_paths::ContainedRoot`.
+const CLAUDE_WRITERS: &[&str] = &["crates/bma-paths"];
+/// Calls that create, replace or link a file or a directory.
+const CREATE_APIS: &[&str] = &[
+    "fs::write",
+    "File::create",
+    "File::options",
+    "OpenOptions",
+    "create_new",
+    "create_dir",
+    "fs::rename",
+    "fs::copy",
+    "hard_link",
+    "symlink",
+    "openat",
+    "mkdirat",
+    "renameat",
+    "linkat",
+    "tempfile",
+    "persist",
+];
+
+/// Source text without comments: a line whose first token is `//` (doc comments included) is
+/// dropped, and a line is cut at ` // `. A doc comment may name `.claude`.
+fn code_of(text: &str) -> String {
+    text.lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .map(|line| line.split(" // ").next().unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// True when code names a `.claude` path: `.claude` not followed by an identifier character or
+/// `(`, so `self.claude()` and `.claude_dir` are not paths.
+fn names_claude_path(code: &str) -> bool {
+    code.match_indices(".claude").any(|(at, word)| {
+        let next = code[at + word.len()..].chars().next();
+        !next.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '(')
+    })
+}
+
+/// The crates under `root` (`crates/*`, `bins/*`) whose library sources, taken together, both
+/// name a `.claude` path and call a file-creating API. The crate is the unit, so a path built in
+/// one file and written in another is found. Tests are exempt: they plant fixtures.
+fn claude_writers(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for top in ["crates", "bins"] {
+        let Ok(entries) = fs::read_dir(root.join(top)) else {
+            continue;
+        };
+        for entry in entries {
+            let dir = entry.unwrap().path();
+            if !dir.join("src").is_dir() {
+                continue;
+            }
+            let mut sources = Vec::new();
+            files_under(&dir.join("src"), &mut sources);
+            let code: String = sources
+                .iter()
+                .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+                .map(|path| code_of(&fs::read_to_string(path).unwrap()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if names_claude_path(&code) && CREATE_APIS.iter().any(|api| code.contains(api)) {
+                let name = dir.file_name().unwrap().to_string_lossy();
+                found.push(format!("{top}/{name}"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_planted_claude_writer_is_found() {
+    let dir = std::env::temp_dir().join(format!("bma-claude-{}", std::process::id()));
+    for (file, text) in [
+        (
+            "crates/direct/src/lib.rs",
+            "fn f(h: &Path) { fs::write(h.join(\".claude/settings.json\"), b\"{}\"); }\n",
+        ),
+        (
+            "crates/split/src/lib.rs",
+            "const DIR: &str = \".claude\";\n",
+        ),
+        ("crates/split/src/w.rs", "fn w() { File::create(p); }\n"),
+        (
+            "bins/tool/src/main.rs",
+            "fn m() { OpenOptions::new().open(\"~/.claude/agents/x.md\"); }\n",
+        ),
+        (
+            "crates/doc/src/lib.rs",
+            "//! Writes nothing under .claude.\n/// Not .claude either.\nfn d() { fs::write(p, b\"\"); }\n",
+        ),
+        (
+            "crates/read/src/lib.rs",
+            "fn r() { fs::read(\".claude/x\"); }\n",
+        ),
+        (
+            "crates/method/src/lib.rs",
+            "fn m() { fs::write(self.claude(), b\"\"); }\n",
+        ),
+        (
+            "crates/tests-only/tests/t.rs",
+            "fn t() { fs::write(\".claude/x\", b\"\"); }\n",
+        ),
+        ("crates/tests-only/src/lib.rs", "fn n() {}\n"),
+    ] {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let found = claude_writers(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(found, ["bins/tool", "crates/direct", "crates/split"]);
+}
+
+#[test]
+fn only_bma_paths_creates_files_under_dot_claude() {
+    // The rule matches the one allowed writer, so it is not vacuous on this tree.
+    assert_eq!(
+        claude_writers(&root()),
+        CLAUDE_WRITERS,
+        "a crate other than bma-paths creates files under .claude: use bma_paths::ContainedRoot"
+    );
 }

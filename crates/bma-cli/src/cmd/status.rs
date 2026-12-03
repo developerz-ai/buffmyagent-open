@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use crate::cmd::local::{layout, out};
+use crate::cmd::common::{layout, out};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {

@@ -10,7 +10,7 @@ use bma_daemon::exec::SystemClock;
 use bma_resolve::Clock;
 use bma_types::Code;
 
-use crate::cmd::local::{org_flag, out, pick_org, refused, trust};
+use crate::cmd::common::{org_flag, out, pick_org, refused, trust};
 use crate::cmd::printable::{printable, say};
 use crate::cmd::prompt::yes;
 use crate::{Command, Env, exit, usage};

@@ -23,7 +23,7 @@ use p256::pkcs8::EncodePublicKey;
 use serde_json::{Value, json};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
 use sqlx::{AssertSqlSafe, ConnectOptions};
-use support::exec::{AGENT, CONNECTION, PROJECT, sql_exec, sql_login};
+use support::exec::{AGENT, CONNECTION, PERSON, PROJECT, sql_exec, sql_login};
 use support::node::{Device, envelope};
 use support::seed::{enrol, mark_local, pin};
 use support::{ORG_A, World};
@@ -74,7 +74,7 @@ fn proof(key: &SigningKey, call: &Value, port: u16, database: &str) -> Value {
     let signature: Ecdsa = key.sign(&bytes);
     let signed = Signature {
         fmt: Format::P256,
-        user: "person-1".to_owned(),
+        user: PERSON.to_owned(),
         key: key_id(&spki),
         nonce32: None,
         authenticator_data: None,

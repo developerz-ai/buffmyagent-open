@@ -600,8 +600,13 @@ version = "0.1.0"
 dependencies = [
  "bma-approval",
  "bma-broker",
+ "bma-control",
  "bma-daemon",
+ "bma-dbbridge",
+ "bma-egress",
+ "bma-exec",
  "bma-pairing",
+ "bma-proc",
  "bma-resolve",
  "bma-shim",
  "bma-types",
@@ -618,7 +623,28 @@ dependencies = [
 name = "bma-control"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "bma-approval",
+ "bma-broker",
  "bma-capability",
+ "bma-daemon",
+ "bma-mcphost",
+ "bma-pairing",
+ "bma-proc",
+ "bma-types",
+ "bma-vault",
+ "futures-util",
+ "p256",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
@@ -632,6 +658,8 @@ dependencies = [
  "bma-capability",
  "bma-egress",
  "bma-exec",
+ "bma-handles",
+ "bma-mcphost",
  "bma-pairing",
  "bma-proto",
  "bma-resolve",
@@ -663,18 +691,37 @@ dependencies = [
 name = "bma-dbbridge"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "bma-broker",
  "bma-capability",
+ "bma-egress",
+ "bma-exec",
+ "bma-resolve",
+ "bma-types",
+ "bma-vault",
+ "getrandom 0.4.3",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
 name = "bma-egress"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "bma-broker",
  "bma-capability",
+ "bma-exec",
  "bma-types",
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror",
 ]
 
 [[package]]
@@ -716,7 +763,25 @@ dependencies = [
 name = "bma-handles"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
+ "base64 0.23.1",
+ "bma-broker",
  "bma-capability",
+ "bma-exec",
+ "bma-types",
+ "bma-vault",
+ "bytes",
+ "hkdf",
+ "regex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
@@ -763,7 +828,26 @@ dependencies = [
 name = "bma-mcphost"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "bma-broker",
+ "bma-canon",
  "bma-capability",
+ "bma-exec",
+ "bma-proc",
+ "bma-resolve",
+ "bma-types",
+ "bma-vault",
+ "bytes",
+ "flate2",
+ "hex",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]
@@ -785,13 +869,28 @@ name = "bma-paths"
 version = "0.1.0"
 dependencies = [
  "bma-capability",
+ "bma-types",
+ "getrandom 0.4.3",
+ "rustix",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
 name = "bma-proc"
 version = "0.1.0"
 dependencies = [
+ "bma-broker",
  "bma-capability",
+ "bma-shim",
+ "bma-types",
+ "bytes",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -814,22 +913,39 @@ name = "bma-redteam"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "bma-approval",
  "bma-broker",
+ "bma-cli",
+ "bma-control",
+ "bma-daemon",
+ "bma-dbbridge",
+ "bma-egress",
  "bma-exec",
+ "bma-handles",
+ "bma-mcphost",
+ "bma-pairing",
+ "bma-paths",
+ "bma-proc",
+ "bma-proto",
  "bma-resolve",
+ "bma-sandbox",
  "bma-types",
+ "bma-update",
  "bma-vault",
  "bytes",
+ "futures-util",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "p256",
  "rcgen",
  "rustls",
  "serde_json",
  "sqlx",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
  "zeroize",

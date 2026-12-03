@@ -21,7 +21,7 @@ mod errors;
 pub(crate) mod facts;
 #[cfg(test)]
 mod fixture;
-mod guard;
+pub(crate) mod guard;
 mod lex;
 mod mysql;
 mod mysql_codec;
@@ -125,6 +125,7 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
         // Step 4: a `read` runs in a read-only transaction on a write connection too.
         read_only: request.connection.scope.mode == Mode::Read || prepared.class == Class::Read,
         until,
+        cancels: exec.cancels.clone(),
     };
     let (sql, params) = (&prepared.sql.sql, &prepared.params);
     let budget = collect::budget(request, prepared.max_rows);
@@ -251,6 +252,7 @@ pub async fn probe(exec: &Executor, request: &ExecRequest) -> Result<ProbeReport
         login: &login,
         read_only: true,
         until,
+        cancels: exec.cancels.clone(),
     };
     probe::run(
         dialect,

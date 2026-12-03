@@ -159,6 +159,8 @@ pub struct Session<'a> {
     pub read_only: bool,
     /// The call's deadline.
     pub until: std::time::Instant,
+    /// Where a cancel handed to the runtime is recorded, for a kill to wait on.
+    pub cancels: super::guard::Cancels,
 }
 
 #[cfg(test)]

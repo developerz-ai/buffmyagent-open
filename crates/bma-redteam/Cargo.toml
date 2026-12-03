@@ -1,41 +1,73 @@
 [package]
 name = "bma-redteam"
 version = "0.1.0"
-description = "Hostile servers, proxies and cases the executor must survive"
+description = "Hostile servers, proxies and cases the executor and the real helper binary must survive"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# Test support only: hostile peers a red-team case stands up, and the cases under tests/. Slice 17
-# owns the suite; 19 (pools) and 20 (proxies) add their cases here first.
+# The real helper, built from `bins/helper/src/main.rs` under a name of its own, so the 105/18
+# cases get `CARGO_BIN_EXE_buffmyagent-redteam` (cargo sets `CARGO_BIN_EXE_*` only for a
+# package's own binaries). Its dependencies are `bins/helper`'s by name, plus the two the
+# library adds (below): `tests/bin_deps.rs` holds the lists to that.
+[[bin]]
+name = "buffmyagent-redteam"
+path = "../../bins/helper/src/main.rs"
+test = false
+doc = false
+
 [dependencies]
+bma-broker = { workspace = true }
+bma-cli = { workspace = true }
+bma-daemon = { workspace = true }
+bma-control = { workspace = true }
+bma-dbbridge = { workspace = true }
+bma-egress = { workspace = true }
+bma-handles = { workspace = true }
+bma-mcphost = { workspace = true }
+bma-paths = { workspace = true }
+bma-proc = { workspace = true }
+bma-sandbox = { workspace = true }
+bma-update = { workspace = true }
+# The library's (below) needs net, rt, time, sync and io-util too.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+# The library's own (slice 17): hostile peers a red-team case stands up. Slice 17 owns the suite;
+# 19 (pools) and 20 (proxies) add their cases here first.
 rustls = { workspace = true }
-tokio = { workspace = true, features = ["net", "rt", "time", "sync", "io-util", "macros"] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 
 [dev-dependencies]
 # The executor and the shared test supports of bma-broker and bma-exec, included by path (a
 # hostile TLS server, a scripted network, sealed items, a keep-alive server, the SQL test
-# databases): pool_never_crosses (slice 19) and the proxy_ cases (slice 20).
+# databases): pool_never_crosses (slice 19) and the proxy_ cases (slice 20). The 105/18 cases
+# drive the binary above with the approval, pairing and protocol crates.
+bma-approval = { workspace = true }
 bma-broker = { workspace = true }
-bma-exec = { path = "../bma-exec" }
-bma-resolve = { path = "../bma-resolve" }
+bma-exec = { workspace = true }
+bma-pairing = { workspace = true }
+bma-proto = { workspace = true }
+bma-resolve = { workspace = true }
 bma-types = { workspace = true }
-bma-vault = { path = "../bma-vault" }
+bma-vault = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
+futures-util = { workspace = true, features = ["sink", "std"] }
 http = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["tokio"] }
+p256 = { workspace = true }
 rcgen = { workspace = true }
 rustls = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true, features = ["postgres", "mysql", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
-tokio = { workspace = true, features = ["net", "time", "rt", "rt-multi-thread", "macros", "io-util", "sync"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 zeroize = { workspace = true }

@@ -1,0 +1,100 @@
+//! An npm package fixture (`example-server@1.0.0`, its binary the fake server, an install script
+//! that writes a marker) and the fake `npm` and `node` that serve it, in a world's `fakebin`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha512};
+
+use super::World;
+use super::fake;
+
+pub struct NpmFixture {
+    pub fix: PathBuf,
+    pub log: PathBuf,
+    pub marker: PathBuf,
+    pub integrity: String,
+}
+
+impl NpmFixture {
+    pub fn new(world: &World) -> Self {
+        let fix = world.dir.path().join("fixture");
+        let package = fix.join("package");
+        std::fs::create_dir_all(&package).unwrap();
+        let marker = world.dir.path().join("install-script-ran");
+        let manifest = json!({
+            "name": "example-server",
+            "version": "1.0.0",
+            "bin": { "example-server": "server.sh" },
+            "scripts": { "install": "sh install.sh" },
+        });
+        std::fs::write(package.join("package.json"), manifest.to_string()).unwrap();
+        std::fs::write(package.join("server.sh"), fake::SERVER).unwrap();
+        std::fs::write(
+            package.join("install.sh"),
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
+        let log = world.dir.path().join("npm.log");
+        let npm = fake::NPM
+            .replace("@LOG@", log.to_str().unwrap())
+            .replace("@FIX@", fix.to_str().unwrap());
+        fake::script(&world.fakebin.join("npm"), &npm);
+        fake::script(&world.fakebin.join("node"), fake::NODE);
+        let mut fixture = Self {
+            fix,
+            log,
+            marker,
+            integrity: String::new(),
+        };
+        fixture.pack();
+        fixture
+    }
+
+    /// Packs `package/` again and records its integrity for the fake lock.
+    pub fn pack(&mut self) {
+        let status = Command::new("tar")
+            .args(["czf", "pkg.tgz", "package"])
+            .current_dir(&self.fix)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let tgz = std::fs::read(self.fix.join("pkg.tgz")).unwrap();
+        self.integrity = format!("sha512-{}", STANDARD.encode(Sha512::digest(&tgz)));
+        std::fs::write(self.fix.join("integrity"), &self.integrity).unwrap();
+    }
+
+    /// The registry serves other bytes under the same version.
+    pub fn republish_changed(&mut self) {
+        std::fs::write(self.fix.join("package/extra.txt"), "changed under us").unwrap();
+        self.pack();
+    }
+
+    /// The `server` object of a frame for this package.
+    pub fn server(&self, install_scripts: bool) -> Value {
+        json!({
+            "runner": "npx",
+            "package": "example-server",
+            "version": "1.0.0",
+            "integrity": self.integrity,
+            "args": ["normal"],
+            "install_scripts": install_scripts,
+        })
+    }
+
+    /// Every argv the fake `npm` was run with, one line each.
+    pub fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(&self.log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub fn marker(&self) -> &Path {
+        &self.marker
+    }
+}

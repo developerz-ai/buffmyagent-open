@@ -136,7 +136,10 @@ async fn control_line(stream: UnixStream, control: &dyn ControlPlane) -> Result<
     };
     let line = serde_json::from_slice::<ControlLine>(&text).ok();
     let answer = match &line {
-        Some(line) => control.answer(&line.cmd),
+        Some(line) => match control.answer_async(&line.cmd) {
+            Some(work) => work.await,
+            None => control.answer(&line.cmd),
+        },
         None => serde_json::json!({ "ok": false, "code": Code::HelperUnsupported }),
     };
     let text = format!("{answer}\n");

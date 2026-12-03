@@ -1,0 +1,103 @@
+//! Crash recovery: a run the previous daemon left is stopped from its record; a record whose pid
+//! now names another process (a reused pid) signals nothing.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![cfg(target_os = "linux")]
+
+mod support;
+
+use std::time::Duration;
+
+use bma_proc::{Record, Records};
+use support::{Cleanup, in_session, running, scratch, sh, spawner, stat, until};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_left_run_is_stopped_and_its_record_removed() {
+    let dir = scratch();
+    let mut cleanup = Cleanup::default();
+    let records = Records::new(&dir.path().join("runs"));
+    let child = spawner()
+        .with_records(records.clone())
+        .spawn(
+            "left",
+            sh(dir.path(), "w", "trap '' INT TERM; sleep 600 & sleep 600"),
+        )
+        .unwrap();
+    let session = child.pid();
+    cleanup.session(session);
+    assert!(until(Duration::from_secs(5), || in_session(session).len() >= 2).await);
+    let listed = records.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0].run.as_str(), listed[0].pid), ("left", session));
+
+    // The daemon "crashes": its handle is forgotten without the kill a drop would do.
+    std::mem::forget(child);
+    let recovered = records.recover().await;
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].run, "left");
+    assert_eq!(recovered[0].stopped.survivors, 0, "{recovered:?}");
+    assert!(recovered[0].stopped.stopped >= 2, "{recovered:?}");
+    assert!(in_session(session).is_empty());
+    assert!(records.list().is_empty(), "the record is removed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reused_pid_is_never_signalled() {
+    let dir = scratch();
+    let mut cleanup = Cleanup::default();
+    // A live process in its own session, standing in for whatever took the recorded pid.
+    let bystander = spawner()
+        .spawn(
+            "bystander",
+            sh(dir.path(), "w", "sleep 600 & exec sleep 600"),
+        )
+        .unwrap();
+    let pid = bystander.pid();
+    cleanup.session(pid);
+    assert!(until(Duration::from_secs(5), || in_session(pid).len() == 2).await);
+    let (.., start) = stat(pid).unwrap();
+
+    let records = Records::new(&dir.path().join("runs"));
+    let forged = Record {
+        run: "old-run".into(),
+        pid,
+        group: pid,
+        start: start.saturating_sub(1),
+    };
+    std::fs::create_dir_all(dir.path().join("runs")).unwrap();
+    std::fs::write(
+        dir.path().join("runs/old-run.json"),
+        serde_json::to_vec(&forged).unwrap(),
+    )
+    .unwrap();
+    let recovered = records.recover().await;
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].stopped, bma_proc::Stopped::default());
+    assert!(running(pid));
+    assert_eq!(
+        in_session(pid).len(),
+        2,
+        "nothing of the bystander was touched"
+    );
+    assert!(records.list().is_empty());
+    bystander.stop(bma_proc::StopMode::Kill).await;
+}
+
+#[test]
+fn a_record_that_is_not_a_run_is_ignored() {
+    let dir = scratch();
+    let runs = dir.path().join("runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    for (name, text) in [
+        (
+            "a.json",
+            r#"{"run":"../x","pid":4242,"group":4242,"start":1}"#,
+        ),
+        ("b.json", r#"{"run":"b","pid":1,"group":1,"start":1}"#),
+        ("c.json", r#"{"run":"c","pid":4242,"group":7,"start":1}"#),
+        ("d.json", "garbage"),
+    ] {
+        std::fs::write(runs.join(name), text).unwrap();
+    }
+    assert!(Records::new(&runs).list().is_empty());
+}

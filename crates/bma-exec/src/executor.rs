@@ -50,6 +50,7 @@ pub struct Executor {
     pub(crate) oauth: Option<Arc<OAuthCustody>>,
     pub(crate) pools: Pools,
     pub(crate) admission: Option<Arc<dyn Admission>>,
+    pub(crate) cancels: sql::guard::Cancels,
 }
 
 impl Executor {
@@ -64,6 +65,7 @@ impl Executor {
             oauth: None,
             pools: Pools::new(PoolsConfig::new(site)),
             admission: None,
+            cancels: sql::guard::Cancels::default(),
         }
     }
 
@@ -133,6 +135,7 @@ impl Executor {
             // other. Its calls are its own work, so a cancel or drain is sent to each sibling.
             pools: Pools::new(PoolsConfig::new(site)),
             admission: self.admission.clone(),
+            cancels: self.cancels.clone(),
         }
     }
 
@@ -161,6 +164,19 @@ impl Executor {
         for item in items {
             self.cache.evict(*item);
         }
+    }
+
+    /// Drops every cached value (the kill switch, `105/14`). Siblings made by
+    /// [`Executor::with_profile`] share the cache, so they lose it too.
+    pub fn evict_all(&self) {
+        self.cache.evict_all();
+    }
+
+    /// Waits, at most `bound`, for the server-side cancels of SQL statements whose calls were
+    /// dropped (a cancelled tunnel request, the kill switch). Answers how many statements could
+    /// not be confirmed gone from their server: a kill counts them as survivors.
+    pub async fn settle_cancels(&self, bound: std::time::Duration) -> usize {
+        self.cancels.settle(bound).await
     }
 
     /// Parses `bytes` strictly, then runs it. A `v` other than 1 is `X_HELPER_UNSUPPORTED`

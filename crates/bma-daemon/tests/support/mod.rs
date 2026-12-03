@@ -31,11 +31,13 @@ pub fn approver(seed: u8) -> SigningKey {
     SigningKey::from_slice(&[seed; 32]).unwrap()
 }
 
+/// An approver device of [`exec::PERSON`], pinned by pairing: the first such pin names the
+/// helper's owner (`bma_egress::Owner`), so that person's calls are the owner's.
 pub fn pin(key: &SigningKey, device: &str, tier: Tier) -> Pin {
     let spki = key.verifying_key().to_public_key_der().unwrap().into_vec();
     Pin {
         device: device.to_owned(),
-        user: "person-1".to_owned(),
+        user: exec::PERSON.to_owned(),
         name: "a phone".to_owned(),
         keys: vec![PinKey {
             tier,

@@ -25,7 +25,7 @@ use bma_types::Code;
 use bma_vault::hpke::Decapsulator;
 use std::sync::Arc;
 
-use crate::cmd::local::{layout, refused};
+use crate::cmd::common::{layout, refused};
 use crate::cmd::origin::same_origin;
 use crate::cmd::printable::say;
 use crate::cmd::prompt::yes;

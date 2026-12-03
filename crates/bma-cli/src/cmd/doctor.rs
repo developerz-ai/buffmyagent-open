@@ -1,14 +1,15 @@
-//! `buffmyagent doctor`: one line and one fix per check. Slice `105/14` adds its own checks.
+//! `buffmyagent doctor`: one line and one fix per check.
 //!
 //! | Check | From |
 //! |---|---|
 //! | keystore kind | the config directory (`keys.bin` means no OS keystore) |
 //! | daemon | its socket |
 //! | each enrolment: files and MACs, tunnel, last token error, clock skew, local marks, capabilities | the daemon's `doctor` answer, or the files when it is down |
+//! | each enrolment: pause, sandbox mode, runners, adapters, runtimes, databases, disk used by logs and handles; update state (`105/14`) | `bma_control::doctor` |
 
 use serde_json::Value;
 
-use crate::cmd::local::{layout, out, trust};
+use crate::cmd::common::{layout, out, trust};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -85,12 +86,8 @@ pub fn enrolment_lines(row: &Value) -> Vec<String> {
     lines
 }
 
-/// Runs `doctor`. Exit 1 when any line says `fix`.
-pub async fn run(args: &[&str], env: &Env) -> i32 {
-    if !args.is_empty() {
-        eprintln!("{}", usage());
-        return exit::USAGE;
-    }
+/// Every line doctor prints, in order. `report` puts the same lines in its archive.
+pub async fn lines(env: &Env) -> Vec<String> {
     let mut lines = Vec::new();
     let file_keys = env
         .config_dir
@@ -114,6 +111,9 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             ));
             for row in answer["enrolments"].as_array().cloned().unwrap_or_default() {
                 lines.extend(enrolment_lines(&row));
+                let org = row["org"].as_str().unwrap_or("?");
+                let checks = bma_control::doctor::checks(&env.state_dir, org, Some(&row));
+                lines.extend(checks.iter().map(bma_control::doctor::Check::line));
             }
             for row in answer["failed"].as_array().cloned().unwrap_or_default() {
                 let org = row["org"].as_str().unwrap_or("?");
@@ -142,9 +142,22 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
                     &format!("{slug} files and MACs"),
                     "run `buffmyagent approvers repair`, or unenroll and enroll again",
                 ));
+                let checks = bma_control::doctor::checks(&env.state_dir, &slug, None);
+                lines.extend(checks.iter().map(bma_control::doctor::Check::line));
             }
         }
     }
+    lines.push(bma_control::doctor::update().line());
+    lines
+}
+
+/// Runs `doctor`. Exit 1 when any line says `fix`.
+pub async fn run(args: &[&str], env: &Env) -> i32 {
+    if !args.is_empty() {
+        eprintln!("{}", usage());
+        return exit::USAGE;
+    }
+    let lines = lines(env).await;
     let failing = lines.iter().any(|line| line.starts_with("fix"));
     for line in lines {
         out(&line);

@@ -7,7 +7,7 @@
 //! | effect | the method, the SQL class; every `mcp` call writes |
 //! | method, host, path | the canonical request (also the transport of `mcp`) |
 //! | SQL class | the executor's own classifier |
-//! | MCP tool | `params.name` of a `tools/call` body the executor will send, for any kind; else none. An `mcp` body the helper cannot read exactly is refused ([`crate::mcp_body`]); a rule on kind `mcp` also matches such a call relayed as `http` |
+//! | MCP tool | `params.name` of a `tools/call` body the executor will send, for any kind (a stdio server's line too: its canonical method is `MCP`); else none. An `mcp` body the helper cannot read exactly is refused ([`crate::mcp_body`]); a rule on kind `mcp` also matches such a call relayed as `http` |
 //! | sealed tags | the sealed item |
 //! | token kind, project, agent, taint | relayed in `ExecRequest`: may only add a match |
 //!
@@ -51,7 +51,14 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Result<Facts, Refusal> {
     // The tool is read from the bytes about to be sent, whatever kind was relayed: a call relayed
     // as `http` with a `tools/call` body is gated on its tool too.
     let body = input.body.unwrap_or_default();
-    let mcp_tool = match crate::mcp_body::tool(&canonical.method, body) {
+    // A stdio server's call (`bma-mcphost`) is canonical method `MCP`; its body is the JSON-RPC
+    // message written to the server, read as an HTTP `POST` body is.
+    let method = if canonical.method == "MCP" {
+        "POST"
+    } else {
+        canonical.method.as_str()
+    };
+    let mcp_tool = match crate::mcp_body::tool(method, body) {
         Ok(tool) => tool,
         Err(refusal) if kind == "mcp" => return Err(refusal),
         Err(_) => None,

@@ -1,0 +1,96 @@
+//! `Host::stop` of an enrolment.
+//!
+//! Everything (`Exit`, `Kill(All)`): new requests are held off, in-flight ones cancelled and
+//! waited for at most [`REQUESTS_GONE`], and the executors' value cache emptied; then every
+//! capability is told at once, so one slow capability does not hold up the others' stops, while
+//! the server-side cancels of dropped SQL statements are awaited until [`STATEMENTS_GONE`] after
+//! the stop began, and every pooled entry of the org is drained (104/19.7). Row `requests`: a request still running, or a statement not confirmed gone
+//! from its server, is a survivor.
+
+use bma_capability::{Shutdown, Stopped};
+
+use crate::enrolment::EnrolmentCtx;
+
+/// How long a kill or a shutdown waits for cancelled requests to let go (their own grace is
+/// [`crate::dispatch::CANCEL_GRACE`]).
+pub const REQUESTS_GONE: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long after a stop began it waits for the server-side cancels of SQL statements whose
+/// calls it dropped. Inside the kill's 5 s bound.
+pub const STATEMENTS_GONE: std::time::Duration = std::time::Duration::from_millis(4500);
+
+/// Stops what `reason` names on `ctx`; the rows by capability.
+pub async fn stop(ctx: &EnrolmentCtx, reason: &Shutdown) -> Vec<(&'static str, Stopped)> {
+    let began = tokio::time::Instant::now();
+    let _hold = matches!(reason, Shutdown::Exit | Shutdown::Kill(_)).then(|| ctx.flight.hold());
+    let everything = matches!(
+        reason,
+        Shutdown::Exit | Shutdown::Kill(bma_capability::KillScope::All)
+    );
+    let mut cancelled = 0;
+    if everything {
+        cancelled = ctx.flight.cancel_all();
+        ctx.transfers.clear();
+        ctx.executors.evict_all();
+        tracing::debug!(target: "bma.stop", cancelled, "stop: requests cancelled");
+        let _ = tokio::time::timeout(REQUESTS_GONE, ctx.flight.idle()).await;
+        tracing::debug!(target: "bma.stop", left = ctx.flight.count(), ms = ms_since(began), "stop: requests waited");
+    } else if let Shutdown::Evict(items) = reason {
+        // A revoked or rotated item: its pooled connections and sessions go, and a call still
+        // running with it is stopped after the pools' hard stop (104/19.7).
+        ctx.executors.evict(items);
+        if !items.is_empty() {
+            ctx.executors.drain(&ctx.drain_scope(items.clone())).await;
+        }
+    } else if let Some(scope) = work_scope(reason) {
+        // A kill scoped to a project or to runs stops that work in the pools now (104/19).
+        ctx.executors.kill(ctx.org, &scope).await;
+    }
+    let requests = async {
+        if !everything {
+            return None;
+        }
+        let bound =
+            (began + STATEMENTS_GONE).saturating_duration_since(tokio::time::Instant::now());
+        // The kill switch: every pooled entry of this org goes too (104/19.7). The requests were
+        // cancelled above, so nothing holds an entry and the drain does not wait.
+        let org = ctx.drain_scope(Vec::new());
+        let drained = ctx.executors.drain(&org);
+        let (unconfirmed, _) = futures_util::future::join(ctx.executors.settle(bound), drained).await;
+        tracing::debug!(target: "bma.stop", unconfirmed, ms = ms_since(began), "stop: statements settled");
+        let left = ctx.flight.count().saturating_add(unconfirmed);
+        let cancelled = u32::try_from(cancelled).unwrap_or(u32::MAX);
+        let left = u32::try_from(left).unwrap_or(u32::MAX);
+        Some((
+            "requests",
+            Stopped {
+                stopped: cancelled.saturating_sub(left),
+                survivors: left,
+            },
+        ))
+    };
+    let stops = ctx.capabilities().iter().map(|built| async move {
+        let stopped = built.capability.shutdown(reason).await;
+        tracing::debug!(target: "bma.stop", name = built.registration.name, ms = ms_since(began), "stop: capability stopped");
+        (built.registration.name, stopped)
+    });
+    let (requests, stops) =
+        futures_util::future::join(requests, futures_util::future::join_all(stops)).await;
+    requests.into_iter().chain(stops).collect()
+}
+
+/// The pools' scope of a project or runs kill.
+fn work_scope(reason: &Shutdown) -> Option<bma_exec::work::KillScope> {
+    match reason {
+        Shutdown::Kill(bma_capability::KillScope::Project(project)) => {
+            Some(bma_exec::work::KillScope::Project(project.clone()))
+        }
+        Shutdown::Kill(bma_capability::KillScope::Runs(runs)) => {
+            Some(bma_exec::work::KillScope::Runs(runs.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn ms_since(began: tokio::time::Instant) -> u64 {
+    u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)
+}

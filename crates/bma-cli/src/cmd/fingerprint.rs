@@ -7,7 +7,7 @@ use bma_daemon::install::open_keys;
 use bma_types::Code;
 use bma_vault::hpke::Decapsulator;
 
-use crate::cmd::local::{keystore, layout, org_flag, out, pick_org, refused};
+use crate::cmd::common::{keystore, layout, org_flag, out, pick_org, refused};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {

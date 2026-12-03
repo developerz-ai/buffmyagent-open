@@ -23,7 +23,7 @@ use sqlx::{
 
 use super::collect::{Budget, Collected};
 use super::errors;
-use super::guard::{CancelGuard, left, left_ms};
+use super::guard::{CANCEL_CONNECT, CANCEL_RECHECK, CancelGuard, left, left_ms};
 use super::mysql_codec;
 use super::target::{Session, Tls};
 use crate::result::SqlColumn;
@@ -127,7 +127,10 @@ pub async fn run(
     for (index, param) in params.iter().enumerate() {
         mysql_codec::add(&mut arguments, index, param)?;
     }
-    let mut guard = Some(CancelGuard::new(cancel(my.options.clone(), my.id)));
+    let mut guard = Some(CancelGuard::new(
+        cancel(my.options.clone(), my.id),
+        &session.cancels,
+    ));
     let work = transaction(&mut my.conn, session, sql, arguments, budget, &mut guard);
     match tokio::time::timeout(left(session.until) + GRACE, work).await {
         Ok(outcome) => outcome,
@@ -255,12 +258,31 @@ async fn execute(
     Ok(collected)
 }
 
-/// Stops the statement of session `id` from a second connection with the same options.
-async fn cancel(options: MySqlConnectOptions, id: u64) {
-    if let Ok(mut connection) = MySqlConnection::connect_with(&options).await {
+/// Stops the statement of session `id` from a second connection with the same options, and
+/// asks again every [`CANCEL_RECHECK`] until the server shows `id` running no query. `true` once
+/// that is seen; the caller bounds the wait.
+async fn cancel(options: MySqlConnectOptions, id: u64) -> bool {
+    let connect = MySqlConnection::connect_with(&options);
+    let Ok(Ok(mut connection)) = tokio::time::timeout(CANCEL_CONNECT, connect).await else {
+        return false;
+    };
+    let gone = loop {
         let _ = sqlx::raw_sql(AssertSqlSafe(format!("KILL QUERY {id}")))
             .execute(&mut connection)
             .await;
-        let _ = connection.close().await;
-    }
+        tokio::time::sleep(CANCEL_RECHECK).await;
+        let running: Result<i64, _> = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ? AND COMMAND = 'Query'",
+        )
+        .bind(id)
+        .fetch_one(&mut connection)
+        .await;
+        match running {
+            Ok(0) => break true,
+            Ok(_) => {}
+            Err(_) => break false,
+        }
+    };
+    let _ = connection.close().await;
+    gone
 }

@@ -6,7 +6,7 @@
 //! | First line | Served by |
 //! |---|---|
 //! | `{"run_handle": …}` (a shim in a headless run) | `bma_shim::run_mode::serve_run` with that run's forwarder |
-//! | `{"cmd": "status" \| "doctor" \| "stop"}` | one JSON line from [`ControlPlane`], then close |
+//! | `{"cmd": "status" \| "doctor" \| "stop" \| "stop-all [--pause] [<slug>]" \| "resume [<slug>]"}` | one JSON line from [`ControlPlane`], then close |
 //! | anything else, nothing within 5 s, another user | closed |
 //!
 //! The daemon binds no TCP or UDP listener. On Windows the spec's named pipe with an owner-only
@@ -23,6 +23,16 @@ pub const MAX_LINE: usize = 512;
 pub trait ControlPlane: Send + Sync + 'static {
     /// The one JSON line answering `cmd`.
     fn answer(&self, cmd: &str) -> serde_json::Value;
+
+    /// The answer to a `cmd` that has to wait on work (`stop-all`): `None` when `cmd` is not one,
+    /// and [`ControlPlane::answer`] answers it.
+    fn answer_async<'a>(
+        &'a self,
+        cmd: &'a str,
+    ) -> Option<bma_capability::BoxFuture<'a, serde_json::Value>> {
+        let _ = cmd;
+        None
+    }
 
     /// Runs once the answer to `cmd` was written (a `stop` takes effect only then, so the
     /// asker reads its answer before the socket goes away).

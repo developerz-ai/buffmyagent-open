@@ -8,8 +8,34 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# Large results stay on the helper behind a handle: AES-256-GCM chunks on disk under a key held
+# only in memory, and the capability that reads them back (`handle.*`).
 [dependencies]
+aes-gcm = { workspace = true, features = ["zeroize"] }
+base64 = { workspace = true }
+bma-broker = { workspace = true }
 bma-capability = { workspace = true }
+bma-exec = { workspace = true }
+bma-types = { workspace = true }
+bma-vault = { workspace = true }
+bytes = { workspace = true }
+hkdf = { workspace = true }
+regex = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["rt"] }
+tracing = { workspace = true }
+zeroize = { workspace = true }
+
+# A handle file is opened without following a link: the swap of a file for a link reads nothing.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

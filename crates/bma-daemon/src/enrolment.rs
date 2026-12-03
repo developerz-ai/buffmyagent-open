@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use bma_capability::{BoxFuture, Built, Dirs, Host, Scope, Shutdown, Stopped, build_all};
 use bma_egress::LocalMarks;
 use bma_exec::Executor;
-use bma_exec::work::KillScope;
 use bma_pairing::IdentityKey;
 use bma_proto::{Drops, Policy};
 use bma_resolve::Clock;
@@ -18,17 +17,19 @@ use bma_tunnel::TunnelHandle;
 use bma_types::{Code, ConnectionId, OrgId};
 use bma_vault::hpke::KeyPair;
 
-use crate::exec::{ExecSetup, Executors, SystemClock, sources};
+use crate::exec::{ExecSetup, Executors, SystemClock, handle_sink, sources};
 use crate::flight::InFlight;
 use crate::hello::Link;
 use crate::install::open_keys;
 use crate::keystore::KeyStore;
 use crate::net::Net;
 use crate::rest::Rest;
-use crate::state::{Layout, pause};
+use crate::state::Layout;
 use crate::tokens::{HelperTokens, RestMint};
 use crate::transfer::Transfers;
 use crate::trust::Trust;
+
+pub use crate::stop::{REQUESTS_GONE, STATEMENTS_GONE};
 
 /// What every enrolment of one daemon is opened with.
 #[derive(Clone, Debug, Default)]
@@ -69,7 +70,7 @@ pub struct EnrolmentCtx {
     pub(crate) tokens: Arc<HelperTokens>,
     pub(crate) rest: Rest,
     pub(crate) link: Link,
-    paused: Mutex<Option<String>>,
+    paused: crate::paused::Paused,
 }
 
 impl EnrolmentCtx {
@@ -99,7 +100,17 @@ impl EnrolmentCtx {
         }
         let vault = Arc::new(keys.vault);
         let identity = Arc::new(keys.identity);
+        // The store is found by the enrolment's directories alone; its capability, built below
+        // with the full scope, reads the same one.
+        let handles = handle_sink(&Scope {
+            org,
+            org_slug: record.org_slug.clone(),
+            helper_id: record.helper_id.clone(),
+            dirs: dirs.clone(),
+            host: std::sync::Weak::<Self>::new(),
+        })?;
         let executors = Executors::build(ExecSetup {
+            handles,
             net: &options.net,
             vault: Arc::clone(&vault),
             trust: Arc::clone(&trust),
@@ -118,7 +129,7 @@ impl EnrolmentCtx {
             }),
             clock,
         ));
-        let paused = pause::read(&dirs.state);
+        let paused = crate::paused::Paused::read(&dirs.state);
         let ctx = Arc::new(Self {
             org,
             slug: record.org_slug.clone(),
@@ -139,7 +150,7 @@ impl EnrolmentCtx {
             tokens,
             rest,
             link: Link::default(),
-            paused: Mutex::new(paused),
+            paused,
         });
         let weak = Arc::downgrade(&ctx);
         let scope = Scope {
@@ -230,7 +241,7 @@ impl EnrolmentCtx {
 
 impl EnrolmentCtx {
     /// This org's entries, narrowed to `items` when there are any.
-    fn drain_scope(&self, items: Vec<bma_types::ItemId>) -> bma_broker::pool::DrainScope {
+    pub(crate) fn drain_scope(&self, items: Vec<bma_types::ItemId>) -> bma_broker::pool::DrainScope {
         bma_broker::pool::DrainScope {
             org: Some(self.org),
             connection: None,
@@ -245,49 +256,34 @@ impl Host for EnrolmentCtx {
         self.executors.for_connection(&marks, connection)
     }
 
+    /// See [`crate::stop`].
     fn stop<'a>(&'a self, reason: &'a Shutdown) -> BoxFuture<'a, Vec<(&'static str, Stopped)>> {
-        Box::pin(async move {
-            match reason {
-                Shutdown::Exit | Shutdown::Kill(bma_capability::KillScope::All) => {
-                    self.flight.cancel_all();
-                    self.transfers.clear();
-                    // The kill switch: every pooled entry of this org goes (104/19.7).
-                    self.executors.drain(&self.drain_scope(Vec::new())).await;
-                }
-                // A revoked or rotated item: its pooled connections and sessions go, and a call
-                // still running with it is stopped after the hard stop (104/19.7).
-                Shutdown::Evict(items) if !items.is_empty() => {
-                    self.executors.evict(items);
-                    self.executors.drain(&self.drain_scope(items.clone())).await;
-                }
-                Shutdown::Evict(_) => {}
-                // A kill scoped to a project or to runs stops that work now (R3-4).
-                Shutdown::Kill(bma_capability::KillScope::Project(project)) => {
-                    let scope = KillScope::Project(project.clone());
-                    self.executors.kill(self.org, &scope).await;
-                }
-                Shutdown::Kill(bma_capability::KillScope::Runs(runs)) => {
-                    let scope = KillScope::Runs(runs.clone());
-                    self.executors.kill(self.org, &scope).await;
-                }
-            }
-            let mut rows = Vec::new();
-            for built in self.capabilities() {
-                let stopped = built.capability.shutdown(reason).await;
-                rows.push((built.registration.name, stopped));
-            }
-            rows
-        })
+        Box::pin(crate::stop::stop(self, reason))
     }
 
     fn paused(&self) -> Option<String> {
-        self.paused.lock().ok().and_then(|paused| paused.clone())
+        self.paused.get()
     }
 
+    /// Stores the pause (it survives a restart) and, when it changed, tells the cloud at once
+    /// with a `status` frame. Blocks on the disk: the kill switch uses [`Host::pause_now`].
     fn set_paused(&self, next: Option<String>) -> Result<(), Code> {
-        let mut paused = self.paused.lock().map_err(|_| Code::HelperBusy)?;
-        pause::write(&self.dirs.state, next.as_deref()).map_err(|_| Code::HelperBusy)?;
-        *paused = next;
+        if self.paused.store(next)? {
+            crate::hello::send_status(self);
+        }
         Ok(())
+    }
+
+    /// The pause in memory at once (later requests answer paused from now on), the file on the
+    /// blocking pool: the caller's thread never waits on the disk ([`crate::paused`]).
+    fn pause_now<'a>(&'a self, next: Option<String>) -> BoxFuture<'a, Result<(), Code>> {
+        let (changed, stored) = match self.paused.set_now(next) {
+            Ok(set) => set,
+            Err(code) => return Box::pin(async move { Err(code) }),
+        };
+        if changed {
+            crate::hello::send_status(self);
+        }
+        Box::pin(async move { stored.await.unwrap_or(Err(Code::HelperBusy)) })
     }
 }

@@ -7,7 +7,7 @@ use bma_approval::local::{gates_set, gates_strict};
 use bma_approval::sealed::Opened;
 use bma_types::Code;
 
-use crate::cmd::local::{org_flag, out, pick_org, refused, trust};
+use crate::cmd::common::{org_flag, out, pick_org, refused, trust};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {

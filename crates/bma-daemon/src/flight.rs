@@ -1,9 +1,10 @@
 //! Requests in flight on one enrolment: at most [`MAX_IN_FLIGHT`], each with the cancel a kill or
-//! a shutdown fires, and a way to wait until none is left.
+//! a shutdown fires, and a way to wait until none is left. While a kill holds the door
+//! ([`InFlight::hold`]) nothing new is admitted, so no request starts behind the kill's back.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use bma_capability::{Cancel, CancelSource};
 use tokio::sync::watch;
@@ -14,7 +15,7 @@ pub const MAX_IN_FLIGHT: usize = 64;
 /// Why a request was not admitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Full {
-    /// [`MAX_IN_FLIGHT`] are running: `X_HELPER_BUSY`.
+    /// [`MAX_IN_FLIGHT`] are running, or a kill holds the door: `X_HELPER_BUSY`.
     Busy,
     /// The daemon is shutting down: `X_HELPER_OFFLINE`.
     Stopping,
@@ -26,6 +27,7 @@ pub struct InFlight {
     stopping: std::sync::atomic::AtomicBool,
     running: Mutex<HashMap<u64, CancelSource>>,
     count: watch::Sender<usize>,
+    holds: AtomicUsize,
 }
 
 impl Default for InFlight {
@@ -35,7 +37,17 @@ impl Default for InFlight {
             stopping: std::sync::atomic::AtomicBool::new(false),
             running: Mutex::new(HashMap::new()),
             count: watch::Sender::new(0),
+            holds: AtomicUsize::new(0),
         }
+    }
+}
+
+/// Keeps new requests out while it lives (a kill in progress).
+pub struct Hold<'a>(&'a InFlight);
+
+impl Drop for Hold<'_> {
+    fn drop(&mut self) {
+        self.0.holds.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -48,8 +60,9 @@ pub struct Slot<'a> {
 }
 
 impl InFlight {
-    /// Admits one request: refused once [`InFlight::stop_admitting`] ran or while
-    /// [`MAX_IN_FLIGHT`] are running. Both are checked under one lock.
+    /// Admits one request: refused once [`InFlight::stop_admitting`] ran, while a kill's
+    /// [`InFlight::hold`] is on, or while [`MAX_IN_FLIGHT`] are running. All are checked under
+    /// one lock.
     ///
     /// # Errors
     ///
@@ -59,7 +72,7 @@ impl InFlight {
         if self.stopping.load(Ordering::SeqCst) {
             return Err(Full::Stopping);
         }
-        if running.len() >= MAX_IN_FLIGHT {
+        if running.len() >= MAX_IN_FLIGHT || self.holds.load(Ordering::SeqCst) > 0 {
             return Err(Full::Busy);
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -83,6 +96,15 @@ impl InFlight {
     #[must_use]
     pub fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Admits nothing new until the hold is dropped. Taken under the same lock as an admission,
+    /// so a request is either admitted before it (and is running, so a cancel reaches it) or
+    /// refused.
+    pub fn hold(&self) -> Hold<'_> {
+        let _running = self.running.lock();
+        self.holds.fetch_add(1, Ordering::SeqCst);
+        Hold(self)
     }
 
     /// Requests running now.

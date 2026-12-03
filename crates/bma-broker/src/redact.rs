@@ -29,6 +29,7 @@ pub const SHORT_SECRET: usize = 8;
 pub struct Needles {
     matcher: Option<AhoCorasick>,
     longest: usize,
+    multiline: bool,
 }
 
 impl Needles {
@@ -38,6 +39,7 @@ impl Needles {
         Self {
             matcher: None,
             longest: 0,
+            multiline: false,
         }
     }
 
@@ -67,6 +69,7 @@ impl Needles {
             return Ok((Self::none(), warnings));
         }
         let longest = forms.iter().map(Vec::len).max().unwrap_or(0);
+        let multiline = forms.iter().any(|form| form.contains(&b'\n'));
         let matcher = AhoCorasick::builder()
             .match_kind(MatchKind::LeftmostLongest)
             .build(&forms)
@@ -75,9 +78,17 @@ impl Needles {
             Self {
                 matcher: Some(matcher),
                 longest,
+                multiline,
             },
             warnings,
         ))
+    }
+
+    /// True when a form contains a newline (a multi-line secret, such as a PEM key): a line
+    /// stream may then not be scrubbed one line at a time.
+    #[must_use]
+    pub fn spans_lines(&self) -> bool {
+        self.multiline
     }
 
     /// `input` with every match replaced, and the number of replacements.

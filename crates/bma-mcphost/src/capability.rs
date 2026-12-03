@@ -1,0 +1,273 @@
+//! The four messages, the stops and the probe of [`McpHost`].
+//!
+//! | Message | Answer |
+//! |---|---|
+//! | `mcp.resolve` | `name`, `version`, `integrity`, `integrities`, `bins`. Nothing the package ships runs |
+//! | `mcp.list` | `tools` (as data), `tools_sha256`, `flags: ["untrusted_content"]` |
+//! | `mcp.call` | `content` inline or `handle` and `bytes`, `is_error`, `omitted`, `flags` |
+//! | `mcp.stop` | `stopped`, `survivors` |
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use bma_broker::{Limits, Refusal};
+use bma_capability::{BoxFuture, Capability, Ctx, Json, Probe, Shutdown, Stopped};
+use bma_exec::HandleOwner;
+use bma_proc::{StopMode, probe};
+use bma_types::Code;
+use serde_json::{Value, json};
+
+use crate::command::{fresh_dir, run};
+use crate::host::{Inner, McpHost, Start};
+use crate::message::{CallBody, ListBody, ResolveBody, StopBody, parse};
+use crate::runners::{self, discard};
+use crate::secret_env::base;
+use crate::tools::{self, Sink};
+
+/// The runner programs reported in `hello`.
+pub const RUNNERS: &[&str] = &["node", "uv", "docker"];
+
+impl McpHost {
+    async fn resolve(&self, body: Json) -> Result<Json, Refusal> {
+        let inner = self.inner()?;
+        let body: ResolveBody = parse(body)?;
+        let resolved =
+            runners::resolve(&inner.ctx(), body.runner, &body.package, &body.version).await?;
+        let out = json!({
+            "name": resolved.name,
+            "version": resolved.version,
+            "integrity": resolved.integrity,
+            "integrities": resolved.integrities,
+            "bins": resolved.bins,
+        });
+        Ok(object(out))
+    }
+
+    async fn list(&self, ctx: &Ctx<'_>, body: Json) -> Result<Json, Refusal> {
+        let inner = self.inner()?;
+        let body: ListBody = parse(body)?;
+        let pin = body.server.pin()?;
+        let limits = Limits::from(body.limits);
+        let server = Start {
+            inner,
+            scope: &self.scope,
+            connection: body.connection,
+            pin: &pin,
+            spec: &body.server,
+            items: &body.items,
+            limits,
+            cancel: ctx.cancel.clone(),
+        }
+        .server()
+        .await?;
+        server.in_flight.fetch_add(1, Ordering::SeqCst);
+        let listed = tools::list(&server.rpc, limits.deadline, &ctx.cancel).await;
+        server.in_flight.fetch_sub(1, Ordering::SeqCst);
+        inner
+            .pool
+            .touch(&crate::pool::Key {
+                connection: body.connection,
+                pin,
+            })
+            .await;
+        listed
+    }
+
+    async fn call(&self, ctx: &Ctx<'_>, body: Json) -> Result<Json, Refusal> {
+        let inner = self.inner()?;
+        let body: CallBody = parse(body)?;
+        let pin = body.server.pin()?;
+        crate::env::check(&body.server.env)?;
+        let exec = self.scope.host()?.executor(body.connection);
+        // The gate runs before the server is started or written to, on the params it is sent.
+        let params = crate::gate::tool_params(&body)?;
+        crate::gate::admit(&exec, self.scope.org, &body, &params)?;
+        let limits = Limits::from(body.limits);
+        let started = tokio::time::Instant::now();
+        let server = Start {
+            inner,
+            scope: &self.scope,
+            connection: body.connection,
+            pin: &pin,
+            spec: &body.server,
+            items: &body.items,
+            limits,
+            cancel: ctx.cancel.clone(),
+        }
+        .server()
+        .await?;
+        if let Ok(mut projects) = server.projects.lock() {
+            projects.insert(body.project.id.clone());
+        }
+        let left = limits.deadline.saturating_sub(started.elapsed());
+        server.in_flight.fetch_add(1, Ordering::SeqCst);
+        let reply = server
+            .rpc
+            .request("tools/call", params.as_str(), left, ctx.cancel.clone())
+            .await;
+        server.in_flight.fetch_sub(1, Ordering::SeqCst);
+        inner
+            .pool
+            .touch(&crate::pool::Key {
+                connection: body.connection,
+                pin,
+            })
+            .await;
+        let sink = Sink {
+            handles: exec.parts().handles.as_ref(),
+            owner: HandleOwner {
+                org: self.scope.org,
+                project: body.project.id.clone(),
+            },
+            now: exec.now(),
+            inline_bytes: limits.inline_bytes,
+        };
+        tools::call_result(reply?, &sink)
+    }
+
+    async fn stop_message(&self, body: Json) -> Result<Json, Refusal> {
+        let inner = self.inner()?;
+        let body: StopBody = parse(body)?;
+        let target = body.connection;
+        let stopped = inner
+            .pool
+            .stop_where(
+                |server| target.is_none_or(|c| server.connection == c),
+                |key| target.is_none_or(|c| key.connection == c),
+                StopMode::Graceful,
+            )
+            .await;
+        Ok(object(
+            json!({ "stopped": stopped.stopped, "survivors": stopped.survivors }),
+        ))
+    }
+
+    /// Runs `<runner> --version` for each runner found, and keeps `name version` for `hello`.
+    /// The first `probe` inside a runtime starts this once by itself.
+    pub async fn detect_runners(&self) -> Vec<String> {
+        match &self.inner {
+            Some(inner) => detect(Arc::clone(inner)).await,
+            None => Vec::new(),
+        }
+    }
+}
+
+async fn detect(inner: Arc<Inner>) -> Vec<String> {
+    let mut found = Vec::new();
+    for name in RUNNERS {
+        let Ok(program) = probe::find(name, &inner.config.runner_dirs) else {
+            continue;
+        };
+        let version = async {
+            let work = fresh_dir(&inner.scratch, "probe")?;
+            let ran = run(
+                &inner.spawner,
+                program,
+                vec!["--version".into()],
+                base(&inner.config, work.path())?,
+                work.clone(),
+                Duration::from_secs(5),
+            )
+            .await;
+            discard(work.path());
+            ran
+        };
+        let ran: Result<_, Refusal> = version.await;
+        let text = ran
+            .ok()
+            .filter(|ran| ran.ok())
+            .map(|ran| version_word(&ran.stdout));
+        found.push(match text {
+            Some(Some(version)) => format!("{name} {version}"),
+            _ => (*name).to_owned(),
+        });
+    }
+    if let Ok(mut cached) = inner.runners.lock() {
+        cached.clone_from(&found);
+    }
+    found
+}
+
+/// The first word of a `--version` line that looks like a version, cut to 32 plain characters.
+fn version_word(stdout: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stdout);
+    let word = text
+        .split_whitespace()
+        .map(|w| w.trim_start_matches('v').trim_end_matches(','))
+        .find(|w| w.starts_with(|c: char| c.is_ascii_digit()))?;
+    let plain: String = word
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+        .take(32)
+        .collect();
+    (!plain.is_empty()).then_some(plain)
+}
+
+fn object(value: Value) -> Json {
+    match value {
+        Value::Object(map) => map,
+        _ => Json::new(),
+    }
+}
+
+impl Capability for McpHost {
+    fn handle<'a>(
+        &'a self,
+        ctx: &'a Ctx<'a>,
+        t: &'a str,
+        body: Json,
+    ) -> BoxFuture<'a, Result<Json, Refusal>> {
+        Box::pin(async move {
+            match t {
+                "mcp.resolve" => self.resolve(body).await,
+                "mcp.list" => self.list(ctx, body).await,
+                "mcp.call" => self.call(ctx, body).await,
+                "mcp.stop" => self.stop_message(body).await,
+                _ => Err(Code::HelperUnsupported.into()),
+            }
+        })
+    }
+
+    fn shutdown<'a>(&'a self, reason: &'a Shutdown) -> BoxFuture<'a, Stopped> {
+        Box::pin(async move {
+            let Some(inner) = &self.inner else {
+                return Stopped::default();
+            };
+            match reason {
+                Shutdown::Evict(items) => inner.pool.evict(items).await,
+                Shutdown::Exit | Shutdown::Kill(_) => {
+                    inner
+                        .pool
+                        .stop_where(|_| true, |_| true, StopMode::Kill)
+                        .await
+                }
+            }
+        })
+    }
+
+    fn probe(&self) -> Probe {
+        let Some(inner) = &self.inner else {
+            return Probe::default();
+        };
+        let cached = inner.runners.lock().map(|r| r.clone()).unwrap_or_default();
+        let first = !inner.detecting.swap(true, Ordering::SeqCst);
+        if first && let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(detect(Arc::clone(inner)));
+        }
+        let mcp_runners = if cached.is_empty() {
+            RUNNERS
+                .iter()
+                .filter(|name| probe::find(name, &inner.config.runner_dirs).is_ok())
+                .map(|name| (*name).to_owned())
+                .collect()
+        } else {
+            cached
+        };
+        Probe {
+            mcp_runners,
+            mcp_active: inner.pool.active(),
+            ..Probe::default()
+        }
+    }
+}

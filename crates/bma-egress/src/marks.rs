@@ -6,17 +6,20 @@
 //! | File | Read as |
 //! |---|---|
 //! | missing | nothing marked |
-//! | `{ "connections": [uuid], "hosts": [host] }`, no other field | those marks |
+//! | `{ "connections": [uuid], "hosts": [host], "no_tls": [uuid] }`, no other field | those marks |
 //! | anything else: not JSON, an unknown field, a bad id, unreadable | nothing marked, and [`Loaded::Unreadable`] for `doctor` |
 //!
-//! Fail closed: a file that cannot be read never marks anything.
+//! Fail closed: a file that cannot be read never marks anything. `no_tls` is the person's "no
+//! TLS on my network" tick per connection (`105/07`): it counts only for a marked connection.
+//! [`crate::local`] writes the file; nothing else does.
 
 use std::collections::BTreeSet;
-use std::io;
 use std::path::Path;
 
 use bma_types::ConnectionId;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+
+use crate::store::{host_text, read_bounded};
 
 /// The file name inside the enrolment's directory.
 pub const LOCAL_FILE: &str = "local.json";
@@ -24,13 +27,16 @@ pub const LOCAL_FILE: &str = "local.json";
 /// The largest `local.json` read. A file past it is unreadable.
 const MAX_BYTES: u64 = 256 * 1024;
 
-#[derive(Deserialize)]
+/// The file's shape, as read and as written.
+#[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct File {
+pub(crate) struct File {
     #[serde(default)]
-    connections: Vec<ConnectionId>,
+    pub(crate) connections: Vec<ConnectionId>,
     #[serde(default)]
-    hosts: Vec<String>,
+    pub(crate) hosts: Vec<String>,
+    #[serde(default)]
+    pub(crate) no_tls: Vec<ConnectionId>,
 }
 
 /// What reading `local.json` found, for `doctor`.
@@ -49,6 +55,7 @@ pub enum Loaded {
 pub struct LocalMarks {
     connections: BTreeSet<ConnectionId>,
     hosts: BTreeSet<String>,
+    no_tls: BTreeSet<ConnectionId>,
     loaded: Loaded,
 }
 
@@ -57,6 +64,7 @@ impl Default for LocalMarks {
         Self {
             connections: BTreeSet::new(),
             hosts: BTreeSet::new(),
+            no_tls: BTreeSet::new(),
             loaded: Loaded::Missing,
         }
     }
@@ -70,11 +78,8 @@ impl LocalMarks {
             Ok(None) => Self::default(),
             Ok(Some(file)) => Self {
                 connections: file.connections.into_iter().collect(),
-                hosts: file
-                    .hosts
-                    .into_iter()
-                    .map(|host| host.to_ascii_lowercase())
-                    .collect(),
+                hosts: file.hosts.into_iter().collect(),
+                no_tls: file.no_tls.into_iter().collect(),
                 loaded: Loaded::Ok,
             },
             Err(()) => Self {
@@ -96,6 +101,22 @@ impl LocalMarks {
         self.hosts.contains(&host.to_ascii_lowercase())
     }
 
+    /// True when the person ticked "no TLS on my network" for `connection` and marked it local.
+    #[must_use]
+    pub fn no_tls(&self, connection: ConnectionId) -> bool {
+        self.is_marked(connection) && self.no_tls.contains(&connection)
+    }
+
+    /// Every mark, for `local list`: connections, hosts, and the no-TLS ticks.
+    #[must_use]
+    pub fn entries(&self) -> (Vec<ConnectionId>, Vec<String>, Vec<ConnectionId>) {
+        (
+            self.connections.iter().copied().collect(),
+            self.hosts.iter().cloned().collect(),
+            self.no_tls.iter().copied().collect(),
+        )
+    }
+
     /// How the file read, for `doctor`.
     #[must_use]
     pub const fn loaded(&self) -> Loaded {
@@ -109,29 +130,20 @@ impl LocalMarks {
     }
 }
 
-fn read(path: &Path) -> Result<Option<File>, ()> {
-    match std::fs::metadata(path) {
-        Ok(meta) if !meta.is_file() || meta.len() > MAX_BYTES => return Err(()),
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(()),
-    }
-    let bytes = std::fs::read(path).map_err(|_| ())?;
+/// Reads and checks the file: `Ok(None)` when missing, `Err(())` for anything in the table's
+/// last row. Hosts come back lower case.
+pub(crate) fn read(path: &Path) -> Result<Option<File>, ()> {
+    let Some(bytes) = read_bounded(path, MAX_BYTES)? else {
+        return Ok(None);
+    };
     // An object only: serde would also read a struct from an array of its fields.
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
     if !value.is_object() {
         return Err(());
     }
-    let file: File = serde_json::from_value(value).map_err(|_| ())?;
-    let host_ok = |host: &String| {
-        (1..=253).contains(&host.len())
-            && host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
-    };
-    if !file.hosts.iter().all(host_ok) {
-        return Err(());
-    }
+    let mut file: File = serde_json::from_value(value).map_err(|_| ())?;
+    let hosts: Option<Vec<String>> = file.hosts.iter().map(|host| host_text(host)).collect();
+    file.hosts = hosts.ok_or(())?;
     Ok(Some(file))
 }
 

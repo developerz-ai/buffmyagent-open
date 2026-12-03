@@ -1,0 +1,146 @@
+//! Crash recovery (slice step 8). Each run leaves `{ run, pid, group, start }` in the state
+//! directory while it lives; a daemon that starts after a crash stops what its predecessor left.
+//!
+//! A pid alone is not a process: it is reused. A record is acted on only when the leader is gone
+//! (its session may still hold members: the kernel never reuses a pid while it names a live
+//! session or group) or still has the recorded start time. A leader pid alive with another start
+//! time is a reused pid: the run is over and nothing is signalled.
+
+use std::path::{Path, PathBuf};
+
+use bma_types::Code;
+use serde::{Deserialize, Serialize};
+
+#[cfg(target_os = "linux")]
+use crate::group::{Member, Tracker};
+use crate::stop::Stopped;
+#[cfg(target_os = "linux")]
+use crate::stop::{Ladder, StopMode, stop};
+
+/// One run's record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    /// The run's id.
+    pub run: String,
+    /// The leader's pid.
+    pub pid: i32,
+    /// Its process group, which is also its session.
+    pub group: i32,
+    /// The leader's start time, in clock ticks after boot.
+    pub start: u64,
+}
+
+/// What a recovery did with one record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recovered {
+    /// The run, for `bma-runs` to report.
+    pub run: String,
+    /// What was stopped and what survived.
+    pub stopped: Stopped,
+}
+
+/// The records directory (`<state>/runs/`).
+#[derive(Clone, Debug)]
+pub struct Records {
+    dir: PathBuf,
+}
+
+/// A run id is a file name here: a UUID or a slug, nothing else.
+pub(crate) fn valid_run(run: &str) -> bool {
+    !run.is_empty()
+        && run.len() <= 64
+        && run
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+impl Records {
+    /// Records under `dir`, made on first write with mode 0700.
+    #[must_use]
+    pub fn new(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+        }
+    }
+
+    /// Writes `record`, returning its file.
+    pub(crate) fn write(&self, record: &Record) -> Result<PathBuf, Code> {
+        if !valid_run(&record.run) {
+            return Err(Code::HelperPathRefused);
+        }
+        std::fs::create_dir_all(&self.dir).map_err(|_| Code::HelperPathRefused)?;
+        private(&self.dir, 0o700);
+        let file = self.dir.join(format!("{}.json", record.run));
+        let text = serde_json::to_vec(record).map_err(|_| Code::HelperPathRefused)?;
+        std::fs::write(&file, text).map_err(|_| Code::HelperPathRefused)?;
+        private(&file, 0o600);
+        Ok(file)
+    }
+
+    /// Every record left, read and checked.
+    pub fn list(&self) -> Vec<Record> {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| std::fs::read(entry.path()).ok())
+            .filter_map(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+            .filter(|record| valid_run(&record.run) && record.pid > 1 && record.group == record.pid)
+            .collect()
+    }
+
+    /// Stops every run a crashed daemon left, straight to the kill. A record is removed once
+    /// nothing of its run survives; one with survivors stays for the next start.
+    pub async fn recover(&self) -> Vec<Recovered> {
+        let mut out = Vec::new();
+        for record in self.list() {
+            let stopped = stop_left(&record).await;
+            if stopped.survivors == 0 {
+                let _ = std::fs::remove_file(self.dir.join(format!("{}.json", record.run)));
+            }
+            out.push(Recovered {
+                run: record.run,
+                stopped,
+            });
+        }
+        out
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn stop_left(record: &Record) -> Stopped {
+    let leader = match crate::procfs::stat(record.pid) {
+        Some(now) if now.start != record.start => {
+            tracing::info!("a recorded run's pid was reused: nothing to stop");
+            return Stopped::default();
+        }
+        Some(_) => Some(Member {
+            pid: record.pid,
+            start: record.start,
+        }),
+        None => None,
+    };
+    let tracker = std::sync::Arc::new(std::sync::Mutex::new(Tracker::new(record.group, leader)));
+    stop(&tracker, Ladder::default(), StopMode::Kill).await
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn stop_left(record: &Record) -> Stopped {
+    // Without /proc the start time cannot be compared: a reused pid must never be signalled, so
+    // nothing is, and the record is reported as a survivor for a person to look at.
+    let _ = record;
+    Stopped {
+        stopped: 0,
+        survivors: 1,
+    }
+}
+
+#[cfg(unix)]
+fn private(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+}
+
+#[cfg(not(unix))]
+fn private(_path: &Path, _mode: u32) {}

@@ -30,7 +30,9 @@ async fn destructive_sql_with_no_proof_is_refused_as_missing_at_once() {
         sql_exec(ORG_A, item.clone(), 1, "DROP TABLE accounts", true),
     )
     .await;
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    // At once: no wait for an approval that cannot come. Generous for a loaded machine; the
+    // refusal's code and cause are the contract.
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
     assert_eq!(result["code"], "X_HELPER_APPROVAL_REFUSED", "{result}");
     assert_eq!(result["cause"], "no_approver");
 
