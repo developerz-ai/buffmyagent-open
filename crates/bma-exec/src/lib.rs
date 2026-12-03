@@ -19,20 +19,20 @@
 
 pub mod batch;
 mod batch_decide;
+mod batch_digest;
 pub mod batch_message;
 pub mod batch_record;
 mod batch_run;
 mod batch_step;
-mod batch_digest;
 pub mod bulk;
 pub mod check;
 pub mod egress;
 mod executor;
+mod fair;
 mod flags;
 pub mod handle;
 pub mod hooks;
 pub mod http;
-mod fair;
 mod lanes;
 pub mod mcp_http;
 pub mod mcp_session;
