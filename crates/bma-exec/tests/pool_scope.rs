@@ -103,6 +103,8 @@ async fn drain_stops_a_call_in_scope_that_holds_no_pooled_entry() {
         actor: "user:0192f0c0-4444-7000-8000-000000000004".into(),
         person: None,
         grant: None,
+        project: exec_support::PROJECT.into(),
+        run: None,
     });
     let report = exec.drain(&evict_scope()).await;
     assert_eq!(report.in_use, 0);

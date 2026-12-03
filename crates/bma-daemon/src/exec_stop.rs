@@ -1,12 +1,13 @@
 //! Stopping work on both executors of an enrolment (`104/19`): a drain (`secret.evict`,
-//! `Shutdown::Evict`, the kill switch) and `exec.cancel { actor | grant }`. Each executor has its
-//! own pools and its own work in flight, so each reaches both.
+//! `Shutdown::Evict`, the kill switch), `exec.cancel { actor | grant }` and a kill switch scoped
+//! to a project or to runs. Each executor has its own pools and its own work in flight, so each
+//! reaches both.
 
 use bma_broker::Refusal;
 use bma_broker::pool::DrainScope;
 use bma_capability::Json;
 use bma_exec::pools::DrainReport;
-use bma_exec::work::Cancel;
+use bma_exec::work::{Cancel, KillScope};
 use bma_types::{Code, OrgId};
 use serde_json::Value;
 
@@ -30,6 +31,26 @@ impl Executors {
     /// `X_BROKER_REQUEST_INVALID` for a cancel without exactly one of `actor` and `grant`.
     pub fn cancel(&self, cancel: &Cancel) -> Result<usize, Refusal> {
         Ok(self.plain.cancel(cancel)? + self.local.cancel(cancel)?)
+    }
+
+    /// The kill switch for `scope` in `org` (review round 3, R3-4): its calls stop now on both
+    /// executors. A project's connections are its own, so they are drained too; a run's are
+    /// shared with the project's other runs, and a pooled connection holds no run's state, so a
+    /// runs kill drains nothing.
+    pub async fn kill(&self, org: OrgId, scope: &KillScope) {
+        for executor in [&self.plain, &self.local] {
+            let connections = executor.pools().works.kill(org, scope);
+            if matches!(scope, KillScope::Project(_)) {
+                for connection in connections {
+                    let scope = DrainScope {
+                        org: Some(org),
+                        connection: Some(connection),
+                        items: Vec::new(),
+                    };
+                    executor.drain(&scope).await;
+                }
+            }
+        }
     }
 }
 

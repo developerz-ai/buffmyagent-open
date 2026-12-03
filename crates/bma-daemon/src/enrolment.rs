@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use bma_capability::{BoxFuture, Built, Dirs, Host, Scope, Shutdown, Stopped, build_all};
 use bma_egress::LocalMarks;
 use bma_exec::Executor;
+use bma_exec::work::KillScope;
 use bma_pairing::IdentityKey;
 use bma_proto::{Drops, Policy};
 use bma_resolve::Clock;
@@ -260,7 +261,15 @@ impl Host for EnrolmentCtx {
                     self.executors.drain(&self.drain_scope(items.clone())).await;
                 }
                 Shutdown::Evict(_) => {}
-                Shutdown::Kill(_) => {}
+                // A kill scoped to a project or to runs stops that work now (R3-4).
+                Shutdown::Kill(bma_capability::KillScope::Project(project)) => {
+                    let scope = KillScope::Project(project.clone());
+                    self.executors.kill(self.org, &scope).await;
+                }
+                Shutdown::Kill(bma_capability::KillScope::Runs(runs)) => {
+                    let scope = KillScope::Runs(runs.clone());
+                    self.executors.kill(self.org, &scope).await;
+                }
             }
             let mut rows = Vec::new();
             for built in self.capabilities() {

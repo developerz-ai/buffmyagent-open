@@ -3,7 +3,8 @@
 //! cancelled as surely as a running one.
 //!
 //! Removing a grant or a member does not drain a secret's pools (the owner's own calls share
-//! them): the app sends `cancel`, and only the work started for that actor or grant stops.
+//! them): the app sends `cancel`, and only the work started for that actor or grant stops. A kill
+//! switch scoped to a project or to runs stops that work at once ([`Works::kill`]).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -73,6 +74,28 @@ pub struct WorkFacts {
     pub person: Option<String>,
     /// The grant it runs under, if any.
     pub grant: Option<String>,
+    /// The project's UUID.
+    pub project: String,
+    /// The run's UUID, if any.
+    pub run: Option<String>,
+}
+
+/// What a scoped kill switch names (`105/14`): one project, or some runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KillScope {
+    /// One project, by UUID.
+    Project(String),
+    /// These runs, by UUID.
+    Runs(Vec<String>),
+}
+
+impl KillScope {
+    fn covers(&self, facts: &WorkFacts) -> bool {
+        match self {
+            Self::Project(project) => facts.project == *project,
+            Self::Runs(runs) => facts.run.as_ref().is_some_and(|run| runs.contains(run)),
+        }
+    }
 }
 
 /// Set once; every waiter wakes with the code the call answers.
@@ -193,6 +216,22 @@ impl Works {
         })
     }
 
+    /// The kill switch for `scope` in `org`: its calls answer `X_HELPER_PAUSED` (cause `killed`)
+    /// now, with no hard stop. Answers the connections they used, for the caller to drain.
+    pub fn kill(&self, org: OrgId, scope: &KillScope) -> Vec<ConnectionId> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut connections = Vec::new();
+        for (facts, stop) in entries.values() {
+            if facts.org == org && scope.covers(facts) {
+                stop.stop(Code::HelperPaused);
+                if !connections.contains(&facts.connection) {
+                    connections.push(facts.connection);
+                }
+            }
+        }
+        connections
+    }
+
     /// The calls inside `scope` still registered.
     pub fn running(&self, scope: &DrainScope) -> usize {
         self.running_before(scope, u64::MAX)
@@ -243,15 +282,18 @@ pub(crate) fn facts(request: &ExecRequest) -> WorkFacts {
             .unwrap_or_default(),
         person: actor.person.clone(),
         grant: actor.grant.clone(),
+        project: request.project.id.clone(),
+        run: actor.run.clone(),
     }
 }
 
-/// What a stopped call answers: `drained` for a drain's hard stop, else `cancelled`.
+/// What a stopped call answers: `drained` for a drain's hard stop, `killed` for the kill switch,
+/// else `cancelled`.
 pub(crate) fn stop_refusal(code: Code) -> Refusal {
-    let cause = if code == Code::BrokerDraining {
-        "drained"
-    } else {
-        "cancelled"
+    let cause = match code {
+        Code::BrokerDraining => "drained",
+        Code::HelperPaused => "killed",
+        _ => "cancelled",
     };
     Refusal::from(code).with_cause(cause)
 }

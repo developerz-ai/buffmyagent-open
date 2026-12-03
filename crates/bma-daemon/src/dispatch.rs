@@ -26,10 +26,14 @@ use crate::enrolment::EnrolmentCtx;
 use crate::flight::Full;
 use crate::{changes, exec, hello};
 
-/// Types answered while the enrolment is paused (`105/14`).
+/// Types answered while the enrolment is paused (`105/14`). `secret.evict` and `exec.cancel` only
+/// ever stop work, so a paused helper still serves them (review round 3, R3-4).
 #[must_use]
 pub fn answers_while_paused(t: &str) -> bool {
-    matches!(t, "ping" | "kill" | "resume" | "update.check") || t.starts_with("handle.")
+    matches!(
+        t,
+        "ping" | "kill" | "resume" | "update.check" | "secret.evict" | "exec.cancel"
+    ) || t.starts_with("handle.")
 }
 
 fn json_of<B: Serialize>(body: &B) -> Result<Json, Refusal> {
