@@ -1,0 +1,22 @@
+[package]
+name = "bma-resolve"
+version = "0.1.0"
+description = "Turns a secret reference into its value and its sealed binding, at call time, on the executor"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No database and no HTTP client here: the executor hands the sealed items in, and a vendor
+# source (slice 104/08) reaches its manager through bma-broker.
+[dependencies]
+bma-types = { workspace = true }
+bma-vault = { path = "../bma-vault" }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+zeroize = { workspace = true }
+
+[lints]
+workspace = true

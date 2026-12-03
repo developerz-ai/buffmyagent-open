@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# bin/wasm: the browser build of bma-vault. Lints the wasm32 build (src/wasm.rs exists only
+# there) and runs its tests in headless Chrome, where tests/wasm.rs checks it against the native
+# build through vectors/vault-v1.json.
+#
+# Needs Chrome. wasm-pack (pinned in .mise.toml) fetches the matching chromedriver and
+# wasm-bindgen runner itself.
+#
+# Exit codes: 0 green, 75 the environment cannot run it (run bin/setup, install Chrome), anything
+# else red.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+use_pinned_tools
+need cargo rustup wasm-pack
+command -v google-chrome >/dev/null 2>&1 || command -v chrome >/dev/null 2>&1 \
+  || unavailable 'Chrome is missing'
+
+rustup target add wasm32-unknown-unknown >/dev/null
+echo '→ lints (wasm32)'
+cargo clippy -p bma-vault --target wasm32-unknown-unknown --all-targets --locked -- -D warnings
+echo '→ tests (headless Chrome)'
+wasm-pack test --headless --chrome crates/bma-vault
+echo '✓ wasm passed'
