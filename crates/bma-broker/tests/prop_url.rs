@@ -1,0 +1,158 @@
+//! Properties of `BoundUrl::parse` and `Binding::admits` (104/18).
+//!
+//! `admits` is checked against `reference_admits`, written from the rule table of slice 03
+//! (step 4: an exact pattern matches that host only, `*.<parent>` exactly one extra left-most
+//! label; step 5: the port is listed, or 443 when none is), not from `binding.rs`.
+
+#![allow(clippy::unwrap_used)]
+
+use std::net::IpAddr;
+
+use bma_broker::{Binding, BoundUrl, Host, HostPattern};
+use proptest::prelude::*;
+use proptest::test_runner::FileFailurePersistence;
+
+/// Slice 03, steps 4 and 5, over an already normalized host. 15 lines.
+fn reference_admits(patterns: &[String], ports: &[u16], host: &Host, port: u16) -> bool {
+    let ports_ok = if ports.is_empty() {
+        port == 443
+    } else {
+        ports.contains(&port)
+    };
+    let host_ok = patterns.iter().any(|pattern| match host {
+        Host::Ip(ip) => pattern.trim_matches(['[', ']']).parse::<IpAddr>() == Ok(*ip),
+        Host::Name(name) => match pattern.strip_prefix("*.") {
+            Some(parent) => match name.split_once('.') {
+                Some((first, rest)) => !first.is_empty() && rest == parent,
+                None => false,
+            },
+            None => name == pattern,
+        },
+    });
+    ports_ok && host_ok
+}
+
+const LABELS: &[&str] = &[
+    "api", "a", "b", "x", "xapi", "example", "evil", "com", "net",
+];
+
+/// A label from the pool, in random case: hosts and patterns collide often.
+fn label() -> impl Strategy<Value = String> {
+    (prop::sample::select(LABELS), any::<u64>()).prop_map(|(label, bits)| {
+        label
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if bits >> (i % 64) & 1 == 1 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect()
+    })
+}
+
+/// A DNS name of 1 to 4 pool labels, the last one alphabetic, maybe with a trailing dot.
+fn name() -> impl Strategy<Value = String> {
+    (prop::collection::vec(label(), 1..=4), any::<bool>())
+        .prop_map(|(labels, dot)| format!("{}{}", labels.join("."), if dot { "." } else { "" }))
+}
+
+fn pattern() -> impl Strategy<Value = String> {
+    prop_oneof![
+        prop::collection::vec(label(), 1..=3).prop_map(|l| l.join(".").to_lowercase()),
+        prop::collection::vec(label(), 2..=3)
+            .prop_map(|l| format!("*.{}", l.join(".").to_lowercase())),
+        Just("127.0.0.1".to_owned()),
+        Just("[::1]".to_owned()),
+    ]
+}
+
+fn host() -> impl Strategy<Value = String> {
+    prop_oneof![
+        8 => name(),
+        1 => prop::sample::select(vec!["127.0.0.1", "127.1", "0x7f.1", "2130706433", "[::1]", "[::ffff:127.0.0.1]"]).prop_map(str::to_owned),
+    ]
+}
+
+/// An `https` URL over a pool host, with an optional port, path and query, and sometimes one of
+/// the tricks of the red-team list in front of or after the host.
+fn url() -> impl Strategy<Value = String> {
+    let port = prop::sample::select(vec!["", ":443", ":8443", ":80"]);
+    let trick = prop::sample::select(vec!["", "user@", "api.example.com@", "a:b@"]);
+    let tail = prop::sample::select(vec![
+        "/",
+        "/v1/items",
+        "/v1?q=1",
+        "#@api.example.com/",
+        "?@api.example.com",
+        "/@api.example.com/",
+    ]);
+    (trick, host(), port, tail).prop_map(|(t, h, p, tail)| format!("https://{t}{h}{p}{tail}"))
+}
+
+proptest! {
+    // Failing seeds are kept beside this file and replayed first (cargo runs a test in its
+    // package's directory).
+    #![proptest_config(ProptestConfig {
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct("tests/prop_url.proptest-regressions"))),
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn prop_url_parse_never_panics(input in any::<String>()) {
+        let _ = BoundUrl::parse(&input);
+    }
+
+    #[test]
+    fn prop_url_parse_is_idempotent_and_one_host_is_used(input in prop_oneof![url(), any::<String>()]) {
+        let Ok(url) = BoundUrl::parse(&input) else { return Ok(()) };
+        let again = BoundUrl::parse(url.as_str()).unwrap();
+        prop_assert_eq!(&again, &url);
+        prop_assert_eq!(again.as_str(), url.as_str());
+        // The serialized URL is made of exactly the parts the dial and the request line read.
+        let rebuilt = format!("https://{}{}", url.authority(), url.path_and_query());
+        prop_assert_eq!(url.as_str(), rebuilt.as_str());
+        let authority = url.authority();
+        let host_part = authority.strip_suffix(&format!(":{}", url.port())).unwrap_or(&authority);
+        prop_assert_eq!(host_part, url.host().to_string());
+        prop_assert!(url.port() != 443 || !authority.ends_with(":443"));
+        if let Host::Name(name) = url.host() {
+            // The TLS server name is built from this text: it must be a valid DNS name.
+            prop_assert!(rustls::pki_types::ServerName::try_from(name.as_str()).is_ok(), "{name}");
+            prop_assert!(!name.ends_with('.') && name.bytes().all(|b| !b.is_ascii_uppercase()));
+        }
+    }
+
+    #[test]
+    fn prop_url_admits_matches_the_reference(
+        input in url(),
+        patterns in prop::collection::vec(pattern(), 1..=3),
+        ports in prop::sample::subsequence(vec![443u16, 8443, 80], 0..=2),
+    ) {
+        let Ok(url) = BoundUrl::parse(&input) else { return Ok(()) };
+        let parsed: Vec<HostPattern> = patterns.iter().filter_map(|p| HostPattern::parse(p).ok()).collect();
+        prop_assume!(parsed.len() == patterns.len());
+        let binding = Binding::new(parsed, ports.clone(), false);
+        let expected = reference_admits(&patterns, &ports, url.host(), url.port());
+        prop_assert_eq!(binding.admits(&url), expected, "{} against {:?} {:?}", url.as_str(), patterns, ports);
+    }
+}
+
+/// The shrunk case that caught the seeded `ends_with` host match (104/18, "Tests to add"):
+/// a host one label under an exact pattern.
+#[test]
+fn prop_url_regression_ends_with_host_match() {
+    let patterns = vec!["api.example.com".to_owned()];
+    let binding = Binding::new(
+        vec![HostPattern::parse(&patterns[0]).unwrap()],
+        vec![],
+        false,
+    );
+    for input in ["https://a.api.example.com/", "https://xapi.example.com/"] {
+        let url = BoundUrl::parse(input).unwrap();
+        assert!(!reference_admits(&patterns, &[], url.host(), url.port()));
+        assert!(!binding.admits(&url), "{input}");
+    }
+}
