@@ -83,12 +83,16 @@ impl My {
         query.fetch_all(&mut self.owner).await.unwrap()
     }
 
-    /// The catalog, the users of the server, then each table's row count and contents hash.
+    /// The catalog, the owner's own account, then each table's row count and contents hash.
+    /// Accounts are server-wide: other tests make and drop theirs while this one runs, and the
+    /// owner cannot create one, only change its own.
     async fn snapshot(&mut self) -> Vec<String> {
         let mut lines = self.lines(CATALOG).await;
         let users = sqlx::query_scalar::<_, String>(
-            "SELECT CONCAT(user, '@', host) FROM mysql.user ORDER BY 1",
-        );
+            "SELECT CONCAT(user, '@', host, ' ', MD5(authentication_string)) FROM mysql.user \
+              WHERE user = ? ORDER BY 1",
+        )
+        .bind(self.user.clone());
         lines.extend(users.fetch_all(&mut self.admin.admin).await.unwrap());
         let tables: Vec<(String, String)> = sqlx::query_as(COLUMNS)
             .fetch_all(&mut self.owner)

@@ -24,7 +24,9 @@ CREATE FUNCTION my_func() RETURNS int LANGUAGE sql AS 'SELECT 1';
 CREATE FUNCTION w() RETURNS int LANGUAGE sql VOLATILE AS 'INSERT INTO log VALUES (1) RETURNING x';
 ";
 
-/// Every schema object, role and grant, one line each.
+/// Every schema object and grant of the database, and the owner's own role, one line each.
+/// Roles are server-wide: other tests make and drop theirs while this one runs, and the owner
+/// cannot create a role (no `CREATEROLE`), only change its own.
 const CATALOG: &str = "
 SELECT coalesce(string_agg(line, E'\\n' ORDER BY line), '') FROM (
   SELECT 'rel ' || n.nspname || '.' || c.relname || ' ' || c.relkind::text || ' '
@@ -42,7 +44,8 @@ SELECT coalesce(string_agg(line, E'\\n' ORDER BY line), '') FROM (
    WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
   UNION ALL SELECT 'schema ' || nspname FROM pg_namespace WHERE nspname NOT LIKE 'pg_t%'
   UNION ALL SELECT 'role ' || rolname || ' ' || rolsuper::text || rolcreaterole::text || rolcanlogin::text
-    FROM pg_roles
+         || coalesce(array_to_string(rolconfig, ','), '')
+    FROM pg_roles WHERE rolname = current_user
   UNION ALL SELECT 'fn ' || p.proname || ' ' || md5(p.prosrc) FROM pg_proc p
     JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public'
   UNION ALL SELECT 'trg ' || tgname FROM pg_trigger WHERE NOT tgisinternal

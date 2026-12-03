@@ -170,8 +170,11 @@ proptest! {
         ports in prop::sample::subsequence(vec![443u16, 8443, 80], 0..=2),
     ) {
         let Ok(url) = BoundUrl::parse(&input) else { return Ok(()) };
-        let parsed: Vec<HostPattern> = patterns.iter().filter_map(|p| HostPattern::parse(p).ok()).collect();
-        prop_assume!(parsed.len() == patterns.len());
+        // A pattern refused at creation (`*.example`, a public suffix) is left out of both.
+        let (patterns, parsed): (Vec<String>, Vec<HostPattern>) = patterns
+            .into_iter()
+            .filter_map(|p| HostPattern::parse(&p).ok().map(|parsed| (p, parsed)))
+            .unzip();
         let binding = Binding::new(parsed, ports.clone(), false);
         let expected = reference_admits(&patterns, &ports, url.host(), url.port());
         prop_assert_eq!(binding.admits(&url), expected, "{} against {:?} {:?}", url.as_str(), patterns, ports);
