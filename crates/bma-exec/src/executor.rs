@@ -9,11 +9,17 @@ use bma_resolve::{Cache, Clock, Keyring, Source};
 use bma_types::Code;
 use serde::Deserialize;
 
+use bma_broker::pool::{DrainScope, Site};
+use bma_broker::{Limits, Profile};
+use tokio::time::Instant;
+
 use crate::handle::HandleSink;
 use crate::hooks::{ApprovalStore, GateCheck, SeenIds};
 use crate::message::{ExecRequest, Kind, VERSION};
 use crate::oauth::OAuthCustody;
+use crate::pools::{DrainReport, Pools, PoolsConfig, full};
 use crate::result::ExecResult;
+use crate::work::{Cancel, WorkFacts};
 use crate::{check, http, mcp_http, sql};
 
 /// What an executor is built from. The sidecar and the helper differ only here.
@@ -44,18 +50,52 @@ pub struct Executor {
     pub(crate) seen: SeenIds,
     pub(crate) cache: Arc<Cache>,
     pub(crate) oauth: Option<Arc<OAuthCustody>>,
+    pub(crate) pools: Pools,
 }
 
 impl Executor {
     /// An executor over `parts`, with an empty replay record and value cache.
     #[must_use]
     pub fn new(parts: Parts) -> Self {
+        let site = match parts.broker.profile {
+            Profile::Cloud { .. } => Site::Sidecar,
+            Profile::Helper { .. } => Site::Helper,
+        };
         Self {
             parts,
             seen: SeenIds::default(),
             cache: Arc::new(Cache::new()),
             oauth: None,
+            pools: Pools::new(PoolsConfig::new(site)),
         }
+    }
+
+    /// This executor with pools of other numbers than its site's defaults (slice 19).
+    #[must_use]
+    pub fn with_pools(mut self, config: PoolsConfig) -> Self {
+        self.pools = Pools::new(config);
+        self
+    }
+
+    /// The pools.
+    #[must_use]
+    pub fn pools(&self) -> &Pools {
+        &self.pools
+    }
+
+    /// Closes the pooled entries in `scope`: idle ones at once, busy ones on release, and stops
+    /// what still runs after the hard stop.
+    pub async fn drain(&self, scope: &DrainScope) -> DrainReport {
+        self.pools.drain(scope).await
+    }
+
+    /// Stops the queued and running calls of one actor or grant.
+    ///
+    /// # Errors
+    ///
+    /// `X_BROKER_REQUEST_INVALID` for a malformed cancel.
+    pub fn cancel(&self, cancel: &Cancel) -> Result<usize, Refusal> {
+        self.pools.cancel(cancel)
     }
 
     /// This executor with upstream OAuth token custody (slice 11): where token sets are kept and
@@ -100,16 +140,66 @@ impl Executor {
         if let Err(refusal) = check::admit(self, &request) {
             return ExecResult::refusal(&request.id, &refusal);
         }
-        let mut result = match request.connection.kind {
-            Kind::Http => http::run(self, &request).await,
-            Kind::McpHttp => mcp_http::run(self, &request).await,
-            Kind::Sql => sql::run(self, &request).await,
-            Kind::CfPublish | Kind::Imap => {
-                ExecResult::refusal(&request.id, &Refusal::from(Code::HelperUnsupported))
+        // Registered before it waits for a lane: a queued call is cancelled like a running one.
+        let entered = self.pools.works.enter(facts(&request));
+        let stopped = entered.stop.stopped();
+        let mut result = tokio::select! {
+            result = self.dispatch(&request) => result,
+            code = stopped => {
+                let cause = if code == Code::BrokerDraining { "drained" } else { "cancelled" };
+                ExecResult::refusal(&request.id, &Refusal::from(code).with_cause(cause))
             }
         };
         result.timing_ms.total = elapsed_ms(started);
         result
+    }
+
+    /// A place in the connection's lane, then the kind's run.
+    async fn dispatch(&self, request: &ExecRequest) -> ExecResult {
+        let deadline = Limits::from(request.limits).deadline;
+        let wait = self.pools.acquire_wait().min(deadline);
+        let (org, connection) = (request.org, request.connection.id);
+        let Some(_lane) = self
+            .pools
+            .lanes
+            .enter(org, connection, Instant::now() + wait)
+            .await
+        else {
+            let code = match request.connection.kind {
+                Kind::Sql => Code::SqlTimeout,
+                _ => Code::HostTimeout,
+            };
+            return ExecResult::refusal(&request.id, &full(code, wait));
+        };
+        match request.connection.kind {
+            Kind::Http => http::run(self, request).await,
+            Kind::McpHttp => mcp_http::run(self, request).await,
+            Kind::Sql => sql::run(self, request).await,
+            Kind::CfPublish | Kind::Imap => {
+                ExecResult::refusal(&request.id, &Refusal::from(Code::HelperUnsupported))
+            }
+        }
+    }
+}
+
+/// Who and what a call is for, for `cancel` and a drain's hard stop.
+fn facts(request: &ExecRequest) -> WorkFacts {
+    let mut items: Vec<bma_types::ItemId> = request.items.iter().map(|item| item.item_id).collect();
+    if let Some(secret) = &request.connection.secret {
+        items.push(secret.item);
+        items.extend(secret.fallback.iter().map(|fallback| fallback.item));
+    }
+    let actor = &request.actor;
+    WorkFacts {
+        org: request.org,
+        connection: request.connection.id,
+        items,
+        // Admitted: the context builds.
+        actor: check::context(request)
+            .map(|context| context.actor)
+            .unwrap_or_default(),
+        person: actor.person.clone(),
+        grant: actor.grant.clone(),
     }
 }
 

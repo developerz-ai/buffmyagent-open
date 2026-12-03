@@ -1,6 +1,6 @@
 //! The `http` kind (slice 09): the model picks URL, params and body, the executor adds the
 //! credential. [`prepare`] runs steps 2 to 7b in their fixed order; [`send`] is step 8 through
-//! `Broker::fetch`, the only HTTP client; `output::finish` is step 9. `mcp_http` reuses all three.
+//! `Broker::fetch_pooled`, the only HTTP client, behind the connection's breaker; `output::finish` is step 9. `mcp_http` reuses all three.
 
 use std::time::{Instant, SystemTime};
 
@@ -15,8 +15,10 @@ use http::Method;
 use crate::executor::{Executor, elapsed_ms};
 use crate::hooks::{GateInput, GateOutcome};
 use crate::message::{ExecRequest, HttpRequest};
+use crate::pools::breaker_open;
 use crate::result::ExecResult;
 use crate::{check, output, secret};
+use bma_broker::pool::{HttpScope, SecretVersion};
 
 /// A call that passed steps 2 to 7b: everything step 8 needs, and the hash it was approved by.
 pub struct Prepared {
@@ -84,6 +86,78 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<Option<Resolved>, Refusal>>,
 {
+    let built = build_with(request, http, resolve).await?;
+    let Built {
+        method,
+        url,
+        headers,
+        body,
+        resolved,
+        binding,
+        canonical,
+        hash,
+        resolve_ms,
+    } = built;
+    let with_hash = |refusal: Refusal| (refusal, Some(hash.clone()));
+    // 6b. A bulk item is at its place in the list its consent covers (slice 19).
+    let list_hash = crate::bulk::bind(request, &hash).map_err(with_hash)?;
+    // 7. The gate, then 7b: an approval's nonce is spent before anything is sent.
+    let tags = resolved.as_ref().map(|r| r.tags.as_slice()).unwrap_or(&[]);
+    let gate = exec
+        .parts
+        .gate
+        .check(&GateInput {
+            canonical: &canonical,
+            tags,
+            consent: &request.consent,
+            approval: request.approval.as_ref(),
+            sql_class: None,
+            list_hash: list_hash.as_deref(),
+        })
+        .map_err(with_hash)?;
+    if request.approval.is_some() {
+        exec.parts
+            .approvals
+            .consume(request.org, &request.nonce, request.exp)
+            .map_err(|code| with_hash(code.into()))?;
+    }
+    Ok(Prepared {
+        method,
+        url,
+        headers,
+        body,
+        resolved,
+        binding,
+        request_hash: hash,
+        gate,
+        resolve_ms,
+    })
+}
+
+/// A call built through step 6: what it sends and its request hash, before the gate.
+pub(crate) struct Built {
+    pub method: Method,
+    pub url: BoundUrl,
+    pub headers: Vec<(String, String)>,
+    pub body: Bytes,
+    pub resolved: Option<Resolved>,
+    pub binding: Binding,
+    pub canonical: bma_canon::CanonicalRequest,
+    pub hash: String,
+    pub resolve_ms: u64,
+}
+
+/// Steps 2 to 6 (the URL, the scope, the secret, the binding, the canonical request). A batch
+/// step whose policy is `resolved` stops here (slice 19).
+pub(crate) async fn build_with<F, Fut>(
+    request: &ExecRequest,
+    http: HttpRequest,
+    resolve: F,
+) -> Result<Built, (Refusal, Option<String>)>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<Option<Resolved>, Refusal>>,
+{
     let fail = |refusal: Refusal| (refusal, None);
     // 2. The URL, parsed once and used from here on.
     let url = BoundUrl::parse(&http.url).map_err(|code| fail(code.into()))?;
@@ -130,35 +204,15 @@ where
         .hash()
         .map_err(|fault| fail(Refusal::from(Code::CanonicalInvalid).with_cause(fault.field())))?
         .to_hex();
-    let with_hash = |refusal: Refusal| (refusal, Some(hash.clone()));
-    // 7. The gate, then 7b: an approval's nonce is spent before anything is sent.
-    let tags = resolved.as_ref().map(|r| r.tags.as_slice()).unwrap_or(&[]);
-    let gate = exec
-        .parts
-        .gate
-        .check(&GateInput {
-            canonical: &canonical,
-            tags,
-            consent: &request.consent,
-            approval: request.approval.as_ref(),
-            sql_class: None,
-        })
-        .map_err(with_hash)?;
-    if request.approval.is_some() {
-        exec.parts
-            .approvals
-            .consume(request.org, &request.nonce, request.exp)
-            .map_err(|code| with_hash(code.into()))?;
-    }
-    Ok(Prepared {
+    Ok(Built {
         method,
         url,
         headers: http.headers,
         body,
         resolved,
         binding,
-        request_hash: hash,
-        gate,
+        canonical,
+        hash,
         resolve_ms,
     })
 }
@@ -177,23 +231,45 @@ pub async fn send(
         injection: &resolved.inject,
         secret: &resolved.secret,
     });
-    exec.parts
+    let (org, connection) = (request.org, request.connection.id);
+    let breakers = &exec.pools.breakers;
+    breakers
+        .admit(org, connection)
+        .map_err(|retry| breaker_open(Code::HostTimeout, retry))?;
+    let scope = HttpScope {
+        org,
+        connection,
+        secret: prepared.resolved.as_ref().map(|resolved| SecretVersion {
+            item: resolved.item_id,
+            version: resolved.version,
+        }),
+        // Slice 20 names the proxy here.
+        proxy: None,
+    };
+    let fetched = exec
+        .parts
         .broker
-        .fetch(Call {
-            method: prepared.method.clone(),
-            url: prepared.url.clone(),
-            headers: prepared.headers.clone(),
-            body: prepared.body.clone(),
-            binding: &prepared.binding,
-            scope: &request.connection.scope,
-            credential,
-            approval: request.approval.is_some(),
-            gate_matched: prepared.gate.matched,
-            limits: Limits::from(request.limits),
-            session_tainted: request.session_tainted,
-            time: SystemTime::now(),
-        })
-        .await
+        .fetch_pooled(
+            &exec.pools.http,
+            &scope,
+            Call {
+                method: prepared.method.clone(),
+                url: prepared.url.clone(),
+                headers: prepared.headers.clone(),
+                body: prepared.body.clone(),
+                binding: &prepared.binding,
+                scope: &request.connection.scope,
+                credential,
+                approval: request.approval.is_some(),
+                gate_matched: prepared.gate.matched,
+                limits: Limits::from(request.limits),
+                session_tainted: request.session_tainted || request.tainted_input,
+                time: SystemTime::now(),
+            },
+        )
+        .await;
+    breakers.record(org, connection, crate::pools::http_failed(&fetched));
+    fetched
 }
 
 /// The `http` kind, steps 2 to 9.

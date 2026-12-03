@@ -83,12 +83,41 @@ pub async fn connect(
     Err(last)
 }
 
-/// Runs `sql` with `params` in one transaction and reads the rows `budget` allows.
+/// A session: the connection, its options (a cancel dials a second connection with them) and
+/// its id. Never reused: `sqlx` cannot send `COM_RESET_CONNECTION`, and a reset that cannot run
+/// is a failed reset, so the pool closes the session after its call.
+pub struct MySession {
+    conn: MySqlConnection,
+    options: MySqlConnectOptions,
+    id: u64,
+}
+
+/// Opens a session and reads its id.
 ///
 /// # Errors
 ///
-/// The connect refusals, the mapped statement error, `X_SQL_TIMEOUT` past the deadline.
+/// The connect refusals, or the mapped error of the id query.
+pub async fn open(session: &Session<'_>) -> Result<MySession, Refusal> {
+    let (mut conn, options) = connect(session).await?;
+    let id: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()")
+        .fetch_one(&mut conn)
+        .await
+        .map_err(|error| errors::statement(&error))?;
+    Ok(MySession { conn, options, id })
+}
+
+/// Closes the session politely.
+pub async fn close(my: MySession) {
+    let _ = my.conn.close().await;
+}
+
+/// Runs `sql` with `params` in one transaction on `my` and reads the rows `budget` allows.
+///
+/// # Errors
+///
+/// The mapped statement error, `X_SQL_TIMEOUT` past the deadline.
 pub async fn run(
+    my: &mut MySession,
     session: &Session<'_>,
     sql: &str,
     params: &[SqlParam],
@@ -98,8 +127,8 @@ pub async fn run(
     for (index, param) in params.iter().enumerate() {
         mysql_codec::add(&mut arguments, index, param)?;
     }
-    let mut guard = None;
-    let work = transaction(session, sql, arguments, budget, &mut guard);
+    let mut guard = Some(CancelGuard::new(cancel(my.options.clone(), my.id)));
+    let work = transaction(&mut my.conn, session, sql, arguments, budget, &mut guard);
     match tokio::time::timeout(left(session.until) + GRACE, work).await {
         Ok(outcome) => outcome,
         Err(_) => {
@@ -111,28 +140,23 @@ pub async fn run(
     }
 }
 
-/// The session: connect, set up, the statement under the client's timer, the end. `guard` is
-/// armed once the session's id is known and disarmed once nothing can still run on the server.
+/// Set up, the statement under the client's timer, the end. `guard` is disarmed once nothing
+/// can still run on the server.
 async fn transaction(
+    connection: &mut MySqlConnection,
     session: &Session<'_>,
     sql: &str,
     arguments: MySqlArguments,
     budget: Budget,
     guard: &mut Option<CancelGuard>,
 ) -> Result<Collected, Refusal> {
-    let (mut connection, options) = connect(session).await?;
     let failed = |error: sqlx::Error| errors::statement(&error);
-    let id: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()")
-        .fetch_one(&mut connection)
-        .await
-        .map_err(failed)?;
-    *guard = Some(CancelGuard::new(cancel(options, id)));
     let server_ms = left_ms(session.until) + GRACE.as_millis();
     // MariaDB has no `max_execution_time`: the client's timer still holds there.
     let _ = sqlx::raw_sql(AssertSqlSafe(format!(
         "SET SESSION max_execution_time = {server_ms}"
     )))
-    .execute(&mut connection)
+    .execute(&mut *connection)
     .await;
     for setup in [
         "SET SESSION innodb_lock_wait_timeout = 5",
@@ -155,12 +179,12 @@ async fn transaction(
         },
     ] {
         sqlx::raw_sql(setup)
-            .execute(&mut connection)
+            .execute(&mut *connection)
             .await
             .map_err(failed)?;
     }
     let needles = &session.login.needles;
-    let work = execute(&mut connection, sql, arguments, budget, needles);
+    let work = execute(connection, sql, arguments, budget, needles);
     match tokio::time::timeout(left(session.until), work).await {
         Ok(Ok(collected)) => {
             let end = if session.read_only {
@@ -168,17 +192,15 @@ async fn transaction(
             } else {
                 "COMMIT"
             };
-            let ended = sqlx::raw_sql(end).execute(&mut connection).await;
+            let ended = sqlx::raw_sql(end).execute(&mut *connection).await;
             // The end ran or failed: either way nothing of the call is left to cancel.
             disarm(guard);
             ended.map_err(failed)?;
-            let _ = connection.close().await;
             Ok(collected)
         }
         Ok(Err(error)) => {
             disarm(guard);
-            let _ = sqlx::raw_sql("ROLLBACK").execute(&mut connection).await;
-            let _ = connection.close().await;
+            let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await;
             Err(failed(error))
         }
         Err(_) => {

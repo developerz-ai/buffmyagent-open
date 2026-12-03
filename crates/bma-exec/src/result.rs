@@ -9,93 +9,7 @@ use serde_json::Value;
 
 use crate::message::VERSION;
 use crate::schema::{B64Url, code_schema};
-
-/// How a call ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    /// The call ran. An upstream 4xx or 5xx is `ok` with `http.status` set: the agent decides.
-    Ok,
-    /// A policy outcome: not bound, not granted, read only.
-    Refused,
-    /// A failure: a timeout, an unreachable host, a source that did not answer.
-    Error,
-}
-
-impl Status {
-    /// `refused` for a policy code, `error` for a failure. Exhaustive: a new code must choose.
-    #[must_use]
-    pub fn of(code: Code) -> Self {
-        use Code::*;
-        match code {
-            HostDns
-            | HostTls
-            | HostTimeout
-            | HostUnreachable
-            | HostProxyUnreachable
-            | SecretSourceUnavailable
-            | SecretLocked
-            | SqlTimeout
-            | SqlConnect
-            | HelperOffline
-            | HelperTimeout
-            | HelperBusy
-            | HelperKeystoreUnavailable
-            | BrokerDraining => Self::Error,
-            CanonicalInvalid
-            | HostUrlInvalid
-            | HostScheme
-            | HostNotBound
-            | HostMethodNotAllowed
-            | HostPathNotAllowed
-            | HostPrivateAddress
-            | HostRedirectUnbound
-            | HostRedirectLimit
-            | HostResponseTooLarge
-            | HostProxyRefused
-            | SecretNotFound
-            | SecretRevoked
-            | SecretExpired
-            | SecretNotGranted
-            | SecretBindingMismatch
-            | SecretFormatUnsupported
-            | SecretVersionConflict
-            | SecretReferenceInvalid
-            | SecretDecryptFailed
-            | SecretValueInvalid
-            | SecretPassphraseWeak
-            | SqlUnparseable
-            | SqlMultiStatement
-            | SqlReadOnly
-            | SqlDialect
-            | BrokerRequestInvalid
-            | BrokerRequestExpired
-            | BrokerRequestReplayed
-            | BrokerHandleNotFound
-            | BrokerUnauthorized
-            | BrokerBodyTooLarge
-            | HelperRequired
-            | HelperRevoked
-            | HelperUpdateRequired
-            | HelperUnsupported
-            | HelperEnrolmentExpired
-            | HelperEnrolmentInvalid
-            | HelperPaused
-            | HelperSandboxUnavailable
-            | HelperMcpUnpinned
-            | HelperApprovalRefused
-            | HelperGateSignature
-            | HelperKeyNotPinned
-            | HelperPathRefused
-            | HelperFrameTooLarge
-            | HelperRunLimit
-            | HelperGateSetBehind
-            | HelperSignedOut
-            | HelperSignInFailed
-            | HelperRunHandleRefused => Self::Refused,
-        }
-    }
-}
+pub use crate::status::Status;
 
 /// The response head of an `http` or `mcp_http` call.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -179,6 +93,8 @@ pub enum ExecFlag {
     Redacted,
     /// The dial used a private or loopback address.
     BindingPrivate,
+    /// Slice 19: an input of this call was filled from another call's output.
+    TaintedInput,
 }
 
 impl From<Flag> for ExecFlag {
@@ -228,6 +144,47 @@ pub struct Timing {
     pub total: u64,
 }
 
+/// `meta` of a result: what a caller acts on after a refusal.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ResultMeta {
+    /// The pool was full: the call was not sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pool: bool,
+    /// The connection's breaker is open: the call was not sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub breaker: bool,
+    /// When to try again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
+    /// Why a step did not run: `deadline`, `dependency`, `stop_on_error`, `cancelled`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl ResultMeta {
+    /// True when nothing is set.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The facts a refusal's meta carries: `pool`, `breaker`, `retry_after_ms`.
+    #[must_use]
+    pub fn of(refusal: &Refusal) -> Self {
+        let mut meta = Self::default();
+        for (name, value) in &refusal.meta {
+            match *name {
+                "pool" => meta.pool = value == "true",
+                "breaker" => meta.breaker = value == "true",
+                "retry_after_ms" => meta.retry_after_ms = value.parse().ok(),
+                _ => {}
+            }
+        }
+        meta
+    }
+}
+
 /// What an executor answers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -259,6 +216,9 @@ pub struct ExecResult {
     pub request_hash: Option<String>,
     /// Time spent.
     pub timing_ms: Timing,
+    /// Facts about a refusal the caller acts on (slice 19). Absent when empty.
+    #[serde(default, skip_serializing_if = "ResultMeta::is_empty")]
+    pub meta: ResultMeta,
 }
 
 fn nullable_code(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
@@ -276,6 +236,7 @@ impl ExecResult {
             status: Status::of(refusal.code),
             code: Some(refusal.code),
             cause: refusal.cause.clone(),
+            meta: ResultMeta::of(refusal),
             http: None,
             body: None,
             sql: None,

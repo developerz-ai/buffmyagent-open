@@ -4,15 +4,16 @@
 //!
 //! [`run`] in order: parse the request, classify and refuse by the connection's mode, resolve the
 //! secret, admit the bound place, build the canonical request, the gate and the approval nonce,
-//! resolve and screen the address, then run through [`pg`] or [`mysql`]. One connection per call,
-//! closed at its end: nothing is pooled yet (slice 19 owns pools), so a session never crosses an
-//! org, a connection, a role or a secret version.
+//! resolve and screen the address, then run through [`pg`] or [`mysql`] on a session of the pool
+//! ([`pool`], slice 19), whose key holds the org, the connection, the role and the secret
+//! version, so a session never crosses any of them.
 
 mod calls;
 mod classify;
 mod collect;
 mod credential;
 mod errors;
+pub(crate) mod facts;
 #[cfg(test)]
 mod fixture;
 mod guard;
@@ -23,6 +24,7 @@ mod params;
 mod pg;
 mod pg_codec;
 mod pg_options;
+pub mod pool;
 mod probe;
 #[cfg(test)]
 mod read_only_tests;
@@ -33,6 +35,7 @@ mod time;
 
 use std::time::Instant;
 
+use bma_broker::pool::SecretVersion;
 use bma_broker::{Limits, Mode, Refusal};
 use bma_canon::SqlParam;
 use bma_types::Code;
@@ -101,6 +104,7 @@ struct Prepared {
     target: Target,
     hash: String,
     resolve_ms: u64,
+    secret: SecretVersion,
 }
 
 /// Runs a `sql` call.
@@ -120,10 +124,13 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
     let (sql, params) = (&prepared.sql.sql, &prepared.params);
     let budget = collect::budget(request, prepared.max_rows);
     let started = Instant::now();
-    let collected = match prepared.sql.dialect {
-        Dialect::Postgres => pg::run(&session, sql, params, budget).await,
-        Dialect::Mysql => mysql::run(&session, sql, params, budget).await,
+    let statement = pool::Statement {
+        dialect: prepared.sql.dialect,
+        sql,
+        params,
+        budget,
     };
+    let collected = pool::run(exec, request, prepared.secret, &session, statement).await;
     let hash = Some(prepared.hash.clone());
     let collected = match collected {
         Ok(collected) => collected,
@@ -160,68 +167,25 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
     result
 }
 
-/// The kind's request, strictly.
-fn parse(request: &ExecRequest) -> Result<SqlRequest, Refusal> {
-    serde_json::from_value(request.request.clone())
-        .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("request"))
-}
-
-/// Step 4: what the class may do on this connection.
-fn admit_class(classified: &Classified, mode: Mode) -> Result<Class, Refusal> {
-    if classified.statements > 1 {
-        return Err(Code::SqlMultiStatement.into());
-    }
-    if classified.statements == 0 {
-        return Err(Refusal::from(Code::SqlUnparseable).with_cause("empty statement"));
-    }
-    let class = Class::from_name(&classified.class);
-    if classified.statement == "COPY" {
-        return Err(Refusal::from(Code::SqlDialect).with_cause("COPY needs a stream"));
-    }
-    match (mode, class) {
-        (Mode::Write, Class::Admin) => Err(Refusal::from(Code::SqlDialect)
-            .with_cause("an admin statement is run by the database's owner, not through an agent")),
-        (Mode::Write, _) | (Mode::Read, Class::Read) => Ok(class),
-        (Mode::Read, Class::Unknown) => Err(Code::SqlUnparseable.into()),
-        (Mode::Read, _) => Err(Code::SqlReadOnly.into()),
-    }
-}
-
 /// Steps 2 to 7b. The refusal, and once the canonical request was built, its hash.
 async fn prepare(
     exec: &Executor,
     request: &ExecRequest,
 ) -> Result<Prepared, (Refusal, Option<String>)> {
-    let fail = |refusal: Refusal| (refusal, None);
-    let sql = parse(request).map_err(fail)?;
-    // The same function `POST /v1/classify/sql` answers with: the two never disagree.
-    let mode = request.connection.scope.mode;
-    let class = admit_class(&classify_for(sql.dialect, &sql.sql, mode), mode).map_err(fail)?;
-    let max_rows = rows::max_rows(sql.max_rows).map_err(fail)?;
-    let params = params::canonical(&sql.params).map_err(fail)?;
-    let started = Instant::now();
-    let resolved = secret::resolve(exec, request)
-        .await
-        .map_err(fail)?
-        .ok_or_else(|| {
-            fail(Refusal::from(Code::SecretNotFound).with_cause("sql needs a secret"))
-        })?;
-    let resolve_ms = elapsed_ms(started);
-    let login = credential::read(&resolved).map_err(fail)?;
-    let place = target::place(request, &resolved).map_err(fail)?;
-    let invalid = |fault: bma_canon::Fault| {
-        fail(Refusal::from(Code::CanonicalInvalid).with_cause(fault.field()))
-    };
-    let context = check::context(request).map_err(fail)?;
-    let canonical = bma_canon::sql_request(
-        &context,
-        &place.canonical_url(sql.dialect),
-        &sql.sql,
-        &params,
-    )
-    .map_err(invalid)?;
-    let hash = canonical.hash().map_err(invalid)?.to_hex();
+    let facts::Built {
+        sql,
+        class,
+        params,
+        max_rows,
+        resolved,
+        resolve_ms,
+        login,
+        place,
+        canonical,
+        hash,
+    } = facts::build(exec, request).await?;
     let with_hash = |refusal: Refusal| (refusal, Some(hash.clone()));
+    let list_hash = crate::bulk::bind(request, &hash).map_err(with_hash)?;
     // An unparsed statement could be a DROP: the gate sees it as destructive.
     let gate_class = match class {
         Class::Unknown => Class::Destructive,
@@ -235,6 +199,7 @@ async fn prepare(
             consent: &request.consent,
             approval: request.approval.as_ref(),
             sql_class: Some(gate_class.as_str()),
+            list_hash: list_hash.as_deref(),
         })
         .map_err(with_hash)?;
     if request.approval.is_some() {
@@ -246,6 +211,10 @@ async fn prepare(
     let target = target::screened(exec, place, &resolved.binding)
         .await
         .map_err(with_hash)?;
+    let secret = SecretVersion {
+        item: resolved.item_id,
+        version: resolved.version,
+    };
     Ok(Prepared {
         sql,
         class,
@@ -255,6 +224,7 @@ async fn prepare(
         target,
         hash,
         resolve_ms,
+        secret,
     })
 }
 

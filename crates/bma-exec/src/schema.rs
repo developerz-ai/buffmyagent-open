@@ -12,8 +12,10 @@ use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde_json::{Value, json};
 
+use crate::batch_message::{BatchResult, ExecBatch};
 use crate::message::{ExecRequest, HttpRequest, SqlRequest};
 use crate::result::ExecResult;
+use crate::work::Cancel;
 
 /// Declares a string schema with a pattern, schema only.
 macro_rules! pattern {
@@ -147,18 +149,22 @@ pub mod b64 {
     }
 }
 
-/// The schema document: both messages under `$defs`, `oneOf` the two.
+/// The schema document: the messages under `$defs` (`ExecRequest`, `ExecResult`, and slice 19's
+/// `ExecBatch`, `BatchResult` and `Cancel`), `oneOf` them.
 #[must_use]
 pub fn generate() -> Value {
     let mut generator = SchemaSettings::draft2020_12().into_generator();
     let request = generator.subschema_for::<ExecRequest>();
     let result = generator.subschema_for::<ExecResult>();
+    let batch = generator.subschema_for::<ExecBatch>();
+    let batch_result = generator.subschema_for::<BatchResult>();
+    let cancel = generator.subschema_for::<Cancel>();
     let defs: serde_json::Map<String, Value> = generator.take_definitions(true);
     json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://github.com/developerz-ai/buffmyagent-open/proto/exec.v1.schema.json",
         "title": "ExecRequest and ExecResult v1",
-        "oneOf": [request, result],
+        "oneOf": [request, result, batch, batch_result, cancel],
         "$defs": defs,
     })
 }

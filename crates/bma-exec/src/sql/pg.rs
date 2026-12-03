@@ -3,7 +3,8 @@
 //! process environment ([`super::pg_options`]); a read connection starts with
 //! `default_transaction_read_only = on`. Each call is `BEGIN [READ ONLY]` with `SET LOCAL`
 //! timeouts, the caller's text as one prepared statement (extended protocol, bound parameters),
-//! then `ROLLBACK` on a read connection or after an error, `COMMIT` on success.
+//! then `ROLLBACK` on a read connection or after an error, `COMMIT` on success. A session
+//! outlives the call in the pool ([`super::pool`]) and is reset with `DISCARD ALL` before reuse.
 //!
 //! The whole session, from the dial through `COMMIT`, runs inside the call's deadline plus
 //! [`GRACE`]: past it the cancel guard runs and the answer is `X_SQL_TIMEOUT`. The server's own
@@ -59,12 +60,46 @@ pub async fn connect(session: &Session<'_>) -> Result<(PgConnection, PgConnectOp
     Err(last)
 }
 
-/// Runs `sql` with `params` in one transaction and reads the rows `budget` allows.
+/// A session the pool holds: the connection, its options (a cancel dials a second connection
+/// with them) and its backend pid.
+pub struct PgSession {
+    conn: PgConnection,
+    options: PgConnectOptions,
+    pid: i32,
+}
+
+/// Opens a session and reads its pid.
 ///
 /// # Errors
 ///
-/// The connect refusals, the mapped statement error, `X_SQL_TIMEOUT` past the deadline.
+/// The connect refusals, or the mapped error of the pid query.
+pub async fn open(session: &Session<'_>) -> Result<PgSession, Refusal> {
+    let (mut conn, options) = connect(session).await?;
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut conn)
+        .await
+        .map_err(|error| errors::statement(&error))?;
+    Ok(PgSession { conn, options, pid })
+}
+
+/// `DISCARD ALL` before reuse: session settings, prepared statements, temporary tables, locks
+/// and listeners of the last caller are gone. False when it failed: the session is dropped.
+pub async fn reset(pg: &mut PgSession) -> bool {
+    let reset = sqlx::raw_sql("DISCARD ALL").execute(&mut pg.conn);
+    matches!(tokio::time::timeout(RESET_DEADLINE, reset).await, Ok(Ok(_)))
+}
+
+/// How long a reset may take.
+const RESET_DEADLINE: Duration = Duration::from_secs(2);
+
+/// Runs `sql` with `params` in one transaction on `pg` and reads the rows `budget` allows. An
+/// error leaves the session in no known state: the caller drops it.
+///
+/// # Errors
+///
+/// The mapped statement error, `X_SQL_TIMEOUT` past the deadline.
 pub async fn run(
+    pg: &mut PgSession,
     session: &Session<'_>,
     sql: &str,
     params: &[SqlParam],
@@ -75,8 +110,8 @@ pub async fn run(
         .enumerate()
         .map(|(index, param)| pg_codec::param(index, param))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut guard = None;
-    let work = transaction(session, sql, bound, budget, &mut guard);
+    let mut guard = Some(CancelGuard::new(cancel(pg.options.clone(), pg.pid)));
+    let work = transaction(&mut pg.conn, session, sql, bound, budget, &mut guard);
     match tokio::time::timeout(left(session.until) + GRACE, work).await {
         Ok(outcome) => outcome,
         Err(_) => {
@@ -88,22 +123,17 @@ pub async fn run(
     }
 }
 
-/// The session: connect, set up, the statement, the end. `guard` is armed once the session's
-/// pid is known and disarmed once nothing of the call can still run on the server.
+/// Set up, the statement, the end. `guard` is disarmed once nothing of the call can still run
+/// on the server.
 async fn transaction(
+    connection: &mut PgConnection,
     session: &Session<'_>,
     sql: &str,
     bound: Vec<PgParam>,
     budget: Budget,
     guard: &mut Option<CancelGuard>,
 ) -> Result<Collected, Refusal> {
-    let (mut connection, options) = connect(session).await?;
     let failed = |error: sqlx::Error| errors::statement(&error);
-    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut connection)
-        .await
-        .map_err(failed)?;
-    *guard = Some(CancelGuard::new(cancel(options, pid)));
     let ms = left_ms(session.until);
     let begin = format!(
         "{}; SET LOCAL statement_timeout = {ms}; SET LOCAL lock_timeout = '5s'; \
@@ -116,28 +146,26 @@ async fn transaction(
         ms + GRACE.as_millis(),
     );
     sqlx::raw_sql(AssertSqlSafe(begin))
-        .execute(&mut connection)
+        .execute(&mut *connection)
         .await
         .map_err(failed)?;
     let needles = &session.login.needles;
-    match execute(&mut connection, sql, bound, budget, needles).await {
+    match execute(connection, sql, bound, budget, needles).await {
         Ok(collected) => {
             let end = if session.read_only {
                 "ROLLBACK"
             } else {
                 "COMMIT"
             };
-            let ended = sqlx::raw_sql(end).execute(&mut connection).await;
+            let ended = sqlx::raw_sql(end).execute(&mut *connection).await;
             // The end ran or failed: either way nothing of the call is left to cancel.
             disarm(guard);
             ended.map_err(failed)?;
-            let _ = connection.close().await;
             Ok(collected)
         }
         Err(error) => {
             disarm(guard);
-            let _ = sqlx::raw_sql("ROLLBACK").execute(&mut connection).await;
-            let _ = connection.close().await;
+            let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await;
             Err(failed(error))
         }
     }

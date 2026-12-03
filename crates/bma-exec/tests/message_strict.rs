@@ -131,7 +131,7 @@ async fn an_expired_request_is_refused_and_not_recorded() {
 #[tokio::test]
 async fn bulk_egress_and_proxy_are_never_silently_ignored() {
     let (exec, net) = exec_on_nothing();
-    for field in ["bulk", "egress", "proxy"] {
+    for field in ["egress", "proxy"] {
         let mut message = request();
         message[field] = json!({ "mode": "byo" });
         assert_eq!(
@@ -140,6 +140,13 @@ async fn bulk_egress_and_proxy_are_never_silently_ignored() {
             "{field}"
         );
     }
+    // Slice 19 reads `bulk` strictly: a shape it does not know is malformed, not ignored.
+    let mut message = request();
+    message["bulk"] = json!({ "mode": "byo" });
+    assert_eq!(
+        code_of(&exec, &message).await,
+        Some(Code::BrokerRequestInvalid)
+    );
     assert!(net.dialed.lock().unwrap().is_empty());
 }
 

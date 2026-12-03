@@ -72,10 +72,9 @@ pub struct ExecRequest {
     #[serde(default)]
     #[schemars(with = "Option<opaque::Object>")]
     pub approval: Option<Value>,
-    /// Slice 19. Refused with `X_HELPER_UNSUPPORTED` until it lands.
+    /// Slice 19: this call is item `index` of a bulk call whose request hashes are `hashes`.
     #[serde(default)]
-    #[schemars(with = "Option<opaque::Object>")]
-    pub bulk: Option<Value>,
+    pub bulk: Option<crate::bulk::Bulk>,
     /// Slice 20. Refused with `X_HELPER_UNSUPPORTED` until it lands: a proxy request is never
     /// silently sent direct.
     #[serde(default)]
@@ -137,6 +136,10 @@ pub struct Actor {
     pub run: Option<String>,
     /// The kind of token the call came in with.
     pub token_kind: TokenKind,
+    /// The grant the call runs under, or null: `cancel { grant }` stops its work (slice 19).
+    #[serde(default)]
+    #[schemars(with = "Option<Uuid>")]
+    pub grant: Option<String>,
 }
 
 /// The connection row. Its hosts and scope come from the cloud and can only narrow what the
@@ -267,7 +270,7 @@ pub struct HttpRequest {
 }
 
 /// The SQL dialects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, JsonSchema, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Dialect {
     /// PostgreSQL.

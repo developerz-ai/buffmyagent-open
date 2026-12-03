@@ -1,0 +1,185 @@
+//! Work in flight, queued or running: what `cancel { actor | grant }` stops, and what a drain's
+//! hard stop ends. Every call registers before it waits for a lane, so a queued call is
+//! cancelled as surely as a running one.
+//!
+//! Removing a grant or a member does not drain a secret's pools (the owner's own calls share
+//! them): the app sends `cancel`, and only the work started for that actor or grant stops.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use bma_broker::Refusal;
+use bma_broker::pool::DrainScope;
+use bma_types::{Code, ConnectionId, ItemId, OrgId};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use tokio::sync::Notify;
+
+use crate::schema::Uuid;
+
+/// `POST /v1/cancel` (and the helper's tunnel twin): stop the work of one actor or one grant in
+/// one org. Exactly one of `actor` and `grant`.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Cancel {
+    /// The org.
+    #[schemars(with = "Uuid")]
+    pub org: OrgId,
+    /// `user:<uuid>` (also stops the agents that person's calls ran as) or `agent:<uuid>`.
+    #[serde(default)]
+    pub actor: Option<String>,
+    /// A grant's UUID: the calls that carried it in `actor.grant`.
+    #[serde(default)]
+    #[schemars(with = "Option<Uuid>")]
+    pub grant: Option<String>,
+}
+
+impl Cancel {
+    /// The shape: exactly one of `actor` and `grant`.
+    ///
+    /// # Errors
+    ///
+    /// `X_BROKER_REQUEST_INVALID`.
+    pub fn check(&self) -> Result<(), Refusal> {
+        let actor_ok = self.actor.as_deref().is_none_or(|actor| {
+            ["user:", "agent:"]
+                .iter()
+                .any(|kind| actor.strip_prefix(kind).is_some_and(crate::check::is_uuid))
+        });
+        let grant_ok = self.grant.as_deref().is_none_or(crate::check::is_uuid);
+        if self.actor.is_some() != self.grant.is_some() && actor_ok && grant_ok {
+            Ok(())
+        } else {
+            Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("cancel"))
+        }
+    }
+}
+
+/// Who and what one call is for.
+#[derive(Clone, Debug)]
+pub struct WorkFacts {
+    /// The org.
+    pub org: OrgId,
+    /// The connection.
+    pub connection: ConnectionId,
+    /// The sealed items it may open.
+    pub items: Vec<ItemId>,
+    /// The canonical actor: `agent:<uuid>` or `user:<uuid>`.
+    pub actor: String,
+    /// The person behind it, if any.
+    pub person: Option<String>,
+    /// The grant it runs under, if any.
+    pub grant: Option<String>,
+}
+
+/// Set once; every waiter wakes with the code the call answers.
+#[derive(Default)]
+pub struct Stop {
+    code: Mutex<Option<Code>>,
+    notify: Notify,
+}
+
+impl Stop {
+    fn stop(&self, code: Code) {
+        let mut slot = self.code.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.get_or_insert(code);
+        drop(slot);
+        self.notify.notify_waiters();
+    }
+
+    /// Resolves with the code once the work is stopped.
+    pub async fn stopped(&self) -> Code {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(code) = *self.code.lock().unwrap_or_else(PoisonError::into_inner) {
+                return code;
+            }
+            notified.await;
+        }
+    }
+}
+
+type Registry = Mutex<HashMap<u64, (WorkFacts, Arc<Stop>)>>;
+
+/// Every call of this executor in flight.
+#[derive(Default)]
+pub struct Works {
+    next: AtomicU64,
+    entries: Arc<Registry>,
+}
+
+/// One registered call; dropping it unregisters.
+pub struct Entered {
+    entries: Arc<Registry>,
+    id: u64,
+    /// Fires when the call is cancelled or hard-stopped.
+    pub stop: Arc<Stop>,
+}
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.id);
+    }
+}
+
+impl Works {
+    /// Registers a call.
+    pub fn enter(&self, facts: WorkFacts) -> Entered {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let stop = Arc::new(Stop::default());
+        self.entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, (facts, stop.clone()));
+        Entered {
+            entries: self.entries.clone(),
+            id,
+            stop,
+        }
+    }
+
+    /// Stops the calls `cancel` names: `X_SECRET_NOT_GRANTED`, cause `cancelled`. Answers how
+    /// many.
+    pub fn cancel(&self, cancel: &Cancel) -> usize {
+        self.stop_where(Code::SecretNotGranted, |facts| {
+            facts.org == cancel.org
+                && match (&cancel.actor, &cancel.grant) {
+                    (Some(actor), _) => {
+                        facts.actor == *actor
+                            || facts
+                                .person
+                                .as_ref()
+                                .is_some_and(|person| *actor == format!("user:{person}"))
+                    }
+                    (None, Some(grant)) => facts.grant.as_ref() == Some(grant),
+                    (None, None) => false,
+                }
+        })
+    }
+
+    /// The hard stop of a drain: the calls inside `scope` still running answer
+    /// `X_BROKER_DRAINING`.
+    pub fn stop(&self, scope: &DrainScope) -> usize {
+        self.stop_where(Code::BrokerDraining, |facts| {
+            scope.matches_parts(facts.org, facts.connection, facts.items.iter().copied())
+        })
+    }
+
+    fn stop_where(&self, code: Code, hit: impl Fn(&WorkFacts) -> bool) -> usize {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut count = 0;
+        for (facts, stop) in entries.values() {
+            if hit(facts) {
+                stop.stop(code);
+                count += 1;
+            }
+        }
+        count
+    }
+}

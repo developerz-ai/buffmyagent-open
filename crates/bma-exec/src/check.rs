@@ -48,6 +48,14 @@ fn invalid(cause: &'static str) -> Refusal {
 /// Admits a parsed request, or refuses it before anything is resolved or dialed. The id is
 /// recorded last, so a request refused here can be corrected and sent again under its id.
 pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusal> {
+    validate(exec, request)?;
+    exec.seen.record(&request.id, request.exp, exec.now())?;
+    Ok(())
+}
+
+/// [`admit`] without the replay record: a batch step answered `needs_decision` is sent again as a
+/// single call under the same id.
+pub(crate) fn validate(exec: &Executor, request: &ExecRequest) -> Result<(), Refusal> {
     if !is_ulid(&request.id) {
         return Err(invalid("id"));
     }
@@ -61,12 +69,23 @@ pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusa
     if request.exp <= now {
         return Err(Code::BrokerRequestExpired.into());
     }
-    // Owned by slices 19 and 20. A proxy or a bulk proof is never silently ignored.
-    if request.bulk.is_some() || request.egress.is_some() || request.proxy.is_some() {
-        return Err(Refusal::from(Code::HelperUnsupported).with_cause("bulk, egress or proxy"));
+    // Owned by slice 20. A proxy request is never silently sent direct.
+    if request.egress.is_some() || request.proxy.is_some() {
+        return Err(Refusal::from(Code::HelperUnsupported).with_cause("egress or proxy"));
+    }
+    if let Some(bulk) = &request.bulk {
+        crate::bulk::check_shape(bulk)?;
+    }
+    crate::bulk::refuse_list_proof(request.approval.as_ref())?;
+    if request
+        .actor
+        .grant
+        .as_deref()
+        .is_some_and(|grant| !is_uuid(grant))
+    {
+        return Err(invalid("actor"));
     }
     context(request)?;
-    exec.seen.record(&request.id, request.exp, now)?;
     Ok(())
 }
 

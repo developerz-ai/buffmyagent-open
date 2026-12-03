@@ -66,7 +66,10 @@ async fn postgres_read_session_refuses_a_plain_insert() {
     let login = fixture::login(&role, PASSWORD);
     let insert = format!("INSERT INTO {role}_t VALUES (1)");
     let read = fixture::session(&target, &login, true);
-    let refusal = pg::run(&read, &insert, &[], BUDGET).await.unwrap_err();
+    let mut session = pg::open(&read).await.unwrap();
+    let refusal = pg::run(&mut session, &read, &insert, &[], BUDGET)
+        .await
+        .unwrap_err();
     assert_eq!(refusal.code, Code::SqlReadOnly, "{refusal:?}");
     assert_eq!(
         refusal.cause.as_deref(),
@@ -80,7 +83,10 @@ async fn postgres_read_session_refuses_a_plain_insert() {
     assert_eq!(rows, 0);
     // The same statement on a write session commits: the role could write all along.
     let write = fixture::session(&target, &login, false);
-    let done = pg::run(&write, &insert, &[], BUDGET).await.unwrap();
+    let mut session = pg::open(&write).await.unwrap();
+    let done = pg::run(&mut session, &write, &insert, &[], BUDGET)
+        .await
+        .unwrap();
     assert_eq!(done.affected, 1);
 }
 
@@ -113,7 +119,10 @@ async fn mysql_read_session_refuses_a_plain_insert_and_ddl() {
         "CREATE TABLE u (n INT)",
         "DROP TABLE t",
     ] {
-        let refusal = mysql::run(&read, sql, &[], BUDGET).await.unwrap_err();
+        let mut session = mysql::open(&read).await.unwrap();
+        let refusal = mysql::run(&mut session, &read, sql, &[], BUDGET)
+            .await
+            .unwrap_err();
         assert_eq!(refusal.code, Code::SqlReadOnly, "{sql}: {refusal:?}");
     }
     let tables: i64 = sqlx::query_scalar(AssertSqlSafe(format!(

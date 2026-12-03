@@ -16,7 +16,8 @@
 //!    body; a timeout ends the stream instead of refusing the call.
 //! 6. The upstream's `mcp-session-id` never reaches a result. The broker's response allow list
 //!    already drops it, and the result headers are filtered again here so a wider allow list
-//!    cannot return it. Slice 19 keeps it in the pool entry and replays it.
+//!    cannot return it. The session pool keeps it in its entry and replays it
+//!    ([`mcp_session`](crate::mcp_session), slice 19).
 //!
 //! The canonical request is `bma_canon::http_request` over what is sent: the method, the URL,
 //! the headers left after 1 and 2 (the credential the broker writes is not among them) and the
@@ -30,10 +31,14 @@ use bma_broker::{Fetched, Injection, Refusal};
 use bma_types::Code;
 use bytes::BytesMut;
 
+use bma_broker::pool::{Acquire, Checkout};
+
 use crate::executor::{Executor, elapsed_ms};
 use crate::http::{self, Prepared};
+use crate::mcp_session::{self, McpSession};
 use crate::message::ExecRequest;
 use crate::oauth::refresh::{self, CallToken};
+use crate::pools::full;
 use crate::result::{ExecResult, ExecWarning, HttpResult};
 use crate::{output, placeholder_ref, secret};
 
@@ -112,7 +117,44 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
     };
     let started = Instant::now();
     let hash = Some(prepared.request_hash.clone());
-    let mut fetched = match http::send(exec, request, &prepared).await {
+    let pool = &exec.pools.mcp;
+    let opened = pool
+        .acquire(mcp_session::key(request, &prepared), || async {
+            Ok::<_, Refusal>(McpSession::default())
+        })
+        .await;
+    let Checkout {
+        lease,
+        conn: mut session,
+        ..
+    } = match opened {
+        Ok(checkout) => checkout,
+        Err(Acquire::Full { retry_after }) => {
+            let refusal = full(Code::HostTimeout, retry_after);
+            return output::refused(request, &refusal, hash);
+        }
+        Err(Acquire::Open(refusal)) => return output::refused(request, &refusal, hash),
+    };
+    let result = exchange(exec, request, &mut prepared, &mut session, token, dropped).await;
+    lease.release(session);
+    let mut result = result;
+    result.timing_ms.dial = elapsed_ms(started);
+    result
+}
+
+/// Sends the exchange in `session`, refreshes a custodied token once on a 401, and reads the
+/// answer.
+async fn exchange(
+    exec: &Executor,
+    request: &ExecRequest,
+    prepared: &mut Prepared,
+    session: &mut McpSession,
+    token: Option<CallToken>,
+    dropped: Vec<ExecWarning>,
+) -> ExecResult {
+    let hash = Some(prepared.request_hash.clone());
+    let started = Instant::now();
+    let mut fetched = match mcp_session::send(exec, request, prepared, session).await {
         Ok(fetched) => fetched,
         Err(refusal) => return output::refused(request, &refusal, hash),
     };
@@ -121,7 +163,7 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
             Ok(Some(fresh)) => {
                 drop(fetched);
                 prepared.resolved = Some(fresh);
-                fetched = match http::send(exec, request, &prepared).await {
+                fetched = match mcp_session::send(exec, request, prepared, session).await {
                     Ok(fetched) => fetched,
                     Err(refusal) => return output::refused(request, &refusal, hash),
                 };
@@ -130,7 +172,7 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
             Err(refusal) => return output::refused(request, &refusal, hash),
         }
     }
-    finish(exec, request, &prepared, fetched, dropped, started).await
+    finish(exec, request, prepared, fetched, dropped, started).await
 }
 
 /// Step 9 for an MCP answer: a stream ends at the deadline, the session id is removed.
