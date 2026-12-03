@@ -39,6 +39,7 @@ pub use server::{Handler, PAUSE, Pki, Recorded, Server, chunked, h2_echo_server,
 pub struct Net {
     names: Mutex<HashMap<String, VecDeque<Vec<IpAddr>>>>,
     routes: Mutex<HashMap<IpAddr, SocketAddr>>,
+    silent: Mutex<Vec<IpAddr>>,
     pub dialed: Mutex<Vec<IpAddr>>,
     pub lookups: AtomicUsize,
 }
@@ -50,6 +51,12 @@ impl Net {
             .map(|a| a.iter().map(|ip| ip.parse().unwrap()).collect())
             .collect();
         self.names.lock().unwrap().insert(name.to_owned(), queue);
+        self
+    }
+
+    /// An address that never answers a connection.
+    pub fn silent(&self, ip: &str) -> &Self {
+        self.silent.lock().unwrap().push(ip.parse().unwrap());
         self
     }
 
@@ -78,7 +85,11 @@ impl Connect for Net {
     fn connect(&self, addr: SocketAddr) -> Connecting {
         self.dialed.lock().unwrap().push(addr.ip());
         let route = self.routes.lock().unwrap().get(&addr.ip()).copied();
+        let silent = self.silent.lock().unwrap().contains(&addr.ip());
         Box::pin(async move {
+            if silent {
+                std::future::pending::<()>().await;
+            }
             match route {
                 Some(to) => TcpStream::connect(to).await,
                 None => Err(std::io::Error::new(

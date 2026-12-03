@@ -1,15 +1,17 @@
 //! Content decoding before redaction: `gzip`, `deflate`, `br` or none. Every decoder hands its
 //! output to the caller's sink in bounded pieces, so the byte cap stops a compression bomb before
-//! it is held in memory: gzip and deflate are fed 256-byte slices (at most about 260 KiB out per
-//! slice), brotli writes into a fixed 64 KiB buffer.
+//! it is held in memory: gzip is fed 256-byte slices (at most about 260 KiB out per slice),
+//! deflate and brotli write into a fixed 64 KiB buffer. Every encoding must reach its end: a
+//! truncated stream is refused, never handed over as a whole body.
 
 use std::io::Write;
 
 use bma_types::Code;
 use brotli_decompressor::{BrotliDecompressStream, BrotliResult, BrotliState, StandardAlloc};
+use flate2::{Decompress, FlushDecompress, Status};
 
 const SLICE: usize = 256;
-const BROTLI_OUT: usize = 64 * 1024;
+const OUT: usize = 64 * 1024;
 
 /// A sink for decoded bytes. It refuses to stop the stream.
 pub type Sink<'a> = dyn FnMut(&[u8]) -> Result<(), Code> + 'a;
@@ -18,15 +20,22 @@ pub type Sink<'a> = dyn FnMut(&[u8]) -> Result<(), Code> + 'a;
 pub enum Decoder {
     /// No encoding.
     Identity,
-    /// `gzip`.
-    Gzip(flate2::write::GzDecoder<Vec<u8>>),
+    /// `gzip`. Its trailer's CRC and length refuse a cut stream.
+    Gzip(Box<flate2::write::GzDecoder<Vec<u8>>>),
     /// `deflate` (zlib).
-    Deflate(flate2::write::ZlibDecoder<Vec<u8>>),
+    Deflate(Box<Zlib>),
     /// `br`.
     Brotli(Box<Brotli>),
 }
 
-/// Brotli's streaming state, with the standard window only (16 MiB at most): the large-window
+/// zlib's streaming state. It says when the stream ended, so a cut body is refused.
+pub struct Zlib {
+    state: Decompress,
+    out: Vec<u8>,
+    done: bool,
+}
+
+/// Brotli's streaming state, standard window only (16 MiB at most): the large-window
 /// extension would let a header ask for a 1 GiB ring buffer.
 pub struct Brotli {
     state: BrotliState<StandardAlloc, StandardAlloc, StandardAlloc>,
@@ -44,22 +53,24 @@ impl Decoder {
             .as_deref()
         {
             None | Some("" | "identity") => Ok(Self::Identity),
-            Some("gzip" | "x-gzip") => Ok(Self::Gzip(flate2::write::GzDecoder::new(Vec::new()))),
-            Some("deflate") => Ok(Self::Deflate(flate2::write::ZlibDecoder::new(Vec::new()))),
-            Some("br") => {
-                let mut state = BrotliState::new(
+            Some("gzip" | "x-gzip") => Ok(Self::Gzip(Box::new(flate2::write::GzDecoder::new(
+                Vec::new(),
+            )))),
+            Some("deflate") => Ok(Self::Deflate(Box::new(Zlib {
+                state: Decompress::new(true),
+                out: vec![0; OUT],
+                done: false,
+            }))),
+            Some("br") => Ok(Self::Brotli(Box::new(Brotli {
+                state: BrotliState::new_strict(
                     StandardAlloc::default(),
                     StandardAlloc::default(),
                     StandardAlloc::default(),
-                );
-                state.large_window = false;
-                Ok(Self::Brotli(Box::new(Brotli {
-                    state,
-                    out: vec![0; BROTLI_OUT],
-                    total: 0,
-                    done: false,
-                })))
-            }
+                ),
+                out: vec![0; OUT],
+                total: 0,
+                done: false,
+            }))),
             Some(_) => Err(Code::HostUnreachable),
         }
     }
@@ -68,8 +79,16 @@ impl Decoder {
     pub fn push(&mut self, chunk: &[u8], sink: &mut Sink<'_>) -> Result<(), Code> {
         match self {
             Self::Identity => sink(chunk),
-            Self::Gzip(decoder) => feed(decoder, chunk, sink),
-            Self::Deflate(decoder) => feed(decoder, chunk, sink),
+            Self::Gzip(decoder) => {
+                for slice in chunk.chunks(SLICE) {
+                    decoder
+                        .write_all(slice)
+                        .map_err(|_| Code::HostUnreachable)?;
+                    sink(&std::mem::take(decoder.get_mut()))?;
+                }
+                Ok(())
+            }
+            Self::Deflate(zlib) => zlib.push(chunk, sink),
             Self::Brotli(brotli) => brotli.push(chunk, sink),
         }
     }
@@ -77,47 +96,48 @@ impl Decoder {
     /// Ends a stream that carried at least one encoded byte; a truncated encoding is
     /// [`Code::HostUnreachable`]. A body with no bytes at all (a `HEAD`, a 204) is not finished.
     pub fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Code> {
-        let out = match self {
-            Self::Identity => return Ok(()),
+        match self {
+            Self::Identity => Ok(()),
             Self::Gzip(decoder) => {
                 decoder.try_finish().map_err(|_| Code::HostUnreachable)?;
-                std::mem::take(decoder.get_mut())
+                sink(&std::mem::take(decoder.get_mut()))
             }
-            Self::Deflate(decoder) => {
-                decoder.try_finish().map_err(|_| Code::HostUnreachable)?;
-                std::mem::take(decoder.get_mut())
+            Self::Deflate(zlib) if zlib.done => Ok(()),
+            Self::Brotli(brotli) if brotli.done => Ok(()),
+            Self::Deflate(_) | Self::Brotli(_) => Err(Code::HostUnreachable),
+        }
+    }
+}
+
+impl Zlib {
+    fn push(&mut self, chunk: &[u8], sink: &mut Sink<'_>) -> Result<(), Code> {
+        let mut input = chunk;
+        loop {
+            if self.done {
+                // Bytes after the end of the stream: not a body the broker can vouch for.
+                return if input.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Code::HostUnreachable)
+                };
             }
-            Self::Brotli(brotli) if brotli.done => return Ok(()),
-            Self::Brotli(_) => return Err(Code::HostUnreachable),
-        };
-        sink(&out)
-    }
-}
-
-/// Writes `chunk` to a flate2 writer in slices, draining its output after each.
-fn feed<W: Write + Drain>(decoder: &mut W, chunk: &[u8], sink: &mut Sink<'_>) -> Result<(), Code> {
-    for slice in chunk.chunks(SLICE) {
-        decoder
-            .write_all(slice)
-            .map_err(|_| Code::HostUnreachable)?;
-        sink(&decoder.drain())?;
-    }
-    Ok(())
-}
-
-trait Drain {
-    fn drain(&mut self) -> Vec<u8>;
-}
-
-impl Drain for flate2::write::GzDecoder<Vec<u8>> {
-    fn drain(&mut self) -> Vec<u8> {
-        std::mem::take(self.get_mut())
-    }
-}
-
-impl Drain for flate2::write::ZlibDecoder<Vec<u8>> {
-    fn drain(&mut self) -> Vec<u8> {
-        std::mem::take(self.get_mut())
+            let (read, wrote) = (self.state.total_in(), self.state.total_out());
+            let status = self
+                .state
+                .decompress(input, &mut self.out, FlushDecompress::None)
+                .map_err(|_| Code::HostUnreachable)?;
+            let consumed =
+                usize::try_from(self.state.total_in() - read).map_err(|_| Code::HostUnreachable)?;
+            let produced = usize::try_from(self.state.total_out() - wrote)
+                .map_err(|_| Code::HostUnreachable)?;
+            sink(&self.out[..produced])?;
+            input = &input[consumed..];
+            self.done = status == Status::StreamEnd;
+            let stalled = consumed == 0 && produced == 0;
+            if !self.done && (stalled || (input.is_empty() && produced < self.out.len())) {
+                return Ok(());
+            }
+        }
     }
 }
 

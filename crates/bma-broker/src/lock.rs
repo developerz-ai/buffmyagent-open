@@ -32,6 +32,8 @@ pub(crate) fn pin(bytes: &[u8]) -> Option<Pinned> {
             table.insert(*page, (1, guard));
         } else {
             release(&mut table, &taken);
+            // Logged after the table is released: a subscriber may hold secrets of its own.
+            drop(table);
             LOCK_REFUSED.call_once(|| {
                 tracing::warn!(target: "bma_broker::secret", "memory lock refused; secrets stay in pageable memory");
             });
@@ -80,6 +82,8 @@ mod tests {
         let buffer = Box::new([7u8; 64]);
         let (first, second) = buffer.split_at(32);
         let page = first.as_ptr() as usize / region::page::size() * region::page::size();
+        // A system may refuse to lock memory at all (a low RLIMIT_MEMLOCK): then there is
+        // nothing to count, and the value is kept unlocked by design.
         let Some(a) = pin(first) else { return };
         let b = pin(second).expect("the page is already locked");
         assert_eq!(holders(page), 2);

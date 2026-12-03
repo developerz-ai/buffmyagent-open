@@ -1,5 +1,11 @@
 //! One dial: TCP, TLS through the caller's rustls config, the websocket upgrade with the bearer
 //! token. No `Origin` header: the node refuses an upgrade that carries one.
+//!
+//! The control plane's origin is parsed here, once (clippy `disallowed-methods` allows it in
+//! this file only, `tests/workspace_policy.rs` lists it). Upstream URLs that carry a credential
+//! are bma-broker's `BoundUrl`.
+
+#![allow(clippy::disallowed_methods)]
 
 use std::sync::Arc;
 use std::time::Duration;

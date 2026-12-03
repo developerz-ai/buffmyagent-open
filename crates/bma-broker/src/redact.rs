@@ -142,7 +142,7 @@ fn encodings(value: &[u8]) -> Vec<Vec<u8>> {
 /// The base64 characters that depend on `value` alone when it sits inside a larger encoded text
 /// (`Bearer <secret>`, a JSON document), at each of the three byte offsets modulo 3: the
 /// characters that mix in a neighbouring byte are dropped at both ends. Forms under
-/// [`MIN_SECRET`] characters are left out, they would match too much.
+/// [`SHORT_SECRET`] characters are left out: in unrelated base64 they would match too much.
 fn embedded_base64(value: &[u8], engine: &base64::engine::GeneralPurpose) -> Vec<Vec<u8>> {
     (0..3usize)
         .filter_map(|shift| {
@@ -152,7 +152,7 @@ fn embedded_base64(value: &[u8], engine: &base64::engine::GeneralPurpose) -> Vec
             let first = (8 * shift).div_ceil(6);
             let last = 8 * shifted.len() / 6;
             let form = encoded.get(first..last)?.to_vec();
-            (form.len() >= MIN_SECRET).then_some(form)
+            (form.len() >= SHORT_SECRET).then_some(form)
         })
         .collect()
 }

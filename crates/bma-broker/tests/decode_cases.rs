@@ -130,6 +130,24 @@ async fn a_truncated_or_overlong_stream_is_refused() {
         read("br", extra, Method::GET, LimitsInput::default()).await,
         Err(Code::HostUnreachable)
     );
+    let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    zlib.write_all(&b"some plain words to cut short".repeat(4))
+        .unwrap();
+    let zlib = zlib.finish().unwrap();
+    for cut in [zlib.len() - 4, zlib.len() / 2] {
+        let out = read(
+            "deflate",
+            zlib[..cut].to_vec(),
+            Method::GET,
+            LimitsInput::default(),
+        )
+        .await;
+        assert_eq!(out, Err(Code::HostUnreachable), "deflate cut at {cut}");
+    }
+    let whole = read("deflate", zlib, Method::GET, LimitsInput::default())
+        .await
+        .unwrap();
+    assert_eq!(whole, b"some plain words to cut short".repeat(4));
     let gz = gzip(b"some plain words to cut short", 6);
     assert_eq!(
         read(
@@ -139,6 +157,22 @@ async fn a_truncated_or_overlong_stream_is_refused() {
             LimitsInput::default()
         )
         .await,
+        Err(Code::HostUnreachable)
+    );
+}
+
+#[tokio::test]
+async fn a_large_window_brotli_stream_is_refused() {
+    let text = b"plain words in a large window stream".repeat(20);
+    let params = brotli::enc::BrotliEncoderParams {
+        large_window: true,
+        lgwin: 26,
+        ..Default::default()
+    };
+    let mut encoded = Vec::new();
+    brotli::BrotliCompress(&mut text.as_slice(), &mut encoded, &params).unwrap();
+    assert_eq!(
+        read("br", encoded, Method::GET, LimitsInput::default()).await,
         Err(Code::HostUnreachable)
     );
 }

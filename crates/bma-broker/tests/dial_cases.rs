@@ -122,3 +122,29 @@ async fn http2_is_spoken_when_the_server_chooses_it() {
     // The server echoed the credential; the caller reads it scrubbed.
     assert_eq!(body.as_ref(), b"true api.example.com Bearer [redacted]");
 }
+
+#[tokio::test]
+async fn a_silent_first_address_does_not_use_up_the_dial() {
+    let pki = Pki::new();
+    let server = Server::start(
+        pki.server(&["api.example.com"], &[b"http/1.1"]),
+        Arc::new(|_| reply(200, &[], b"ok")),
+    )
+    .await;
+    let net = Arc::new(Net::default());
+    net.answer("api.example.com", &[&[support::OTHER_IP, BOUND_IP]])
+        .silent(support::OTHER_IP)
+        .route(BOUND_IP, server.addr);
+    let (hosts, scope) = (binding(&["api.example.com"]), Scope::default());
+    let started = std::time::Instant::now();
+    let fetched = broker(&net, &pki)
+        .fetch(call("https://api.example.com/", &hosts, &scope))
+        .await
+        .unwrap();
+    assert_eq!(fetched.status, 200);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "{:?}",
+        started.elapsed()
+    );
+}

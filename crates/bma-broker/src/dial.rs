@@ -20,7 +20,8 @@ use crate::url::{BoundUrl, Host};
 /// How long TCP and the TLS handshake may take together.
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(10);
 
-/// How long one address may take to accept TCP before the next one is tried.
+/// The longest one address may take to accept TCP before the next one is tried. With many
+/// addresses each gets its share of [`CONNECT_DEADLINE`] instead.
 pub const ADDRESS_DEADLINE: Duration = Duration::from_secs(3);
 
 /// The future a [`Connect`] returns.
@@ -113,11 +114,11 @@ async fn first_answering(
     port: u16,
     connect: &dyn Connect,
 ) -> Result<TcpStream, Code> {
+    // Every address gets its turn inside the dial's deadline, at most ADDRESS_DEADLINE each.
+    let count = u32::try_from(addrs.len().max(1)).unwrap_or(u32::MAX);
+    let budget = ADDRESS_DEADLINE.min(CONNECT_DEADLINE / count);
     for addr in addrs {
-        let attempt = tokio::time::timeout(
-            ADDRESS_DEADLINE,
-            connect.connect(SocketAddr::new(*addr, port)),
-        );
+        let attempt = tokio::time::timeout(budget, connect.connect(SocketAddr::new(*addr, port)));
         if let Ok(Ok(tcp)) = attempt.await {
             // Small writes (headers, then a body) go out at once.
             tcp.set_nodelay(true).map_err(|_| Code::HostUnreachable)?;

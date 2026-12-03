@@ -269,11 +269,19 @@ const DISALLOWED_ALLOWED: &[&str] = &[
     "crates/bma-broker/src/url.rs",
     "crates/bma-broker/src/inject.rs",
     "crates/bma-broker/src/redact.rs",
+    // The helper's control-plane origin, parsed once there. It never carries a credential for
+    // an upstream: that goes through bma-broker.
+    "crates/bma-tunnel/src/dial.rs",
+];
+/// The crates that may depend on `url`, each parsing in the one file listed above.
+const URL_CRATES: &[&str] = &[
+    "crates/bma-broker/Cargo.toml",
+    "crates/bma-tunnel/Cargo.toml",
 ];
 const RESOLVER_CRATES: &[&str] = &["crates/bma-resolve/"];
 
-/// True when a manifest depends on the `url` crate. Only the broker may: its `url.rs` is the one
-/// place a URL is parsed, and clippy cannot see a parse through `str::parse` or `TryFrom`.
+/// True when a manifest depends on the `url` crate. Only the crates in `URL_CRATES` may: each
+/// parses in one listed file, and clippy cannot see a parse through `str::parse` or `TryFrom`.
 fn depends_on_url(manifest: &str) -> bool {
     manifest.lines().any(|line| {
         let line = line.trim_start();
@@ -345,22 +353,23 @@ fn a_planted_url_dependency_is_found() {
 }
 
 #[test]
-fn only_the_broker_parses_urls() {
+fn only_listed_crates_parse_urls() {
     let mut manifests = Vec::new();
     for top in ["crates", "bins"] {
         files_under(&root().join(top), &mut manifests);
     }
     let broker = root().join("crates/bma-broker/Cargo.toml");
     assert!(depends_on_url(&fs::read_to_string(&broker).unwrap()));
+    let listed: Vec<PathBuf> = URL_CRATES.iter().map(|path| root().join(path)).collect();
     let others: Vec<PathBuf> = manifests
         .into_iter()
-        .filter(|path| path.ends_with("Cargo.toml") && *path != broker)
+        .filter(|path| path.ends_with("Cargo.toml") && !listed.contains(path))
         .filter(|path| depends_on_url(&fs::read_to_string(path).unwrap()))
         .collect();
     assert_eq!(
         others,
         [] as [PathBuf; 0],
-        "a crate outside bma-broker depends on url"
+        "a crate outside URL_CRATES depends on url"
     );
     // Inside the broker, only url.rs names the parser's type.
     let mut sources = Vec::new();
