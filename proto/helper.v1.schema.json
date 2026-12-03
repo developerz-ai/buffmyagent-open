@@ -329,6 +329,7 @@
         "code": {
           "description": "The refusal code, present exactly when `ok` is false.",
           "enum": [
+            "X_CANONICAL_INVALID",
             "X_HOST_URL_INVALID",
             "X_HOST_SCHEME",
             "X_HOST_NOT_BOUND",
@@ -355,6 +356,8 @@
             "X_SECRET_VERSION_CONFLICT",
             "X_SECRET_REFERENCE_INVALID",
             "X_SECRET_DECRYPT_FAILED",
+            "X_SECRET_VALUE_INVALID",
+            "X_SECRET_PASSPHRASE_WEAK",
             "X_SQL_UNPARSEABLE",
             "X_SQL_MULTI_STATEMENT",
             "X_SQL_READ_ONLY",
