@@ -28,6 +28,11 @@ fn exec_request(kind: &str, method: &str, body: Option<Value>) -> bma_exec::Exec
 }
 
 fn facts_for(request: &bma_exec::ExecRequest, method: &str) -> bma_approval::Facts {
+    let decoded = request.request["body_b64"]
+        .as_str()
+        .map(|text| URL_SAFE_NO_PAD.decode(text).unwrap())
+        .unwrap_or_default();
+    let body = decoded.as_slice();
     let context = RequestContext {
         org: ORG_A.into(),
         project: PROJECT.into(),
@@ -38,7 +43,7 @@ fn facts_for(request: &bma_exec::ExecRequest, method: &str) -> bma_approval::Fac
         exp: request.exp,
     };
     let canonical =
-        http_request(&context, method, "https://mcp.example.com/mcp", &[], b"").unwrap();
+        http_request(&context, method, "https://mcp.example.com/mcp", &[], body).unwrap();
     let input = GateInput {
         request,
         canonical: &canonical,
@@ -46,6 +51,7 @@ fn facts_for(request: &bma_exec::ExecRequest, method: &str) -> bma_approval::Fac
         consent: &request.consent,
         approval: None,
         sql_class: None,
+        body: Some(body),
     };
     facts_of(&input, 1).unwrap()
 }

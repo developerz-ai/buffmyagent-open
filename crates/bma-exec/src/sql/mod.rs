@@ -236,6 +236,7 @@ async fn prepare(
             consent: &request.consent,
             approval: request.approval.as_ref(),
             sql_class: Some(gate_class.as_str()),
+            body: None,
         })
         .map_err(with_hash)?;
     if request.approval.is_some() {

@@ -9,8 +9,6 @@ mod support;
 
 use std::sync::Arc;
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_approval::matcher::{Match, McpMatch};
 use bma_approval::{GateRule, GateSet, Level, Tier};
 use bma_broker::Refusal;
@@ -25,14 +23,14 @@ use serde_json::json;
 use support::exec::{CONNECTION, PERSON, PROJECT, nonce, now, ulid};
 use support::{ORG_A, World};
 
-fn request(body: &[u8]) -> bma_exec::ExecRequest {
+/// The request as the gate sees it: its kind request already moved out (`null`).
+fn request(kind: &str) -> bma_exec::ExecRequest {
     let call = json!({
         "v": 1, "id": ulid(), "org": ORG_A,
         "project": { "id": PROJECT, "ref": "acme/app" },
         "actor": { "person": PERSON, "agent": null, "client": null, "run": null, "token_kind": "api" },
-        "connection": { "id": CONNECTION, "kind": "mcp_http", "hosts": ["mcp.example.com"] },
-        "request": { "method": "POST", "url": "https://mcp.example.com/mcp", "headers": [],
-                     "body_b64": URL_SAFE_NO_PAD.encode(body) },
+        "connection": { "id": CONNECTION, "kind": kind, "hosts": ["mcp.example.com"] },
+        "request": null,
         "nonce": nonce(), "exp": now() + 300
     });
     bma_exec::parse(&serde_json::to_vec(&call).unwrap()).unwrap()
@@ -50,6 +48,7 @@ fn gate() -> (World, LocalGate) {
         id: "mcp.delete".to_owned(),
         class: "destroy_data".to_owned(),
         matches: Match {
+            kind: Some(vec!["mcp".to_owned()]),
             mcp: Some(McpMatch {
                 tool_word_any: Some(vec!["delete".to_owned()]),
                 ..McpMatch::default()
@@ -69,7 +68,11 @@ fn gate() -> (World, LocalGate) {
 }
 
 fn run_gate(gate: &LocalGate, body: &[u8]) -> Result<(), Refusal> {
-    let request = request(body);
+    run_gate_as(gate, "mcp_http", "POST", body)
+}
+
+fn run_gate_as(gate: &LocalGate, kind: &str, method: &str, body: &[u8]) -> Result<(), Refusal> {
+    let request = request(kind);
     let context = RequestContext {
         org: ORG_A.into(),
         project: PROJECT.into(),
@@ -80,7 +83,7 @@ fn run_gate(gate: &LocalGate, body: &[u8]) -> Result<(), Refusal> {
         exp: request.exp,
     };
     let canonical =
-        http_request(&context, "POST", "https://mcp.example.com/mcp", &[], body).unwrap();
+        http_request(&context, method, "https://mcp.example.com/mcp", &[], body).unwrap();
     let input = GateInput {
         request: &request,
         canonical: &canonical,
@@ -88,6 +91,7 @@ fn run_gate(gate: &LocalGate, body: &[u8]) -> Result<(), Refusal> {
         consent: &request.consent,
         approval: None,
         sql_class: None,
+        body: Some(body),
     };
     gate.check(&input).map(|_| ())
 }
@@ -176,5 +180,29 @@ fn an_ungated_tool_and_another_method_pass_the_gate() {
         br#"{"method":"tools/list"}"#.to_vec(),
     ] {
         assert!(run_gate(&gate, &body).is_ok());
+    }
+}
+
+#[test]
+fn the_same_tool_call_relayed_as_kind_http_still_needs_its_proof() {
+    let (_world, gate) = gate();
+    for pad in [0, 3 * 1024 * 1024 / 2] {
+        let refused = run_gate_as(&gate, "http", "POST", &call("delete_repo", pad)).unwrap_err();
+        assert_eq!(refused.code, Code::HelperApprovalRefused, "{pad}");
+    }
+    assert!(run_gate_as(&gate, "http", "POST", &call("list_repos", 0)).is_ok());
+}
+
+#[test]
+fn an_unreadable_body_on_kind_http_adds_nothing_and_is_not_refused() {
+    let (_world, gate) = gate();
+    let bodies: [&[u8]; 4] = [
+        br#"[{"method":"tools/call","params":{"name":"delete_repo"}}]"#,
+        br#"{"method":"tools/call","params":{"name":"delete_repo","name":"x"}}"#,
+        b"not json",
+        &[0xff, 0xfe],
+    ];
+    for body in bodies {
+        assert!(run_gate_as(&gate, "http", "POST", body).is_ok());
     }
 }

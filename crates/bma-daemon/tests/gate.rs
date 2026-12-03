@@ -154,7 +154,8 @@ async fn an_exp_past_the_ceiling_is_refused_and_writes_nothing() {
     let mut call = sql_exec(ORG_A, item, 1, "SELECT 1", false);
     let ctx = world.open("acme");
     let fine = call["exp"].clone();
-    call["exp"] = (support::exec::now() + bma_daemon::admit::MAX_AHEAD + 60).into();
+    let ceiling = bma_daemon::admit::MAX_AHEAD + bma_approval::ledger::CLOCK_SKEW;
+    call["exp"] = (support::exec::now() + ceiling + 60).into();
     let far = exec(&ctx, call.clone()).await;
     assert_eq!(
         (far["code"].as_str(), far["cause"].as_str()),

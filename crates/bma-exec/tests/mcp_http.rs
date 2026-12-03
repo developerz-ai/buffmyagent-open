@@ -271,3 +271,21 @@ async fn a_sealed_oauth_token_outside_custody_is_refused() {
     refused(&run(&exec, &request).await, Code::SecretFormatUnsupported);
     assert_eq!(server.connections(), 0);
 }
+
+#[tokio::test]
+async fn a_body_on_a_get_or_delete_is_refused_and_nothing_is_sent() {
+    let (exec, server) = world(echo()).await;
+    for method in ["GET", "DELETE"] {
+        let mut request = mcp_request(URL, &[], RPC, &[HOST]);
+        request["request"]["method"] = method.into();
+        let result = run(&exec, &request).await;
+        refused(&result, Code::BrokerRequestInvalid);
+        assert_eq!(result.cause.as_deref(), Some("body_shape"), "{method}");
+        // Without a body the same call goes out.
+        let mut bare = mcp_request(URL, &[], b"", &[HOST]);
+        bare["request"]["method"] = method.into();
+        bare["request"]["body_b64"] = Value::Null;
+        assert_ne!(run(&exec, &bare).await.status, Status::Refused, "{method}");
+    }
+    assert_eq!(server.requests().len(), 2);
+}

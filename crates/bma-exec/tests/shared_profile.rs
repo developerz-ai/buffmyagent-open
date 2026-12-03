@@ -64,3 +64,47 @@ async fn an_id_run_on_one_profile_is_a_replay_on_the_other() {
         Some(Code::BrokerRequestReplayed)
     );
 }
+
+/// An admission whose ledger fails until `works` is set.
+struct Flaky {
+    works: std::sync::atomic::AtomicBool,
+}
+
+impl bma_exec::Admission for Flaky {
+    fn admitted(&self, _id: &str, _exp: u64) -> Result<(), bma_broker::Refusal> {
+        if self.works.load(std::sync::atomic::Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(Code::HelperBusy.into())
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_busy_admission_leaves_the_id_free_for_the_retry() {
+    let flaky = Arc::new(Flaky {
+        works: std::sync::atomic::AtomicBool::new(false),
+    });
+    let plain = executor(
+        broker(Profile::Helper {
+            local_marked: false,
+        }),
+        "h",
+    )
+    .with_admission(flaky.clone());
+    let local = plain.with_profile(Profile::Helper { local_marked: true });
+    let request = bytes(&http_request(
+        "https://api.example.com/v1",
+        &["api.example.com"],
+    ));
+    assert_eq!(plain.run_json(&request).await.code, Some(Code::HelperBusy));
+    flaky.works.store(true, std::sync::atomic::Ordering::SeqCst);
+    // The sibling shares the admission and the record: the retry runs there.
+    let retried = local.run_json(&request).await;
+    assert_ne!(retried.code, Some(Code::HelperBusy));
+    assert_ne!(retried.code, Some(Code::BrokerRequestReplayed));
+    assert_eq!(
+        plain.run_json(&request).await.code,
+        Some(Code::BrokerRequestReplayed)
+    );
+}

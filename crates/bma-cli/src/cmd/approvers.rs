@@ -99,11 +99,17 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
     }
 }
 
-/// What `approvers repair` shows before it seals: each device, then each of its keys by id and
-/// tier, every field made printable. A key whose SPKI is not base64url shows as such.
+/// What `approvers repair` shows before it seals: the passkey relying party and app origins,
+/// then each device and each of its keys by id and tier, every field made printable. A key whose
+/// SPKI is not base64url shows as such.
 #[must_use]
 pub fn repair_lines(pins: &bma_approval::Pins) -> Vec<String> {
-    let mut lines = Vec::new();
+    let mut lines = vec![format!("rp_id {}", printable(&pins.rp_id))];
+    lines.extend(
+        pins.origins
+            .iter()
+            .map(|origin| format!("origin {}", printable(origin))),
+    );
     for pin in &pins.pins {
         let state = if pin.revoked_at.is_some() {
             "revoked"
@@ -149,10 +155,13 @@ mod tests {
                 suspended: false,
                 last_nonces: Vec::new(),
             }],
-            origins: Vec::new(),
+            origins: vec!["https://app.example.com\u{1b}[2K".to_owned()],
             rp_id: "app.example.com".to_owned(),
         };
         let lines = repair_lines(&pins);
+        assert_eq!(lines[0], "rp_id app.example.com");
+        assert_eq!(lines[1], "origin https://app.example.com");
+        let lines = &lines[2..];
         assert_eq!(lines[0], "device  person-1  aphone  active");
         // SHA-256 of the bytes 00 01 02.
         assert_eq!(

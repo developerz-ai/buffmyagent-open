@@ -7,7 +7,7 @@
 //! | effect | the method, the SQL class; every `mcp` call writes |
 //! | method, host, path | the canonical request (also the transport of `mcp`) |
 //! | SQL class | the executor's own classifier |
-//! | MCP tool | `params.name` of a `tools/call` body the executor will send; else none. A body the helper cannot read exactly is refused ([`crate::mcp_body`]) |
+//! | MCP tool | `params.name` of a `tools/call` body the executor will send, for any kind; else none. An `mcp` body the helper cannot read exactly is refused ([`crate::mcp_body`]); a rule on kind `mcp` also matches such a call relayed as `http` |
 //! | sealed tags | the sealed item |
 //! | token kind, project, agent, taint | relayed in `ExecRequest`: may only add a match |
 //!
@@ -48,10 +48,13 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Result<Facts, Refusal> {
         Kind::McpHttp => ("mcp", "write"),
         _ => ("http", Facts::effect_of_method(&canonical.method)),
     };
-    let mcp_tool = if kind == "mcp" {
-        crate::mcp_body::tool(&request.request)?
-    } else {
-        None
+    // The tool is read from the bytes about to be sent, whatever kind was relayed: a call relayed
+    // as `http` with a `tools/call` body is gated on its tool too.
+    let body = input.body.unwrap_or_default();
+    let mcp_tool = match crate::mcp_body::tool(&canonical.method, body) {
+        Ok(tool) => tool,
+        Err(refusal) if kind == "mcp" => return Err(refusal),
+        Err(_) => None,
     };
     let http = (kind != "sql").then(|| {
         let path = canonical

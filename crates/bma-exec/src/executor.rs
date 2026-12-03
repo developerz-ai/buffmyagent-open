@@ -145,7 +145,10 @@ impl Executor {
                 Ok(parsed) => http::run_parsed(self, &request, parsed).await,
                 Err(refusal) => ExecResult::refusal(&request.id, &refusal),
             },
-            Kind::McpHttp => mcp_http::run(self, &request).await,
+            Kind::McpHttp => match http::parse_owned(std::mem::take(&mut request.request)) {
+                Ok(parsed) => mcp_http::run(self, &request, parsed).await,
+                Err(refusal) => ExecResult::refusal(&request.id, &refusal),
+            },
             Kind::Sql => sql::run(self, &request).await,
             Kind::CfPublish | Kind::Imap => {
                 ExecResult::refusal(&request.id, &Refusal::from(Code::HelperUnsupported))

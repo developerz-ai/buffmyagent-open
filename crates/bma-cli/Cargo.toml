@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 bma-approval = { workspace = true }
+bma-broker = { workspace = true }
 bma-daemon = { workspace = true }
 bma-pairing = { workspace = true }
 bma-resolve = { workspace = true }

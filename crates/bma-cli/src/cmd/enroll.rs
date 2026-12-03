@@ -26,6 +26,7 @@ use bma_vault::hpke::Decapsulator;
 use std::sync::Arc;
 
 use crate::cmd::local::{layout, refused};
+use crate::cmd::origin::same_origin;
 use crate::cmd::printable::say;
 use crate::cmd::prompt::yes;
 use crate::{Command, Env, exit, usage};
@@ -136,6 +137,10 @@ async fn enroll(env: &Env, flags: &Flags<'_>) -> Result<String, Code> {
     };
     if code.is_none() {
         let shown = started.display_code().ok_or(Code::HelperEnrolmentInvalid)?;
+        if !same_origin(&env.origin, &started.verification_uri) {
+            say("buffmyagent: the app sent a page on another origin; nothing was opened");
+            return Err(Code::HelperEnrolmentInvalid);
+        }
         say(&format!(
             "Open {} and enter the code {shown}.",
             started.verification_uri
@@ -157,17 +162,38 @@ async fn enroll(env: &Env, flags: &Flags<'_>) -> Result<String, Code> {
         helper_id: checked.approved.helper_id.clone(),
         clock: Arc::new(SystemClock),
     };
-    let finished = async {
-        mint.mint().await?;
-        rest.signed(&enrolment.confirm(SystemClock.now(), &nonce16()?))
-            .await
-    }
-    .await;
-    if let Err(code) = finished {
+    if let Err(code) = mint.mint().await {
         undo(env, &slug).await;
         return Err(code);
     }
+    let confirmed = match nonce16() {
+        Ok(nonce) => {
+            rest.signed(&enrolment.confirm(SystemClock.now(), &nonce))
+                .await
+        }
+        Err(code) => Err(code),
+    };
+    if let Err(code) = confirmed {
+        undo(env, &slug).await;
+        if !answered(code) {
+            // The confirm may have reached the app with its answer lost: never claim it did not.
+            say(
+                "buffmyagent: the app's answer to the confirmation was lost: this helper may be \
+                 enrolled there. Check it in the web app and revoke it if it is listed.",
+            );
+        }
+        return Err(code);
+    }
     Ok(slug)
+}
+
+/// The app answered (a refusal it sent), as opposed to a lost answer: a transport failure, a
+/// timeout or a server error.
+fn answered(code: Code) -> bool {
+    matches!(
+        code,
+        Code::HelperRevoked | Code::HelperEnrolmentInvalid | Code::HelperEnrolmentExpired
+    )
 }
 
 /// Best effort: removes what [`write`] wrote when a later step failed, so no half enrolment

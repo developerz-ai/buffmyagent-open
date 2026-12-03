@@ -2,7 +2,7 @@
 //!
 //! | Check | Answer |
 //! |---|---|
-//! | `exp` more than [`MAX_AHEAD`] after now | `X_BROKER_REQUEST_INVALID`, cause `exp`; nothing written |
+//! | `exp` more than [`MAX_AHEAD`] plus the clock skew allowance after now | `X_BROKER_REQUEST_INVALID`, cause `exp`; nothing written |
 //! | the id is in `consumed.redb` (`exec:<id>`) | `X_BROKER_REQUEST_REPLAYED` |
 //! | the ledger cannot be written | `X_HELPER_BUSY`; nothing runs |
 //! | else | the id is recorded until `exp` plus the clock skew, then the call runs |
@@ -27,13 +27,14 @@ use crate::trust::Trust;
 /// The furthest `exp` may lie ahead of now, in seconds.
 pub const MAX_AHEAD: u64 = 15 * 60;
 
-/// `X_BROKER_REQUEST_INVALID` (cause `exp`) for an `exp` past the ceiling at `now`.
+/// `X_BROKER_REQUEST_INVALID` (cause `exp`) for an `exp` past the ceiling at `now`: [`MAX_AHEAD`]
+/// plus `CLOCK_SKEW`, since the cloud's clock may run ahead of this machine's.
 ///
 /// # Errors
 ///
 /// As above.
 pub fn exp_within_ceiling(exp: u64, now: u64) -> Result<(), Refusal> {
-    if exp > now.saturating_add(MAX_AHEAD) {
+    if exp > now.saturating_add(MAX_AHEAD).saturating_add(CLOCK_SKEW) {
         return Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("exp"));
     }
     Ok(())
@@ -79,5 +80,22 @@ impl Admission for ExecIds {
             Err(_) if ledger.seen(&key).unwrap_or(false) => Err(Code::BrokerRequestReplayed.into()),
             Err(_) => Err(busy()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ceiling_allows_the_clock_skew_and_not_a_second_more() {
+        let now = 1_893_456_000;
+        let edge = now + MAX_AHEAD + CLOCK_SKEW;
+        assert!(exp_within_ceiling(edge, now).is_ok());
+        let refused = exp_within_ceiling(edge + 1, now).unwrap_err();
+        assert_eq!(
+            (refused.code, refused.cause.as_deref()),
+            (Code::BrokerRequestInvalid, Some("exp"))
+        );
     }
 }

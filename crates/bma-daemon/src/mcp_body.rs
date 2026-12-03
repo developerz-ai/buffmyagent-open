@@ -1,12 +1,15 @@
-//! The JSON-RPC body of an `mcp_http` call, read once by the helper for its gate: the tool a
-//! `tools/call` names. A gate rule on a tool must never be skipped because the helper could not
-//! read the body, so a body the helper cannot read exactly is refused before the gate.
+//! The JSON-RPC body of a call, read by the helper for its gate: the tool a `tools/call` names.
+//! It reads the decoded bytes the executor is about to send (`GateInput::body`), never a second
+//! decode, so what is checked is what is sent. A gate rule on a tool must never be skipped
+//! because the helper could not read the body: for an `mcp_http` call a body the helper cannot
+//! read exactly is refused before the gate; for any other kind such a body adds no tool (it is
+//! not a JSON-RPC message an MCP server would act on alike).
 //!
 //! | Body of a `POST` | Answer |
 //! |---|---|
 //! | none | no tool (nothing for the upstream to call) |
 //! | over [`MAX_BODY`] (the transfer cap, at least what the executor will send) | refused, cause `body_size` |
-//! | not base64url, not JSON | refused, cause `body_json` |
+//! | not UTF-8, not JSON | refused, cause `body_json` |
 //! | an array (a batch) | refused, cause `body_batch` |
 //! | not an object | refused, cause `body_shape` |
 //! | a key twice in the message or in `params` | refused, cause `body_duplicate_key` |
@@ -17,13 +20,10 @@
 //! Duplicate keys are refused rather than re-serialised: the bytes sent are the caller's, so the
 //! gate and the upstream must read one meaning from them. Nothing of a refused body is echoed.
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::Refusal;
 use bma_proto::size::TRANSFER_MAX_BYTES;
 use bma_types::Code;
-use serde::de::{Deserializer, MapAccess, Visitor};
-use serde_json::Value;
+use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
 /// The largest body read: the transfer cap, which bounds anything the executor can be sent.
@@ -33,23 +33,26 @@ fn refused(cause: &'static str) -> Refusal {
     Refusal::from(Code::BrokerRequestInvalid).with_cause(cause)
 }
 
-/// An object's members in order, values unparsed; `None` for a key given twice.
-struct Members(Option<Vec<(String, Box<RawValue>)>>);
+/// An object's members in order, values borrowed unparsed; `None` for a key given twice. A key
+/// with an escape is owned; every value is a slice of the body.
+type Member<'a> = (std::borrow::Cow<'a, str>, &'a RawValue);
+struct Members<'a>(Option<Vec<Member<'a>>>);
 
-impl<'de> serde::Deserialize<'de> for Members {
+impl<'de> serde::Deserialize<'de> for Members<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct Walk;
         impl<'de> Visitor<'de> for Walk {
-            type Value = Members;
+            type Value = Members<'de>;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("an object")
             }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Members, A::Error> {
-                let mut members: Vec<(String, Box<RawValue>)> = Vec::new();
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Members<'de>, A::Error> {
+                let mut members: Vec<Member<'de>> = Vec::new();
                 let mut twice = false;
-                while let Some((key, value)) = map.next_entry::<String, Box<RawValue>>()? {
-                    twice |= members.iter().any(|(seen, _)| *seen == key);
-                    members.push((key, value));
+                while let Some(key) = map.next_key::<Key<'de>>()? {
+                    let value: &'de RawValue = map.next_value()?;
+                    twice |= members.iter().any(|(seen, _)| *seen == key.0);
+                    members.push((key.0, value));
                 }
                 Ok(Members((!twice).then_some(members)))
             }
@@ -58,48 +61,62 @@ impl<'de> serde::Deserialize<'de> for Members {
     }
 }
 
-fn members(text: &str) -> Result<Vec<(String, Box<RawValue>)>, Refusal> {
+/// A key, borrowed unless it holds an escape.
+struct Key<'a>(std::borrow::Cow<'a, str>);
+
+impl<'de> serde::Deserialize<'de> for Key<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Text;
+        impl<'de> Visitor<'de> for Text {
+            type Value = Key<'de>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a key")
+            }
+            fn visit_borrowed_str<E>(self, text: &'de str) -> Result<Key<'de>, E> {
+                Ok(Key(std::borrow::Cow::Borrowed(text)))
+            }
+            fn visit_str<E>(self, text: &str) -> Result<Key<'de>, E> {
+                Ok(Key(std::borrow::Cow::Owned(text.to_owned())))
+            }
+        }
+        deserializer.deserialize_str(Text)
+    }
+}
+
+fn members(text: &str) -> Result<Vec<Member<'_>>, Refusal> {
     let first = text.trim_start().as_bytes().first().copied();
     match first {
         Some(b'[') => return Err(refused("body_batch")),
         Some(b'{') => {}
-        Some(_) if serde_json::from_str::<Value>(text).is_ok() => {
+        Some(_) if serde_json::from_str::<IgnoredAny>(text).is_ok() => {
             return Err(refused("body_shape"));
         }
         _ => return Err(refused("body_json")),
     }
-    let parsed: Members = serde_json::from_str(text).map_err(|_| refused("body_json"))?;
+    let parsed: Members<'_> = serde_json::from_str(text).map_err(|_| refused("body_json"))?;
     parsed.0.ok_or_else(|| refused("body_duplicate_key"))
 }
 
-fn member<'a>(members: &'a [(String, Box<RawValue>)], key: &str) -> Option<&'a RawValue> {
+fn member<'a>(members: &[Member<'a>], key: &str) -> Option<&'a RawValue> {
     members
         .iter()
         .find(|(name, _)| name == key)
-        .map(|(_, value)| &**value)
+        .map(|(_, value)| *value)
 }
 
-/// The tool of an `mcp_http` kind request (`{ method, url, headers, body_b64 }`).
+/// The tool a `method` call with the decoded `body` (the bytes about to be sent) names.
 ///
 /// # Errors
 ///
 /// `X_BROKER_REQUEST_INVALID` with the cause of the table.
-pub fn tool(request: &Value) -> Result<Option<String>, Refusal> {
-    if request.get("method").and_then(Value::as_str) != Some("POST") {
+pub fn tool(method: &str, body: &[u8]) -> Result<Option<String>, Refusal> {
+    if method != "POST" || body.is_empty() {
         return Ok(None);
     }
-    let text = match request.get("body_b64") {
-        None | Some(Value::Null) => return Ok(None),
-        Some(Value::String(text)) => text,
-        Some(_) => return Err(refused("body_json")),
-    };
-    if text.len() > MAX_BODY.div_ceil(3) * 4 {
+    if body.len() > MAX_BODY {
         return Err(refused("body_size"));
     }
-    let bytes = URL_SAFE_NO_PAD
-        .decode(text.as_bytes())
-        .map_err(|_| refused("body_json"))?;
-    let body = std::str::from_utf8(&bytes).map_err(|_| refused("body_json"))?;
+    let body = std::str::from_utf8(body).map_err(|_| refused("body_json"))?;
     let message = members(body)?;
     let method: Option<String> = member(&message, "method")
         .map(|raw| serde_json::from_str(raw.get()))

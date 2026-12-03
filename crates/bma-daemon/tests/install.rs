@@ -71,5 +71,40 @@ fn a_refused_file_write_removes_the_keys() {
             .is_err()
     );
     assert_eq!(store.holds_any(), Some(false));
-    assert!(!enrolment.exists());
+    // The directory was there before this run: left as it was found, with no enrolment in it.
+    assert!(!enrolment.join("enrolment.json").exists());
+    assert!(enrolment.join("consumed.redb").is_dir());
+}
+
+#[test]
+fn two_racing_installs_of_one_slug_leave_one_whole_enrolment() {
+    use std::sync::{Arc, Barrier};
+    for _ in 0..8 {
+        let world = Arc::new(World::new());
+        let barrier = Arc::new(Barrier::new(2));
+        let runs: Vec<_> = (0..2)
+            .map(|_| {
+                let (world, barrier) = (Arc::clone(&world), Arc::clone(&barrier));
+                std::thread::spawn(move || {
+                    let store = MemoryKeys::default();
+                    barrier.wait();
+                    let done = world.seed_into(&store, "acme", ORG_A, Vec::new(), None);
+                    (done.is_ok(), store.holds_any())
+                })
+            })
+            .collect();
+        let results: Vec<(bool, Option<bool>)> =
+            runs.into_iter().map(|r| r.join().unwrap()).collect();
+        assert_eq!(
+            results.iter().filter(|(ok, _)| *ok).count(),
+            1,
+            "{results:?}"
+        );
+        for (ok, holds) in &results {
+            assert_eq!(*holds, Some(*ok), "only the winner keeps keys");
+        }
+        // The winner's enrolment is whole: it opens with its own keys.
+        let winner_dir = world.dir.path().join("config/enrolments/acme");
+        assert!(winner_dir.join("enrolment.json").exists());
+    }
 }

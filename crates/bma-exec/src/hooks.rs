@@ -21,8 +21,8 @@ use crate::message::{Consent, ExecRequest};
 pub struct GateInput<'a> {
     /// The whole request, read only: its id, actor (token kind, client, run), project and
     /// connection, for a gate that binds an approval to them (`105/05`'s `CallContext`). For the
-    /// `http` kind its `request` (the kind request) has been moved out before the gate runs and
-    /// reads as `null`: the gate reads the call from `canonical` instead.
+    /// `http` and `mcp_http` kinds its `request` (the kind request) has been moved out before the
+    /// gate runs and reads as `null`: the gate reads the call from `canonical` and `body`.
     pub request: &'a ExecRequest,
     /// The canonical request of the call about to be sent.
     pub canonical: &'a CanonicalRequest,
@@ -34,6 +34,9 @@ pub struct GateInput<'a> {
     pub approval: Option<&'a Value>,
     /// The SQL class (`read`, `write`, `ddl`, `destructive`, `admin`, `unknown`), for SQL only.
     pub sql_class: Option<&'a str>,
+    /// The body about to be sent, decoded: the very buffer the executor sends (`http`,
+    /// `mcp_http`; empty when there is none). `None` for SQL.
+    pub body: Option<&'a [u8]>,
 }
 
 /// What the gate decided when it lets a call pass.
@@ -135,5 +138,12 @@ impl SeenIds {
         }
         ids.insert(id.to_owned(), exp);
         Ok(())
+    }
+
+    /// Takes `id` out again: its admission was refused after it was recorded.
+    pub fn forget(&self, id: &str) {
+        if let Ok(mut ids) = self.ids.lock() {
+            ids.remove(id);
+        }
     }
 }

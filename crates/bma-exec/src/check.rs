@@ -67,8 +67,13 @@ pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusa
     }
     context(request)?;
     exec.seen.record(&request.id, request.exp, now)?;
-    if let Some(admission) = &exec.admission {
-        admission.admitted(&request.id, request.exp)?;
+    if let Some(admission) = &exec.admission
+        && let Err(refusal) = admission.admitted(&request.id, request.exp)
+    {
+        // Refused by the admission (a ledger that failed, or a replay it knows of): the id
+        // is not taken in memory, so the retry a busy answer asks for is not a replay here.
+        exec.seen.forget(&request.id);
+        return Err(refusal);
     }
     Ok(())
 }

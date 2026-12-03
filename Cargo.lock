@@ -598,6 +598,7 @@ name = "bma-cli"
 version = "0.1.0"
 dependencies = [
  "bma-approval",
+ "bma-broker",
  "bma-daemon",
  "bma-pairing",
  "bma-resolve",

@@ -205,10 +205,18 @@ impl KeyStore for Fallback {
 
     fn put(&self, account: &str, value: &[u8]) -> Result<(), Code> {
         match &self.then {
-            Some(then) => then.put(account, value).or_else(|_| {
-                tracing::warn!("the OS keystore refused a write: keeping it in keys.bin");
-                self.first.put(account, value)
-            }),
+            // Written to the OS keystore: an older copy in `keys.bin` (read first) goes, or is
+            // overwritten when it cannot be removed, so a read never answers a stale value.
+            Some(then) => match then.put(account, value) {
+                Ok(()) => self
+                    .first
+                    .delete(account)
+                    .or_else(|_| self.first.put(account, value)),
+                Err(_) => {
+                    tracing::warn!("the OS keystore refused a write: keeping it in keys.bin");
+                    self.first.put(account, value)
+                }
+            },
             None => self.first.put(account, value),
         }
     }

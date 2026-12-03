@@ -61,13 +61,29 @@ pub fn parse_owned(raw: serde_json::Value) -> Result<HttpRequest, Refusal> {
         .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("request"))
 }
 
+/// Decodes and removes `body_b64`: the base64 text is dropped as soon as it is decoded, so a
+/// large body is held once. No body is an empty one.
+///
+/// # Errors
+///
+/// `X_BROKER_REQUEST_INVALID`, cause `body_b64`.
+pub fn take_body(http: &mut HttpRequest) -> Result<Bytes, Refusal> {
+    match http.body_b64.take() {
+        Some(text) => URL_SAFE_NO_PAD
+            .decode(text.as_bytes())
+            .map(Bytes::from)
+            .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("body_b64")),
+        None => Ok(Bytes::new()),
+    }
+}
+
 /// Steps 2 to 7b. Returns the refusal and, once step 6 ran, the request hash.
 pub async fn prepare(
     exec: &Executor,
     request: &ExecRequest,
     http: HttpRequest,
 ) -> Result<Prepared, (Refusal, Option<String>)> {
-    prepare_with(exec, request, http, || async {
+    prepare_with(exec, request, http, None, || async {
         let resolved = secret::resolve(exec, request).await?;
         // An OAuth token set comes only from custody (`mcp_http`): sealed in the request, its
         // whole value (refresh token included) would be sent as the bearer.
@@ -84,11 +100,14 @@ pub async fn prepare(
 
 /// [`prepare`] with step 4 supplied by the caller: `mcp_http` resolves an upstream OAuth token
 /// from custody and checks a reference placeholder there. `resolve` runs in step 4's place,
-/// after the URL and scope checks and before anything is built with the secret.
+/// after the URL and scope checks and before anything is built with the secret. `body` is the
+/// body already decoded by the caller (decoded once, the same bytes gated and sent); `None`
+/// decodes the request's `body_b64` here.
 pub async fn prepare_with<F, Fut>(
     exec: &Executor,
     request: &ExecRequest,
     mut http: HttpRequest,
+    body: Option<Bytes>,
     resolve: F,
 ) -> Result<Prepared, (Refusal, Option<String>)>
 where
@@ -105,14 +124,10 @@ where
         .scope
         .check(&method, &url)
         .map_err(|code| fail(code.into()))?;
-    // The base64 text is dropped as soon as it is decoded: a large body is held once.
-    let body =
-        match http.body_b64.take() {
-            Some(text) => Bytes::from(URL_SAFE_NO_PAD.decode(text.as_bytes()).map_err(|_| {
-                fail(Refusal::from(Code::BrokerRequestInvalid).with_cause("body_b64"))
-            })?),
-            None => Bytes::new(),
-        };
+    let body = match body {
+        Some(body) => body,
+        None => take_body(&mut http).map_err(fail)?,
+    };
     // 4. The secret and its sealed binding.
     let started = Instant::now();
     let resolved = resolve().await.map_err(fail)?;
@@ -155,6 +170,7 @@ where
             consent: &request.consent,
             approval: request.approval.as_ref(),
             sql_class: None,
+            body: Some(&body),
         })
         .map_err(with_hash)?;
     if request.approval.is_some() {

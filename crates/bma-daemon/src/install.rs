@@ -29,12 +29,14 @@ pub struct NewEnrolment<'a> {
 }
 
 /// Writes keys and files of `new`. A slug already enrolled is refused: `unenroll` it first. When
-/// a key or a file cannot be written, the keys stored and the files written are removed again.
+/// a key or a file cannot be written, the keys stored and the directories this run made are
+/// removed again. The slug is claimed first (see [`claim`]): two installs of one slug never mix.
 ///
 /// # Errors
 ///
 /// `X_HELPER_ENROLMENT_INVALID` for a bad slug, an existing enrolment, a directory open to others
-/// or a disk that refused; the keystore's refusal.
+/// or a disk that refused; `X_HELPER_BUSY` while another install of the slug runs; the
+/// keystore's refusal.
 pub fn install(
     layout: &Layout,
     store: &dyn KeyStore,
@@ -44,6 +46,12 @@ pub fn install(
     if !is_org_slug(&record.org_slug) || record.org.parse::<bma_types::OrgId>().is_err() {
         return Err(Code::HelperEnrolmentInvalid);
     }
+    // Held to the end: a second install of this slug meanwhile is refused and touches nothing.
+    let _claim = claim(layout, &record.org_slug)?;
+    let dirs = layout
+        .dirs(&record.org_slug)
+        .ok_or(Code::HelperEnrolmentInvalid)?;
+    let existed = [dirs.enrolment.exists(), dirs.state.exists()];
     let dirs = layout.prepare(&record.org_slug)?;
     if dirs.enrolment.join("enrolment.json").exists() {
         return Err(Code::HelperEnrolmentInvalid);
@@ -53,14 +61,43 @@ pub fn install(
         .store(store, &record.org, &record.helper_id)
         .and_then(|()| write_files(&dirs, new));
     if let Err(code) = written {
-        // Nothing half-written stays: the keys and whatever files were written go.
+        // Nothing half-written stays: the keys and the directories this run made go. A
+        // directory that was there before is left as it was found.
         let _ = KeyMaterial::delete(store, &record.org, &record.helper_id);
-        for dir in [&dirs.enrolment, &dirs.state] {
-            let _ = fs::remove_dir_all(dir);
+        for (dir, was_there) in [&dirs.enrolment, &dirs.state].into_iter().zip(existed) {
+            if !was_there {
+                let _ = fs::remove_dir_all(dir);
+            }
         }
         return Err(code);
     }
     Ok(dirs)
+}
+
+/// Takes `<config>/enrolments/<slug>.lock` (`flock`, never waiting): the one install of `slug`
+/// running on this machine. Released when the returned file drops; the file itself stays, empty.
+///
+/// # Errors
+///
+/// `X_HELPER_BUSY` when another install of `slug` holds it; `X_HELPER_ENROLMENT_INVALID` for a
+/// directory refused or a disk that refused.
+fn claim(layout: &Layout, slug: &str) -> Result<fs::File, Code> {
+    layout.check()?;
+    let enrolments = layout.config_dir.join(crate::state::ENROLMENTS);
+    crate::state::private_dir(&layout.config_dir)?;
+    crate::state::private_dir(&enrolments)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options
+        .open(enrolments.join(format!("{slug}.lock")))
+        .map_err(|_| Code::HelperEnrolmentInvalid)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(Code::HelperBusy),
+        Err(fs::TryLockError::Error(_)) => Err(Code::HelperEnrolmentInvalid),
+    }
 }
 
 fn write_files(dirs: &Dirs, new: &NewEnrolment<'_>) -> Result<(), Code> {

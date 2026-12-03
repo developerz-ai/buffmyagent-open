@@ -244,3 +244,24 @@ fn a_refused_os_write_lands_in_the_key_file_and_kind_tells_the_truth() {
     };
     assert_eq!(alone.kind(), StoreKind::Memory);
 }
+
+#[test]
+fn a_key_written_again_to_the_os_store_is_never_read_stale_from_the_key_file() {
+    use std::sync::Arc;
+    let (file, os) = (
+        Arc::new(MemoryKeys::default()),
+        Arc::new(MemoryKeys::default()),
+    );
+    file.put("org/h/vault", b"old").unwrap();
+    let both = bma_daemon::keystore::Fallback {
+        first: file.clone(),
+        then: Some(os.clone()),
+    };
+    both.put("org/h/vault", b"new").unwrap();
+    assert_eq!(both.get("org/h/vault").unwrap().unwrap().as_slice(), b"new");
+    assert!(
+        file.get("org/h/vault").unwrap().is_none(),
+        "the old copy is gone"
+    );
+    assert_eq!(os.get("org/h/vault").unwrap().unwrap().as_slice(), b"new");
+}
