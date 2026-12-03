@@ -47,3 +47,35 @@ async fn a_single_exec_with_tainted_input_carries_the_flag() {
     let plain = exec.run_json(&bytes(&call("/v1/me"))).await;
     assert!(!plain.flags.contains(&ExecFlag::TaintedInput));
 }
+
+#[tokio::test]
+async fn a_resolved_mcp_http_step_answers_its_facts_and_sends_nothing() {
+    use base64::Engine;
+    let (exec, server) = world(Duration::ZERO).await;
+    let mut single = call("/mcp");
+    single["connection"]["kind"] = json!("mcp_http");
+    let rpc = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}"#;
+    single["request"] = json!({
+        "method": "POST",
+        "url": "https://api.example.com/mcp",
+        "headers": [["content-type", "application/json"], ["x-dropped", "1"]],
+        "body_b64": base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rpc),
+    });
+    let mut resolved = step("a", &[], single.clone());
+    resolved["policy"] = json!("resolved");
+    let result = run(&exec, &batch(vec![resolved])).await;
+    let a = named(&result, "a");
+    assert_eq!(a.outcome, Outcome::NeedsDecision, "{a:?}");
+    let decision = a.decision.as_ref().unwrap();
+    assert_eq!(decision.method.as_deref(), Some("POST"));
+    assert_eq!(decision.host, "api.example.com");
+    assert_eq!(decision.path.as_deref(), Some("/mcp"));
+    assert_eq!(server.requests(), 0, "nothing was sent");
+    // The app decides and sends the step alone: the hash an approval binds is the same.
+    let alone = exec.run_json(&bytes(&single)).await;
+    assert_eq!(alone.status, Status::Ok, "{alone:?}");
+    assert_eq!(
+        alone.request_hash.as_deref(),
+        Some(decision.request_hash.as_str())
+    );
+}
