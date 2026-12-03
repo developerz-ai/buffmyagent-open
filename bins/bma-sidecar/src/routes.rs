@@ -35,7 +35,9 @@ pub async fn readyz(State(state): State<Arc<AppState>>) -> Response {
 
 /// `GET /metrics` on the metrics port.
 pub async fn metrics(State(state): State<Arc<AppState>>) -> Response {
-    let mut response = state.metrics.render(state.is_draining()).into_response();
+    let mut text = state.metrics.render(state.is_draining());
+    text.push_str(&crate::steps::pool_metrics(&state.exec.pools().snapshot()));
+    let mut response = text.into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; version=0.0.4"),
@@ -185,13 +187,23 @@ struct EvictBody {
     item_ids: Vec<ItemId>,
 }
 
-/// `POST /v1/evict`: drops the items' cached values and every handle of the org. 204.
+/// `POST /v1/evict`: drops the items' cached values and every handle of the org, and drains the
+/// pooled connections opened with those items (slice 19): idle ones at once, busy ones on
+/// release, a call still running after 5 s stopped. 204 once done.
 pub async fn evict(State(state): State<Arc<AppState>>, body: Body) -> Response {
     let started = Instant::now();
     match parse::<EvictBody>(&state, body).await {
         Ok(input) => {
             state.exec.evict(&input.item_ids);
             state.exec.parts().handles.drop_org(input.org);
+            if !input.item_ids.is_empty() {
+                let scope = bma_broker::pool::DrainScope {
+                    org: Some(input.org),
+                    connection: None,
+                    items: input.item_ids,
+                };
+                state.exec.drain(&scope).await;
+            }
             state
                 .metrics
                 .observe("evict", NO_KIND, OK, started.elapsed());
