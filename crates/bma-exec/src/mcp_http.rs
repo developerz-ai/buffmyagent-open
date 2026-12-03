@@ -13,7 +13,8 @@
 //! 4. A 401 on a custodied token refreshes it once and sends the same request again, to the same
 //!    URL. `WWW-Authenticate` is never read: nothing it names is dialed. A refresh, before the
 //!    call or after a 401, goes to the token endpoint through the call's proxy (slice 20): a
-//!    proxy that fails refuses the call, and direct only with `fallback_direct`.
+//!    proxy that fails refuses the call, and direct only with `fallback_direct`, which the
+//!    result then flags `proxy_fallback_used` whichever way the call itself went.
 //! 5. A `text/event-stream` answer is read to its end or the call's deadline and returned as one
 //!    body; a timeout ends the stream instead of refusing the call.
 //! 6. The upstream's `mcp-session-id` never reaches a result. The broker's response allow list
@@ -41,7 +42,7 @@ use crate::mcp_session::{self, McpSession};
 use crate::message::ExecRequest;
 use crate::oauth::refresh::{self, CallToken};
 use crate::pools::full;
-use crate::result::{ExecResult, ExecWarning, HttpResult};
+use crate::result::{ExecFlag, ExecResult, ExecWarning, HttpResult};
 use crate::{egress, output, placeholder_ref, secret};
 
 /// The caller headers an MCP exchange may carry.
@@ -115,7 +116,10 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
     let prepared = http::prepare_with(exec, request, call, resolve).await;
     let mut prepared = match prepared {
         Ok(prepared) => prepared,
-        Err((refusal, hash)) => return output::refused(request, &refusal, hash),
+        Err((refusal, hash)) => {
+            let refused = output::refused(request, &refusal, hash);
+            return flagged(refused, token.as_ref().is_some_and(|t| t.fallback));
+        }
     };
     let started = Instant::now();
     let hash = Some(prepared.request_hash.clone());
@@ -185,25 +189,40 @@ async fn exchange(
     } = via;
     let hash = Some(prepared.request_hash.clone());
     let started = Instant::now();
+    // A refresh that went direct is the egress the call used, whatever its own fetch did.
+    let mut fallback = token.as_ref().is_some_and(|t| t.fallback);
     let mut fetched = match mcp_session::send(exec, request, prepared, session, hop).await {
         Ok(fetched) => fetched,
-        Err(refusal) => return output::refused(request, &refusal, hash),
+        Err(refusal) => return flagged(output::refused(request, &refusal, hash), fallback),
     };
     if let (401, Some(custodied)) = (fetched.status, &token) {
+        let refused = |refusal: &Refusal, fallback| {
+            flagged(output::refused(request, refusal, hash.clone()), fallback)
+        };
         match refresh::after_unauthorized(exec, custodied, hop).await {
-            Ok(Some(fresh)) => {
+            Ok(Some((fresh, direct))) => {
                 drop(fetched);
+                fallback |= direct;
                 prepared.resolved = Some(fresh);
                 fetched = match mcp_session::send(exec, request, prepared, session, hop).await {
                     Ok(fetched) => fetched,
-                    Err(refusal) => return output::refused(request, &refusal, hash),
+                    Err(refusal) => return refused(&refusal, fallback),
                 };
             }
             Ok(None) => {}
-            Err(refusal) => return output::refused(request, &refusal, hash),
+            Err(refusal) => return refused(&refusal, fallback),
         }
     }
-    finish(exec, request, prepared, fetched, dropped, started).await
+    let result = finish(exec, request, prepared, fetched, dropped, started).await;
+    flagged(result, fallback)
+}
+
+/// `result` with `proxy_fallback_used` when a refresh of the call went direct.
+fn flagged(mut result: ExecResult, fallback: bool) -> ExecResult {
+    if fallback && !result.flags.contains(&ExecFlag::ProxyFallbackUsed) {
+        result.flags.push(ExecFlag::ProxyFallbackUsed);
+    }
+    result
 }
 
 /// Step 9 for an MCP answer: a stream ends at the deadline, the session id is removed.

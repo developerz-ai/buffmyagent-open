@@ -32,10 +32,19 @@ const PROXY_ID: &str = "0192f0c0-5555-7000-8000-000000000005";
 
 /// A proxy that tunnels to the token endpoint and the MCP server.
 async fn proxy(world: &World) -> HostileProxy {
-    let routes = HashMap::from([
-        (AUTH_HOST.to_owned(), world.auth.addr),
-        (MCP_HOST.to_owned(), world.mcp.addr),
-    ]);
+    proxy_to(world, &[AUTH_HOST, MCP_HOST]).await
+}
+
+/// A proxy that tunnels to `hosts` only, and drops a tunnel to any other.
+async fn proxy_to(world: &World, hosts: &[&str]) -> HostileProxy {
+    let addr = |host: &str| match host {
+        AUTH_HOST => world.auth.addr,
+        _ => world.mcp.addr,
+    };
+    let routes = hosts
+        .iter()
+        .map(|host| ((*host).to_owned(), addr(host)))
+        .collect::<HashMap<_, _>>();
     let proxy = HostileProxy::start(ProxyConfig {
         protocol: Protocol::Connect,
         tls: None,
@@ -53,11 +62,15 @@ async fn proxy(world: &World) -> HostileProxy {
 
 /// The call on the set `reference` names, through `proxy.example.com` without a login.
 fn proxied(reference: &str) -> Value {
+    proxied_with(reference, false)
+}
+
+fn proxied_with(reference: &str, fallback_direct: bool) -> Value {
     let mut message = call(reference);
     message["egress"] = json!({ "mode": "proxy" });
     message["proxy"] = json!({
         "id": PROXY_ID, "kind": "http_connect", "host": "proxy.example.com", "port": 443,
-        "tls_to_proxy": false, "secret": null, "params": {}, "fallback_direct": false,
+        "tls_to_proxy": false, "secret": null, "params": {}, "fallback_direct": fallback_direct,
     });
     message
 }
@@ -132,4 +145,74 @@ async fn proxy_a_refresh_through_a_proxy_that_is_down_fails_closed() {
     assert!(!dialed_direct(&world, BOUND_IP), "the call went direct");
     let posted = format!("{:?}", world.auth.requests().get(1..));
     assert!(!posted.contains(REFRESH_1), "{posted}");
+}
+
+/// How often the executor dialed `ip` itself.
+fn direct_dials(world: &World, ip: &str) -> usize {
+    let ip: IpAddr = ip.parse().unwrap();
+    let dialed = world.net.dialed.lock().unwrap();
+    dialed.iter().filter(|dialed| **dialed == ip).count()
+}
+
+#[tokio::test]
+async fn proxy_a_refresh_before_the_call_that_falls_back_direct_flags_the_call() {
+    // Expires at once: the call refreshes first. The proxy reaches the MCP server only.
+    let world = World::new(Provider::new(0, true), echo()).await;
+    let reference = exchanged(&world).await;
+    let _proxy = proxy_to(&world, &[MCP_HOST]).await;
+    let result = run(&world, &proxied_with(&reference, true)).await;
+    assert_eq!(result.code, None, "{result:?}");
+    assert_eq!(refreshes(&world), 1);
+    assert_eq!(
+        direct_dials(&world, OTHER_IP),
+        1,
+        "the refresh went direct once"
+    );
+    assert_eq!(
+        direct_dials(&world, BOUND_IP),
+        0,
+        "the call itself went through the proxy"
+    );
+    assert!(
+        result.flags.contains(&ExecFlag::ViaProxy),
+        "{:?}",
+        result.flags
+    );
+    assert!(
+        result.flags.contains(&ExecFlag::ProxyFallbackUsed),
+        "the direct refresh is the egress the call used: {:?}",
+        result.flags
+    );
+}
+
+#[tokio::test]
+async fn proxy_a_refresh_after_a_401_that_falls_back_direct_flags_the_call() {
+    let refusing_old: support::Handler = Arc::new(|recorded: &Recorded| {
+        let fresh = format!("Bearer {ACCESS_2}");
+        if recorded.header("authorization") == Some(fresh.as_str()) {
+            return reply(200, &[("content-type", "application/json")], b"{}");
+        }
+        reply(401, &[], b"")
+    });
+    let world = World::new(Provider::new(3600, true), refusing_old).await;
+    let reference = exchanged(&world).await;
+    let _proxy = proxy_to(&world, &[MCP_HOST]).await;
+    let result = run(&world, &proxied_with(&reference, true)).await;
+    assert_eq!(result.http.as_ref().unwrap().status, 200, "{result:?}");
+    assert_eq!(refreshes(&world), 1);
+    assert_eq!(
+        direct_dials(&world, OTHER_IP),
+        1,
+        "the refresh went direct once"
+    );
+    assert_eq!(
+        direct_dials(&world, BOUND_IP),
+        0,
+        "the call itself went through the proxy"
+    );
+    assert!(
+        result.flags.contains(&ExecFlag::ProxyFallbackUsed),
+        "{:?}",
+        result.flags
+    );
 }

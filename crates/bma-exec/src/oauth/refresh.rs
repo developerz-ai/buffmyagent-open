@@ -107,30 +107,29 @@ pub(crate) async fn renew(
 }
 
 /// The token set a call uses: refreshed first, through the call's proxy, when it is about to
-/// expire.
+/// expire. True when that refresh went direct by the person's `fallback_direct`.
 async fn for_call(
     exec: &Executor,
     request: &ExecRequest,
     custody: &OAuthCustody,
     key: &TokenKey,
     held: Current,
-) -> Result<Current, Refusal> {
+) -> Result<(Current, bool), Refusal> {
     let now = exec.now();
     if !held.set.expiring(now, EXPIRY_SKEW_SECONDS) {
-        return Ok(held);
+        return Ok((held, false));
     }
     if held.set.refresh_token.is_none() {
         return if held.set.expiring(now, 0) {
             Err(Code::SecretExpired.into())
         } else {
-            Ok(held)
+            Ok((held, false))
         };
     }
     // The proxy's login is resolved only when a refresh goes out.
     let login = egress::login(exec, request).await?;
     let hop = egress::hop(request, login.as_ref())?;
-    let (renewed, _) = renew(exec, custody, key, held.version, None, hop.as_ref()).await?;
-    Ok(renewed)
+    renew(exec, custody, key, held.version, None, hop.as_ref()).await
 }
 
 /// Which custodied token a call used.
@@ -143,6 +142,8 @@ pub(crate) struct CallToken {
     pub item: ItemId,
     /// Its current sealed tags, for the gate.
     pub tags: Vec<String>,
+    /// The refresh before the call went direct by the person's `fallback_direct`.
+    pub fallback: bool,
 }
 
 /// The call's token when the connection's secret is a token set in this executor's custody,
@@ -204,19 +205,20 @@ pub(crate) async fn call_token(
     if !held.set.row_agrees(&request.connection.hosts) {
         return Err(Code::SecretBindingMismatch.into());
     }
-    let held = for_call(exec, request, custody, &key, held).await?;
+    let (held, fallback) = for_call(exec, request, custody, &key, held).await?;
     let resolved = resolved(&held, spec.item, sealed.tags.clone())?;
     let token = CallToken {
         key,
         version: held.version,
         item: spec.item,
         tags: sealed.tags,
+        fallback,
     };
     Ok(Some((token, resolved)))
 }
 
-/// After a 401: the refreshed token, once, through the call's `proxy`. `None` when the set has
-/// no refresh token.
+/// After a 401: the refreshed token, once, through the call's `proxy`, and whether that refresh
+/// went direct by the person's `fallback_direct`. `None` when the set has no refresh token.
 ///
 /// # Errors
 ///
@@ -225,7 +227,7 @@ pub(crate) async fn after_unauthorized(
     exec: &Executor,
     token: &CallToken,
     proxy: Option<&ProxyHop<'_>>,
-) -> Result<Option<Resolved>, Refusal> {
+) -> Result<Option<(Resolved, bool)>, Refusal> {
     let Some(custody) = exec.oauth.as_deref() else {
         return Ok(None);
     };
@@ -233,8 +235,11 @@ pub(crate) async fn after_unauthorized(
     if held.version == token.version && held.set.refresh_token.is_none() {
         return Ok(None);
     }
-    let (fresh, _) = renew(exec, custody, &token.key, token.version, None, proxy).await?;
-    Ok(Some(resolved(&fresh, token.item, token.tags.clone())?))
+    let (fresh, fallback) = renew(exec, custody, &token.key, token.version, None, proxy).await?;
+    Ok(Some((
+        resolved(&fresh, token.item, token.tags.clone())?,
+        fallback,
+    )))
 }
 
 fn resolved(held: &Current, item: ItemId, tags: Vec<String>) -> Result<Resolved, Refusal> {
