@@ -66,7 +66,7 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
                 return None;
             }
             let request: ExecRequest = serde_json::from_value(step.exec.clone()).ok()?;
-            Some(exec.pools.works.enter(crate::executor::facts(&request)))
+            Some(exec.pools.works.enter(crate::work::facts(&request)))
         })
         .collect();
     let deadline = Instant::now() + Duration::from_millis(plan.deadline_ms);

@@ -1,0 +1,120 @@
+//! The daemon's one local socket: a Unix socket at `Env.daemon_socket`, mode 0600 in a 0700
+//! directory, served only to a peer of the daemon's own user (`SO_PEERCRED`).
+//!
+//! The first line decides what the connection is, read without consuming it:
+//!
+//! | First line | Served by |
+//! |---|---|
+//! | `{"run_handle": …}` (a shim in a headless run) | `bma_shim::run_mode::serve_run` with that run's forwarder |
+//! | `{"cmd": "status" \| "doctor" \| "stop"}` | one JSON line from [`ControlPlane`], then close |
+//! | anything else, nothing within 5 s, another user | closed |
+//!
+//! The daemon binds no TCP or UDP listener. On Windows the spec's named pipe with an owner-only
+//! ACL is not built (no safe API for its security descriptor here): the socket is
+//! `X_HELPER_UNSUPPORTED` there and `status` reads the config directory only.
+
+use bma_shim::Peer;
+use bma_types::Code;
+
+/// The longest control line read.
+pub const MAX_LINE: usize = 512;
+
+/// What the socket answers to a control line.
+pub trait ControlPlane: Send + Sync + 'static {
+    /// The one JSON line answering `cmd`.
+    fn answer(&self, cmd: &str) -> serde_json::Value;
+
+    /// Runs once the answer to `cmd` was written (a `stop` takes effect only then, so the
+    /// asker reads its answer before the socket goes away).
+    fn after(&self, cmd: &str) {
+        let _ = cmd;
+    }
+}
+
+/// What the first bytes on the socket say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opening {
+    /// A shim's run handshake.
+    Run,
+    /// A control line.
+    Control,
+    /// Neither: close.
+    Unknown,
+    /// Not enough bytes yet to tell.
+    Short,
+}
+
+/// Reads the opening of a connection from its first bytes.
+#[must_use]
+pub fn opening(head: &[u8]) -> Opening {
+    const RUN: &[u8] = br#"{"run_handle""#;
+    const CONTROL: &[u8] = br#"{"cmd""#;
+    for (prefix, kind) in [(RUN, Opening::Run), (CONTROL, Opening::Control)] {
+        let n = head.len().min(prefix.len());
+        if head[..n] == prefix[..n] {
+            return if n == prefix.len() {
+                kind
+            } else {
+                Opening::Short
+            };
+        }
+    }
+    Opening::Unknown
+}
+
+/// Admits a peer of `owner` only.
+///
+/// # Errors
+///
+/// `X_HELPER_RUN_HANDLE_REFUSED` for another user.
+pub fn admit_peer(peer: Peer, owner: u32) -> Result<(), Code> {
+    if peer.uid == owner {
+        Ok(())
+    } else {
+        tracing::warn!("a process of another user reached the daemon's socket: refused");
+        Err(Code::HelperRunHandleRefused)
+    }
+}
+
+#[cfg(unix)]
+pub use unix::{bind, serve};
+
+#[cfg(unix)]
+#[path = "ipc_unix.rs"]
+mod unix;
+
+/// Sends one control line to the daemon at `socket` and reads its one-line answer.
+///
+/// # Errors
+///
+/// `X_HELPER_OFFLINE` when no daemon answers.
+#[cfg(unix)]
+pub async fn ask(socket: &std::path::Path, cmd: &str) -> Result<serde_json::Value, Code> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut stream = tokio::net::UnixStream::connect(socket)
+        .await
+        .map_err(|_| Code::HelperOffline)?;
+    let line = serde_json::json!({ "cmd": cmd }).to_string();
+    stream
+        .write_all(format!("{line}\n").as_bytes())
+        .await
+        .map_err(|_| Code::HelperOffline)?;
+    let mut answer = String::new();
+    let mut reader = BufReader::new(stream);
+    let read = reader.read_line(&mut answer);
+    tokio::time::timeout(std::time::Duration::from_secs(10), read)
+        .await
+        .map_err(|_| Code::HelperOffline)?
+        .map_err(|_| Code::HelperOffline)?;
+    serde_json::from_str(&answer).map_err(|_| Code::HelperOffline)
+}
+
+/// Windows: not built.
+///
+/// # Errors
+///
+/// Always `X_HELPER_UNSUPPORTED`.
+#[cfg(not(unix))]
+pub async fn ask(_socket: &std::path::Path, _cmd: &str) -> Result<serde_json::Value, Code> {
+    Err(Code::HelperUnsupported)
+}

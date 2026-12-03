@@ -28,8 +28,6 @@
 
 use std::time::Instant;
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::{Fetched, Injection, ProxyHop, Refusal};
 use bma_types::Code;
 use bytes::BytesMut;
@@ -70,22 +68,26 @@ fn keep_mcp_headers(headers: &mut Vec<(String, String)>) -> Vec<ExecWarning> {
     dropped
 }
 
-/// Runs one MCP transport exchange.
-pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
-    let mut call = match http::parse_request(request) {
-        Ok(call) => call,
-        Err(refusal) => return ExecResult::refusal(&request.id, &refusal),
-    };
+/// Runs one MCP transport exchange on its kind request `call`, already parsed (moved out of
+/// `request`). The body is decoded once: the same buffer is read for the placeholder, gated and
+/// sent. A `GET` or `DELETE` carries none.
+pub async fn run(
+    exec: &Executor,
+    request: &ExecRequest,
+    mut call: crate::message::HttpRequest,
+) -> ExecResult {
     if !matches!(call.method.as_str(), "POST" | "GET" | "DELETE") {
         let refusal = Refusal::from(Code::HostMethodNotAllowed);
         return ExecResult::refusal(&request.id, &refusal);
     }
-    // A body that does not decode is refused by step 2's sibling in `prepare`.
-    let body = call
-        .body_b64
-        .as_deref()
-        .and_then(|text| URL_SAFE_NO_PAD.decode(text.as_bytes()).ok())
-        .unwrap_or_default();
+    let body = match http::take_body(&mut call) {
+        Ok(body) => body,
+        Err(refusal) => return ExecResult::refusal(&request.id, &refusal),
+    };
+    if call.method != "POST" && !body.is_empty() {
+        let refusal = Refusal::from(Code::BrokerRequestInvalid).with_cause("body_shape");
+        return ExecResult::refusal(&request.id, &refusal);
+    }
     let placeholder =
         match placeholder_ref::take(&request.connection, &mut call.headers, &call.url, &body) {
             Ok(found) => found,
@@ -113,7 +115,7 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
         }
         Ok(resolved)
     };
-    let prepared = http::prepare_with(exec, request, call, resolve).await;
+    let prepared = http::prepare_with(exec, request, call, Some(body), resolve).await;
     let mut prepared = match prepared {
         Ok(prepared) => prepared,
         Err((refusal, hash)) => {

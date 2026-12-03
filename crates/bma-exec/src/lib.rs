@@ -33,6 +33,7 @@ mod flags;
 pub mod handle;
 pub mod hooks;
 pub mod http;
+mod http_build;
 mod lanes;
 pub mod mcp_http;
 pub mod mcp_session;
@@ -54,6 +55,8 @@ pub mod work;
 pub use batch_message::{BatchResult, ExecBatch, Outcome, StepResult};
 pub use executor::{Executor, Parts, parse};
 pub use handle::{HandleOwner, HandleSink, MemoryHandles, Stored};
-pub use hooks::{AllowAll, ApprovalStore, GateCheck, GateInput, GateOutcome, MemoryApprovals};
+pub use hooks::{
+    Admission, AllowAll, ApprovalStore, GateCheck, GateInput, GateOutcome, MemoryApprovals,
+};
 pub use message::{ExecRequest, Kind, VERSION};
 pub use result::{BodyResult, ExecFlag, ExecResult, ExecWarning, HttpResult, ResultMeta, Status};

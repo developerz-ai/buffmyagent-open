@@ -1,0 +1,15 @@
+[package]
+name = "bma-sandbox"
+version = "0.1.0"
+description = "Per-OS sandboxes for what the helper starts (105/12)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bma-capability = { workspace = true }
+
+[lints]
+workspace = true

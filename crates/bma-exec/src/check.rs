@@ -50,6 +50,14 @@ fn invalid(cause: &'static str) -> Refusal {
 pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusal> {
     validate(exec, request)?;
     exec.seen.record(&request.id, request.exp, exec.now())?;
+    if let Some(admission) = &exec.admission
+        && let Err(refusal) = admission.admitted(&request.id, request.exp)
+    {
+        // Refused by the admission (a ledger that failed, or a replay it knows of): the id
+        // is not taken in memory, so the retry a busy answer asks for is not a replay here.
+        exec.seen.forget(&request.id);
+        return Err(refusal);
+    }
     Ok(())
 }
 

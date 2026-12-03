@@ -1,0 +1,15 @@
+[package]
+name = "bma-handles"
+version = "0.1.0"
+description = "The result handle store on the helper (105/10)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bma-capability = { workspace = true }
+
+[lints]
+workspace = true

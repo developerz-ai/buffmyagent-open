@@ -14,12 +14,12 @@ use bma_broker::{Limits, Profile};
 use tokio::time::Instant;
 
 use crate::handle::HandleSink;
-use crate::hooks::{ApprovalStore, GateCheck, SeenIds};
+use crate::hooks::{Admission, ApprovalStore, GateCheck, SeenIds};
 use crate::message::{ExecRequest, Kind, VERSION};
 use crate::oauth::OAuthCustody;
 use crate::pools::{DrainReport, Pools, PoolsConfig, full};
 use crate::result::{ExecFlag, ExecResult};
-use crate::work::{Cancel, Entered, WorkFacts};
+use crate::work::{Cancel, Entered};
 use crate::{check, http, mcp_http, sql};
 
 /// What an executor is built from. The sidecar and the helper differ only here.
@@ -47,26 +47,25 @@ pub struct Parts {
 /// The executor shared by the sidecar and the helper.
 pub struct Executor {
     pub(crate) parts: Parts,
-    pub(crate) seen: SeenIds,
+    pub(crate) seen: Arc<SeenIds>,
     pub(crate) cache: Arc<Cache>,
     pub(crate) oauth: Option<Arc<OAuthCustody>>,
     pub(crate) pools: Pools,
+    pub(crate) admission: Option<Arc<dyn Admission>>,
 }
 
 impl Executor {
     /// An executor over `parts`, with an empty replay record and value cache.
     #[must_use]
     pub fn new(parts: Parts) -> Self {
-        let site = match parts.broker.profile {
-            Profile::Cloud { .. } => Site::Sidecar,
-            Profile::Helper { .. } => Site::Helper,
-        };
+        let site = site_of(&parts.broker.profile);
         Self {
             parts,
-            seen: SeenIds::default(),
+            seen: Arc::new(SeenIds::default()),
             cache: Arc::new(Cache::new()),
             oauth: None,
             pools: Pools::new(PoolsConfig::new(site)),
+            admission: None,
         }
     }
 
@@ -103,6 +102,47 @@ impl Executor {
     #[must_use]
     pub fn with_oauth(mut self, custody: Arc<OAuthCustody>) -> Self {
         self.oauth = Some(custody);
+        self
+    }
+
+    /// A sibling executor for one enrolment that differs only in the broker's `profile`: it
+    /// shares this one's replay record, value cache and OAuth custody, so a request id runs at
+    /// most once across both and an evicted value is gone from both. The helper keeps one with
+    /// `Profile::Helper { local_marked: false }` and one with `true` (`105/06`, `105/18`).
+    #[must_use]
+    pub fn with_profile(&self, profile: bma_broker::Profile) -> Self {
+        let parts = &self.parts;
+        let site = site_of(&profile);
+        Self {
+            parts: Parts {
+                broker: Broker {
+                    profile,
+                    ..parts.broker.clone()
+                },
+                keyring: Arc::clone(&parts.keyring),
+                op: parts.op.clone(),
+                bw: parts.bw.clone(),
+                clock: Arc::clone(&parts.clock),
+                handles: Arc::clone(&parts.handles),
+                gate: Arc::clone(&parts.gate),
+                approvals: Arc::clone(&parts.approvals),
+                replica: parts.replica.clone(),
+            },
+            seen: Arc::clone(&self.seen),
+            cache: Arc::clone(&self.cache),
+            oauth: self.oauth.clone(),
+            // Its own pools: a connection screened under one profile is never handed to the
+            // other. Its calls are its own work, so a cancel or drain is sent to each sibling.
+            pools: Pools::new(PoolsConfig::new(site)),
+            admission: self.admission.clone(),
+        }
+    }
+
+    /// This executor telling `admission` of every request it admits ([`Admission`]); a sibling
+    /// made with [`Executor::with_profile`] tells the same one.
+    #[must_use]
+    pub fn with_admission(mut self, admission: Arc<dyn Admission>) -> Self {
+        self.admission = Some(admission);
         self
     }
 
@@ -143,7 +183,7 @@ impl Executor {
     /// batch starts, so a cancel reaches it while it waits for a worker).
     pub(crate) async fn run_entered(
         &self,
-        request: ExecRequest,
+        mut request: ExecRequest,
         entered: Option<Entered>,
     ) -> ExecResult {
         let started = std::time::Instant::now();
@@ -151,22 +191,24 @@ impl Executor {
             return ExecResult::refusal(&request.id, &refusal);
         }
         // Registered before it waits for a lane: a queued call is cancelled like a running one.
-        let entered = entered.unwrap_or_else(|| self.pools.works.enter(facts(&request)));
+        let entered =
+            entered.unwrap_or_else(|| self.pools.works.enter(crate::work::facts(&request)));
+        let (id, tainted_input) = (request.id.clone(), request.tainted_input);
         let stopped = entered.stop.stopped();
         let mut result = tokio::select! {
-            result = self.dispatch(&request) => result,
+            result = self.dispatch(&mut request) => result,
             code = stopped => {
                 let cause = if code == Code::BrokerDraining { "drained" } else { "cancelled" };
-                ExecResult::refusal(&request.id, &Refusal::from(code).with_cause(cause))
+                ExecResult::refusal(&id, &Refusal::from(code).with_cause(cause))
             }
         };
         // A full pool or lane, or an open breaker, sent nothing: the id may be sent again.
         if result.meta.pool || result.meta.breaker {
-            self.seen.forget(&request.id);
+            self.seen.forget(&id);
         }
         // An input filled from another call's output (a step, or the app's own graph): its
         // result says so, whatever kind ran it.
-        if request.tainted_input && !result.flags.contains(&ExecFlag::TaintedInput) {
+        if tainted_input && !result.flags.contains(&ExecFlag::TaintedInput) {
             result.flags.push(ExecFlag::TaintedInput);
         }
         result.timing_ms.total = elapsed_ms(started);
@@ -174,7 +216,7 @@ impl Executor {
     }
 
     /// A place in the connection's lane, then the kind's run.
-    async fn dispatch(&self, request: &ExecRequest) -> ExecResult {
+    async fn dispatch(&self, request: &mut ExecRequest) -> ExecResult {
         let deadline = Limits::from(request.limits).deadline;
         let wait = self.pools.acquire_wait().min(deadline);
         let (org, connection) = (request.org, request.connection.id);
@@ -191,8 +233,15 @@ impl Executor {
             return ExecResult::refusal(&request.id, &full(code, wait));
         };
         match request.connection.kind {
-            Kind::Http => http::run(self, request).await,
-            Kind::McpHttp => mcp_http::run(self, request).await,
+            // The kind request is moved out, not cloned: a large body is held once.
+            Kind::Http => match http::parse_owned(std::mem::take(&mut request.request)) {
+                Ok(parsed) => http::run_parsed(self, request, parsed).await,
+                Err(refusal) => ExecResult::refusal(&request.id, &refusal),
+            },
+            Kind::McpHttp => match http::parse_owned(std::mem::take(&mut request.request)) {
+                Ok(parsed) => mcp_http::run(self, request, parsed).await,
+                Err(refusal) => ExecResult::refusal(&request.id, &refusal),
+            },
             Kind::Sql => sql::run(self, request).await,
             Kind::CfPublish | Kind::Imap => {
                 ExecResult::refusal(&request.id, &Refusal::from(Code::HelperUnsupported))
@@ -201,24 +250,11 @@ impl Executor {
     }
 }
 
-/// Who and what a call is for, for `cancel` and a drain's hard stop.
-pub(crate) fn facts(request: &ExecRequest) -> WorkFacts {
-    let mut items: Vec<bma_types::ItemId> = request.items.iter().map(|item| item.item_id).collect();
-    if let Some(secret) = &request.connection.secret {
-        items.push(secret.item);
-        items.extend(secret.fallback.iter().map(|fallback| fallback.item));
-    }
-    let actor = &request.actor;
-    WorkFacts {
-        org: request.org,
-        connection: request.connection.id,
-        items,
-        // Admitted: the context builds.
-        actor: check::context(request)
-            .map(|context| context.actor)
-            .unwrap_or_default(),
-        person: actor.person.clone(),
-        grant: actor.grant.clone(),
+/// The pools' site of a broker profile.
+fn site_of(profile: &Profile) -> Site {
+    match profile {
+        Profile::Cloud { .. } => Site::Sidecar,
+        Profile::Helper { .. } => Site::Helper,
     }
 }
 

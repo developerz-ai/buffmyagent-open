@@ -16,6 +16,8 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio::sync::Notify;
 
+use crate::check;
+use crate::message::ExecRequest;
 use crate::schema::Uuid;
 
 /// `POST /v1/cancel` (and the helper's tunnel twin): stop the work of one actor or one grant in
@@ -201,5 +203,26 @@ impl Works {
             }
         }
         count
+    }
+}
+
+/// Who and what a call is for, for `cancel` and a drain's hard stop.
+pub(crate) fn facts(request: &ExecRequest) -> WorkFacts {
+    let mut items: Vec<bma_types::ItemId> = request.items.iter().map(|item| item.item_id).collect();
+    if let Some(secret) = &request.connection.secret {
+        items.push(secret.item);
+        items.extend(secret.fallback.iter().map(|fallback| fallback.item));
+    }
+    let actor = &request.actor;
+    WorkFacts {
+        org: request.org,
+        connection: request.connection.id,
+        items,
+        // Admitted: the context builds.
+        actor: check::context(request)
+            .map(|context| context.actor)
+            .unwrap_or_default(),
+        person: actor.person.clone(),
+        grant: actor.grant.clone(),
     }
 }

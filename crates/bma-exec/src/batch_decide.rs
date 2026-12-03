@@ -4,8 +4,6 @@
 //! sends that step again as a single `exec` under the same id, so a signed approval always binds
 //! the resolved request hash. Nothing is recorded here: neither the id nor an approval nonce.
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::{Injection, Refusal};
 use bma_types::Code;
 
@@ -57,7 +55,7 @@ type Facts = Result<Decision, (Refusal, Option<String>)>;
 
 async fn http_facts(exec: &Executor, request: &ExecRequest) -> Facts {
     let call = http::parse_request(request).map_err(|refusal| (refusal, None))?;
-    let built = http::build_with(request, call, || async {
+    let built = http::build_with(request, call, None, || async {
         let resolved = secret::resolve(exec, request).await?;
         if resolved
             .as_ref()
@@ -88,11 +86,13 @@ async fn mcp_facts(exec: &Executor, request: &ExecRequest) -> Facts {
     if !matches!(call.method.as_str(), "POST" | "GET" | "DELETE") {
         return Err(fail(Code::HostMethodNotAllowed.into()));
     }
-    let body = call
-        .body_b64
-        .as_deref()
-        .and_then(|text| URL_SAFE_NO_PAD.decode(text.as_bytes()).ok())
-        .unwrap_or_default();
+    // As `mcp_http::run`: decoded once, and only a `POST` carries a body.
+    let body = http::take_body(&mut call).map_err(fail)?;
+    if call.method != "POST" && !body.is_empty() {
+        return Err(fail(
+            Refusal::from(Code::BrokerRequestInvalid).with_cause("body_shape"),
+        ));
+    }
     let placeholder =
         placeholder_ref::take(&request.connection, &mut call.headers, &call.url, &body)
             .map_err(fail)?;
@@ -104,7 +104,7 @@ async fn mcp_facts(exec: &Executor, request: &ExecRequest) -> Facts {
             .secret
             .as_ref()
             .is_some_and(|spec| crate::oauth::name_of(&spec.reference).is_some());
-    let built = http::build_with(request, call, || async {
+    let built = http::build_with(request, call, Some(body), || async {
         if custodied {
             return Ok(None);
         }

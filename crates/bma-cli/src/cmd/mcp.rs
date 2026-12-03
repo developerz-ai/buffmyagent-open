@@ -19,7 +19,20 @@ use bma_shim::{
 use bma_types::Code;
 use tokio::io::BufReader;
 
-use crate::{Env, USAGE, exit};
+use crate::{Command, Env, exit, usage};
+
+inventory::submit! {
+    Command {
+        name: "mcp",
+        usage: &[
+            "buffmyagent mcp                 serve MCP on stdio for a desktop client",
+            "buffmyagent mcp login           sign this machine in, in the browser",
+            "buffmyagent mcp logout          sign this machine out",
+            "buffmyagent mcp --run <handle>  serve MCP on stdio inside a headless run",
+        ],
+        run: |args, env| Box::pin(run(args, env)),
+    }
+}
 
 /// Runs `mcp` with `args`, the words after it.
 pub async fn run(args: &[&str], env: &Env) -> i32 {
@@ -41,7 +54,7 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
         },
         ["--run", handle] => outcome(run_mode(env, handle).await, ""),
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{}", usage());
             exit::USAGE
         }
     }
@@ -186,6 +199,7 @@ mod tests {
     fn env() -> Env {
         Env {
             origin: "http://plain.example.com".to_owned(),
+            config_dir: "target/bma-cli-test/config".into(),
             state_dir: "target/bma-cli-test".into(),
             daemon_socket: "target/bma-cli-test/none.sock".into(),
         }
