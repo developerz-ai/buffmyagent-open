@@ -1,5 +1,6 @@
 //! Run mode: a run's handle is admitted only from inside that run's session and process group,
-//! by the daemon's own user, after its tree is attached and until it ends. The shim in the run
+//! by the daemon's own user, after its tree is attached and until it ends. The session is the
+//! boundary: a group inside it may change. The shim in the run
 //! relays lines and never sees the run's token; the daemon forwards with it.
 //! (`bins/helper/tests/run_mode_token.rs` reads the shim process's memory and environment.)
 
@@ -13,7 +14,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
 use bma_shim::run_gate::{RunTree, Seen};
-use bma_shim::run_mode::{OsProcesses, connect, own_uid, serve_run};
+use bma_shim::run_mode::{OsProcesses, connect, own_session, own_uid, serve_run};
 use bma_shim::{Fixed, Forwarder, Peer, Processes, RunHandles, Token};
 use bma_types::Code;
 use support::FakeApp;
@@ -41,6 +42,14 @@ fn a_handle_is_admitted_only_from_its_own_runs_tree_by_the_owner_while_it_runs()
     let table = Arc::new(Table::default());
     table.0.lock().unwrap().extend([
         (101, A),
+        // A process of run A that something inside the run moved into a group of its own.
+        (
+            102,
+            RunTree {
+                session: 100,
+                group: 150,
+            },
+        ),
         (
             201,
             RunTree {
@@ -64,7 +73,7 @@ fn a_handle_is_admitted_only_from_its_own_runs_tree_by_the_owner_while_it_runs()
             },
         ),
     ]);
-    let handles = RunHandles::new(ME, table.clone());
+    let handles = RunHandles::new(ME, Some(1), table.clone());
     let a = handles.issue("run-a").unwrap();
     let seen = |pid, uid| {
         handles.observe(Peer {
@@ -155,7 +164,7 @@ async fn real_sessions_decide_and_an_exited_run_is_refused() {
     let joined = Command::new("sleep").arg("1").process_group(pid_a).spawn();
     assert!(joined.is_err(), "setpgid across sessions is refused");
 
-    let handles = RunHandles::new(own_uid(), Arc::new(OsProcesses));
+    let handles = RunHandles::new(own_uid(), own_session(), Arc::new(OsProcesses));
     let a = handles.issue("run-a").unwrap();
     handles.attach("run-a", tree_a).unwrap();
     let seen = |pid| {
@@ -202,7 +211,7 @@ async fn the_daemon_forwards_an_admitted_shims_lines_with_the_runs_token() {
     let fake = FakeApp::start().await;
     fake.accept("run-token-held-by-the-daemon");
     let path = socket_path("admitted");
-    let handles = Arc::new(RunHandles::new(own_uid(), Arc::new(OsProcesses)));
+    let handles = Arc::new(RunHandles::new(own_uid(), None, Arc::new(OsProcesses)));
     let handle = handles.issue("run-a").unwrap();
     // This test process plays the run: its own tree is the run's.
     handles.attach("run-a", own_tree()).unwrap();
@@ -231,7 +240,11 @@ async fn a_shim_outside_the_run_is_refused_on_the_socket() {
     let path = socket_path("refused");
     let other_run = spawn_run();
     let pid = other_run.id().unwrap() as i32;
-    let handles = Arc::new(RunHandles::new(own_uid(), Arc::new(OsProcesses)));
+    let handles = Arc::new(RunHandles::new(
+        own_uid(),
+        own_session(),
+        Arc::new(OsProcesses),
+    ));
     let handle = handles.issue("run-b").unwrap();
     handles
         .attach(
@@ -255,7 +268,7 @@ async fn when_the_run_ends_its_socket_closes_and_nothing_more_is_forwarded() {
     let fake = FakeApp::start().await;
     fake.accept("run-token-ending");
     let path = socket_path("ending");
-    let handles = Arc::new(RunHandles::new(own_uid(), Arc::new(OsProcesses)));
+    let handles = Arc::new(RunHandles::new(own_uid(), None, Arc::new(OsProcesses)));
     let handle = handles.issue("run-a").unwrap();
     handles.attach("run-a", own_tree()).unwrap();
     daemon(&path, handles.clone(), &fake, "run-token-ending").await;

@@ -47,7 +47,14 @@ where
     let mut reader = LineReader::new(input);
     loop {
         let line = tokio::select! {
-            line = reader.next() => line?,
+            line = reader.next() => match line {
+                Ok(line) => line,
+                Err(error) => {
+                    // Let a refresh in flight store its rotated token before giving up.
+                    let _ = stopped(None, tasks).await;
+                    return Err(error);
+                }
+            },
             // The writer ends early only on the signed-out exit, or when the client went away.
             ended = writer.join_next() => return stopped(ended, tasks).await,
         };

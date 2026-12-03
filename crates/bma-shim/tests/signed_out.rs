@@ -46,6 +46,29 @@ async fn signed_out_initialize_is_answered_and_the_first_tool_call_ends_the_shim
     assert!(fake.requests("/mcp").is_empty(), "nothing reached the hub");
 }
 
+#[tokio::test]
+async fn a_refresh_that_fails_for_another_reason_answers_an_error_and_keeps_serving() {
+    use bma_shim::keystore::entry_name;
+    use bma_shim::{Keystore, MemoryKeystore, OAuth, SignIn};
+    let fake = FakeApp::start().await;
+    fake.state.lock().unwrap().refresh_error = Some("invalid_client");
+    let keystore = Arc::new(MemoryKeystore::new());
+    let record = r#"{"client_id":"c","access_token":"a-0","expires_at":0,"refresh_token":"r-0"}"#;
+    keystore.set(&entry_name(&fake.origin), record).unwrap();
+    let dir = support::browser::state_dir();
+    let sign_in = SignIn::new(OAuth::new(fake.app()), keystore.clone(), &dir);
+    let forwarder = Arc::new(Forwarder::new(fake.app(), Arc::new(sign_in)));
+    let (ended, lines) = run(
+        &forwarder,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"docs"}}"#,
+    )
+    .await;
+    assert_eq!(ended, Ended::Closed, "the shim keeps serving");
+    let call: Value = serde_json::from_str(&lines[0]).unwrap();
+    assert_eq!(call["error"]["data"]["code"], "X_HELPER_SIGN_IN_FAILED");
+    assert!(keystore.get(&entry_name(&fake.origin)).unwrap().is_some());
+}
+
 /// A keystore that is locked.
 struct Locked;
 

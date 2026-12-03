@@ -48,6 +48,8 @@ pub struct State {
     pub revoke_status: u16,
     /// `/mcp` answers pretty-printed JSON.
     pub pretty: bool,
+    /// Metadata publishes no revocation endpoint.
+    pub no_revocation: bool,
     pub requests: Vec<Recorded>,
 }
 
@@ -142,6 +144,12 @@ fn metadata(state: &State, origin: &str) -> Value {
         "revocation_endpoint": format!("{origin}/oauth/revoke"),
         "client_id_metadata_document_supported": !state.no_documents,
     });
+    if state.no_revocation {
+        metadata
+            .as_object_mut()
+            .unwrap()
+            .remove("revocation_endpoint");
+    }
     if state.registration {
         metadata["registration_endpoint"] = json!(format!("{origin}/oauth/register"));
     }

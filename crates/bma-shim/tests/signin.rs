@@ -100,6 +100,15 @@ async fn logout_says_when_the_hub_did_not_confirm_the_revocation() {
 }
 
 #[tokio::test]
+async fn with_no_revocation_endpoint_logout_says_the_grant_may_still_be_live() {
+    let fake = FakeApp::start().await;
+    fake.state.lock().unwrap().no_revocation = true;
+    let (_, sign_in) = signed_in_store(&fake);
+    sign_in_through(&fake, &sign_in).await.0.unwrap();
+    assert_eq!(logout(&sign_in).await.unwrap(), SignedOut::RemovedHereOnly);
+}
+
+#[tokio::test]
 async fn a_second_login_revokes_the_grant_it_replaces() {
     let fake = FakeApp::start().await;
     let (keystore, sign_in) = signed_in_store(&fake);

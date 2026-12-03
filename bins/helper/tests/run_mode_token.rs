@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bma_shim::run_gate::RunTree;
-use bma_shim::run_mode::{OsProcesses, own_uid, serve_run};
+use bma_shim::run_mode::{OsProcesses, own_session, own_uid, serve_run};
 use bma_shim::{App, Fixed, Forwarder, RunHandles, Token};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
@@ -54,7 +54,11 @@ fn memory_holds(pid: u32, needle: &[u8]) -> bool {
 async fn the_shim_in_a_run_never_holds_the_runs_token() {
     // The daemon issues the run's handle, bma-proc starts the run in a session of its own (here
     // the shim is the whole run), then the daemon attaches the run's tree and starts accepting.
-    let handles = Arc::new(RunHandles::new(own_uid(), Arc::new(OsProcesses)));
+    let handles = Arc::new(RunHandles::new(
+        own_uid(),
+        own_session(),
+        Arc::new(OsProcesses),
+    ));
     let handle = handles.issue("run-a").unwrap();
     let (attached, accept) = tokio::sync::oneshot::channel::<()>();
 

@@ -57,11 +57,14 @@ impl Forwarder {
             Ok(None) => {
                 return signed_out::answer(request, signed_out::SIGN_IN, Code::HelperSignedOut);
             }
-            Err(code) => {
+            Err(Code::HelperKeystoreUnavailable) => {
                 // The keystore is locked or gone: answer as signed out, and say why.
+                let code = Code::HelperKeystoreUnavailable;
                 tracing::warn!(%code, "no sign-in could be read; answering signed out");
                 return signed_out::answer(request, &signed_out::unreadable(code), code);
             }
+            // A refresh that failed for any other reason (network, the hub): the sign-in stands.
+            Err(code) => return Reply::Line(refused(Some(&request.id), code)),
         };
         if request.method == "tools/list"
             && let Some(result) = self.cache.get(request.params.get()).await

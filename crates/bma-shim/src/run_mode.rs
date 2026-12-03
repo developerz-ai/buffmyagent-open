@@ -149,6 +149,14 @@ impl Processes for OsProcesses {
     }
 }
 
+/// This process's session: no run may share it.
+#[must_use]
+pub fn own_session() -> Option<i32> {
+    rustix::process::getsid(None)
+        .ok()
+        .map(|sid| sid.as_raw_nonzero().get())
+}
+
 /// This process's user: the only one whose runs the daemon admits.
 #[must_use]
 pub fn own_uid() -> u32 {

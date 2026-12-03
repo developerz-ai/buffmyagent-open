@@ -95,15 +95,19 @@ struct Run {
 pub struct RunHandles {
     runs: Mutex<HashMap<[u8; 32], Run>>,
     owner: u32,
+    daemon_session: Option<i32>,
     processes: Arc<dyn Processes>,
 }
 
 impl RunHandles {
-    /// Handles for a daemon running as `owner`.
-    pub fn new(owner: u32, processes: Arc<dyn Processes>) -> Self {
+    /// Handles for a daemon running as `owner` in session `daemon_session` (`getsid(0)`). A run
+    /// attached in the daemon's own session is refused: it was not started with `setsid()`, and
+    /// any sibling could join it. `None` only where the caller itself plays the run (tests).
+    pub fn new(owner: u32, daemon_session: Option<i32>, processes: Arc<dyn Processes>) -> Self {
         Self {
             runs: Mutex::new(HashMap::new()),
             owner,
+            daemon_session,
             processes,
         }
     }
@@ -123,8 +127,13 @@ impl RunHandles {
         Ok(RunHandle(text))
     }
 
-    /// Records run `id`'s tree once `bma-proc` started it. Set once: a second call is refused.
+    /// Records run `id`'s tree once `bma-proc` started it. Set once: a second call is refused, and
+    /// so is a tree in the daemon's own session.
     pub fn attach(&self, id: &str, tree: RunTree) -> Result<(), Code> {
+        if Some(tree.session) == self.daemon_session {
+            tracing::warn!("a run in the daemon's own session was not started with setsid");
+            return Err(Code::HelperRunHandleRefused);
+        }
         let mut runs = self.table()?;
         let run = runs
             .values_mut()
@@ -180,8 +189,10 @@ impl RunHandles {
             .get(&digest)
             .ok_or_else(|| refused("unknown or ended"))?;
         let tree = run.tree.ok_or_else(|| refused("the run has not started"))?;
-        if seen.tree != Some(tree) {
-            return Err(refused("outside the run's session and group"));
+        // The session is the boundary: nothing outside it can enter. A group inside it may change
+        // (a shell with job control moves its children), so the group is not compared.
+        if seen.tree.map(|seen| seen.session) != Some(tree.session) {
+            return Err(refused("outside the run's session"));
         }
         Ok(Admitted {
             run: run.id.clone(),

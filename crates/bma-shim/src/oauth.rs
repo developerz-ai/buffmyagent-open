@@ -208,8 +208,8 @@ impl OAuth {
         self.token_call(endpoints, body).await
     }
 
-    /// Revokes `refresh` (RFC 7009), when the server publishes the endpoint. Anything but a 200 is
-    /// [`Code::HelperSignInFailed`]: the grant may still be live on the server.
+    /// Revokes `refresh` (RFC 7009). Anything but a 200 is [`Code::HelperSignInFailed`], and no
+    /// published endpoint is [`Code::HelperUnsupported`]: either way the grant may still be live.
     pub async fn revoke(
         &self,
         endpoints: &Endpoints,
@@ -217,7 +217,7 @@ impl OAuth {
         refresh: &Token,
     ) -> Result<(), Code> {
         let Some(endpoint) = &endpoints.revocation else {
-            return Ok(());
+            return Err(Code::HelperUnsupported);
         };
         let body = form(&[
             ("token", refresh.reveal()),
