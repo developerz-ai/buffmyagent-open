@@ -171,12 +171,17 @@ impl<C: Clock> BwSource<C> {
         #[allow(clippy::disallowed_methods)] // Hashed, to key the cache by account.
         let key = (sha256_hex(token.expose()), project.to_owned());
         let now = self.clock.now();
-        let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(cached) = names
+        // Locked to look up and to store only, never across `bws`: one slow listing must not
+        // hold up every other project's lookup.
+        let cached = self
+            .names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(&key)
             .filter(|c| now.saturating_sub(c.listed_at) < NAMES_TTL_SECONDS)
-        {
-            return Ok(cached.ids.get(secret).cloned().unwrap_or_default());
+            .map(|c| c.ids.get(secret).cloned().unwrap_or_default());
+        if let Some(found) = cached {
+            return Ok(found);
         }
         let args = ["secret", "list", "--output", "json", "--", project];
         let out = self.cli.run(&self.call(&args, LIST_CAP, token, deadline))?;
@@ -191,6 +196,7 @@ impl<C: Clock> BwSource<C> {
         for entry in listed {
             ids.entry(entry.key).or_default().push(entry.id);
         }
+        let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
         if names.len() >= MAX_PROJECTS {
             names.retain(|_, c| now.saturating_sub(c.listed_at) < NAMES_TTL_SECONDS);
             if names.len() >= MAX_PROJECTS {

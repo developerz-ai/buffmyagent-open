@@ -12,6 +12,7 @@
 //! | [`serve`] | Listening, SIGTERM, the 25 s drain |
 //! | [`harden`] | Core dumps off, not dumpable, memory locked, no root, no database variables |
 //! | [`probe`] | The `probe-egress` subcommand |
+//! | [`wiring`] | The parts a production replica runs on: no shared approval store yet, `op` |
 //!
 //! `main.rs` is the only file that reads the process environment.
 
@@ -25,6 +26,7 @@ pub mod probe;
 pub mod routes;
 pub mod serve;
 pub mod tokens;
+pub mod wiring;
 
 pub use config::{Config, ConfigError, ProbeConfig};
 pub use http::{AppState, ROUTES, metrics_router, router};

@@ -8,7 +8,8 @@
 # `op` 2.x is installed; started as the pod runs it (read-only root, every capability dropped, no
 # new privileges, a tmpfs /tmp) with a token, the process runs as that uid, /healthz and /readyz
 # answer 200, /v1/exec without a bearer answers 401 X_BROKER_UNAUTHORIZED, /metrics answers;
-# started with DATABASE_URL it exits 2.
+# started with DATABASE_URL it exits 2; started read-only without the /tmp mount (where `op`'s
+# per-call HOME goes, BROKER_SCRATCH_DIR) it exits 2.
 #
 # Needs docker and curl: exit 75 when either is missing. Exit 1 when a check fails, 2 on bad usage.
 # Removes the containers it started; never an image.
@@ -111,5 +112,15 @@ set -e
 [ "$code" = 2 ] || fail "with DATABASE_URL it exited $code, not 2: $out"
 case "$out" in *'DATABASE_URL is set'*) ;; *) fail "with DATABASE_URL it said: $out" ;; esac
 pass 'DATABASE_URL refuses to start'
+
+# 6. A read-only root without the scratch mount stops it: op would have nowhere for its HOME.
+set +e
+out="$(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -e BROKER_APP_TOKEN="$token" "$image" 2>&1)"
+code=$?
+set -e
+[ "$code" = 2 ] || fail "read-only without /tmp it exited $code, not 2: $out"
+case "$out" in *'BROKER_SCRATCH_DIR'*) ;; *) fail "read-only without /tmp it said: $out" ;; esac
+pass 'a read-only scratch directory refuses to start'
 
 echo 'sidecar-smoke: passed'

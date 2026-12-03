@@ -1,6 +1,6 @@
 //! `proto/sidecar.v1.openapi.json` and the router agree: every documented route is served and
-//! answers as documented, nothing undocumented is served, a wrong bearer is refused in constant
-//! time, and a private-vault item is refused with `X_HELPER_REQUIRED` before any key is asked.
+//! answers as documented, nothing undocumented is served, and metrics carry no tenant data. The
+//! bearer is `tests/bearer.rs`, the refusals of what is not built yet `tests/refusals.rs`.
 
 // Test helpers outside `#[test]` functions panic on a broken fixture, as the tests do.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -8,8 +8,6 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use bma_sidecar::{ROUTES, metrics_router};
@@ -197,14 +195,6 @@ async fn a_body_over_40_mib_is_refused() {
 }
 
 #[tokio::test]
-async fn the_next_token_is_accepted_during_a_rotation() {
-    let (_, router, _) = lone();
-    let body = good_body("/v1/classify/sql").to_string();
-    let (status, _) = call(&router, post("/v1/classify/sql", Some(NEXT), body)).await;
-    assert_eq!(status, StatusCode::OK);
-}
-
-#[tokio::test]
 async fn an_exec_of_another_version_is_an_unsupported_result() {
     let (_, router, _) = lone();
     let mut body = exec_request(3, "https://api.example.com/x");
@@ -232,68 +222,6 @@ async fn probe_sql_refuses_a_body_with_a_request() {
 }
 
 #[tokio::test]
-async fn a_private_vault_item_is_helper_required_and_nothing_is_opened() {
-    use base64::Engine;
-    let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-    let (_, router, keys) = lone();
-    let mut body = exec_request(4, "https://api.example.com/x");
-    body["connection"]["secret"] = json!({ "reference": "bma://key", "item": ITEM });
-    body["items"] = json!([{
-        "item_id": ITEM, "version": 1, "vault": "private",
-        "ciphertext": b64(b"sealed"), "signer": b64(&[4u8; 65]), "signature": b64(b"sig")
-    }]);
-    let (status, answer) = call(&router, post("/v1/exec", Some(TOKEN), body.to_string())).await;
-    assert_eq!(status, StatusCode::OK);
-    let answer = as_json(&answer);
-    assert_eq!(answer["code"], "X_HELPER_REQUIRED", "{answer}");
-    assert_eq!(answer["status"], "refused");
-    assert_eq!(
-        keys.0.load(Ordering::SeqCst),
-        0,
-        "the key service was asked"
-    );
-    assert!(answer["http"].is_null() && answer["body"].is_null());
-}
-
-fn median(mut samples: Vec<Duration>) -> Duration {
-    samples.sort();
-    samples[samples.len() / 2]
-}
-
-#[tokio::test]
-async fn a_wrong_bearer_takes_as_long_whatever_its_length() {
-    let (_, router, _) = lone();
-    let same_length: String = "x".repeat(TOKEN.len());
-    let near: String = format!("{}y", &TOKEN[..TOKEN.len() - 1]);
-    let (mut long, mut short, mut close) = (Vec::new(), Vec::new(), Vec::new());
-    for round in 0..1000 {
-        for (token, samples) in [
-            (same_length.as_str(), &mut long),
-            ("x", &mut short),
-            (near.as_str(), &mut close),
-        ] {
-            let request = post("/v1/classify/sql", Some(token), "{}");
-            let started = Instant::now();
-            let (status, _) = call(&router, request).await;
-            samples.push(started.elapsed());
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "round {round}");
-        }
-    }
-    let (long, short, close) = (median(long), median(short), median(close));
-    // `AppTokens` compares fixed-size digests in constant time, so the medians differ only by
-    // scheduling noise. The bound is generous so a busy CI runner does not fail it: it catches a
-    // gross leak (a length check that answers early, a lookup that costs per byte), not
-    // nanoseconds, which no in-process timing can see reliably.
-    for (name, other) in [("short", short), ("one byte off", close)] {
-        let (low, high) = (long.min(other), long.max(other));
-        assert!(
-            high <= low * 2 + Duration::from_micros(100),
-            "median {long:?} for a wrong token of the right length, {other:?} for {name}"
-        );
-    }
-}
-
-#[tokio::test]
 async fn metrics_carry_route_kind_and_code_only() {
     let (state, router, _) = lone();
     let body = exec_request(5, "https://api.example.com/x").to_string();
@@ -311,22 +239,5 @@ async fn metrics_carry_route_kind_and_code_only() {
     assert!(text.contains("bma_sidecar_draining 0"));
     for leaked in [ORG, PROJECT, "api.example.com", TOKEN] {
         assert!(!text.contains(leaked), "{leaked} in metrics");
-    }
-}
-
-#[tokio::test]
-async fn oauth_answers_unsupported_while_no_token_vault_is_attached() {
-    let (_, router, _) = lone();
-    for path in [
-        "/v1/oauth/exchange",
-        "/v1/oauth/refresh",
-        "/v1/oauth/forget",
-    ] {
-        let (status, answer) = call(&router, post(path, Some(TOKEN), "{}")).await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        let answer = as_json(&answer);
-        assert_eq!(answer["code"], "X_HELPER_UNSUPPORTED", "{path}: {answer}");
-        assert_eq!(answer["status"], "refused");
-        assert!(answer["result"].is_null());
     }
 }

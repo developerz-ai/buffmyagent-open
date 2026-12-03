@@ -1,7 +1,8 @@
 //! [`TokenSet`]: an upstream's tokens as the executor holds them, their sealed form, and the
 //! bodies sent to the token endpoint. The split of the two tokens is by host, in code: the access
 //! token goes only to the resource host ([`TokenSet::access_binding`]), the refresh token only to
-//! the token endpoint host ([`endpoint_binding`]), each inside its own form or header.
+//! the token endpoint host ([`endpoint_binding`]), each inside its own form or header. A
+//! confidential client's secret, when there is one, goes with them to the token endpoint only.
 //!
 //! This file reads token bytes (to build a form, the sealed value, the access credential), so it
 //! is listed in `tests/workspace_policy.rs`.
@@ -14,6 +15,10 @@ use bma_broker::{Binding, BoundUrl, HostPattern, Refusal, SecretBytes};
 use bma_types::Code;
 use serde::Deserialize;
 use zeroize::Zeroizing;
+
+use crate::oauth::client::{ClientCredential, auth_name, post_client};
+use crate::oauth::form::Form;
+use crate::oauth::message::ClientAuth;
 
 /// The longest token accepted, in bytes.
 pub const MAX_TOKEN: usize = 4096;
@@ -37,6 +42,9 @@ pub struct TokenSet {
     /// The resource server (RFC 8707): the access token's one host. Part of the sealed binding,
     /// not of the sealed value.
     pub resource: BoundUrl,
+    /// A confidential client's secret, sent only to the token endpoint host. `None`: a public
+    /// client.
+    pub client: Option<ClientCredential>,
 }
 
 impl fmt::Debug for TokenSet {
@@ -48,6 +56,7 @@ impl fmt::Debug for TokenSet {
             .field("refresh", &self.refresh_token.is_some())
             .field("token_endpoint", &self.token_endpoint.host())
             .field("resource", &self.resource.host())
+            .field("client", &self.client.as_ref().map(|c| c.method))
             .finish_non_exhaustive()
     }
 }
@@ -86,7 +95,9 @@ impl TokenSet {
     }
 
     /// The sealed value: JCS `{access_token, client_id, expires_at, refresh_token, scope,
-    /// token_endpoint, token_type}` (keys in JCS order), absent values `null`.
+    /// token_endpoint, token_type}` (keys in JCS order), absent values `null`. A confidential
+    /// client's set adds `client_auth` and `client_secret`; a public client's has neither key, so
+    /// its sealed form is unchanged.
     ///
     /// # Errors
     ///
@@ -98,9 +109,19 @@ impl TokenSet {
             .map(|t| text(t.expose()))
             .transpose()?;
         let access = text(self.access_token.expose())?;
-        let fields = [
-            ("access_token", Value::Text(Some(access))),
-            ("client_id", Value::Text(Some(&self.client_id))),
+        let client = match &self.client {
+            Some(client) => Some((auth_name(client.method), text(client.secret.expose())?)),
+            None => None,
+        };
+        let mut fields = vec![("access_token", Value::Text(Some(access)))];
+        if let Some((method, _)) = client {
+            fields.push(("client_auth", Value::Text(Some(method))));
+        }
+        fields.push(("client_id", Value::Text(Some(&self.client_id))));
+        if let Some((_, secret)) = client {
+            fields.push(("client_secret", Value::Text(Some(secret))));
+        }
+        fields.extend([
             ("expires_at", Value::Number(self.expires_at)),
             ("refresh_token", Value::Text(refresh)),
             ("scope", Value::Text(self.scope.as_deref())),
@@ -109,7 +130,7 @@ impl TokenSet {
                 Value::Text(Some(self.token_endpoint.as_str())),
             ),
             ("token_type", Value::Text(Some(&self.token_type))),
-        ];
+        ]);
         // Reserved up front: a reallocation would leave a copy of a token in freed memory.
         let size: usize = fields.iter().map(|(_, value)| value.len()).sum();
         let mut out = Zeroizing::new(Vec::with_capacity(2 * size + 256));
@@ -143,9 +164,21 @@ impl TokenSet {
             scope: Option<String>,
             token_endpoint: String,
             client_id: String,
+            #[serde(default)]
+            client_auth: Option<ClientAuth>,
+            #[serde(default)]
+            client_secret: Option<Zeroizing<String>>,
         }
         let sealed: Sealed = serde_json::from_slice(bytes)
             .map_err(|_| Refusal::from(Code::SecretFormatUnsupported))?;
+        let client = match (sealed.client_auth, &sealed.client_secret) {
+            (Some(method), Some(value)) => Some(ClientCredential {
+                secret: secret(value.as_str())?,
+                method,
+            }),
+            (None, None) => None,
+            _ => return Err(Code::SecretFormatUnsupported.into()),
+        };
         Ok(Self {
             access_token: secret(&sealed.access_token)?,
             refresh_token: sealed
@@ -159,21 +192,27 @@ impl TokenSet {
             token_endpoint: BoundUrl::parse(&sealed.token_endpoint)?,
             client_id: sealed.client_id,
             resource,
+            client,
         })
     }
 
-    /// `grant_type=refresh_token`, for the token endpoint only.
+    /// `grant_type=refresh_token`, for the token endpoint only, with `client`'s secret when it is
+    /// a `client_secret_post` client.
     ///
     /// # Errors
     ///
     /// `X_SECRET_EXPIRED` when the set has no refresh token.
-    pub(crate) fn refresh_form(&self) -> Result<Zeroizing<Vec<u8>>, Refusal> {
+    pub(crate) fn refresh_form(
+        &self,
+        client: Option<&ClientCredential>,
+    ) -> Result<Zeroizing<Vec<u8>>, Refusal> {
         let refresh = self.refresh_token.as_ref().ok_or(Code::SecretExpired)?;
         let mut form = Form::default();
         form.pair("grant_type", b"refresh_token");
         form.pair("refresh_token", refresh.expose());
         form.pair("client_id", self.client_id.as_bytes());
         form.pair("resource", self.resource.as_str().as_bytes());
+        post_client(&mut form, client);
         Ok(form.0)
     }
 
@@ -191,29 +230,9 @@ impl TokenSet {
             }
         }
         form.pair("client_id", self.client_id.as_bytes());
+        post_client(&mut form, self.client.as_ref());
         form.0
     }
-}
-
-/// What 103 hands `exchange`: the code and the PKCE verifier, for the token endpoint only.
-pub(crate) struct CodeGrant<'a> {
-    pub code: &'a str,
-    pub verifier: &'a str,
-    pub redirect_uri: &'a str,
-    pub client_id: &'a str,
-    pub resource: &'a BoundUrl,
-}
-
-/// `grant_type=authorization_code` with PKCE and the RFC 8707 `resource`.
-pub(crate) fn exchange_form(grant: &CodeGrant<'_>) -> Zeroizing<Vec<u8>> {
-    let mut form = Form::default();
-    form.pair("grant_type", b"authorization_code");
-    form.pair("code", grant.code.as_bytes());
-    form.pair("redirect_uri", grant.redirect_uri.as_bytes());
-    form.pair("client_id", grant.client_id.as_bytes());
-    form.pair("code_verifier", grant.verifier.as_bytes());
-    form.pair("resource", grant.resource.as_str().as_bytes());
-    form.0
 }
 
 /// A second locked copy of a token: the refresh token a provider did not replace.
@@ -229,43 +248,6 @@ pub(crate) fn secret(text: &str) -> Result<SecretBytes, Refusal> {
         return Err(Code::SecretValueInvalid.into());
     }
     Ok(SecretBytes::new(text.as_bytes().to_vec()))
-}
-
-/// `application/x-www-form-urlencoded`, every byte but the unreserved ones percent-encoded.
-struct Form(Zeroizing<Vec<u8>>);
-
-impl Default for Form {
-    // Reserved up front, as for the sealed value: two tokens or a code and a verifier of at most
-    // 4 KiB each, a URL, the bounded message fields, each byte at most three when encoded.
-    fn default() -> Self {
-        let most = 2 * MAX_TOKEN + bma_broker::MAX_URL_BYTES + 4096;
-        Self(Zeroizing::new(Vec::with_capacity(3 * most + 1024)))
-    }
-}
-
-impl Form {
-    fn pair(&mut self, name: &str, value: &[u8]) {
-        if !self.0.is_empty() {
-            self.0.push(b'&');
-        }
-        for (at, part) in [name.as_bytes(), value].into_iter().enumerate() {
-            if at == 1 {
-                self.0.push(b'=');
-            }
-            for &byte in part {
-                if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-                    self.0.push(byte);
-                } else {
-                    let hex = b"0123456789ABCDEF";
-                    self.0.extend_from_slice(&[
-                        b'%',
-                        hex[usize::from(byte >> 4)],
-                        hex[usize::from(byte & 15)],
-                    ]);
-                }
-            }
-        }
-    }
 }
 
 /// A JSON string as JCS writes it (serde_json's escaping is the same for strings).

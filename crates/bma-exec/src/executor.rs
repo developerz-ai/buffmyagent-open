@@ -2,7 +2,7 @@
 //! connection's kind. The order of the steps is fixed and a later step never runs once an
 //! earlier one refused (slice 09, step 1 table).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bma_broker::{Broker, Refusal};
 use bma_resolve::{Cache, Clock, Keyring, Source};
@@ -42,7 +42,7 @@ pub struct Parts {
 pub struct Executor {
     pub(crate) parts: Parts,
     pub(crate) seen: SeenIds,
-    pub(crate) cache: Arc<Mutex<Cache>>,
+    pub(crate) cache: Arc<Cache>,
     pub(crate) oauth: Option<Arc<OAuthCustody>>,
 }
 
@@ -53,7 +53,7 @@ impl Executor {
         Self {
             parts,
             seen: SeenIds::default(),
-            cache: Arc::new(Mutex::new(Cache::new())),
+            cache: Arc::new(Cache::new()),
             oauth: None,
         }
     }
@@ -80,10 +80,8 @@ impl Executor {
 
     /// Drops every cached value of `items` (`secret.evict`).
     pub fn evict(&self, items: &[bma_types::ItemId]) {
-        if let Ok(mut cache) = self.cache.lock() {
-            for item in items {
-                cache.evict(*item);
-            }
+        for item in items {
+            self.cache.evict(*item);
         }
     }
 

@@ -12,17 +12,22 @@
 //! | `BROKER_PROBE_TARGETS` | `probe-egress`: comma-separated `host:port` that must not connect | |
 //! | `BROKER_PROBE_RELAY` | `probe-egress`: the relay's `host:port`, which must connect (slice 24) | none |
 //! | `POD_NAME`, `HOSTNAME` | The replica name handles carry | random |
+//! | `BROKER_SCRATCH_DIR` | An absolute, writable directory for each `op` call's `HOME`. With a read-only root the pod mounts an `emptyDir` here (plan 112) | `/tmp` |
 //!
 //! `BROKER_EGRESS_ADDRS` (slice 22) and the key service settings (slice 25) are read by those
 //! slices; this build ignores them.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use bma_broker::Cidr;
 use zeroize::Zeroizing;
 
 use crate::tokens::{AppTokens, MIN_TOKEN_BYTES};
+
+/// `BROKER_SCRATCH_DIR` when unset.
+pub const DEFAULT_SCRATCH: &str = "/tmp";
 
 /// What the server needs.
 #[derive(Debug)]
@@ -37,6 +42,8 @@ pub struct Config {
     pub deny: Vec<Cidr>,
     /// The replica's name, when the environment gives one.
     pub replica: Option<String>,
+    /// Where each `op` call's `HOME` is made. Checked writable at start when `op` is installed.
+    pub scratch: PathBuf,
 }
 
 /// What `probe-egress` needs.
@@ -71,6 +78,9 @@ pub enum ConfigError {
     /// A range that does not parse.
     #[error("BROKER_DENY_CIDRS must be comma-separated address/length ranges")]
     BadCidr,
+    /// A scratch directory that is not an absolute path.
+    #[error("BROKER_SCRATCH_DIR must be an absolute path")]
+    BadScratch,
     /// A probe target without a port, or no targets.
     #[error("{0} must be comma-separated host:port")]
     BadTarget(&'static str),
@@ -103,12 +113,20 @@ impl Config {
         let replica = ["POD_NAME", "HOSTNAME"]
             .iter()
             .find_map(|name| vars.get(*name).filter(|v| !v.is_empty()).cloned());
+        let scratch = match vars.get("BROKER_SCRATCH_DIR").map(|v| v.trim()) {
+            None | Some("") => PathBuf::from(DEFAULT_SCRATCH),
+            Some(dir) => PathBuf::from(dir),
+        };
+        if !scratch.is_absolute() {
+            return Err(ConfigError::BadScratch);
+        }
         Ok(Self {
             port: port(vars, "PORT", 8443)?,
             metrics_port: port(vars, "METRICS_PORT", 9090)?,
             tokens,
             deny,
             replica,
+            scratch,
         })
     }
 }

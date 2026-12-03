@@ -77,6 +77,6 @@ impl World {
             bw: None,
             clock: &self.clock,
         };
-        resolver.resolve(input, &mut Cache::new())
+        resolver.resolve(input, &Cache::new())
     }
 }

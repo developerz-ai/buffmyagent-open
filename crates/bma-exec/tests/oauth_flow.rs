@@ -281,6 +281,7 @@ fn the_sealed_value_is_the_jcs_token_set_and_debug_prints_no_token() {
         token_endpoint: BoundUrl::parse(oauth_provider::TOKEN_URL).unwrap(),
         client_id: "client-1".into(),
         resource: BoundUrl::parse(oauth_provider::MCP_URL).unwrap(),
+        client: None,
     };
     let sealed = set.sealed_value().unwrap();
     let expected = format!(

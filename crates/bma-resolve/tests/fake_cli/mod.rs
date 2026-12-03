@@ -10,7 +10,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use bma_broker::SecretBytes;
-use bma_resolve::Clock;
+use bma_resolve::op::MAJOR;
+use bma_resolve::{Clock, OpRegion, OpSource, locate};
 use bma_types::Code;
 
 static DIRS: AtomicU32 = AtomicU32::new(0);
@@ -119,3 +120,36 @@ impl Refused for Result<SecretBytes, Code> {
         }
     }
 }
+
+/// A made-up service account token naming `address` as its sign-in address: `ops_` and
+/// base64url JSON, built here so no token-shaped string sits in the source.
+pub fn ops_token(address: &str) -> String {
+    use base64::Engine;
+    let payload = format!(
+        r#"{{"signInAddress":"{address}","email":"robot@example.com","deviceUuid":"not-a-device","secretKey":"not-a-key"}}"#
+    );
+    format!(
+        "ops_{}",
+        base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
+    )
+}
+
+pub fn op_token() -> String {
+    ops_token("my.1password.com")
+}
+
+/// A fake `op` 2.30.0 whose `read` runs `body`. Unix only, like every fake here.
+pub fn fake_op(dir: &Dir, body: &str) -> OpSource {
+    let script = dir.script(
+        "op",
+        &format!("if [ \"$1\" = \"--version\" ]; then echo 2.30.0; exit 0; fi\n{body}"),
+    );
+    let cli = locate(&[script], MAJOR, &dir.scratch()).unwrap();
+    OpSource::new(cli, OpRegion::Com).unwrap()
+}
+
+/// Records argv, the environment (linux), the `HOME` listing, then prints the secret.
+pub const RECORDING: &str = r#"printf '%s\n' "$@" > "$D/args"
+/bin/cat /proc/$$/environ > "$D/env" 2>/dev/null
+/bin/ls -ld "$HOME" > "$D/home"
+printf '%s' 'not-a-real-op-value'"#;

@@ -8,17 +8,34 @@
 
 use std::ops::ControlFlow;
 
-use sqlparser::ast::{ObjectName, Query, Select, Statement, Visit, Visitor};
+use sqlparser::ast::{Expr, ObjectName, Query, Select, Statement, TableFactor, Visit, Visitor};
 use sqlparser::dialect::{Dialect as SqlDialect, MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
 
 use super::Classified;
+use super::calls::{impure_expr, impure_table};
 use super::lex::{Lexed, lex};
 use super::statement::shallow;
 use crate::message::Dialect;
 
 /// The most objects a classification lists.
 pub const MAX_OBJECTS: usize = 32;
+
+/// `EXPLAIN` options that only shape the plan's text: none of them runs the statement.
+/// `ANALYZE`, `ANALYSE` and any option not listed here do, or might.
+pub const EXPLAIN_PLAN_ONLY: &[&str] = &[
+    "format",
+    "verbose",
+    "costs",
+    "settings",
+    "buffers",
+    "wal",
+    "timing",
+    "summary",
+    "memory",
+    "serialize",
+    "generic_plan",
+];
 
 /// A statement class, in rising order of what it can do: the class of a statement with parts is
 /// the highest of its parts.
@@ -95,6 +112,7 @@ pub fn classify(dialect: Dialect, sql: &str) -> Classified {
         statement: lexed.keyword,
         objects: walk.objects,
         unbounded: walk.unbounded,
+        calls_functions: walk.calls,
         statements: lexed.statements,
     }
 }
@@ -105,6 +123,7 @@ struct Walk {
     class: Class,
     objects: Vec<String>,
     unbounded: bool,
+    calls: bool,
 }
 
 impl Walk {
@@ -112,8 +131,11 @@ impl Walk {
         self.class = self.class.max(class);
     }
 
-    /// The top statement. `EXPLAIN` runs its statement only with `ANALYZE`: without it the
-    /// statement is walked for its objects only.
+    /// The top statement. `EXPLAIN` runs its statement with `ANALYZE` (or Postgres' `ANALYSE`)
+    /// and may with an option this list does not know: then the statement's own class applies.
+    /// Only a plain `EXPLAIN`, or one whose every option is in [`EXPLAIN_PLAN_ONLY`], is `read`,
+    /// its statement walked for its objects only. An `ANALYZE` option counts whatever its value
+    /// (`ANALYZE false` is classed as if it ran): a value is not parsed to lower a class.
     fn top(&mut self, statement: &Statement) {
         if let Statement::Explain {
             analyze,
@@ -122,20 +144,16 @@ impl Walk {
             ..
         } = statement
         {
-            let analyze = *analyze
+            let runs = *analyze
                 || options.iter().flatten().any(|option| {
-                    option.name.value.eq_ignore_ascii_case("analyze")
-                        && option.arg.as_ref().is_none_or(|arg| {
-                            !matches!(
-                                arg.to_string().to_ascii_lowercase().as_str(),
-                                "false" | "off" | "0"
-                            )
-                        })
+                    let name = option.name.value.to_ascii_lowercase();
+                    !EXPLAIN_PLAN_ONLY.contains(&name.as_str())
                 });
             let _ = inner.visit(self);
-            if !analyze {
+            if !runs {
                 self.class = Class::Read;
                 self.unbounded = false;
+                self.calls = false;
             }
             return;
         }
@@ -164,6 +182,16 @@ impl Visitor for Walk {
         if select.into.is_some() {
             self.raise(Class::Ddl);
         }
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        self.calls |= impure_expr(expr);
+        ControlFlow::Continue(())
+    }
+
+    fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
+        self.calls |= impure_table(factor);
         ControlFlow::Continue(())
     }
 

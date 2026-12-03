@@ -6,11 +6,12 @@
 //! Field names are the app's (`packages/domain/src/gateway/ports.ts`, `TokenExchange`,
 //! `ForgetTarget`, `SealedTokenRef`) in snake case; `104/13` maps them.
 
-use bma_types::{ConnectionId, OrgId};
+use bma_types::{ConnectionId, ItemId, OrgId};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::message::WireItem;
 use crate::schema::Uuid;
 
 /// `oauth.exchange`: one authorization code to trade at the token endpoint. No `Debug`: it
@@ -44,6 +45,48 @@ pub struct ExchangeRequest {
     pub redirect_uri: String,
     /// The client id: our client ID metadata document's URL, or one the person pasted.
     pub client_id: String,
+    /// A confidential client's secret, when the client has one. Kept with the sealed set, so
+    /// every later refresh and revocation authenticates with it too.
+    #[serde(default)]
+    pub client_secret: Option<ClientSecret>,
+}
+
+/// How a confidential client authenticates at the token endpoint (RFC 6749 section 2.3.1, the
+/// `token_endpoint_auth_method` of RFC 8414 metadata).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientAuth {
+    /// `authorization: Basic` of the form-encoded client id and secret. The default, as RFC 8414
+    /// makes it.
+    #[default]
+    ClientSecretBasic,
+    /// `client_secret` in the form body.
+    ClientSecretPost,
+}
+
+/// A confidential client's secret: a reference to a sealed item like any other, resolved on the
+/// executor and sent only to the token endpoint's host and port, which its sealed binding must
+/// admit. Never answered, never in a refusal.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ClientSecret {
+    /// `bma://`, `op://` or `bw://` text.
+    pub reference: String,
+    /// The sealed item behind it.
+    #[schemars(with = "Uuid")]
+    pub item: ItemId,
+    /// Revoked by a person.
+    #[serde(default)]
+    pub revoked: bool,
+    /// Unix seconds.
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    /// The sealed items: the secret's, and its adapter's for an `op://` or `bw://` reference.
+    /// Each at the version the app holds current.
+    pub items: Vec<WireItem>,
+    /// How it is sent.
+    #[serde(default)]
+    pub method: ClientAuth,
 }
 
 /// `oauth.refresh`: refresh the set a reference names, now.
@@ -60,6 +103,10 @@ pub struct RefreshRequest {
     pub connection: ConnectionId,
     /// What `exchange` answered.
     pub secret_ref: String,
+    /// A new client secret (the client's was rotated): used for this refresh and kept with the
+    /// set from then on. Absent: the one sealed with the set, if any.
+    #[serde(default)]
+    pub client_secret: Option<ClientSecret>,
 }
 
 /// `oauth.forget`: destroy the set one reference or one attempt names, and only it. Exactly one

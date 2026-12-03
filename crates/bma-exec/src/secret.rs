@@ -1,14 +1,17 @@
 //! Step 4: the connection's secret, resolved by `bma-resolve` from the sealed items the request
 //! carries. Runs on the blocking pool: a vendor source is a child process with a deadline.
+//! [`with_resolver`] is the one way this crate runs the resolver (stdio env and the OAuth client
+//! secret use it too).
 
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 use bma_broker::{Binding, HostPattern, Refusal};
 use bma_resolve::{
-    Reference, ResolveInput, Resolved, Resolver, SealedItem, SecretControl, SecretRef, VaultKind,
+    Cache, Reference, ResolveInput, Resolved, Resolver, SealedItem, SecretControl, SecretRef,
+    Source, VaultKind,
 };
-use bma_types::Code;
+use bma_types::{Code, OrgId};
 use bma_vault::ItemAddress;
 use bma_vault::hpke::PublicKeyBytes;
 
@@ -34,16 +37,8 @@ pub async fn resolve(exec: &Executor, request: &ExecRequest) -> Result<Option<Re
         .iter()
         .map(|f| secret_ref(&f.reference, f.item))
         .collect::<Result<Vec<_>, _>>()?;
-    let items = request
-        .items
-        .iter()
-        .map(|item| sealed(request, item))
-        .collect::<Result<Vec<_>, _>>()?;
-    let current: Vec<_> = request
-        .items
-        .iter()
-        .map(|item| (item.item_id, item.version))
-        .collect();
+    let items = sealed_items(request.org, &request.items)?;
+    let current = current_of(&request.items);
     let control = SecretControl {
         revoked: spec.revoked,
         expires_at: spec.expires_at,
@@ -52,21 +47,7 @@ pub async fn resolve(exec: &Executor, request: &ExecRequest) -> Result<Option<Re
     let row_hosts = request.connection.hosts.clone();
     let deadline =
         Instant::now() + SOURCE_DEADLINE.min(bma_broker::Limits::from(request.limits).deadline);
-    let parts = &exec.parts;
-    let (keyring, op, bw, clock) = (
-        parts.keyring.clone(),
-        parts.op.clone(),
-        parts.bw.clone(),
-        parts.clock.clone(),
-    );
-    let cache = exec.cache.clone();
-    let run = move || {
-        let resolver = Resolver {
-            keyring: keyring.as_ref(),
-            op: op.as_deref().map(|s| s as &dyn bma_resolve::Source),
-            bw: bw.as_deref().map(|s| s as &dyn bma_resolve::Source),
-            clock: clock.as_ref(),
-        };
+    let resolved = with_resolver(exec, move |resolver, cache| {
         let input = ResolveInput {
             org,
             connection_id,
@@ -78,21 +59,74 @@ pub async fn resolve(exec: &Executor, request: &ExecRequest) -> Result<Option<Re
             current: &current,
             deadline,
         };
-        let mut cache = cache.lock().map_err(|_| Code::SecretSourceUnavailable)?;
-        resolver.resolve(&input, &mut cache)
-    };
-    let resolved = tokio::task::spawn_blocking(run)
-        .await
-        .map_err(|_| Refusal::from(Code::SecretSourceUnavailable))??;
+        Ok(resolver.resolve(&input, cache)?)
+    })
+    .await?;
     Ok(Some(resolved))
 }
 
-fn secret_ref(text: &str, item: bma_types::ItemId) -> Result<SecretRef, Refusal> {
+/// Runs `run` on the blocking pool with this executor's resolver and value cache: a vendor
+/// source is a child process with a deadline. The cache locks itself only to look up and store,
+/// so concurrent calls never wait on each other's vendor fetch.
+///
+/// # Errors
+///
+/// `run`'s refusal, or `X_SECRET_SOURCE_UNAVAILABLE` when the blocking task did not finish.
+pub(crate) async fn with_resolver<T, F>(exec: &Executor, run: F) -> Result<T, Refusal>
+where
+    T: Send + 'static,
+    F: FnOnce(&Resolver<'_>, &Cache) -> Result<T, Refusal> + Send + 'static,
+{
+    let parts = &exec.parts;
+    let (keyring, op, bw, clock) = (
+        parts.keyring.clone(),
+        parts.op.clone(),
+        parts.bw.clone(),
+        parts.clock.clone(),
+    );
+    let cache = exec.cache.clone();
+    let task = move || {
+        let resolver = Resolver {
+            keyring: keyring.as_ref(),
+            op: op.as_deref().map(|s| s as &dyn Source),
+            bw: bw.as_deref().map(|s| s as &dyn Source),
+            clock: clock.as_ref(),
+        };
+        run(&resolver, &cache)
+    };
+    tokio::task::spawn_blocking(task)
+        .await
+        .map_err(|_| Refusal::from(Code::SecretSourceUnavailable))?
+}
+
+/// A reference's text, parsed, with the sealed item behind it.
+///
+/// # Errors
+///
+/// `X_SECRET_REFERENCE_INVALID`.
+pub(crate) fn secret_ref(text: &str, item: bma_types::ItemId) -> Result<SecretRef, Refusal> {
     let reference = Reference::from_str(text).map_err(Refusal::from)?;
     Ok(SecretRef { reference, item })
 }
 
-fn sealed(request: &ExecRequest, item: &WireItem) -> Result<SealedItem, Refusal> {
+/// The version of each item a message carries, as the app holds it current.
+pub(crate) fn current_of(items: &[WireItem]) -> Vec<(bma_types::ItemId, u64)> {
+    items
+        .iter()
+        .map(|item| (item.item_id, item.version))
+        .collect()
+}
+
+/// A message's sealed items, in `org`.
+///
+/// # Errors
+///
+/// `X_BROKER_REQUEST_INVALID` for a signer key of the wrong length.
+pub(crate) fn sealed_items(org: OrgId, items: &[WireItem]) -> Result<Vec<SealedItem>, Refusal> {
+    items.iter().map(|item| sealed(org, item)).collect()
+}
+
+fn sealed(org: OrgId, item: &WireItem) -> Result<SealedItem, Refusal> {
     let signer: PublicKeyBytes = item
         .signer
         .as_slice()
@@ -100,7 +134,7 @@ fn sealed(request: &ExecRequest, item: &WireItem) -> Result<SealedItem, Refusal>
         .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("items"))?;
     Ok(SealedItem {
         address: ItemAddress {
-            org: request.org,
+            org,
             item: item.item_id,
             version: item.version,
         },

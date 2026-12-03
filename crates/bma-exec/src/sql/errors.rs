@@ -1,15 +1,13 @@
 //! Step 12: driver errors as refusals. A connection error is a fixed cause: never the driver's
 //! text, which can name the host, the user or the connection string. A statement error keeps the
-//! database's code and message, scrubbed of the password's forms and cut short, so the agent can
-//! correct its statement; a syntax error keeps only its position.
+//! database's SQLSTATE (and MySQL's error number) with a fixed description of that code or its
+//! class: never the server's message, which quotes row data (`invalid input syntax for type
+//! integer: "<value>"`) and object names. A syntax error keeps only its position.
 
-use bma_broker::{Needles, Refusal};
+use bma_broker::Refusal;
 use bma_types::Code;
 use sqlx::mysql::MySqlDatabaseError;
 use sqlx::postgres::{PgDatabaseError, PgErrorPosition};
-
-/// The longest database message a cause carries.
-pub const MAX_CAUSE: usize = 200;
 
 /// An error while connecting or signing in.
 #[must_use]
@@ -35,7 +33,7 @@ pub fn connect(error: &sqlx::Error) -> Refusal {
 
 /// An error while running the session's statements or the caller's.
 #[must_use]
-pub fn statement(error: &sqlx::Error, needles: &Needles) -> Refusal {
+pub fn statement(error: &sqlx::Error) -> Refusal {
     let sqlx::Error::Database(db) = error else {
         return match error {
             sqlx::Error::ColumnDecode { .. } | sqlx::Error::Decode(_) => {
@@ -64,16 +62,53 @@ pub fn statement(error: &sqlx::Error, needles: &Needles) -> Refusal {
         (state, _) if state.starts_with("08") => Code::SqlConnect,
         _ => Code::SqlDialect,
     };
-    let (message, _) = needles.scrub_str(db.message());
-    let mut cause = format!("{state}: {message}");
-    if cause.len() > MAX_CAUSE {
-        let mut end = MAX_CAUSE;
-        while !cause.is_char_boundary(end) {
-            end -= 1;
-        }
-        cause.truncate(end);
-    }
+    let cause = match number {
+        Some(number) => format!("{state} ({number}): {}", describe(&state, Some(number))),
+        None => format!("{state}: {}", describe(&state, None)),
+    };
     Refusal::from(code).with_cause(cause)
+}
+
+/// A fixed description of `state` (and MySQL's `number`): the code's own when it is a common
+/// one, else its class's.
+#[must_use]
+pub fn describe(state: &str, number: Option<u16>) -> &'static str {
+    match (state, number) {
+        ("42501", _) | (_, Some(1142 | 1143 | 1227 | 1370)) => "insufficient privilege",
+        ("42P01", _) | (_, Some(1146)) => "undefined table",
+        ("42703", _) | (_, Some(1054)) => "undefined column",
+        ("42883", _) | (_, Some(1305)) => "undefined function",
+        ("23505", _) | (_, Some(1062)) => "unique violation",
+        ("23503", _) | (_, Some(1451 | 1452)) => "foreign key violation",
+        ("23502", _) | (_, Some(1048)) => "not null violation",
+        ("23514", _) | (_, Some(3819)) => "check violation",
+        ("22P02", _) | (_, Some(1366)) => "invalid value for the type",
+        ("22012", _) | (_, Some(1365)) => "division by zero",
+        ("40P01", _) | (_, Some(1213)) => "deadlock",
+        ("40001", _) => "serialization failure",
+        ("25006", _) | (_, Some(1792)) => "read-only transaction",
+        ("57014", _) | (_, Some(3024 | 1317)) => "statement cancelled",
+        ("55P03", _) | (_, Some(1205 | 3572)) => "lock not available",
+        _ => match state.get(..2) {
+            Some("0A") => "feature not supported",
+            Some("21") => "cardinality violation",
+            Some("22") => "data exception",
+            Some("23") => "integrity constraint violation",
+            Some("25") => "invalid transaction state",
+            Some("28") => "invalid authorization",
+            Some("2B" | "2D" | "3B") => "invalid transaction state",
+            Some("40") => "transaction rollback",
+            Some("42") => "syntax error or access rule violation",
+            Some("53") => "insufficient resources",
+            Some("54") => "program limit exceeded",
+            Some("55") => "object not in prerequisite state",
+            Some("57") => "operator intervention",
+            Some("58") => "system error",
+            Some("P0") => "raised by a function",
+            Some("XX") => "internal error",
+            _ => "database error",
+        },
+    }
 }
 
 /// `syntax error at position N`: the position only, never the text around it.
@@ -84,5 +119,19 @@ fn syntax(db: &dyn sqlx::error::DatabaseError) -> String {
     {
         Some(PgErrorPosition::Original(at)) => format!("syntax error at position {at}"),
         _ => "syntax error".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_description_is_fixed_text() {
+        assert_eq!(describe("22P02", None), "invalid value for the type");
+        assert_eq!(describe("22007", None), "data exception");
+        assert_eq!(describe("HY000", Some(1146)), "undefined table");
+        assert_eq!(describe("HY000", Some(9999)), "database error");
+        assert_eq!(describe("", None), "database error");
     }
 }

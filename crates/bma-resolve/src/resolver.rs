@@ -43,7 +43,9 @@ impl Resolver<'_> {
     /// `X_SECRET_REFERENCE_INVALID`, `X_HELPER_REQUIRED`, `X_SECRET_DECRYPT_FAILED`,
     /// `X_SECRET_FORMAT_UNSUPPORTED`, `X_SECRET_SOURCE_UNAVAILABLE`, `X_SECRET_VERSION_CONFLICT`,
     /// and the broker's refusal of a sealed binding or injection.
-    pub fn resolve(&self, input: &ResolveInput<'_>, cache: &mut Cache) -> Result<Resolved, Code> {
+    ///
+    /// `cache` is locked only to look a value up and to store one, never across a vendor fetch.
+    pub fn resolve(&self, input: &ResolveInput<'_>, cache: &Cache) -> Result<Resolved, Code> {
         let now = self.clock.now();
         if input.control.revoked {
             return Err(Code::SecretRevoked);
@@ -99,7 +101,7 @@ impl Resolver<'_> {
         &self,
         input: &ResolveInput<'_>,
         reference: &SecretRef,
-        cache: &mut Cache,
+        cache: &Cache,
         now: u64,
         depth: usize,
     ) -> Result<Resolved, Code> {
@@ -143,7 +145,7 @@ impl Resolver<'_> {
         input: &ResolveInput<'_>,
         external: &ExternalRef,
         key: &CacheKey,
-        cache: &mut Cache,
+        cache: &Cache,
         now: u64,
         depth: usize,
     ) -> Result<SecretBytes, Code> {

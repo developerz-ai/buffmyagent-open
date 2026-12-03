@@ -671,9 +671,11 @@ dependencies = [
 name = "bma-resolve"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "bma-broker",
  "bma-types",
  "bma-vault",
+ "rustix",
  "serde",
  "serde_json",
  "zeroize",

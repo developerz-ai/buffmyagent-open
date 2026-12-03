@@ -12,6 +12,7 @@ use bma_types::{Code, ItemId};
 
 use crate::executor::Executor;
 use crate::message::ExecRequest;
+use crate::oauth::client::{ClientCredential, or_sealed};
 use crate::oauth::custody::{Current, OAuthCustody, TokenKey};
 use crate::oauth::endpoint::{self, Origin};
 use crate::oauth::name_of;
@@ -30,7 +31,8 @@ async fn current(custody: &OAuthCustody, key: &TokenKey) -> Result<Current, Refu
         .ok_or_else(|| Code::SecretNotFound.into())
 }
 
-/// Replaces version `stale` with a refreshed set, unless another holder already did.
+/// Replaces version `stale` with a refreshed set, unless another holder already did. `client`
+/// replaces the set's client secret (a rotated one); `None` keeps the sealed one.
 ///
 /// # Errors
 ///
@@ -42,6 +44,7 @@ pub(crate) async fn renew(
     custody: &OAuthCustody,
     key: &TokenKey,
     stale: u64,
+    client: Option<ClientCredential>,
 ) -> Result<Current, Refusal> {
     let guard = match custody.lease.acquire(key, LEASE_WAIT).await {
         Ok(guard) => guard,
@@ -59,13 +62,16 @@ pub(crate) async fn renew(
         return Ok(held);
     }
     let set = &held.set;
-    let answer = endpoint::post(exec, &set.token_endpoint, set.refresh_form()?).await?;
+    let client = or_sealed(client, set.client.as_ref());
+    let form = set.refresh_form(client.as_ref())?;
+    let auth = client.as_ref().map(|c| (c, set.client_id.as_str()));
+    let answer = endpoint::post(exec, &set.token_endpoint, form, auth).await?;
     let origin = Origin {
         token_endpoint: set.token_endpoint.clone(),
         client_id: set.client_id.clone(),
         resource: set.resource.clone(),
     };
-    let renewed = endpoint::granted(&answer)?.into_set(exec.now(), origin, Some(set));
+    let renewed = endpoint::granted(&answer)?.into_set(exec.now(), origin, Some(set), client);
     custody.vault.put(key, Some(stale), renewed).await?;
     let written = current(custody, key).await;
     drop(guard);
@@ -90,7 +96,7 @@ async fn for_call(
             Ok(held)
         };
     }
-    renew(exec, custody, key, held.version).await
+    renew(exec, custody, key, held.version, None).await
 }
 
 /// Which custodied token a call used.
@@ -155,7 +161,7 @@ pub(crate) async fn after_unauthorized(
     if held.version == token.version && held.set.refresh_token.is_none() {
         return Ok(None);
     }
-    let fresh = renew(exec, custody, &token.key, token.version).await?;
+    let fresh = renew(exec, custody, &token.key, token.version, None).await?;
     Ok(Some(resolved(&fresh, token.item)?))
 }
 

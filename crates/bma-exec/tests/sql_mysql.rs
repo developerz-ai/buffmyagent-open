@@ -276,6 +276,8 @@ async fn classes_are_refused_or_gated_before_any_dial() {
         ("write", "GRANT ALL ON *.* TO 'x'@'%'", "X_SQL_DIALECT"),
         ("write", "DROP TABLE t", "X_HELPER_APPROVAL_REFUSED"),
         ("write", "SELEC 1", "X_HELPER_APPROVAL_REFUSED"),
+        // The parser cannot see into a function: on a write connection it is gated.
+        ("write", "SELECT my_func()", "X_HELPER_APPROVAL_REFUSED"),
     ] {
         let result = run(
             &helper,
@@ -288,6 +290,7 @@ async fn classes_are_refused_or_gated_before_any_dial() {
             want == "X_HELPER_APPROVAL_REFUSED"
         );
     }
-    // An unparsed statement is gated as destructive.
-    assert_eq!(*gate.0.lock().unwrap(), ["destructive", "destructive"]);
+    // An unparsed statement and a call off the pure list are gated as destructive.
+    let seen = gate.0.lock().unwrap().clone();
+    assert_eq!(seen, ["destructive", "destructive", "destructive"]);
 }

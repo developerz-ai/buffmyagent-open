@@ -152,10 +152,13 @@ impl TokenVault for MemoryVault {
     }
 }
 
-/// A mutex per token set, in this process.
+type Locks = Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>;
+
+/// A mutex per token set, in this process. An entry lives only while someone holds or waits
+/// for it, so the table does not grow with every set ever refreshed.
 #[derive(Default)]
 pub struct MemoryLease {
-    locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    locks: Locks,
 }
 
 impl MemoryLease {
@@ -163,6 +166,39 @@ impl MemoryLease {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// How many token sets have a holder or a waiter now.
+    #[must_use]
+    pub fn entries(&self) -> usize {
+        self.locks.lock().map_or(0, |locks| locks.len())
+    }
+}
+
+/// Drops `path`'s entry when nobody but the table refers to it. Every clone is taken under the
+/// table's lock, so the count read here cannot race a new waiter.
+fn release(locks: &Locks, path: &str) {
+    if let Ok(mut locks) = locks.lock()
+        && locks
+            .get(path)
+            .is_some_and(|lock| Arc::strong_count(lock) == 1)
+    {
+        locks.remove(path);
+    }
+}
+
+/// A held lease: unlocks, then drops the entry if no one waits for it.
+struct Held {
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    locks: Locks,
+    path: String,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // The guard owns a clone of the entry: it goes first, so the count can reach one.
+        drop(self.guard.take());
+        release(&self.locks, &self.path);
     }
 }
 
@@ -173,17 +209,24 @@ impl RefreshLease for MemoryLease {
         wait: Duration,
     ) -> BoxFuture<'a, Result<LeaseGuard, Refusal>> {
         Box::pin(async move {
+            let path = key.lease_path();
             let lock = {
                 let mut locks = self
                     .locks
                     .lock()
                     .map_err(|_| Refusal::from(Code::SecretLocked))?;
-                locks.entry(key.lease_path()).or_default().clone()
+                locks.entry(path.clone()).or_default().clone()
             };
-            let held = tokio::time::timeout(wait, lock.lock_owned())
-                .await
-                .map_err(|_| Refusal::from(Code::SecretLocked))?;
-            Ok(LeaseGuard::new(Box::new(held)))
+            let held = tokio::time::timeout(wait, lock.lock_owned()).await;
+            let Ok(guard) = held else {
+                release(&self.locks, &path);
+                return Err(Refusal::from(Code::SecretLocked));
+            };
+            Ok(LeaseGuard::new(Box::new(Held {
+                guard: Some(guard),
+                locks: self.locks.clone(),
+                path,
+            })))
         })
     }
 }
@@ -205,5 +248,45 @@ impl OAuthCustody {
             vault: Arc::new(MemoryVault::new()),
             lease: Arc::new(MemoryLease::new()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(n: u128) -> TokenKey {
+        TokenKey {
+            org: OrgId::from_u128(1),
+            connection: ConnectionId::from_u128(n),
+            name: format!("oauth-{n}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_lease_table_shrinks_back_when_nobody_holds_or_waits() {
+        let lease = Arc::new(MemoryLease::new());
+        let short = Duration::from_millis(20);
+        for n in 0..50 {
+            drop(lease.acquire(&key(n), short).await.unwrap());
+        }
+        assert_eq!(lease.entries(), 0, "released leases are not kept");
+        // A waiter that gives up leaves only the holder's entry, and that goes with the holder.
+        let held = lease.acquire(&key(1), short).await.unwrap();
+        let refused = lease.acquire(&key(1), short).await.err().unwrap();
+        assert_eq!(refused.code, Code::SecretLocked);
+        assert_eq!(lease.entries(), 1);
+        // A waiter still queued when the holder lets go keeps the entry, then takes the lease.
+        let waiting = {
+            let lease = lease.clone();
+            tokio::spawn(async move {
+                let guard = lease.acquire(&key(1), Duration::from_secs(5)).await;
+                guard.map(drop).is_ok()
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(held);
+        assert!(waiting.await.unwrap());
+        assert_eq!(lease.entries(), 0);
     }
 }

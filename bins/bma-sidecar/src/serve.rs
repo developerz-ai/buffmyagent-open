@@ -90,7 +90,7 @@ fn connect(
 ) {
     let service = TowerToHyperService::new(router.clone());
     let heard = heard.clone();
-    connections.spawn(async move {
+    track(connections, async move {
         let mut builder = http1::Builder::new();
         builder
             .timer(TokioTimer::new())
@@ -108,6 +108,13 @@ fn connect(
             }
         }
     });
+}
+
+/// Spawns `connection` into `connections` after dropping every connection that already ended,
+/// so the set holds the open connections only, not every one since start.
+fn track(connections: &mut JoinSet<()>, connection: impl Future<Output = ()> + Send + 'static) {
+    while connections.try_join_next().is_some() {}
+    connections.spawn(connection);
 }
 
 async fn stopped(mut heard: watch::Receiver<bool>) {
@@ -134,5 +141,21 @@ pub async fn signal() {
     #[cfg(not(unix))]
     {
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn ended_connections_are_dropped_as_new_ones_arrive() {
+        let mut connections = JoinSet::new();
+        for _ in 0..10_000 {
+            track(&mut connections, async {});
+            // On one thread the spawned task runs, and ends, at this yield.
+            tokio::task::yield_now().await;
+        }
+        assert!(connections.len() <= 2, "{} kept", connections.len());
     }
 }

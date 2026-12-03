@@ -5,6 +5,9 @@
 use bma_exec::message::Dialect::{self, Mysql, Postgres};
 use bma_exec::sql::classify;
 
+#[path = "sql_support/calls_cases.rs"]
+mod calls_cases;
+
 /// `(dialect, statement, class)`.
 const CASES: &[(Dialect, &str, &str)] = &[
     // read

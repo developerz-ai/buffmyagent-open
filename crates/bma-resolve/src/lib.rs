@@ -9,6 +9,7 @@
 //! | [`cache`] | External values, 60 seconds, 256 entries, zeroized on eviction |
 //! | [`convert`] | The sealed binding and injection as `bma_broker`'s `Binding` and `Injection` |
 //! | [`subprocess`] | The hardened runner the vendor CLIs run under |
+//! | `child` | Its child: pipes within caps, the deadline, the process group killed past it |
 //! | [`op`] | 1Password, through `op` 2.x |
 //! | [`bw`] | Bitwarden Secrets Manager, through `bws` 1.x |
 //!
@@ -16,6 +17,7 @@
 
 pub mod bw;
 pub mod cache;
+mod child;
 pub mod convert;
 mod input;
 pub mod keyring;

@@ -13,33 +13,19 @@ use std::time::{Duration, Instant};
 use bma_resolve::{Cache, HelperKeyring, OpRegion, OpSource, Resolver, Source, locate, op::MAJOR};
 use bma_types::Code;
 use bma_vault::ExternalSource;
-use fake_cli::{Dir, Refused, soon, token};
+use fake_cli::{Dir, RECORDING, Refused, fake_op, op_token, soon, token};
 
 const SECRET: &str = "not-a-real-op-value";
-const TOKEN: &str = "ops_not-a-real-service-token";
-
-/// A fake `op` 2.30.0 whose `read` runs `body`.
-fn fake_op(dir: &Dir, body: &str) -> OpSource {
-    let script = dir.script(
-        "op",
-        &format!("if [ \"$1\" = \"--version\" ]; then echo 2.30.0; exit 0; fi\n{body}"),
-    );
-    let cli = locate(&[script], MAJOR, &dir.scratch()).unwrap();
-    OpSource::new(cli, OpRegion::Com).unwrap()
-}
-
-/// Records argv, the environment (linux), the `HOME` listing, then prints the secret.
-const RECORDING: &str = r#"printf '%s\n' "$@" > "$D/args"
-/bin/cat /proc/$$/environ > "$D/env" 2>/dev/null
-/bin/ls -ld "$HOME" > "$D/home"
-printf '%s' 'not-a-real-op-value'"#;
-
 #[test]
 fn argv_is_the_rebuilt_reference_and_never_the_token() {
     let dir = Dir::new("op-argv");
     let op = fake_op(&dir, RECORDING);
     let value = op
-        .fetch("agents/my%20item/login/password", &token(TOKEN), soon())
+        .fetch(
+            "agents/my%20item/login/password",
+            &token(&op_token()),
+            soon(),
+        )
         .unwrap();
     assert_eq!(value.expose(), SECRET.as_bytes());
     let args = dir.read("args");
@@ -47,7 +33,7 @@ fn argv_is_the_rebuilt_reference_and_never_the_token() {
         args.lines().collect::<Vec<_>>(),
         ["read", "--no-newline", "op://agents/my item/login/password"]
     );
-    assert!(!args.contains(TOKEN));
+    assert!(!args.contains(&op_token()));
     // HOME was a fresh 0700 directory, removed after the call.
     assert!(
         dir.read("home").starts_with("drwx------"),
@@ -62,14 +48,14 @@ fn argv_is_the_rebuilt_reference_and_never_the_token() {
 fn the_child_environment_holds_only_the_token_and_home() {
     let dir = Dir::new("op-env");
     let op = fake_op(&dir, RECORDING);
-    op.fetch("agents/example/credential", &token(TOKEN), soon())
+    op.fetch("agents/example/credential", &token(&op_token()), soon())
         .unwrap();
     let env = dir.read("env");
     let mut vars: Vec<&str> = env.split('\0').filter(|v| !v.is_empty()).collect();
     vars.sort_unstable();
     assert_eq!(vars.len(), 2, "{vars:?}");
     assert!(vars[0].starts_with("HOME="));
-    assert_eq!(vars[1], format!("OP_SERVICE_ACCOUNT_TOKEN={TOKEN}"));
+    assert_eq!(vars[1], format!("OP_SERVICE_ACCOUNT_TOKEN={}", op_token()));
     assert!(!PathBuf::from(&vars[0]["HOME=".len()..]).exists());
 }
 
@@ -81,7 +67,7 @@ fn a_child_past_the_deadline_is_killed_and_reaped() {
     let refused = op
         .fetch(
             "agents/example/credential",
-            &token(TOKEN),
+            &token(&op_token()),
             Instant::now() + Duration::from_millis(400),
         )
         .refused();
@@ -101,7 +87,7 @@ fn a_secret_on_stderr_never_reaches_the_refusal() {
     let canary = "not-a-real-canary-7731";
     let op = fake_op(&dir, &format!("echo '{canary}' >&2\nexit 1"));
     let refused = op
-        .fetch("agents/example/credential", &token(TOKEN), soon())
+        .fetch("agents/example/credential", &token(&op_token()), soon())
         .refused();
     assert_eq!(refused, Code::SecretSourceUnavailable);
     let shown = format!("{refused:?} {refused}");
@@ -119,7 +105,7 @@ fn exit_states_map_to_codes() {
     );
     assert_eq!(
         missing
-            .fetch("agents/example/credential", &token(TOKEN), soon())
+            .fetch("agents/example/credential", &token(&op_token()), soon())
             .refused(),
         Code::SecretNotFound
     );
@@ -129,14 +115,14 @@ fn exit_states_map_to_codes() {
         "echo '[ERROR] invalid service account token' >&2\nexit 1",
     );
     assert_eq!(
-        auth.fetch("agents/example/credential", &token(TOKEN), soon())
+        auth.fetch("agents/example/credential", &token(&op_token()), soon())
             .refused(),
         Code::SecretSourceUnavailable
     );
     let dir = Dir::new("op-big");
     let big = fake_op(&dir, "/bin/dd if=/dev/zero bs=1024 count=80 2>/dev/null");
     assert_eq!(
-        big.fetch("agents/example/credential", &token(TOKEN), soon())
+        big.fetch("agents/example/credential", &token(&op_token()), soon())
             .refused(),
         Code::SecretSourceUnavailable
     );
@@ -144,7 +130,8 @@ fn exit_states_map_to_codes() {
     let dir = Dir::new("op-path");
     let op = fake_op(&dir, RECORDING);
     assert_eq!(
-        op.fetch("agents/../x", &token(TOKEN), soon()).refused(),
+        op.fetch("agents/../x", &token(&op_token()), soon())
+            .refused(),
         Code::SecretReferenceInvalid
     );
     assert!(dir.read("args").is_empty());
@@ -218,7 +205,7 @@ fn the_resolver_reads_op_with_the_adapter_token() {
         sealed(
             ORG,
             item_id(9),
-            &plain(value(common::TOKEN), "my.1password.com"),
+            &plain(value(op_token().as_bytes()), "my.1password.com"),
             &world.helper,
         ),
     ];
@@ -231,12 +218,12 @@ fn the_resolver_reads_op_with_the_adapter_token() {
     };
     let reference = common::flow::op(item_id(2));
     let resolved = resolver
-        .resolve(&input(&reference, &[], &[], &items), &mut Cache::new())
+        .resolve(&input(&reference, &[], &[], &items), &Cache::new())
         .unwrap();
     assert_eq!(resolved.secret.expose(), FETCHED);
     #[cfg(target_os = "linux")]
-    assert!(dir.read("env").contains(&format!(
-        "{}={}",
-        "OP_SERVICE_ACCOUNT_TOKEN", "not-a-real-vendor-token"
-    )));
+    assert!(
+        dir.read("env")
+            .contains(&format!("{}={}", "OP_SERVICE_ACCOUNT_TOKEN", op_token()))
+    );
 }

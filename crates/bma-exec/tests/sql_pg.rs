@@ -269,3 +269,17 @@ async fn the_probe_warns_a_read_connection_whose_role_can_write() {
     assert_eq!(report.warnings, [bma_exec::sql::WRITE_WARNING]);
     assert!(!report.server_version.is_empty());
 }
+
+#[tokio::test]
+async fn limits_errors_and_calls_hold() {
+    let Some(mut db) = admin::pg().await else {
+        return;
+    };
+    let (role, table) = owner(&mut db).await;
+    sql_support::cases::the_byte_budget_cuts_wide_rows(&db, &role).await;
+    sql_support::cases::a_statement_error_carries_no_row_data(&db, &role).await;
+    sql_support::cases::a_writing_function_on_a_write_connection_is_unknown(&mut db, &role, &table)
+        .await;
+    let (role, table) = owner(&mut db).await;
+    sql_support::cases::commit_runs_inside_the_deadline(&mut db, &role, &table).await;
+}

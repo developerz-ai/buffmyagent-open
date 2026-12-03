@@ -5,12 +5,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use bma_sidecar::config::{Config, ConfigError, ProbeConfig};
 use bma_sidecar::harden::{HardenError, refuse_database_env};
 use bma_sidecar::probe::{self, Reach};
+use bma_sidecar::wiring::{self, OpError};
+use bma_types::Code;
 
 const BIN: &str = env!("CARGO_BIN_EXE_bma-sidecar");
 const TOKEN: &str = "test-token-test-token-test-token-test";
@@ -96,6 +99,13 @@ fn config_takes_the_tokens_out_and_checks_every_value() {
         (8443, 9090, 2)
     );
     assert!(config.tokens.admits(TOKEN.as_bytes()));
+    assert_eq!(config.scratch, Path::new("/tmp"));
+    let set = Config::from_vars(&mut vars(&[
+        ("BROKER_APP_TOKEN", TOKEN),
+        ("BROKER_SCRATCH_DIR", "/scratch"),
+    ]))
+    .unwrap();
+    assert_eq!(set.scratch, Path::new("/scratch"));
     assert_eq!(format!("{:?}", config.tokens), "AppTokens(..)");
     let cases: &[(&[(&str, &str)], ConfigError)] = &[
         (
@@ -116,6 +126,10 @@ fn config_takes_the_tokens_out_and_checks_every_value() {
         (
             &[("BROKER_APP_TOKEN", TOKEN), ("ROLE", "web")],
             ConfigError::UnknownRole,
+        ),
+        (
+            &[("BROKER_APP_TOKEN", TOKEN), ("BROKER_SCRATCH_DIR", "tmp")],
+            ConfigError::BadScratch,
         ),
     ];
     for (pairs, expected) in cases {
@@ -150,4 +164,32 @@ async fn the_probe_fails_closed() {
     assert!(!passed(judge(&[&closed, &open_addr], None)).await);
     assert!(!passed(judge(&[&closed], Some(&closed))).await);
     assert!(!passed(judge(&["no-such-host.invalid:80"], None)).await);
+}
+
+#[test]
+fn op_refuses_to_start_without_a_writable_scratch_dir() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sidecar-op");
+    std::fs::create_dir_all(&dir).unwrap();
+    let missing = dir.join("no-such-dir");
+    // No op in the image: the scratch directory is not needed.
+    assert!(matches!(
+        wiring::op_source(&dir.join("no-op"), &missing),
+        Ok(None)
+    ));
+    // An op that is not op 2.x.
+    let op = dir.join("op");
+    std::fs::write(&op, b"not op").unwrap();
+    assert_eq!(
+        wiring::op_source(&op, &missing).err(),
+        Some(OpError::ScratchNotWritable(missing.clone()))
+    );
+    assert_eq!(
+        wiring::op_source(&op, &dir).err(),
+        Some(OpError::Unusable(Code::SecretSourceUnavailable))
+    );
+    let said = OpError::ScratchNotWritable(missing).to_string();
+    assert!(
+        said.contains("BROKER_SCRATCH_DIR") && said.contains("emptyDir"),
+        "{said}"
+    );
 }

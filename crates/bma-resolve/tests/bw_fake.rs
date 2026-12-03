@@ -224,3 +224,59 @@ fn regions_name_their_hosts() {
     );
     assert_eq!(two.unwrap_err(), Code::SecretSourceUnavailable);
 }
+
+/// A clock other threads may read.
+struct Fixed;
+
+impl bma_resolve::Clock for Fixed {
+    fn now(&self) -> u64 {
+        1_900_000_000
+    }
+}
+
+#[test]
+fn a_slow_listing_does_not_hold_up_another_projects_lookup() {
+    let slow = "0192f0c0-aaaa-7000-8000-0000000000aa";
+    let dir = Dir::new("bw-slow");
+    // The slow project's listing waits (at most 5 s) for `go`; the other answers at once.
+    let wait = format!(
+        "[ \"$last\" = \"{slow}\" ] && {{ i=0; while [ ! -f \"$D/go\" ] && [ $i -lt 100 ]; do /bin/sleep 0.05; i=$((i+1)); done; }}\nf="
+    );
+    let script = dir.script("bws", &FAKE.replacen("f=", &wait, 1));
+    for project in [PROJECT, slow] {
+        fs::write(
+            dir.file(&format!("list-{project}.json")),
+            format!("[{}]", listed(S1, "db-password")),
+        )
+        .unwrap();
+    }
+    fs::write(
+        dir.file(&format!("get-{S1}.json")),
+        format!(r#"{{"id":"{S1}","key":"db-password","value":"not-a-real-db-value"}}"#),
+    )
+    .unwrap();
+    let cli = locate(&[script], MAJOR, &dir.scratch()).unwrap();
+    let bw = BwSource::new(cli, BwRegion::Us, Fixed).unwrap();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| {
+            bw.fetch(&format!("{slow}/db-password/value"), &token(TOKEN), soon())
+                .unwrap();
+        });
+        // Let the slow listing start before the second lookup.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let at = std::time::Instant::now();
+        bw.fetch(
+            &format!("{PROJECT}/db-password/value"),
+            &token(TOKEN),
+            soon(),
+        )
+        .unwrap();
+        let took = at.elapsed();
+        fs::write(dir.file("go"), "").unwrap();
+        waiting.join().unwrap();
+        assert!(
+            took < std::time::Duration::from_secs(2),
+            "waited {took:?} on the slow listing"
+        );
+    });
+}

@@ -6,6 +6,8 @@
 //! | [`message`], [`schema`] | The messages and their schema |
 //! | [`custody`] | [`TokenVault`] and [`RefreshLease`], the seams slice 25 and `105/06` fill, and their in-memory forms |
 //! | [`token`] | [`TokenSet`], its sealed value, the form bodies: the access token only to the resource host, the refresh token only to the token endpoint host |
+//! | [`client`] | A confidential client's secret: a reference resolved here, sent only to the token endpoint host |
+//! | `form` | Form-encoded bodies, zeroed on drop |
 //! | `endpoint` | The token and revocation endpoints, through `Broker::fetch`, redirects refused |
 //! | `refresh` | Refresh before expiry, on a 401 and on request, one at a time per set |
 //!
@@ -18,8 +20,10 @@
 //! connection and attempt: the same attempt always names the same set, so `forget` by attempt
 //! needs no index and a second exchange for one attempt is `X_SECRET_VERSION_CONFLICT`.
 
+pub mod client;
 pub mod custody;
 mod endpoint;
+mod form;
 pub mod message;
 pub(crate) mod refresh;
 pub mod schema;
@@ -32,17 +36,21 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub use client::ClientCredential;
 pub use custody::{
     BoxFuture, Current, LeaseGuard, MemoryLease, MemoryVault, OAuthCustody, RefreshLease, TokenKey,
     TokenVault,
 };
-pub use message::{ExchangeRequest, ForgetRequest, Forgotten, RefreshRequest, TokenRef};
+pub use message::{
+    ClientAuth, ClientSecret, ExchangeRequest, ForgetRequest, Forgotten, RefreshRequest, TokenRef,
+};
 pub use token::TokenSet;
 
 use crate::executor::Executor;
 use crate::message::VERSION;
 use crate::oauth::endpoint::Origin;
-use crate::oauth::token::{CodeGrant, endpoint_binding};
+use crate::oauth::form::{CodeGrant, exchange_form};
+use crate::oauth::token::endpoint_binding;
 
 /// The prefix of every custodied set's name.
 const NAME_PREFIX: &str = "oauth-";
@@ -79,13 +87,21 @@ pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         client_id: &request.client_id,
         resource: &resource,
     };
-    let answer = endpoint::post(exec, &token_endpoint, token::exchange_form(&grant)).await?;
+    let client = match &request.client_secret {
+        Some(spec) => Some(
+            client::resolve(exec, request.org, request.connection, spec, &token_endpoint).await?,
+        ),
+        None => None,
+    };
+    let form = exchange_form(&grant, client.as_ref());
+    let auth = client.as_ref().map(|c| (c, request.client_id.as_str()));
+    let answer = endpoint::post(exec, &token_endpoint, form, auth).await?;
     let origin = Origin {
         token_endpoint,
         client_id: request.client_id.clone(),
         resource,
     };
-    let set = endpoint::granted(&answer)?.into_set(exec.now(), origin, None);
+    let set = endpoint::granted(&answer)?.into_set(exec.now(), origin, None, client);
     let answer = TokenRef {
         secret_ref: key.secret_ref(),
         expires_at: set.expires_at,
@@ -110,7 +126,14 @@ pub async fn refresh(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         .current(&key)
         .await?
         .ok_or(Code::SecretNotFound)?;
-    let fresh = refresh::renew(exec, custody, &key, held.version).await?;
+    let client = match &request.client_secret {
+        Some(spec) => {
+            let endpoint = &held.set.token_endpoint;
+            Some(client::resolve(exec, request.org, request.connection, spec, endpoint).await?)
+        }
+        None => None,
+    };
+    let fresh = refresh::renew(exec, custody, &key, held.version, client).await?;
     to_value(&TokenRef {
         secret_ref: key.secret_ref(),
         expires_at: fresh.set.expires_at,
@@ -152,7 +175,12 @@ pub async fn forget(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         // The refresh token goes only to the token endpoint's host: metadata that points the
         // revocation elsewhere is refused, not followed.
         endpoint_binding(&held.set.token_endpoint)?.check(&url)?;
-        let answer = endpoint::post(exec, &url, held.set.revoke_form()).await;
+        let auth = held
+            .set
+            .client
+            .as_ref()
+            .map(|c| (c, held.set.client_id.as_str()));
+        let answer = endpoint::post(exec, &url, held.set.revoke_form(), auth).await;
         revoked = answer.is_ok_and(|answer| (200..300).contains(&answer.status));
     }
     let forgotten = custody.vault.forget(&key).await?;

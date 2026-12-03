@@ -5,6 +5,9 @@
 //! success. `max_execution_time` stops a `SELECT` on the server; the client's timer, which fires
 //! first, sends `KILL QUERY` from a second connection for every other statement (an interrupted
 //! `SLEEP` returns instead of failing, so the timer is the one that decides).
+//!
+//! The whole session, from the dial through `COMMIT`, runs inside the call's deadline plus
+//! [`GRACE`]: past it the cancel guard runs and the answer is `X_SQL_TIMEOUT`.
 
 use std::time::Duration;
 
@@ -18,21 +21,22 @@ use sqlx::{
     TypeInfo,
 };
 
+use super::collect::{Budget, Collected};
 use super::errors;
 use super::guard::{CancelGuard, left, left_ms};
 use super::mysql_codec;
-use super::rows::Collected;
 use super::target::{Session, Tls};
 use crate::result::SqlColumn;
 
 /// The server's `max_execution_time` is this much later than the client's timer.
-const GRACE: Duration = Duration::from_millis(1500);
+pub const GRACE: Duration = Duration::from_millis(1500);
 
 fn options(session: &Session<'_>, addr: std::net::IpAddr) -> MySqlConnectOptions {
     let target = session.target;
     let ssl = match target.tls(addr) {
         Tls::VerifyFull => MySqlSslMode::VerifyIdentity,
-        Tls::Local => MySqlSslMode::Preferred,
+        Tls::Private => MySqlSslMode::Required,
+        Tls::Loopback => MySqlSslMode::Preferred,
     };
     MySqlConnectOptions::new()
         .host(&addr.to_string())
@@ -74,7 +78,7 @@ pub async fn connect(
     Err(last)
 }
 
-/// Runs `sql` with `params` in one transaction and reads at most `max_rows` rows.
+/// Runs `sql` with `params` in one transaction and reads the rows `budget` allows.
 ///
 /// # Errors
 ///
@@ -83,19 +87,41 @@ pub async fn run(
     session: &Session<'_>,
     sql: &str,
     params: &[SqlParam],
-    max_rows: usize,
+    budget: Budget,
 ) -> Result<Collected, Refusal> {
     let mut arguments = MySqlArguments::default();
     for (index, param) in params.iter().enumerate() {
         mysql_codec::add(&mut arguments, index, param)?;
     }
-    let needles = &session.login.needles;
+    let mut guard = None;
+    let work = transaction(session, sql, arguments, budget, &mut guard);
+    match tokio::time::timeout(left(session.until) + GRACE, work).await {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            if let Some(guard) = guard.take() {
+                guard.fire().await;
+            }
+            Err(Code::SqlTimeout.into())
+        }
+    }
+}
+
+/// The session: connect, set up, the statement under the client's timer, the end. `guard` is
+/// armed once the session's id is known and disarmed once nothing can still run on the server.
+async fn transaction(
+    session: &Session<'_>,
+    sql: &str,
+    arguments: MySqlArguments,
+    budget: Budget,
+    guard: &mut Option<CancelGuard>,
+) -> Result<Collected, Refusal> {
     let (mut connection, options) = connect(session).await?;
-    let failed = |error: sqlx::Error| errors::statement(&error, needles);
+    let failed = |error: sqlx::Error| errors::statement(&error);
     let id: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()")
         .fetch_one(&mut connection)
         .await
         .map_err(failed)?;
+    *guard = Some(CancelGuard::new(cancel(options, id)));
     let server_ms = left_ms(session.until) + GRACE.as_millis();
     // MariaDB has no `max_execution_time`: the client's timer still holds there.
     let _ = sqlx::raw_sql(AssertSqlSafe(format!(
@@ -106,6 +132,13 @@ pub async fn run(
     for setup in [
         "SET SESSION innodb_lock_wait_timeout = 5",
         "SET SESSION lock_wait_timeout = 5",
+        // A read session refuses DDL too: `START TRANSACTION READ ONLY` alone does not, since
+        // MySQL commits the transaction before a DDL statement and runs it outside.
+        if session.read_only {
+            "SET SESSION transaction_read_only = ON"
+        } else {
+            "SET SESSION transaction_read_only = OFF"
+        },
         if session.read_only {
             "START TRANSACTION READ ONLY"
         } else {
@@ -117,11 +150,10 @@ pub async fn run(
             .await
             .map_err(failed)?;
     }
-    let mut guard = CancelGuard::new(cancel(options, id));
-    let work = execute(&mut connection, sql, arguments, max_rows);
+    let needles = &session.login.needles;
+    let work = execute(&mut connection, sql, arguments, budget, needles);
     match tokio::time::timeout(left(session.until), work).await {
         Ok(Ok(collected)) => {
-            guard.disarm();
             let end = if session.read_only {
                 "ROLLBACK"
             } else {
@@ -131,19 +163,28 @@ pub async fn run(
                 .execute(&mut connection)
                 .await
                 .map_err(failed)?;
+            disarm(guard);
             let _ = connection.close().await;
             Ok(collected)
         }
         Ok(Err(error)) => {
-            guard.disarm();
+            disarm(guard);
             let _ = sqlx::raw_sql("ROLLBACK").execute(&mut connection).await;
             let _ = connection.close().await;
             Err(failed(error))
         }
         Err(_) => {
-            guard.fire().await;
+            if let Some(guard) = guard.take() {
+                guard.fire().await;
+            }
             Err(Code::SqlTimeout.into())
         }
+    }
+}
+
+fn disarm(guard: &mut Option<CancelGuard>) {
+    if let Some(guard) = guard.as_mut() {
+        guard.disarm();
     }
 }
 
@@ -151,7 +192,8 @@ async fn execute(
     connection: &mut MySqlConnection,
     sql: &str,
     arguments: MySqlArguments,
-    max_rows: usize,
+    budget: Budget,
+    needles: &bma_broker::Needles,
 ) -> Result<Collected, sqlx::Error> {
     let statement = (&mut *connection)
         .prepare_with(AssertSqlSafe(sql.to_owned()).into_sql_str(), &[])
@@ -164,25 +206,19 @@ async fn execute(
             kind: column.type_info().name().to_owned(),
         })
         .collect();
-    let mut collected = Collected {
-        columns,
-        ..Collected::default()
-    };
+    let mut collected = Collected::new(columns, budget, needles);
     let mut stream = (&mut *connection).fetch_many(statement.query_with(arguments));
     while let Some(item) = stream.try_next().await? {
         match item {
             Either::Left(done) => collected.affected += done.rows_affected(),
             Either::Right(row) => {
-                if collected.rows.len() == max_rows {
-                    collected.truncated = true;
+                let width = collected.columns.len();
+                let values = (0..width)
+                    .map(|index| mysql_codec::value(&row, index))
+                    .collect();
+                if !collected.push(values, needles) {
                     break;
                 }
-                let width = collected.columns.len();
-                collected.rows.push(
-                    (0..width)
-                        .map(|index| mysql_codec::value(&row, index))
-                        .collect(),
-                );
             }
         }
     }

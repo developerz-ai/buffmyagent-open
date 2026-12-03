@@ -1,8 +1,15 @@
 //! Postgres through `sqlx` (layers 2 and 3 of step 1). A session dials the screened address
-//! (`hostaddr`) and verifies TLS against the bound name; a read connection starts with
+//! (`hostaddr`) and verifies TLS against the bound name, with options that read nothing from the
+//! process environment ([`super::pg_options`]); a read connection starts with
 //! `default_transaction_read_only = on`. Each call is `BEGIN [READ ONLY]` with `SET LOCAL`
 //! timeouts, the caller's text as one prepared statement (extended protocol, bound parameters),
 //! then `ROLLBACK` on a read connection or after an error, `COMMIT` on success.
+//!
+//! The whole session, from the dial through `COMMIT`, runs inside the call's deadline plus
+//! [`GRACE`]: past it the cancel guard runs and the answer is `X_SQL_TIMEOUT`. The server's own
+//! `statement_timeout` fires first for the statement. It never covers `COMMIT` (Postgres turns
+//! the timer off while it commits, deferred triggers included), so `COMMIT` has only what is
+//! left of that client deadline, and a cancel rolls it back.
 
 use std::time::Duration;
 
@@ -10,46 +17,22 @@ use bma_broker::{CONNECT_DEADLINE, Refusal};
 use bma_canon::SqlParam;
 use bma_types::Code;
 use futures_util::TryStreamExt;
-use sqlx::postgres::{PgArguments, PgConnectOptions, PgConnection, PgSslMode};
+use sqlx::postgres::{PgArguments, PgConnectOptions, PgConnection};
 use sqlx::{
-    Arguments, AssertSqlSafe, Column, ConnectOptions, Connection, Either, Executor, SqlSafeStr,
-    Statement, TypeInfo,
+    Arguments, AssertSqlSafe, Column, Connection, Either, Executor, SqlSafeStr, Statement, TypeInfo,
 };
 
+use super::collect::{Budget, Collected};
 use super::errors;
 use super::guard::{CancelGuard, left, left_ms};
 use super::pg_codec::{self, PgParam};
-use super::rows::Collected;
-use super::target::{Session, Tls};
+use super::pg_options::options;
+use super::target::Session;
 use crate::result::SqlColumn;
 
 /// The server's own statement timeout fires first; the client's timer is this much later, a
 /// backstop that cancels from a second connection.
-const GRACE: Duration = Duration::from_millis(1500);
-
-fn options(session: &Session<'_>, addr: std::net::IpAddr) -> PgConnectOptions {
-    let target = session.target;
-    let ssl = match target.tls(addr) {
-        Tls::VerifyFull => PgSslMode::VerifyFull,
-        Tls::Local => PgSslMode::Prefer,
-    };
-    let options = PgConnectOptions::new_without_pgpass()
-        .host(&target.place.server_name())
-        .hostaddr(addr)
-        .port(target.place.url.port())
-        .username(&session.login.user)
-        .password(&session.login.password)
-        .database(&target.place.database)
-        .ssl_mode(ssl)
-        .statement_cache_capacity(0)
-        .application_name("buffmyagent")
-        .disable_statement_logging();
-    if session.read_only {
-        options.options([("default_transaction_read_only", "on")])
-    } else {
-        options
-    }
-}
+pub const GRACE: Duration = Duration::from_millis(1500);
 
 /// Opens a session at the first screened address that answers.
 ///
@@ -59,7 +42,7 @@ fn options(session: &Session<'_>, addr: std::net::IpAddr) -> PgConnectOptions {
 pub async fn connect(session: &Session<'_>) -> Result<(PgConnection, PgConnectOptions), Refusal> {
     let mut last = Refusal::from(Code::SqlConnect).with_cause("unreachable");
     for addr in &session.target.addrs {
-        let options = options(session, *addr);
+        let options = options(session, *addr)?;
         let budget = CONNECT_DEADLINE.min(left(session.until));
         match tokio::time::timeout(budget, PgConnection::connect_with(&options)).await {
             Ok(Ok(connection)) => return Ok((connection, options)),
@@ -76,7 +59,7 @@ pub async fn connect(session: &Session<'_>) -> Result<(PgConnection, PgConnectOp
     Err(last)
 }
 
-/// Runs `sql` with `params` in one transaction and reads at most `max_rows` rows.
+/// Runs `sql` with `params` in one transaction and reads the rows `budget` allows.
 ///
 /// # Errors
 ///
@@ -85,20 +68,42 @@ pub async fn run(
     session: &Session<'_>,
     sql: &str,
     params: &[SqlParam],
-    max_rows: usize,
+    budget: Budget,
 ) -> Result<Collected, Refusal> {
     let bound = params
         .iter()
         .enumerate()
         .map(|(index, param)| pg_codec::param(index, param))
         .collect::<Result<Vec<_>, _>>()?;
-    let needles = &session.login.needles;
+    let mut guard = None;
+    let work = transaction(session, sql, bound, budget, &mut guard);
+    match tokio::time::timeout(left(session.until) + GRACE, work).await {
+        Ok(outcome) => outcome,
+        Err(_) => {
+            if let Some(guard) = guard.take() {
+                guard.fire().await;
+            }
+            Err(Code::SqlTimeout.into())
+        }
+    }
+}
+
+/// The session: connect, set up, the statement, the end. `guard` is armed once the session's
+/// pid is known and disarmed once nothing of the call can still run on the server.
+async fn transaction(
+    session: &Session<'_>,
+    sql: &str,
+    bound: Vec<PgParam>,
+    budget: Budget,
+    guard: &mut Option<CancelGuard>,
+) -> Result<Collected, Refusal> {
     let (mut connection, options) = connect(session).await?;
-    let failed = |error: sqlx::Error| errors::statement(&error, needles);
+    let failed = |error: sqlx::Error| errors::statement(&error);
     let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut connection)
         .await
         .map_err(failed)?;
+    *guard = Some(CancelGuard::new(cancel(options, pid)));
     let ms = left_ms(session.until);
     let begin = format!(
         "{}; SET LOCAL statement_timeout = {ms}; SET LOCAL lock_timeout = '5s'; \
@@ -114,11 +119,9 @@ pub async fn run(
         .execute(&mut connection)
         .await
         .map_err(failed)?;
-    let mut guard = CancelGuard::new(cancel(options, pid));
-    let work = execute(&mut connection, sql, bound, max_rows);
-    match tokio::time::timeout(left(session.until) + GRACE, work).await {
-        Ok(Ok(collected)) => {
-            guard.disarm();
+    let needles = &session.login.needles;
+    match execute(&mut connection, sql, bound, budget, needles).await {
+        Ok(collected) => {
             let end = if session.read_only {
                 "ROLLBACK"
             } else {
@@ -128,19 +131,22 @@ pub async fn run(
                 .execute(&mut connection)
                 .await
                 .map_err(failed)?;
+            disarm(guard);
             let _ = connection.close().await;
             Ok(collected)
         }
-        Ok(Err(error)) => {
-            guard.disarm();
+        Err(error) => {
+            disarm(guard);
             let _ = sqlx::raw_sql("ROLLBACK").execute(&mut connection).await;
             let _ = connection.close().await;
             Err(failed(error))
         }
-        Err(_) => {
-            guard.fire().await;
-            Err(Code::SqlTimeout.into())
-        }
+    }
+}
+
+fn disarm(guard: &mut Option<CancelGuard>) {
+    if let Some(guard) = guard.as_mut() {
+        guard.disarm();
     }
 }
 
@@ -148,7 +154,8 @@ async fn execute(
     connection: &mut PgConnection,
     sql: &str,
     bound: Vec<PgParam>,
-    max_rows: usize,
+    budget: Budget,
+    needles: &bma_broker::Needles,
 ) -> Result<Collected, sqlx::Error> {
     let types: Vec<_> = bound.iter().map(|param| param.info.clone()).collect();
     let statement = (&mut *connection)
@@ -166,25 +173,19 @@ async fn execute(
     for param in bound {
         arguments.add(param).map_err(sqlx::Error::Encode)?;
     }
-    let mut collected = Collected {
-        columns,
-        ..Collected::default()
-    };
+    let mut collected = Collected::new(columns, budget, needles);
     let mut stream = (&mut *connection).fetch_many(statement.query_with(arguments));
     while let Some(item) = stream.try_next().await? {
         match item {
             Either::Left(done) => collected.affected += done.rows_affected(),
             Either::Right(row) => {
-                if collected.rows.len() == max_rows {
-                    collected.truncated = true;
+                let width = collected.columns.len();
+                let values = (0..width)
+                    .map(|index| pg_codec::value(&row, index))
+                    .collect();
+                if !collected.push(values, needles) {
                     break;
                 }
-                let width = collected.columns.len();
-                collected.rows.push(
-                    (0..width)
-                        .map(|index| pg_codec::value(&row, index))
-                        .collect(),
-                );
             }
         }
     }

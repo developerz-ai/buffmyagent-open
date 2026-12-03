@@ -5,7 +5,9 @@
 
 use std::time::SystemTime;
 
-use bma_broker::{BoundUrl, Call, Limits, LimitsInput, Refusal, Scope, SecretBytes};
+use bma_broker::{
+    BoundUrl, Call, Credential, Injection, Limits, LimitsInput, Refusal, Scope, SecretBytes,
+};
 use bma_types::Code;
 use bytes::Bytes;
 use http::Method;
@@ -13,6 +15,7 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use crate::executor::Executor;
+use crate::oauth::client::ClientCredential;
 use crate::oauth::token::{self, TokenSet, copy_secret, endpoint_binding};
 
 /// The largest token endpoint answer read.
@@ -39,7 +42,10 @@ pub(crate) struct Answer {
     pub body: Bytes,
 }
 
-/// Posts `form` to `url`, bound to exactly its host.
+/// Posts `form` to `url`, bound to exactly its host. `client` authenticates a
+/// `client_secret_basic` client (`authorization: Basic`, injected by the broker, so the value is
+/// also scrubbed from the answer); a `client_secret_post` client's secret is in `form` already.
+/// The caller passes only the token endpoint or a URL on its host and port.
 ///
 /// # Errors
 ///
@@ -48,8 +54,14 @@ pub(crate) async fn post(
     exec: &Executor,
     url: &BoundUrl,
     form: Zeroizing<Vec<u8>>,
+    client: Option<(&ClientCredential, &str)>,
 ) -> Result<Answer, Refusal> {
     let binding = endpoint_binding(url)?;
+    let basic: Option<(Injection, SecretBytes)> =
+        client.and_then(|(client, client_id)| client.basic(client_id));
+    let credential = basic
+        .as_ref()
+        .map(|(injection, secret)| Credential { injection, secret });
     let scope = Scope::default();
     let limits = Limits::from(LimitsInput {
         max_response_bytes: Some(MAX_ANSWER),
@@ -72,7 +84,7 @@ pub(crate) async fn post(
             body: Bytes::from_owner(form),
             binding: &binding,
             scope: &scope,
-            credential: None,
+            credential,
             // Pinned: a redirect is never re-sent anywhere.
             approval: true,
             gate_matched: false,
@@ -174,11 +186,13 @@ pub(crate) struct Origin {
 impl Granted {
     /// The new set. From a refresh, `previous` gives what the answer left out: a provider that
     /// does not rotate (Google) sends no new refresh token, and the old one stays valid.
+    /// `client` is the client secret the set keeps.
     pub(crate) fn into_set(
         self,
         now: u64,
         origin: Origin,
         previous: Option<&TokenSet>,
+        client: Option<ClientCredential>,
     ) -> TokenSet {
         let refresh = self
             .refresh
@@ -195,6 +209,7 @@ impl Granted {
             token_endpoint: origin.token_endpoint,
             client_id: origin.client_id,
             resource: origin.resource,
+            client,
         }
     }
 }

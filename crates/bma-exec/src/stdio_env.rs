@@ -13,19 +13,20 @@
 //! requires the sealed hosts to equal the row's as a set: a secret bound to connector A, or to A
 //! and anything else, is `X_SECRET_BINDING_MISMATCH` for connector B. The sealed injection must
 //! be `env` naming exactly the variable the connector sets.
+//!
+//! Each variable carries its secret's control fields (revoked, expiry) and the input the
+//! versions the app holds current, exactly as an `ExecRequest` does: a revoked or expired secret,
+//! or a sealed version other than the current one, never enters the child.
 
 use std::fmt;
-use std::str::FromStr;
 use std::time::Instant;
 
 use bma_broker::{Injection, Refusal, SecretBytes};
-use bma_resolve::{
-    Reference, ResolveInput, Resolver, SealedItem, SecretControl, SecretRef, Source,
-};
+use bma_resolve::{ResolveInput, SealedItem, SecretControl};
 use bma_types::{Code, ConnectionId, ItemId, OrgId};
 
 use crate::executor::Executor;
-use crate::secret::SOURCE_DEADLINE;
+use crate::secret::{SOURCE_DEADLINE, secret_ref, with_resolver};
 
 /// The most variables one connector sets from secrets.
 pub const MAX_VARS: usize = 64;
@@ -45,6 +46,8 @@ pub struct EnvVar {
     pub reference: String,
     /// The sealed item behind it.
     pub item: ItemId,
+    /// The secret's revoked flag and expiry, as the app holds them.
+    pub control: SecretControl,
 }
 
 /// What a stdio connector's environment is built from.
@@ -57,6 +60,9 @@ pub struct StdioEnv<'a> {
     pub vars: &'a [EnvVar],
     /// The sealed items they name, one current version each, and any adapter items.
     pub items: &'a [SealedItem],
+    /// The version the app holds as current for every item named, adapters included. An item
+    /// with no entry, two, or another sealed version is `X_SECRET_VERSION_CONFLICT`.
+    pub current: &'a [(ItemId, u64)],
 }
 
 /// The child's environment: names and locked values. `Debug` prints the names only.
@@ -98,61 +104,35 @@ pub async fn child_env(exec: &Executor, input: &StdioEnv<'_>) -> Result<ChildEnv
         if !is_name(&var.name) || input.vars[..at].iter().any(|v| v.name == var.name) {
             return Err(invalid("env"));
         }
-        let reference = Reference::from_str(&var.reference).map_err(Refusal::from)?;
-        references.push((
-            var.name.clone(),
-            SecretRef {
-                reference,
-                item: var.item,
-            },
-        ));
+        let reference = secret_ref(&var.reference, var.item)?;
+        references.push((var.name.clone(), reference, var.control));
     }
     let (org, connector) = (input.org, input.connector);
     let items = input.items.to_vec();
-    let parts = &exec.parts;
-    let (keyring, op, bw, clock) = (
-        parts.keyring.clone(),
-        parts.op.clone(),
-        parts.bw.clone(),
-        parts.clock.clone(),
-    );
-    let cache = exec.cache.clone();
-    let run = move || -> Result<ChildEnv, Refusal> {
-        let resolver = Resolver {
-            keyring: keyring.as_ref(),
-            op: op.as_deref().map(|s| s as &dyn Source),
-            bw: bw.as_deref().map(|s| s as &dyn Source),
-            clock: clock.as_ref(),
-        };
+    let current = input.current.to_vec();
+    with_resolver(exec, move |resolver, cache| {
         let row_hosts = [marker(connector)];
-        let current: Vec<_> = items
-            .iter()
-            .map(|item| (item.address.item, item.address.version))
-            .collect();
         let deadline = Instant::now() + SOURCE_DEADLINE;
         let mut vars = Vec::with_capacity(references.len());
-        for (name, reference) in &references {
+        for (name, reference, control) in &references {
             let input = ResolveInput {
                 org,
                 connection_id: connector,
                 reference,
                 fallback: &[],
-                control: SecretControl::default(),
+                control: *control,
                 row_hosts: &row_hosts,
                 items: &items,
                 current: &current,
                 deadline,
             };
-            let mut cache = cache.lock().map_err(|_| Code::SecretSourceUnavailable)?;
-            let resolved = resolver.resolve(&input, &mut cache)?;
+            let resolved = resolver.resolve(&input, cache)?;
             if resolved.inject != (Injection::Env { name: name.clone() }) {
                 return Err(Code::SecretBindingMismatch.into());
             }
             vars.push((name.clone(), resolved.secret));
         }
         Ok(ChildEnv { vars })
-    };
-    tokio::task::spawn_blocking(run)
-        .await
-        .map_err(|_| Refusal::from(Code::SecretSourceUnavailable))?
+    })
+    .await
 }

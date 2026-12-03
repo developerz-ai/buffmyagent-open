@@ -1,19 +1,24 @@
 //! Step 8: rows as JSON, their limits, and the result. Numbers past 2^53 and decimals are
 //! strings, bytes base64url, timestamps ISO 8601 (with `Z` when the value is an instant). A type
 //! this encoder does not know is `{"unsupported_type": "<name>"}`: cast it to text in the
-//! statement. Over `inline_bytes`, every row goes to a handle as JSON lines and the result keeps
-//! the first [`PREVIEW_ROWS`].
+//! statement. Rows are scrubbed and written as JSON lines while they are read ([`Collected::push`]),
+//! so a call holds at most `limits.max_response_bytes` of lines: a row that would pass it ends the
+//! read with `truncated: true` and [`BYTES_HINT`] (the rows already read are valid, so they are
+//! kept rather than refused). Over `inline_bytes`, every line goes to a handle and the result
+//! keeps the first [`PREVIEW_ROWS`].
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use bma_broker::{Limits, Needles, Refusal};
+use bma_broker::Refusal;
 use bytes::Bytes;
 use serde_json::{Map, Number, Value};
 
 use crate::executor::Executor;
 use crate::message::ExecRequest;
 use crate::output;
-use crate::result::{ExecWarning, SqlColumn, SqlResult};
+use crate::result::{ExecWarning, SqlResult};
+
+pub use super::collect::{BYTES_HINT, Collected};
 
 /// `max_rows` when the request has none.
 pub const DEFAULT_ROWS: u64 = 1000;
@@ -21,23 +26,10 @@ pub const DEFAULT_ROWS: u64 = 1000;
 pub const MAX_ROWS: u64 = 100_000;
 /// The rows a handle result keeps inline.
 pub const PREVIEW_ROWS: usize = 20;
-/// The hint of a cut result, word for word.
+/// The hint of a result `max_rows` cut, word for word.
 pub const NEXT_HINT: &str = "add LIMIT and OFFSET or raise max_rows";
 /// The largest integer a JSON number carries exactly.
 const EXACT: i128 = 1 << 53;
-
-/// What a dialect read from the database.
-#[derive(Debug, Default)]
-pub struct Collected {
-    /// The result columns.
-    pub columns: Vec<SqlColumn>,
-    /// The rows kept, at most `max_rows`.
-    pub rows: Vec<Vec<Value>>,
-    /// More rows were there.
-    pub truncated: bool,
-    /// Rows the statement changed.
-    pub affected: u64,
-}
 
 /// `max_rows` with its default and ceiling. Zero is refused.
 ///
@@ -104,24 +96,8 @@ pub fn unsupported(type_name: &str) -> Value {
     Value::Object(marker)
 }
 
-/// Every string in `value` scrubbed of the secret's forms; the number of replacements.
-fn scrub(value: &mut Value, needles: &Needles) -> u64 {
-    match value {
-        Value::String(text) => {
-            let (clean, count) = needles.scrub_str(text);
-            if count > 0 {
-                *text = clean;
-            }
-            count
-        }
-        Value::Array(items) => items.iter_mut().map(|item| scrub(item, needles)).sum(),
-        Value::Object(map) => map.values_mut().map(|item| scrub(item, needles)).sum(),
-        _ => 0,
-    }
-}
-
-/// The `sql` result: rows scrubbed, inline or in a handle; the redactions and a warning when the
-/// handle dropped an older one.
+/// The `sql` result: the rows inline, or every line in a handle with the preview inline; the
+/// redactions and a warning when the handle dropped an older one.
 ///
 /// # Errors
 ///
@@ -130,50 +106,39 @@ pub fn finish(
     exec: &Executor,
     request: &ExecRequest,
     class: &str,
-    mut collected: Collected,
-    needles: &Needles,
+    collected: Collected,
 ) -> Result<(SqlResult, u64, Option<ExecWarning>), Refusal> {
-    let mut redactions = 0;
-    for row in &mut collected.rows {
-        for value in row.iter_mut() {
-            redactions += scrub(value, needles);
-        }
-    }
     let row_count = if collected.columns.is_empty() {
         collected.affected
     } else {
-        collected.rows.len() as u64
+        collected.kept
     };
-    let mut lines = Vec::new();
-    for row in &collected.rows {
-        // Serializing a `Value` cannot fail.
-        if serde_json::to_writer(&mut lines, row).is_ok() {
-            lines.push(b'\n');
-        }
-    }
-    let inline = Limits::from(request.limits).inline_bytes;
-    let (rows_inline, handle, warning) = if lines.len() as u64 <= inline {
-        (collected.rows, None, None)
+    let (handle, warning) = if collected.lines.len() as u64 <= collected.budget.inline_bytes {
+        (None, None)
     } else {
         let (body, warning) = output::body_result(
             exec,
             request,
-            Bytes::from(lines),
+            Bytes::from(collected.lines),
             Some("application/x-ndjson".into()),
         )?;
-        collected.rows.truncate(PREVIEW_ROWS);
-        (collected.rows, Some(body), warning)
+        (Some(body), warning)
+    };
+    let next = match (collected.truncated, collected.over_bytes) {
+        (false, _) => None,
+        (true, false) => Some(NEXT_HINT.to_owned()),
+        (true, true) => Some(BYTES_HINT.to_owned()),
     };
     let result = SqlResult {
         class: class.to_owned(),
         columns: collected.columns,
-        rows_inline,
+        rows_inline: collected.rows,
         row_count,
         truncated: collected.truncated,
-        next: collected.truncated.then(|| NEXT_HINT.to_owned()),
+        next,
         handle,
     };
-    Ok((result, redactions, warning))
+    Ok((result, collected.redactions, warning))
 }
 
 #[cfg(test)]

@@ -3,10 +3,12 @@
 //! not block.
 
 use bma_broker::Refusal;
+use bma_types::Code;
 use sqlx::{Connection, Row};
 
 use super::ProbeReport;
 use super::errors;
+use super::guard::left;
 use super::target::Session;
 use super::{mysql, pg};
 use crate::message::Dialect;
@@ -49,14 +51,36 @@ const MYSQL: &str = "SELECT \
 ///
 /// # Errors
 ///
-/// The connect refusals, or the mapped error of the probe query.
+/// The connect refusals, the mapped error of the probe query, `X_SQL_TIMEOUT` past the deadline.
 pub async fn run(
     dialect: Dialect,
     session: &Session<'_>,
     read_connection: bool,
 ) -> Result<ProbeReport, Refusal> {
-    let needles = &session.login.needles;
-    let failed = |error: sqlx::Error| errors::statement(&error, needles);
+    let read = roles(dialect, session);
+    let (is_superuser, can_create, can_write_any, server_version) =
+        tokio::time::timeout(left(session.until) + pg::GRACE, read)
+            .await
+            .map_err(|_| Refusal::from(Code::SqlTimeout))??;
+    let mut warnings = Vec::new();
+    if read_connection && (is_superuser || can_create || can_write_any) {
+        warnings.push(WRITE_WARNING.to_owned());
+    }
+    Ok(ProbeReport {
+        is_superuser,
+        can_create,
+        can_write_any,
+        server_version,
+        warnings,
+    })
+}
+
+/// The role's facts: superuser, can create, can write any table, server version.
+async fn roles(
+    dialect: Dialect,
+    session: &Session<'_>,
+) -> Result<(bool, bool, bool, String), Refusal> {
+    let failed = |error: sqlx::Error| errors::statement(&error);
     let (is_superuser, can_create, can_write_any, server_version) = match dialect {
         Dialect::Postgres => {
             let (mut connection, _) = pg::connect(session).await?;
@@ -87,15 +111,5 @@ pub async fn run(
             )
         }
     };
-    let mut warnings = Vec::new();
-    if read_connection && (is_superuser || can_create || can_write_any) {
-        warnings.push(WRITE_WARNING.to_owned());
-    }
-    Ok(ProbeReport {
-        is_superuser,
-        can_create,
-        can_write_any,
-        server_version,
-        warnings,
-    })
+    Ok((is_superuser, can_create, can_write_any, server_version))
 }

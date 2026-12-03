@@ -20,9 +20,15 @@ pub enum Tls {
     /// Required, the chain checked against the bundled webpki roots and the name against the
     /// bound host: `sslmode=verify-full`.
     VerifyFull,
-    /// A loopback or private address on the helper whose sealed binding allows private
-    /// addresses: TLS when the server offers it, unverified, and plain TCP when it does not.
-    Local,
+    /// A loopback address on the helper whose sealed binding allows private addresses: TLS when
+    /// the server offers it, unverified, and plain TCP when it does not. Whoever answers there is
+    /// already running on this machine.
+    Loopback,
+    /// Any other private address the helper may dial (the LAN, a VPN): TLS required, unverified
+    /// (there is no CA field to verify against yet). Without TLS a password challenge (cleartext,
+    /// MD5, `mysql_native_password`) would cross the network readable or crackable by anyone on
+    /// the path. An active impostor at the address is not stopped: see `docs/sql-roles.md`.
+    Private,
 }
 
 /// The bound place, before the address is known.
@@ -74,14 +80,15 @@ pub struct Target {
 }
 
 impl Target {
-    /// The TLS mode for `addr`: [`Tls::Local`] only for a loopback or private address that the
+    /// The TLS mode for `addr`: [`Tls::Loopback`] or [`Tls::Private`] only for an address the
     /// helper may dial; every public address is verified.
     #[must_use]
     pub fn tls(&self, addr: IpAddr) -> Tls {
-        if self.local_allowed && classify(addr) != AddrClass::Public {
-            Tls::Local
-        } else {
-            Tls::VerifyFull
+        match classify(addr) {
+            _ if !self.local_allowed => Tls::VerifyFull,
+            AddrClass::Public => Tls::VerifyFull,
+            AddrClass::Loopback => Tls::Loopback,
+            _ => Tls::Private,
         }
     }
 }
@@ -152,4 +159,33 @@ pub struct Session<'a> {
     pub read_only: bool,
     /// The call's deadline.
     pub until: std::time::Instant,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(local_allowed: bool) -> Target {
+        Target {
+            place: Place {
+                url: BoundUrl::parse("https://db.example.com:5432/").unwrap(),
+                database: "app".into(),
+            },
+            addrs: Vec::new(),
+            local_allowed,
+            private: true,
+        }
+    }
+
+    #[test]
+    fn only_loopback_may_go_without_tls() {
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let helper = target(true);
+        assert_eq!(helper.tls(ip("127.0.0.1")), Tls::Loopback);
+        assert_eq!(helper.tls(ip("::1")), Tls::Loopback);
+        assert_eq!(helper.tls(ip("10.0.0.5")), Tls::Private);
+        assert_eq!(helper.tls(ip("192.168.1.5")), Tls::Private);
+        assert_eq!(helper.tls(ip("93.184.216.34")), Tls::VerifyFull);
+        assert_eq!(target(false).tls(ip("127.0.0.1")), Tls::VerifyFull);
+    }
 }

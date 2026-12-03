@@ -24,6 +24,16 @@ Code: `crates/bma-resolve/src/op.rs`, `bw.rs`, and `subprocess.rs` (the runner b
 
 The adapter names one endpoint, the region's sign-in host: `my.1password.com`, `my.1password.ca` or `my.1password.eu` (`OpRegion`, `Com` by default). The token's binding must admit it.
 
+`op` does not dial a host we pass: it sends the token to the sign-in address written inside the token. So before `op` runs, the adapter reads that address from the token (`op::sign_in_host`): a service account token is `ops_` and base64url of a JSON object whose `signInAddress` is the host. 1Password documents the prefix and the encoding; the field name comes from third-party validators (checked 2026-12-02), not an official schema, so the parse is conservative:
+
+| Token | Answer | `op` runs |
+|---|---|---|
+| Sign-in host exactly the region's host (also written `https://<host>/`, any case) | the value | yes |
+| Another host, another region, a port, a path, or `<team>.1password.com` | `X_SECRET_BINDING_MISMATCH` | no |
+| Not `ops_` and base64url JSON with a string `signInAddress` | `X_SECRET_FORMAT_UNSUPPORTED` | no |
+
+A team-specific sign-in host stays refused until one is needed and its token shape verified.
+
 ## Bitwarden setup
 
 1. In Secrets Manager, create a project for agents and put in it only the secrets agents may use. Keep it small: a listing over 8 MiB is refused (`X_SECRET_SOURCE_UNAVAILABLE`).
@@ -58,7 +68,9 @@ Every vendor call runs under `subprocess.rs`:
 - Empty environment but the token variable and `HOME`, a fresh 0700 directory removed after. `PATH` is unset. The token is never in `argv`.
 - Arguments are an array. Reference parts were checked by the grammar and are passed as one argument; a Bitwarden project or secret id must be a UUID and follows `--`.
 - Stdin is closed, so no prompt can wait. Stdout is capped at 64 KiB (8 MiB for a listing) in a buffer zeroed on drop. Stderr is capped at 4 KiB and only ever becomes a `Code`: not found is `X_SECRET_NOT_FOUND`; auth failure, rate limit, network and anything else is `X_SECRET_SOURCE_UNAVAILABLE`, the one refusal a fallback is tried on.
-- Killed at the deadline (10 seconds at most) and reaped.
+- Started in a process group of its own. At the deadline (10 seconds at most) the whole group is killed, so nothing the CLI started outlives the call, then the child is reaped.
+
+Residual: the token in the child's environment. `std::process::Command` holds environment values as `OsString`s it does not zeroize, so a heap copy of the token lives from just before `spawn` until the `Command` is dropped right after it; and the kernel copies it into the child's environment, which the same OS user can read through `/proc/<pid>/environ` while the child runs. The vendor CLIs read their token only from the environment, and std offers no zeroizing environment, so this is accepted and kept as short as the code can make it.
 
 A missing CLI or another major version is `X_SECRET_SOURCE_UNAVAILABLE`.
 
@@ -70,7 +82,7 @@ The sidecar image (104/12) ships pinned `op` and `bws` binaries, checksummed in 
 
 | Command | Runs |
 |---|---|
-| `cargo test -p bma-resolve --test op_fake --test bw_fake` | Fake CLIs (`/bin/sh` scripts, unix only): the child's environment and argv, the deadline, stderr, exit mapping, version pin, name cache, duplicates, unknown project, listing cap, regions |
+| `cargo test -p bma-resolve --test op_fake --test op_sign_in --test bw_fake` | Fake CLIs (`/bin/sh` scripts, unix only): the child's environment and argv, the deadline and the process group, the token's sign-in host, stderr, exit mapping, version pin, name cache, duplicates, unknown project, listing cap, regions |
 | `cargo test -p bma-resolve --test live_vendors -- --ignored` | One real read from each vendor, with `BMA_TEST_OP_TOKEN`, `BMA_TEST_OP_REF`, `BMA_TEST_OP_EXPECT`, `BMA_TEST_BWS_TOKEN`, `BMA_TEST_BW_REF`, `BMA_TEST_BW_EXPECT`. Skips with a message when they are absent |
 
 The live tests are owner-blocked: the project has no 1Password or Bitwarden test account yet. Until then they skip, and the fake-CLI tests are the proof.

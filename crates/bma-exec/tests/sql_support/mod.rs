@@ -10,6 +10,7 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 pub mod admin;
+pub mod cases;
 
 use std::collections::HashMap;
 use std::net::IpAddr;

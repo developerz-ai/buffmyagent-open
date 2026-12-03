@@ -15,10 +15,17 @@ publish.workspace = true
 bma-broker = { path = "../bma-broker" }
 bma-types = { workspace = true }
 bma-vault = { path = "../bma-vault" }
+# The 1Password service account token's payload is base64url: its sign-in host is checked.
+base64 = { workspace = true }
 # The `bws` JSON: only ids, names and the one field asked for are kept.
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 zeroize = { workspace = true, features = ["serde"] }
+
+# Kills a vendor CLI's whole process group at the deadline, not only the direct child. Pinned as
+# bins/bma-sidecar pins it.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "~1.1", default-features = false, features = ["std", "process"] }
 
 [dev-dependencies]
 zeroize = { workspace = true }

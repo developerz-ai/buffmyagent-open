@@ -3,7 +3,7 @@
   "info": {
     "title": "BuffMyAgent cloud sidecar",
     "version": "1.0.0",
-    "description": "The contract between the app and the cloud sidecar (plan 104, slice 12). Port $PORT (default 8443). Prometheus text at GET /metrics on $METRICS_PORT (default 9090), outside this document. Every /v1 route needs a bearer token (BROKER_APP_TOKEN or BROKER_APP_TOKEN_NEXT). Transport errors are HTTP statuses with the body {code, cause}: 400 malformed, 401 bearer, 404 unknown route or handle, 405 method, 413 over 40 MiB, 503 draining. An execution outcome is HTTP 200 with ExecResult.status. Not served yet: /v1/exec/batch (slice 19), the vault and key routes (25, 27), /v1/watch/tick (21), /v1/egress/* (22), /v1/proxyprov/* (26)."
+    "description": "The contract between the app and the cloud sidecar (plan 104, slice 12). Port $PORT (default 8443). Prometheus text at GET /metrics on $METRICS_PORT (default 9090), outside this document. Every /v1 route needs a bearer token (BROKER_APP_TOKEN or BROKER_APP_TOKEN_NEXT). Transport errors are HTTP statuses with the body {code, cause}: 400 malformed, 401 bearer, 404 unknown route or handle, 405 method, 413 over 40 MiB, 503 draining. An execution outcome is HTTP 200 with ExecResult.status. Until slice 25's approval store shared by every replica, an ExecRequest carrying an approval is refused with X_HELPER_UNSUPPORTED and nothing is dialed. Not served yet: /v1/exec/batch (slice 19), the vault and key routes (25, 27), /v1/watch/tick (21), /v1/egress/* (22), /v1/proxyprov/* (26)."
   },
   "components": {
     "securitySchemes": {
@@ -70,12 +70,13 @@
       },
       "Classified": {
         "type": "object",
-        "required": ["class", "statement", "objects", "unbounded"],
+        "required": ["class", "statement", "objects", "unbounded", "calls_functions"],
         "properties": {
           "class": { "enum": ["read", "write", "ddl", "destructive", "admin", "unknown"] },
           "statement": { "type": "string" },
           "objects": { "type": "array", "items": { "type": "string" } },
-          "unbounded": { "type": "boolean" }
+          "unbounded": { "type": "boolean" },
+          "calls_functions": { "type": "boolean", "description": "Calls a function outside the pure list: on a write connection the statement is gated as unknown" }
         }
       },
       "Evict": {
@@ -113,7 +114,7 @@
     },
     "/v1/exec": {
       "post": {
-        "summary": "Runs one call. A v other than 1 is an ExecResult with X_HELPER_UNSUPPORTED.",
+        "summary": "Runs one call. A v other than 1, or an approval (until slice 25), is an ExecResult with X_HELPER_UNSUPPORTED.",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecRequest" } } } },
         "responses": {

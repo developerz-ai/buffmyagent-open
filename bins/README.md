@@ -14,7 +14,7 @@ egress. Image: [`Dockerfile.sidecar`](../Dockerfile.sidecar) (distroless, uid 65
 |---|---|
 | `GET /healthz` | 200 |
 | `GET /readyz` | 200, 503 `X_BROKER_DRAINING` while draining |
-| `POST /v1/exec` | `ExecResult`. A `v` other than 1 is an `ExecResult` with `X_HELPER_UNSUPPORTED`; a body that is not an `ExecRequest` is 400 |
+| `POST /v1/exec` | `ExecResult`. A `v` other than 1 is an `ExecResult` with `X_HELPER_UNSUPPORTED`; so is any request carrying an `approval`, with nothing dialed, until slice 25; a body that is not an `ExecRequest` is 400 |
 | `POST /v1/handles/read` | The bytes, at most 128 KiB. 404 `X_BROKER_HANDLE_NOT_FOUND` for an unknown handle or another owner. Send it to the replica the result names |
 | `POST /v1/classify/sql` | `{ class, statement, objects, unbounded }`. Pure |
 | `POST /v1/probe/sql` | An `ExecRequest` without `request` (with one: 400). `{ status, code, cause, result }` |
@@ -28,7 +28,10 @@ Every `/v1` route needs `Authorization: Bearer` with `BROKER_APP_TOKEN` or
 
 Configuration is the environment, read once in `main.rs`: see `src/config.rs`. It refuses to
 start as root, with `DATABASE_URL` or any `PG*` variable, without a 32-byte token, or as
-`ROLE=relay`. On SIGTERM it answers 503, stops accepting, gives calls in flight 25 s, then drops
+`ROLE=relay`, or, when the image has `op`, without a writable `BROKER_SCRATCH_DIR` (default
+`/tmp`, where each `op` call's `HOME` is made) or with an `op` that does not answer as 2.x. With a
+read-only root the pod mounts an `emptyDir` at that path (plan 112; `bin/sidecar-smoke` runs with
+`--tmpfs /tmp`). On SIGTERM it answers 503, stops accepting, gives calls in flight 25 s, then drops
 the executor, which zeroizes its value cache.
 
 `bma-sidecar probe-egress` exits 0 only when every `BROKER_PROBE_TARGETS` address fails to connect
@@ -36,13 +39,15 @@ the executor, which zeroizes its value cache.
 
 | Command | Proves |
 |---|---|
-| `cargo test -p bma-sidecar` | The contract, the bearer, private-vault refusal, hardening, two replicas behind a balancer |
-| `docker build -f Dockerfile.sidecar . && bin/sidecar-smoke` | The image: non-root, no shell, `op` 2.x, serves, refuses a database variable |
+| `cargo test -p bma-sidecar` | The contract, the bearer, private-vault and approval refusals, hardening, two replicas behind a balancer |
+| `docker build -f Dockerfile.sidecar . && bin/sidecar-smoke` | The image: non-root, no shell, `op` 2.x, serves, refuses a database variable and a read-only scratch directory |
 | `bin/probe-kind` | The probe fails closed behind `deploy/netpol.kind.yml` in kind (exit 75 without kind) |
 
 Not yet, by slice: `/v1/exec/batch` (19, answers 404 until then); the key service, vault routes
 and the `readyz` key service check (25: until then every managed item is
 `X_SECRET_DECRYPT_FAILED` and only secretless calls run); a shared approval store (25: until then
-each replica keeps its own spent nonces); the relay role (24); egress addresses and budgets,
+every `ExecRequest` with an `approval` is refused with `X_HELPER_UNSUPPORTED` before anything is
+dialed, since a per-replica store would accept on one replica a proof spent on another;
+`tests/stateless.rs` holds the shared-store model that slice wires in); the relay role (24); egress addresses and budgets,
 `BROKER_EGRESS_ADDRS` (22); watch (21); proxy provisioning (26). `bws` is not in the image until
 the owner decides on its license; `op` runs with one region (`my.1password.com`) for every org.

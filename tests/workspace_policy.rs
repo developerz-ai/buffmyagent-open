@@ -275,6 +275,9 @@ const DISALLOWED_ALLOWED: &[&str] = &[
     // An upstream OAuth token set: the refresh form for the token endpoint, the access token as
     // its own credential, the sealed value (slice 104/11).
     "crates/bma-exec/src/oauth/token.rs",
+    // A confidential client's secret: form-encoded for HTTP Basic or the form body, to the token
+    // endpoint only (slice 104/11, step 9).
+    "crates/bma-exec/src/oauth/client.rs",
     // The `sql` kind's login: the driver takes the database password as text (slice 104/10).
     "crates/bma-exec/src/sql/credential.rs",
 ];

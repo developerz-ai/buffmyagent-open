@@ -8,22 +8,29 @@
 //! - Arguments are an array, never a shell string. Stdin is closed, so no prompt can wait.
 //! - Stdout is captured up to a cap into a buffer zeroed on drop; stderr up to 4 KiB, handed to
 //!   the caller's classifier and never echoed or logged.
-//! - The child is killed at the deadline and reaped. Every wait is bounded by the deadline.
+//! - The child runs in a process group of its own; at the deadline the whole group is killed
+//!   (anything the CLI started too), then the child is reaped. Every wait is bounded by the
+//!   deadline ([`crate::child`]).
+//!
+//! Residual: `std::process::Command` keeps its environment as `OsString`s, so the token is
+//! copied into a buffer that is not zeroized when dropped, and the kernel copies it into the
+//! child's environment, readable by the same user through `/proc/<pid>/environ` while the
+//! child runs. The copy is made last, just before `spawn`, and the `Command` is dropped right
+//! after, which bounds how long that heap copy lives; std offers no way to zero it.
 //!
 //! Nothing here logs.
 
 use std::ffi::OsString;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver};
-use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bma_broker::SecretBytes;
 use bma_types::Code;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
+
+use crate::child::collect;
 
 /// The longest a vendor CLI may run when the caller's deadline is later.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -32,7 +39,6 @@ pub const STDOUT_CAP: usize = 64 * 1024;
 /// The stderr cap. Stderr only ever becomes a `Code`.
 pub const STDERR_CAP: usize = 4 * 1024;
 
-const POLL: Duration = Duration::from_millis(5);
 static HOMES: AtomicU64 = AtomicU64::new(0);
 
 /// A located, version-checked vendor CLI. `Debug` names the path and major only.
@@ -174,43 +180,6 @@ impl Drop for Home {
     }
 }
 
-type Captured = (Zeroizing<Vec<u8>>, bool);
-
-/// Reads up to `cap` bytes on its own thread; `true` when the stream ran past the cap (the pipe
-/// is then dropped, so the child cannot block on it).
-fn reader(mut from: impl Read + Send + 'static, cap: usize) -> Result<Receiver<Captured>, Code> {
-    let (to, received) = mpsc::channel();
-    thread::Builder::new()
-        .name("bma-cli-reader".into())
-        .spawn(move || {
-            // Sized once so the buffer never moves and leaves a copy behind.
-            let mut buffer = Zeroizing::new(Vec::with_capacity(cap.saturating_add(1)));
-            let mut chunk = [0_u8; 8192];
-            let mut over = false;
-            while let Ok(n @ 1..) = from.read(&mut chunk) {
-                let take = n.min(cap.saturating_add(1) - buffer.len());
-                buffer.extend_from_slice(chunk.get(..take).unwrap_or_default());
-                if buffer.len() > cap {
-                    over = true;
-                    break;
-                }
-            }
-            chunk.zeroize();
-            let _ = to.send((buffer, over));
-        })
-        .map_err(|_| Code::SecretSourceUnavailable)?;
-    Ok(received)
-}
-
-/// A reader's bytes, by the deadline and within its cap.
-fn received(from: &Receiver<Captured>, deadline: Instant) -> Result<Zeroizing<Vec<u8>>, Code> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    match from.recv_timeout(left.max(POLL)) {
-        Ok((bytes, false)) => Ok(bytes),
-        _ => Err(Code::SecretSourceUnavailable),
-    }
-}
-
 impl Cli {
     /// Runs one call. A child still running at the deadline is killed and reaped.
     ///
@@ -235,6 +204,8 @@ impl Cli {
             .stderr(Stdio::piped());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        // Last, right before `spawn`, and the `Command` is dropped right after: its copy of the
+        // token is not zeroized (see the module comment), so it lives as briefly as it can.
         if let Some((name, token)) = call.token {
             let text =
                 std::str::from_utf8(token.expose()).map_err(|_| Code::SecretFormatUnsupported)?;
@@ -245,47 +216,6 @@ impl Cli {
         let collected = collect(&mut child, call);
         drop(home);
         collected
-    }
-}
-
-fn collect(child: &mut Child, call: &Call<'_>) -> Result<Finished, Code> {
-    let readers = match (child.stdout.take(), child.stderr.take()) {
-        (Some(out), Some(err)) => reader(out, call.stdout_cap)
-            .and_then(|out| Ok((out, reader(err, STDERR_CAP)?)))
-            .and_then(|readers| Ok((readers, wait_until(child, call.deadline)?))),
-        _ => Err(Code::SecretSourceUnavailable),
-    };
-    let Ok(((out, err), status)) = readers else {
-        let _ = child.kill();
-        let _ = child.wait();
-        // The readers end when the pipes close; their buffers are zeroed when they drop.
-        return Err(Code::SecretSourceUnavailable);
-    };
-    let finished = Finished {
-        success: status.success(),
-        stdout: received(&out, call.deadline)?,
-        stderr: received(&err, call.deadline)?,
-    };
-    // A signal (no exit code) is never a clean answer.
-    status
-        .code()
-        .map(|_| finished)
-        .ok_or(Code::SecretSourceUnavailable)
-}
-
-fn wait_until(child: &mut Child, deadline: Instant) -> Result<std::process::ExitStatus, Code> {
-    loop {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|_| Code::SecretSourceUnavailable)?
-        {
-            return Ok(status);
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(Code::SecretSourceUnavailable);
-        }
-        thread::sleep(left.min(POLL));
     }
 }
 

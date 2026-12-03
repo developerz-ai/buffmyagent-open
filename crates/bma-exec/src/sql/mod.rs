@@ -8,9 +8,13 @@
 //! closed at its end: nothing is pooled yet (slice 19 owns pools), so a session never crosses an
 //! org, a connection, a role or a secret version.
 
+mod calls;
 mod classify;
+mod collect;
 mod credential;
 mod errors;
+#[cfg(test)]
+mod fixture;
 mod guard;
 mod lex;
 mod mysql;
@@ -18,7 +22,10 @@ mod mysql_codec;
 mod params;
 mod pg;
 mod pg_codec;
+mod pg_options;
 mod probe;
+#[cfg(test)]
+mod read_only_tests;
 mod rows;
 mod statement;
 mod target;
@@ -31,10 +38,11 @@ use bma_canon::SqlParam;
 use bma_types::Code;
 use serde::Serialize;
 
-pub use classify::{Class, MAX_OBJECTS};
+pub use calls::PURE_FUNCTIONS;
+pub use classify::{Class, EXPLAIN_PLAN_ONLY, MAX_OBJECTS};
 pub use params::{MAX_PARAMS, Param};
 pub use probe::WRITE_WARNING;
-pub use rows::{DEFAULT_ROWS, MAX_ROWS, NEXT_HINT, PREVIEW_ROWS};
+pub use rows::{BYTES_HINT, DEFAULT_ROWS, MAX_ROWS, NEXT_HINT, PREVIEW_ROWS};
 
 use crate::executor::{Executor, elapsed_ms};
 use crate::hooks::GateInput;
@@ -55,6 +63,8 @@ pub struct Classified {
     pub objects: Vec<String>,
     /// A `DELETE` or `UPDATE` with no `WHERE`.
     pub unbounded: bool,
+    /// It calls a function outside [`PURE_FUNCTIONS`]: `unknown` (gated) on a write connection.
+    pub calls_functions: bool,
     /// The statements in the text: anything but 1 is `X_SQL_MULTI_STATEMENT` (0 is empty).
     pub statements: usize,
 }
@@ -105,20 +115,20 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
         read_only: request.connection.scope.mode == Mode::Read,
         until,
     };
-    let (sql, params, max_rows) = (&prepared.sql.sql, &prepared.params, prepared.max_rows);
+    let (sql, params) = (&prepared.sql.sql, &prepared.params);
+    let budget = collect::budget(request, prepared.max_rows);
     let started = Instant::now();
     let collected = match prepared.sql.dialect {
-        Dialect::Postgres => pg::run(&session, sql, params, max_rows).await,
-        Dialect::Mysql => mysql::run(&session, sql, params, max_rows).await,
+        Dialect::Postgres => pg::run(&session, sql, params, budget).await,
+        Dialect::Mysql => mysql::run(&session, sql, params, budget).await,
     };
     let hash = Some(prepared.hash.clone());
     let collected = match collected {
         Ok(collected) => collected,
         Err(refusal) => return output::refused(request, &refusal, hash),
     };
-    let needles = &prepared.login.needles;
     let (sql_result, redactions, stored) =
-        match rows::finish(exec, request, prepared.class.as_str(), collected, needles) {
+        match rows::finish(exec, request, prepared.class.as_str(), collected) {
             Ok(done) => done,
             Err(refusal) => return output::refused(request, &refusal, hash),
         };
@@ -162,9 +172,13 @@ fn admit_class(classified: &Classified, mode: Mode) -> Result<Class, Refusal> {
     if classified.statements == 0 {
         return Err(Refusal::from(Code::SqlUnparseable).with_cause("empty statement"));
     }
-    let class = Class::from_name(&classified.class);
+    let mut class = Class::from_name(&classified.class);
     if classified.statement == "COPY" {
         return Err(Refusal::from(Code::SqlDialect).with_cause("COPY needs a stream"));
+    }
+    // A call the parser cannot see into could write anything: gated on a write connection.
+    if mode == Mode::Write && classified.calls_functions && class < Class::Destructive {
+        class = Class::Unknown;
     }
     match (mode, class) {
         (Mode::Write, Class::Admin) => Err(Refusal::from(Code::SqlDialect).with_cause(format!(

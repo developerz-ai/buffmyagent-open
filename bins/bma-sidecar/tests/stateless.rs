@@ -4,9 +4,10 @@
 //! - A 40 KiB result made on replica A is read through the app's routing (the read goes to the
 //!   replica the result names, as the app does through the headless Service) while the
 //!   balancer points at B; sent to B it is not found.
-//! - An approval proof spent on A is refused as replayed on B. The approval store is one
-//!   `MemoryApprovals` both replicas share: it stands for slice 25's shared bucket. With today's
-//!   per-process store (`main.rs`) a second replica would not see the first's nonces.
+//! - An approval proof spent on A is refused as replayed on B, given a store both replicas share.
+//!   That store does not exist in production yet: the one `MemoryApprovals` here models slice
+//!   25's shared bucket, and this test is the model that slice wires in. Until then production
+//!   (`wiring::parts`) refuses every approval with nothing dialed (`tests/refusals.rs`).
 
 // Test helpers outside `#[test]` functions panic on a broken fixture, as the tests do.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -56,7 +57,7 @@ fn big_body() -> Vec<u8> {
     (0..BIG).map(|i| b'a' + (i % 26) as u8).collect()
 }
 
-/// Two replicas sharing `approvals`, behind a balancer on loopback, and the upstream.
+/// Two replicas sharing one approval store (slice 25's model, not production's), behind a balancer on loopback, and the upstream.
 async fn cluster() -> (std::net::SocketAddr, Server) {
     let pki = Pki::new();
     let upstream = Server::start(
@@ -207,7 +208,7 @@ async fn a_large_result_is_read_from_the_replica_that_made_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_proof_spent_on_one_replica_is_replayed_on_the_other() {
+async fn with_a_shared_store_a_proof_spent_on_one_replica_is_replayed_on_the_other() {
     let (addr, upstream) = cluster().await;
     let mut conn = Conn::open(addr).await;
     let mut first = exec_request(3000, "https://api.example.com/x");
