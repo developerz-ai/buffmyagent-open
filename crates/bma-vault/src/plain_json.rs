@@ -84,6 +84,10 @@ fn inject_json(inject: &Injection) -> Json {
         Injection::OauthAccessToken => ("oauth_access_token", vec![]),
         Injection::Xoauth2 => ("xoauth2", vec![]),
         Injection::Env { name } => ("env", vec![("name", text(name))]),
+        Injection::ProxyBasic { username } => ("proxy_basic", vec![("username", text(username))]),
+        Injection::Socks5Userpass { username } => {
+            ("socks5_userpass", vec![("username", text(username))])
+        }
     };
     let mut members = vec![("kind", text(kind))];
     members.extend(extra);

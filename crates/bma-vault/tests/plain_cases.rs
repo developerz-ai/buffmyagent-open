@@ -50,6 +50,12 @@ fn every_injection_kind_round_trips() {
         Injection::Env {
             name: "EXAMPLE_TOKEN".into(),
         },
+        Injection::ProxyBasic {
+            username: "proxy-user".into(),
+        },
+        Injection::Socks5Userpass {
+            username: "proxy-user".into(),
+        },
     ];
     for inject in kinds {
         let sealed = seal(&with_inject(inject.clone())).unwrap();
@@ -94,6 +100,15 @@ fn every_injection_rule_refuses_its_case() {
         },
         Injection::Env {
             name: "1TOKEN".into(),
+        },
+        Injection::ProxyBasic {
+            username: String::new(),
+        },
+        Injection::ProxyBasic {
+            username: "a:b".into(),
+        },
+        Injection::Socks5Userpass {
+            username: "x".repeat(256),
         },
     ] {
         assert_eq!(

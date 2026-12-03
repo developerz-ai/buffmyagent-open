@@ -164,6 +164,16 @@ pub enum Injection {
         /// The variable name.
         name: String,
     },
+    /// A proxy's login for HTTP `CONNECT` (slice 104/20).
+    ProxyBasic {
+        /// The account's user name.
+        username: String,
+    },
+    /// A SOCKS5 proxy's username and password (slice 104/20).
+    Socks5Userpass {
+        /// The account's user name.
+        username: String,
+    },
 }
 
 /// The plaintext of a sealed item.
