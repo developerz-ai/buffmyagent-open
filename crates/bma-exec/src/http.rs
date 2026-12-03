@@ -50,6 +50,17 @@ pub fn parse_request(request: &ExecRequest) -> Result<HttpRequest, Refusal> {
         .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("request"))
 }
 
+/// The kind's request, strictly, taking `raw` by value: its strings (the base64 body among them)
+/// are moved, not copied.
+///
+/// # Errors
+///
+/// `X_BROKER_REQUEST_INVALID`.
+pub fn parse_owned(raw: serde_json::Value) -> Result<HttpRequest, Refusal> {
+    serde_json::from_value(raw)
+        .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("request"))
+}
+
 /// Steps 2 to 7b. Returns the refusal and, once step 6 ran, the request hash.
 pub async fn prepare(
     exec: &Executor,
@@ -77,7 +88,7 @@ pub async fn prepare(
 pub async fn prepare_with<F, Fut>(
     exec: &Executor,
     request: &ExecRequest,
-    http: HttpRequest,
+    mut http: HttpRequest,
     resolve: F,
 ) -> Result<Prepared, (Refusal, Option<String>)>
 where
@@ -94,8 +105,9 @@ where
         .scope
         .check(&method, &url)
         .map_err(|code| fail(code.into()))?;
+    // The base64 text is dropped as soon as it is decoded: a large body is held once.
     let body =
-        match &http.body_b64 {
+        match http.body_b64.take() {
             Some(text) => Bytes::from(URL_SAFE_NO_PAD.decode(text.as_bytes()).map_err(|_| {
                 fail(Refusal::from(Code::BrokerRequestInvalid).with_cause("body_b64"))
             })?),
@@ -199,10 +211,14 @@ pub async fn send(
 
 /// The `http` kind, steps 2 to 9.
 pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
-    let http = match parse_request(request) {
-        Ok(http) => http,
-        Err(refusal) => return ExecResult::refusal(&request.id, &refusal),
-    };
+    match parse_request(request) {
+        Ok(http) => run_parsed(exec, request, http).await,
+        Err(refusal) => ExecResult::refusal(&request.id, &refusal),
+    }
+}
+
+/// [`run`] on a kind request already parsed ([`parse_owned`]).
+pub async fn run_parsed(exec: &Executor, request: &ExecRequest, http: HttpRequest) -> ExecResult {
     let prepared = match prepare(exec, request, http).await {
         Ok(prepared) => prepared,
         Err((refusal, hash)) => return output::refused(request, &refusal, hash),

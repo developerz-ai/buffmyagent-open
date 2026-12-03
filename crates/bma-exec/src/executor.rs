@@ -123,13 +123,17 @@ impl Executor {
     }
 
     /// Runs one parsed request.
-    pub async fn run(&self, request: ExecRequest) -> ExecResult {
+    pub async fn run(&self, mut request: ExecRequest) -> ExecResult {
         let started = std::time::Instant::now();
         if let Err(refusal) = check::admit(self, &request) {
             return ExecResult::refusal(&request.id, &refusal);
         }
         let mut result = match request.connection.kind {
-            Kind::Http => http::run(self, &request).await,
+            // The kind request is moved out, not cloned: a large body is held once.
+            Kind::Http => match http::parse_owned(std::mem::take(&mut request.request)) {
+                Ok(parsed) => http::run_parsed(self, &request, parsed).await,
+                Err(refusal) => ExecResult::refusal(&request.id, &refusal),
+            },
             Kind::McpHttp => mcp_http::run(self, &request).await,
             Kind::Sql => sql::run(self, &request).await,
             Kind::CfPublish | Kind::Imap => {

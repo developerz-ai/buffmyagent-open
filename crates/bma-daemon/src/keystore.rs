@@ -12,9 +12,9 @@
 //! | [`FileKeys`]: `keys.bin`, mode 0600 in the config directory | Linux with no Secret Service; once it exists it is used, so keys are read where they were written. `doctor` says so |
 //! | [`MemoryKeys`] | tests |
 //!
-//! The OS backend reuses `bma-shim`'s platform glue (`OsKeystore`), whose entries live under its
-//! service `buffmyagent`: each account is filed as `com.buffmyagent.helper/<account>`. Key bytes
-//! are held in `Zeroizing` and no type here prints them.
+//! The OS backend reuses `bma-shim`'s platform glue (`OsKeystore::open_in`) under the service
+//! [`SERVICE`], one entry per account. Key bytes are held in `Zeroizing` and no type here prints
+//! them.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -88,17 +88,13 @@ impl OsKeys {
     ///
     /// `X_HELPER_KEYSTORE_UNAVAILABLE` when there is none.
     pub fn open() -> Result<Self, Code> {
-        bma_shim::OsKeystore::open().map(Self)
+        bma_shim::OsKeystore::open_in(SERVICE).map(Self)
     }
-}
-
-fn os_name(account: &str) -> String {
-    format!("{SERVICE}/{account}")
 }
 
 impl KeyStore for OsKeys {
     fn get(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, Code> {
-        let Some(text) = self.0.get(&os_name(account))? else {
+        let Some(text) = self.0.get(account)? else {
             return Ok(None);
         };
         let bytes = URL_SAFE_NO_PAD
@@ -109,11 +105,11 @@ impl KeyStore for OsKeys {
 
     fn put(&self, account: &str, value: &[u8]) -> Result<(), Code> {
         let text = Zeroizing::new(URL_SAFE_NO_PAD.encode(value));
-        self.0.set(&os_name(account), &text)
+        self.0.set(account, &text)
     }
 
     fn delete(&self, account: &str) -> Result<(), Code> {
-        self.0.delete(&os_name(account))
+        self.0.delete(account)
     }
 
     fn kind(&self) -> StoreKind {

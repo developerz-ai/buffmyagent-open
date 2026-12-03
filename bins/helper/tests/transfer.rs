@@ -1,12 +1,9 @@
 //! An 8 MiB body over `chunk` frames: it reaches the upstream intact, and the daemon's peak
-//! memory growth is measured.
+//! memory grows by less than 3 times the body.
 //!
-//! The slice's bar is under 3 times the body. Measured on Linux: about 3.8 times (31.9 MB for
-//! 8 MiB). The copies the daemon does not own: `bma_proto::chunk::Reassembler` grows its buffer by
-//! doubling (16 MiB of capacity for the 11 MB request), and `bma_exec::parse` holds the body as a
-//! base64 string inside a `serde_json::Value` before decoding it. So the bar is checked by
-//! [`peak_under_three_times_the_body`], ignored until those two change; the regression bound here
-//! is 4 times.
+//! The bar is under 3 times the body. The request (base64 inside JSON, about 1.33 times the
+//! body) is reassembled into a buffer of exactly its size, parsed, and dropped before the call
+//! runs; the executor moves the base64 text out of the parsed request and drops it once decoded.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -100,14 +97,7 @@ async fn send_eight_mib() -> u64 {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_eight_mib_body_arrives_intact_and_memory_stays_bounded() {
-    let grown = send_eight_mib().await;
-    assert!(grown < 4 * BODY as u64, "peak grew by {grown} bytes");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "105/06 bar not met yet: bma-proto's reassembler and bma-exec's parse copy (module doc)"]
-async fn peak_under_three_times_the_body() {
+async fn an_eight_mib_body_arrives_intact_under_three_times_its_size() {
     let grown = send_eight_mib().await;
     assert!(grown < 3 * BODY as u64, "peak grew by {grown} bytes");
 }

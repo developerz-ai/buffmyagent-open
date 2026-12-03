@@ -123,6 +123,8 @@ impl Reassembler {
         if data.len() > CHUNK_RAW_BYTES || transfer.bytes.len() + data.len() > TRANSFER_MAX_BYTES {
             return Err(Code::HelperFrameTooLarge);
         }
+        // Exactly what arrived: a doubling buffer would hold up to twice the request.
+        transfer.bytes.reserve_exact(data.len());
         transfer.bytes.extend_from_slice(&data);
         transfer.next_seq = transfer.next_seq.saturating_add(1);
         transfer.seen_ms = now_ms;
