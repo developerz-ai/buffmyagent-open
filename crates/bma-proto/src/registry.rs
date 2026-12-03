@@ -60,6 +60,7 @@ pub const MESSAGES: &[MessageType] = &[
     always("ping", "105/06"),
     strict("exec", "104/09"),
     strict("exec.batch", "104/19"),
+    strict("exec.cancel", "104/19"),
     node("watch.set", "104/21"),
     node("watch.remove", "104/21"),
     node("chunk", "105/02"),

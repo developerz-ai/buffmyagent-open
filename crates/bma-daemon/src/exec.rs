@@ -15,9 +15,8 @@
 //! connection the person marked local at this machine (`bma_egress::LocalMarks`).
 //!
 //! Each has its own pools (`104/19`) and its own work in flight: a connection screened under one
-//! profile is never handed to the other. When the helper serves a drain (`secret.evict`, a
-//! version change, a revoke) or a `cancel`, [`Executors`] must call `Executor::drain` and
-//! `Executor::cancel` on both; today it only drops cached values ([`Executors::evict`]).
+//! profile is never handed to the other. A drain (`secret.evict`, `Shutdown::Evict`, the kill
+//! switch) and an `exec.cancel` reach both ([`Executors::drain`], [`Executors::cancel`]).
 //!
 //! When `exec.batch` is served, each step that runs goes through `Executor::run_entered`, so it
 //! is admitted, recorded in `consumed.redb` and released exactly as a single `exec`. A
@@ -31,10 +30,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bma_broker::pool::DrainScope;
 use bma_broker::{Broker, Direct, HickoryResolve, Profile, Refusal};
 use bma_capability::Json;
 use bma_egress::LocalMarks;
 use bma_exec::oauth::OAuthCustody;
+use bma_exec::pools::DrainReport;
+use bma_exec::work::Cancel;
 use bma_exec::{ExecResult, Executor, HandleSink, MemoryHandles, Parts};
 use bma_proto::messages::{ExecXfer, SecretEvict};
 use bma_resolve::{BwRegion, BwSource, Clock, HelperKeyring, Keyring, OpRegion, OpSource};
@@ -189,6 +191,25 @@ impl Executors {
     pub fn evict(&self, items: &[bma_types::ItemId]) {
         self.plain.evict(items);
     }
+
+    /// Drains `scope` on both executors at once: idle pooled entries close now, busy ones on
+    /// release, and calls in scope still running after the hard stop (5 s) are stopped.
+    pub async fn drain(&self, scope: &DrainScope) -> DrainReport {
+        let (plain, local) = tokio::join!(self.plain.drain(scope), self.local.drain(scope));
+        DrainReport {
+            in_use: plain.in_use + local.in_use,
+            stopped: plain.stopped + local.stopped,
+        }
+    }
+
+    /// Stops one actor's or grant's queued and running calls on both executors. Answers how many.
+    ///
+    /// # Errors
+    ///
+    /// `X_BROKER_REQUEST_INVALID` for a cancel without exactly one of `actor` and `grant`.
+    pub fn cancel(&self, cancel: &Cancel) -> Result<usize, Refusal> {
+        Ok(self.plain.cancel(cancel)? + self.local.cancel(cancel)?)
+    }
 }
 
 fn refusal(code: Code) -> Refusal {
@@ -247,6 +268,24 @@ pub fn evict(executors: &Executors, body: Json) -> Result<Vec<bma_types::ItemId>
         .map_err(|_| refusal(Code::BrokerRequestInvalid))?;
     executors.evict(&evict.item_ids);
     Ok(evict.item_ids)
+}
+
+/// `exec.cancel` of enrolment `org`: `{ org, actor | grant }`, answered `{ cancelled }`.
+///
+/// # Errors
+///
+/// `X_BROKER_REQUEST_INVALID`: a body that is not a cancel, or one for another org (nothing of
+/// one org is reachable from another's tunnel).
+pub fn cancel(executors: &Executors, org: OrgId, body: Json) -> Result<Json, Refusal> {
+    let cancel: Cancel = serde_json::from_value(Value::Object(body))
+        .map_err(|_| refusal(Code::BrokerRequestInvalid))?;
+    if cancel.org != org {
+        return Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("org"));
+    }
+    let cancelled = executors.cancel(&cancel)?;
+    let mut answer = Json::new();
+    answer.insert("cancelled".into(), Value::from(cancelled));
+    Ok(answer)
 }
 
 /// `oauth.exchange`, `oauth.refresh`, `oauth.forget` of enrolment `org`, on the executor that

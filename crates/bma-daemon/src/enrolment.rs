@@ -227,6 +227,17 @@ impl EnrolmentCtx {
     }
 }
 
+impl EnrolmentCtx {
+    /// This org's entries, narrowed to `items` when there are any.
+    fn drain_scope(&self, items: Vec<bma_types::ItemId>) -> bma_broker::pool::DrainScope {
+        bma_broker::pool::DrainScope {
+            org: Some(self.org),
+            connection: None,
+            items,
+        }
+    }
+}
+
 impl Host for EnrolmentCtx {
     fn executor(&self, connection: ConnectionId) -> Arc<Executor> {
         let marks = LocalMarks::load(&self.dirs.enrolment);
@@ -239,8 +250,16 @@ impl Host for EnrolmentCtx {
                 Shutdown::Exit | Shutdown::Kill(bma_capability::KillScope::All) => {
                     self.flight.cancel_all();
                     self.transfers.clear();
+                    // The kill switch: every pooled entry of this org goes (104/19.7).
+                    self.executors.drain(&self.drain_scope(Vec::new())).await;
                 }
-                Shutdown::Evict(items) => self.executors.evict(items),
+                // A revoked or rotated item: its pooled connections and sessions go, and a call
+                // still running with it is stopped after the hard stop (104/19.7).
+                Shutdown::Evict(items) if !items.is_empty() => {
+                    self.executors.evict(items);
+                    self.executors.drain(&self.drain_scope(items.clone())).await;
+                }
+                Shutdown::Evict(_) => {}
                 Shutdown::Kill(_) => {}
             }
             let mut rows = Vec::new();
