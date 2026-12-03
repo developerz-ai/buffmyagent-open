@@ -129,7 +129,9 @@ impl Oracle for My {
             .execute(&mut self.owner)
             .await
             .unwrap();
-        if self.snapshot().await != before {
+        // A statement that changed nothing inside the transaction left nothing for the rollback
+        // to miss: the third snapshot runs only after a change (most of the oracle's time).
+        if after != before && self.snapshot().await != before {
             self.owner = rebuild(&mut self.admin, &self.user, &self.options).await;
         }
         Outcome {

@@ -108,7 +108,17 @@ async fn check_change(
     Ok(())
 }
 
-/// The oracle property over `PROPTEST_CASES` statements of `dialect`, or nothing (skip) without
+/// How many statements an oracle runs: `BMA_ORACLE_CASES` when set, else `PROPTEST_CASES` (or
+/// proptest's default). Each case is a round trip of several queries to a real server, so the
+/// nightly run gives the oracles a count they finish in their job's time (`fuzz.yml`).
+fn oracle_cases() -> u32 {
+    std::env::var("BMA_ORACLE_CASES")
+        .ok()
+        .and_then(|cases| cases.parse().ok())
+        .unwrap_or_else(|| Config::default().cases)
+}
+
+/// The oracle property over [`oracle_cases`] statements of `dialect`, or nothing (skip) without
 /// a database.
 fn oracle_property<O: Oracle>(open: impl Future<Output = Option<O>>, dialect: Dialect) {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -120,6 +130,7 @@ fn oracle_property<O: Oracle>(open: impl Future<Output = Option<O>>, dialect: Di
     };
     let oracle = RefCell::new(oracle);
     let config = Config {
+        cases: oracle_cases(),
         failure_persistence: None,
         ..Config::default()
     };
