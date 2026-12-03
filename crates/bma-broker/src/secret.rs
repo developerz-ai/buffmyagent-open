@@ -27,17 +27,15 @@
 //! [`SecretBytes::expose`] is the only reader. Clippy (`disallowed-methods`) refuses it outside
 //! `inject.rs`, `redact.rs` and the resolver crates.
 
-use std::sync::Once;
-
 use zeroize::Zeroize;
 
-static LOCK_REFUSED: Once = Once::new();
+use crate::lock::{Pinned, pin};
 
 /// A secret value. See the module comment.
 pub struct SecretBytes {
     // Declared first so it drops first: the pages are unlocked after `Drop` zeroed them and
     // before the buffer is freed.
-    lock: Option<region::LockGuard>,
+    lock: Option<Pinned>,
     bytes: Box<[u8]>,
 }
 
@@ -53,7 +51,7 @@ impl SecretBytes {
             value.zeroize();
             copy
         };
-        let lock = lock(&bytes);
+        let lock = pin(&bytes);
         Self { lock, bytes }
     }
 
@@ -85,22 +83,5 @@ impl SecretBytes {
 impl Drop for SecretBytes {
     fn drop(&mut self) {
         self.bytes.zeroize();
-    }
-}
-
-/// Locks the pages under `bytes` (`mlock`, `VirtualLock`). Best effort: a system that refuses,
-/// over its locked-memory limit for instance, is logged once and the value is kept unlocked.
-fn lock(bytes: &[u8]) -> Option<region::LockGuard> {
-    if bytes.is_empty() {
-        return None;
-    }
-    match region::lock(bytes.as_ptr(), bytes.len()) {
-        Ok(guard) => Some(guard),
-        Err(_) => {
-            LOCK_REFUSED.call_once(|| {
-                tracing::warn!(target: "bma_broker::secret", "memory lock refused; secrets stay in pageable memory");
-            });
-            None
-        }
     }
 }

@@ -101,9 +101,13 @@ impl Body {
         match frame {
             None => {
                 self.incoming = None;
-                let meter = &mut self.meter;
-                self.decoder
-                    .finish(&mut |bytes| meter.take(bytes, &mut decoded))?;
+                // An empty body (a `HEAD`, a 204 or 304 with the GET's headers) has no stream
+                // to finish, whatever its `content-encoding` says.
+                if self.meter.encoded > 0 {
+                    let meter = &mut self.meter;
+                    self.decoder
+                        .finish(&mut |bytes| meter.take(bytes, &mut decoded))?;
+                }
                 let mut out = self.redactor.push(&decoded).to_vec();
                 out.extend_from_slice(&self.redactor.finish());
                 Ok(Some(Bytes::from(out)))

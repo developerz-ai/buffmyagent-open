@@ -71,7 +71,7 @@ fn trim_trailing_empty(segments: &[Vec<u8>]) -> &[Vec<u8>] {
 }
 
 /// The decoded segments of an absolute path, or `None` when a segment is `.` or `..` (raw or
-/// encoded), holds an encoded `/` or `\`, or holds a broken escape.
+/// encoded, alone or before a `;` parameter), holds an encoded `/` or `\`, or holds a broken escape.
 fn segments(path: &str) -> Option<Vec<Vec<u8>>> {
     let rest = path.strip_prefix('/')?;
     rest.split('/')
@@ -81,7 +81,12 @@ fn segments(path: &str) -> Option<Vec<Vec<u8>>> {
                 return None;
             }
             let decoded = percent_decode(segment)?;
-            (decoded != b"." && decoded != b"..").then_some(decoded)
+            // `..;x` is `..` to servlet containers that strip path parameters.
+            let core = decoded
+                .split(|byte| *byte == b';')
+                .next()
+                .unwrap_or_default();
+            (core != b"." && core != b"..").then_some(decoded)
         })
         .collect()
 }

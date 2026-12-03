@@ -122,7 +122,7 @@ impl Needles {
 }
 
 fn encodings(value: &[u8]) -> Vec<Vec<u8>> {
-    vec![
+    let mut forms = vec![
         value.to_vec(),
         STANDARD.encode(value).into_bytes(),
         STANDARD_NO_PAD.encode(value).into_bytes(),
@@ -132,7 +132,29 @@ fn encodings(value: &[u8]) -> Vec<Vec<u8>> {
         percent_encode(value, true),
         hex::encode(value).into_bytes(),
         hex::encode_upper(value).into_bytes(),
-    ]
+    ];
+    for engine in [&STANDARD_NO_PAD, &URL_SAFE_NO_PAD] {
+        forms.extend(embedded_base64(value, engine));
+    }
+    forms
+}
+
+/// The base64 characters that depend on `value` alone when it sits inside a larger encoded text
+/// (`Bearer <secret>`, a JSON document), at each of the three byte offsets modulo 3: the
+/// characters that mix in a neighbouring byte are dropped at both ends. Forms under
+/// [`MIN_SECRET`] characters are left out, they would match too much.
+fn embedded_base64(value: &[u8], engine: &base64::engine::GeneralPurpose) -> Vec<Vec<u8>> {
+    (0..3usize)
+        .filter_map(|shift| {
+            let mut shifted = vec![0u8; shift];
+            shifted.extend_from_slice(value);
+            let encoded = engine.encode(&shifted).into_bytes();
+            let first = (8 * shift).div_ceil(6);
+            let last = 8 * shifted.len() / 6;
+            let form = encoded.get(first..last)?.to_vec();
+            (form.len() >= MIN_SECRET).then_some(form)
+        })
+        .collect()
 }
 
 /// Every byte but the RFC 3986 unreserved set as `%XX`, in lower or upper case hex.

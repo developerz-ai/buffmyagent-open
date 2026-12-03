@@ -21,7 +21,7 @@ fn a_proxy_in_the_environment_sees_nothing() {
     let proxy = StdListener::bind("127.0.0.1:0").unwrap();
     proxy.set_nonblocking(true).unwrap();
     let url = format!("http://{}", proxy.local_addr().unwrap());
-    let status = Command::new(std::env::current_exe().unwrap())
+    let output = Command::new(std::env::current_exe().unwrap())
         .args([
             "--ignored",
             "--exact",
@@ -32,9 +32,15 @@ fn a_proxy_in_the_environment_sees_nothing() {
         .env("https_proxy", &url)
         .env("HTTP_PROXY", &url)
         .env("ALL_PROXY", &url)
-        .status()
+        .output()
         .unwrap();
-    assert!(status.success(), "the inner call failed");
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "the inner call failed:\n{report}");
+    // A renamed inner test would run nothing and still exit 0.
+    assert!(
+        report.contains("1 passed"),
+        "the inner test did not run:\n{report}"
+    );
     assert!(proxy.accept().is_err(), "the proxy saw a connection");
 }
 

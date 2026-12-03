@@ -31,6 +31,9 @@ fn dot_segments_and_encoded_slashes_never_escape_a_prefix() {
         "https://api.example.com/v1x/items",
         "https://api.example.com/admin",
         "https://api.example.com/v1/%zz",
+        "https://api.example.com/v1/..;/admin",
+        "https://api.example.com/v1/..;jsessionid=1/admin",
+        "https://api.example.com/v1/%2e%2e;/admin",
     ] {
         assert_eq!(
             scope.check(&Method::GET, &url(input)),

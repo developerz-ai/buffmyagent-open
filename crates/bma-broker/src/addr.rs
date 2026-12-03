@@ -95,25 +95,31 @@ fn classify_v6(ip: Ipv6Addr) -> AddrClass {
     {
         return *class;
     }
-    let low32 = Ipv4Addr::from((bits & 0xffff_ffff) as u32);
-    // IPv4-mapped and NAT64 (DNS64 networks synthesize these): the IPv4 address decides.
-    if in_prefix(bits, 0xffff << 32, 96, 128) || in_prefix(bits, 0x0064_ff9b << 96, 96, 128) {
-        return classify_v4(low32);
-    }
-    // 6to4: the IPv4 address in bits 16 to 47.
-    if in_prefix(bits, 0x2002 << 112, 16, 128) {
-        return classify_v4(Ipv4Addr::from(((bits >> 80) & 0xffff_ffff) as u32));
-    }
-    // Teredo: the server address in bits 32 to 63, the client address inverted in the last 32.
-    if in_prefix(bits, 0x2001_0000 << 96, 32, 128) {
-        let server = classify_v4(Ipv4Addr::from(((bits >> 64) & 0xffff_ffff) as u32));
-        let client = classify_v4(Ipv4Addr::from(!((bits & 0xffff_ffff) as u32)));
-        return server.max(client);
+    if let Some(worst) = embedded_v4(ip).into_iter().map(classify_v4).max() {
+        return worst;
     }
     if in_prefix(bits, 0x2000 << 112, 3, 128) {
         AddrClass::Public
     } else {
         AddrClass::Reserved
+    }
+}
+
+/// The IPv4 addresses an IPv6 address carries: IPv4-mapped (`::ffff:0:0/96`) and NAT64
+/// (`64:ff9b::/96`, which DNS64 networks synthesize) in the last 32 bits, 6to4 (`2002::/16`) in
+/// bits 16 to 47, Teredo (`2001::/32`) the server in bits 32 to 63 and the client inverted in the
+/// last 32. Empty for any other address.
+pub(crate) fn embedded_v4(ip: Ipv6Addr) -> Vec<Ipv4Addr> {
+    let bits = u128::from(ip);
+    let word = |shift: u32| Ipv4Addr::from(((bits >> shift) & 0xffff_ffff) as u32);
+    if in_prefix(bits, 0xffff << 32, 96, 128) || in_prefix(bits, 0x0064_ff9b << 96, 96, 128) {
+        vec![word(0)]
+    } else if in_prefix(bits, 0x2002 << 112, 16, 128) {
+        vec![word(80)]
+    } else if in_prefix(bits, 0x2001_0000 << 96, 32, 128) {
+        vec![word(64), Ipv4Addr::from(!u32::from(word(0)))]
+    } else {
+        Vec::new()
     }
 }
 

@@ -28,6 +28,11 @@ const DENIED: &[&str] = &[
     "accept-encoding",
 ];
 
+/// True for a request header a caller never sets: the deny list, or `x-forwarded-*`.
+pub(crate) fn is_denied(name: &str) -> bool {
+    DENIED.contains(&name) || name.starts_with("x-forwarded-")
+}
+
 /// Response headers that may reach the caller. The body is decoded and may be redacted, so its
 /// length and encoding headers describe bytes the caller never sees and are not returned.
 const ALLOWED: &[&str] = &[
@@ -63,8 +68,7 @@ pub fn filter_request(
         }
         seen.push(name.clone());
         let lower = name.as_str();
-        if DENIED.contains(&lower) || lower.starts_with("x-forwarded-") || reserved.contains(&lower)
-        {
+        if is_denied(lower) || reserved.contains(&lower) {
             warnings.push(Warning::HeaderDropped {
                 header: lower.to_owned(),
             });

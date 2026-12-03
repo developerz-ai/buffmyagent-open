@@ -54,6 +54,24 @@ fn every_form_split_at_every_offset_is_scrubbed() {
 }
 
 #[test]
+fn a_secret_inside_a_larger_base64_text_is_scrubbed_at_every_offset() {
+    let secret = SecretBytes::new(SECRET.to_vec());
+    let (needles, _) = Needles::build(&[&secret], &[]).unwrap();
+    for prefix in ["", "B", "Be", "Bearer ", "{\"token\":\""] {
+        for suffix in ["", "\"}", "x", "xy"] {
+            let text = [prefix.as_bytes(), SECRET, suffix.as_bytes()].concat();
+            for encoded in [STANDARD.encode(&text), URL_SAFE_NO_PAD.encode(&text)] {
+                let (out, hits) = needles.scrub(encoded.as_bytes());
+                assert!(hits > 0, "{prefix:?} {suffix:?} {encoded}");
+                // What is left cannot be decoded back into the secret.
+                let left = String::from_utf8(out).unwrap();
+                assert!(!left.contains(&STANDARD.encode(SECRET)[4..20]), "{left}");
+            }
+        }
+    }
+}
+
+#[test]
 fn one_byte_chunks_are_scrubbed_too() {
     let secret = SecretBytes::new(SECRET.to_vec());
     let (needles, _) = Needles::build(&[&secret], &[]).unwrap();

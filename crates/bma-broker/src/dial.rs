@@ -20,6 +20,9 @@ use crate::url::{BoundUrl, Host};
 /// How long TCP and the TLS handshake may take together.
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(10);
 
+/// How long one address may take to accept TCP before the next one is tried.
+pub const ADDRESS_DEADLINE: Duration = Duration::from_secs(3);
+
 /// The future a [`Connect`] returns.
 pub type Connecting = Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send>>;
 
@@ -111,7 +114,11 @@ async fn first_answering(
     connect: &dyn Connect,
 ) -> Result<TcpStream, Code> {
     for addr in addrs {
-        if let Ok(tcp) = connect.connect(SocketAddr::new(*addr, port)).await {
+        let attempt = tokio::time::timeout(
+            ADDRESS_DEADLINE,
+            connect.connect(SocketAddr::new(*addr, port)),
+        );
+        if let Ok(Ok(tcp)) = attempt.await {
             // Small writes (headers, then a body) go out at once.
             tcp.set_nodelay(true).map_err(|_| Code::HostUnreachable)?;
             return Ok(tcp);

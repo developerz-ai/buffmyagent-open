@@ -20,6 +20,7 @@ mod fetch;
 mod headers;
 mod inject;
 mod limits;
+mod lock;
 mod log;
 pub mod method;
 mod profile;

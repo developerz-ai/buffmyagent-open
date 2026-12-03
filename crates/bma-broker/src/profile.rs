@@ -5,7 +5,7 @@ use std::str::FromStr;
 
 use bma_types::Code;
 
-use crate::addr::{AddrClass, classify, in_prefix};
+use crate::addr::{AddrClass, classify, embedded_v4, in_prefix};
 
 /// An address range, `10.42.0.0/16` or `fd00:10::/108`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +69,7 @@ impl Profile {
     pub fn admits(&self, ip: IpAddr, allow_private: bool) -> bool {
         match (self, classify(ip)) {
             (Profile::Cloud { deny }, AddrClass::Public) => {
-                !deny.iter().any(|cidr| cidr.contains(ip))
+                !deny.iter().any(|cidr| denies(cidr, ip))
             }
             (Profile::Helper { .. }, AddrClass::Public) => true,
             (Profile::Helper { local_marked }, AddrClass::Loopback | AddrClass::Private) => {
@@ -78,4 +78,16 @@ impl Profile {
             _ => false,
         }
     }
+}
+
+/// True when `cidr` holds `ip`, or the IPv4 address an IPv6 `ip` carries (mapped, NAT64, 6to4,
+/// Teredo): a denied range is denied in every spelling.
+fn denies(cidr: &Cidr, ip: IpAddr) -> bool {
+    cidr.contains(ip)
+        || match ip {
+            IpAddr::V6(v6) => embedded_v4(v6)
+                .into_iter()
+                .any(|v4| cidr.contains(IpAddr::V4(v4))),
+            IpAddr::V4(_) => false,
+        }
 }

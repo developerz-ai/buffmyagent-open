@@ -47,11 +47,11 @@ async fn a_canary_secret_is_absent_from_every_log_line() {
         pki.server(&["api.example.com"], &[b"http/1.1"]),
         Arc::new(|request| match request.target.as_str() {
             "/start" => reply(302, &[("location", "/v1/next?page=2")], b""),
-            _ => reply(
-                200,
-                &[("x-request-id", request.header("authorization").unwrap())],
-                request.header("authorization").unwrap().as_bytes(),
-            ),
+            // Echo the credential, or the request line that carries it.
+            _ => {
+                let echo = request.header("authorization").unwrap_or(&request.target);
+                reply(200, &[("x-request-id", echo)], echo.as_bytes())
+            }
         }),
     )
     .await;
@@ -98,6 +98,27 @@ async fn a_canary_secret_is_absent_from_every_log_line() {
         .await
         .unwrap();
     assert_eq!(body.as_ref(), b"true api.example.com Bearer [redacted]");
+
+    // A query injection puts the secret in the request line and in HTTP/2's `:path`.
+    let query = Injection::Query { name: "key".into() };
+    for h2 in [false, true] {
+        let addr = if h2 {
+            support::h2_echo_server(&pki).await
+        } else {
+            server.addr
+        };
+        let net = Arc::new(Net::default());
+        net.answer("api.example.com", &[&[BOUND_IP]])
+            .route(BOUND_IP, addr);
+        let mut request = call("https://api.example.com/v1/next", &hosts, &scope);
+        request.credential = Some(Credential {
+            injection: &query,
+            secret: &secret,
+        });
+        let fetched = broker(&net, &pki).fetch(request).await.unwrap();
+        let body = fetched.body.collect().await.unwrap();
+        assert!(!body.windows(CANARY.len()).any(|w| w == CANARY));
+    }
 
     let log = captured.0.lock().unwrap().clone();
     assert!(!log.is_empty(), "the subscriber recorded nothing");

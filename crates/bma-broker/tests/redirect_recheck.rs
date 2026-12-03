@@ -61,15 +61,24 @@ async fn a_302_to_an_unbound_host_reaches_it_never() {
 }
 
 #[tokio::test]
-async fn a_307_with_a_body_to_an_unbound_host_sends_it_zero_bytes() {
-    let (net, pki, _bound, other) = world(redirect(307, "https://evil.example.net/")).await;
-    let (hosts, scope) = (binding(&["api.example.com"]), Scope::default());
-    let mut request = call("https://api.example.com/v1", &hosts, &scope);
-    request.method = Method::POST;
-    request.body = Bytes::from_static(b"{\"payload\":true}");
-    let refusal = broker(&net, &pki).fetch(request).await.err().unwrap();
-    assert_eq!(refusal.code, Code::HostRedirectUnbound);
-    assert_eq!(other.connections(), 0);
+async fn a_307_with_a_body_to_an_unbound_host_sends_it_zero_bytes_with_or_without_a_credential() {
+    let (secret, injection) = (SecretBytes::new(SECRET.to_vec()), Injection::Bearer);
+    for credentialed in [false, true] {
+        let (net, pki, _bound, other) = world(redirect(307, "https://evil.example.net/")).await;
+        let (hosts, scope) = (binding(&["api.example.com"]), Scope::default());
+        let mut request = call("https://api.example.com/v1", &hosts, &scope);
+        request.method = Method::POST;
+        request.body = Bytes::from_static(b"{\"payload\":true}");
+        if credentialed {
+            request.credential = Some(Credential {
+                injection: &injection,
+                secret: &secret,
+            });
+        }
+        let refusal = broker(&net, &pki).fetch(request).await.err().unwrap();
+        assert_eq!(refusal.code, Code::HostRedirectUnbound);
+        assert_eq!(other.connections(), 0);
+    }
 }
 
 #[tokio::test]

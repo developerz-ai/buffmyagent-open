@@ -34,7 +34,7 @@ impl HostPattern {
             return Ok(Self::Ip(ip));
         }
         if let Some(parent) = text.strip_prefix("*.") {
-            let parent = normalize_name(parent)?;
+            let parent = name_pattern(parent)?;
             let is_suffix = psl::suffix_str(&parent) == Some(parent.as_str());
             if is_suffix || parent.contains('*') {
                 return Err(Code::HostUrlInvalid);
@@ -44,8 +44,23 @@ impl HostPattern {
         if text.contains('*') {
             return Err(Code::HostUrlInvalid);
         }
-        normalize_name(text).map(Self::Exact)
+        name_pattern(text).map(Self::Exact)
     }
+}
+
+/// A normalized name for a pattern. A name that ends in a number (`127.1`, `0x7f.1`,
+/// `2130706433`) is refused: a URL parser reads that host as an IPv4 address, so the pattern
+/// would silently match nothing. Write the address in its plain form instead.
+fn name_pattern(text: &str) -> Result<String, Code> {
+    let name = normalize_name(text)?;
+    let last = name.rsplit('.').next().unwrap_or_default();
+    let hex = last
+        .strip_prefix("0x")
+        .is_some_and(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()));
+    if hex || last.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Code::HostUrlInvalid);
+    }
+    Ok(name)
 }
 
 impl FromStr for HostPattern {

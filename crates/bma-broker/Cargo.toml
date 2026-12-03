@@ -42,6 +42,7 @@ tracing-subscriber = { workspace = true }
 tokio = { workspace = true, features = ["net", "time", "rt", "macros", "io-util", "sync"] }
 hyper = { workspace = true, features = ["server", "http2"] }
 rcgen = { workspace = true }
+brotli = { workspace = true }
 
 [lints]
 workspace = true

@@ -18,9 +18,6 @@ use crate::secret::SecretBytes;
 use crate::sigv4;
 use crate::url::BoundUrl;
 
-/// Header names an `header` injection may not use.
-const FORBIDDEN_NAMES: &[&str] = &["host", "content-length", "cookie", "transfer-encoding"];
-
 /// How a secret enters a request.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -34,8 +31,9 @@ pub enum Injection {
     },
     /// `<name>: <prefix><value>`.
     Header {
-        /// `^[a-z0-9-]{1,64}$`, never `host`, `content-length`, `cookie`, `transfer-encoding`
-        /// or `x-forwarded-*`. Checked by [`Injection::validate`].
+        /// `^[a-z0-9-]{1,64}$`, never a header the caller may not set either (`host`,
+        /// `cookie`, `connection`, `x-forwarded-*`, ...) except `authorization`. Checked by
+        /// [`Injection::validate`].
         name: String,
         /// Written before the value.
         #[serde(default)]
@@ -43,7 +41,9 @@ pub enum Injection {
     },
     /// Appends `name=value` to the query, percent-encoded.
     Query {
-        /// The parameter name. The caller's URL may not already carry it.
+        /// The parameter name. The URL may not already carry it: not the caller's, and not a
+        /// redirect's `Location` either (a server that echoes the parameter in a pagination link
+        /// may be echoing the secret), so such a hop is refused, never followed.
         name: String,
     },
     /// AWS Signature Version 4. The value is JCS `{access_key_id, secret_access_key}`, with an
@@ -98,10 +98,10 @@ impl Injection {
                 && name
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            if !shape
-                || FORBIDDEN_NAMES.contains(&name.as_str())
-                || name.starts_with("x-forwarded-")
-            {
+            // The caller's deny list (framing, routing, connection control, cookies), except
+            // `authorization`, which is what most header injections write.
+            let denied = name != "authorization" && crate::headers::is_denied(name);
+            if !shape || denied {
                 return Err(Code::SecretFormatUnsupported);
             }
         }
