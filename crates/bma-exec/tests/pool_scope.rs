@@ -188,3 +188,53 @@ async fn the_breaker_opens_after_5_failures_and_half_opens_on_a_fake_clock() {
     assert_eq!(server.requests(), 8);
     assert_eq!(exec.pools().snapshot().breakers_opened, 2);
 }
+
+#[tokio::test]
+async fn cancel_stops_only_that_actors_or_grants_work() {
+    use bma_exec::work::Cancel;
+    const OTHER: &str = "0192f0c0-4444-7000-8000-0000000000aa";
+    const GRANT: &str = "0192f0c0-6666-7000-8000-000000000006";
+    let (net, pki, _server) = world(Duration::from_secs(30)).await;
+    let exec = Arc::new(executor(broker(&net, &pki), "replica-a"));
+    let mut grant_call = secret_call();
+    grant_call["actor"]["grant"] = serde_json::json!(GRANT);
+    let mut other_call = secret_call();
+    other_call["actor"]["person"] = serde_json::json!(OTHER);
+    let calls: Vec<_> = [grant_call, other_call]
+        .into_iter()
+        .map(|request| {
+            let exec = exec.clone();
+            tokio::spawn(async move { run(&exec, &request).await })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let org = OrgId::from_str(ORG).unwrap();
+    let malformed = Cancel {
+        org,
+        actor: None,
+        grant: None,
+    };
+    assert!(exec.cancel(&malformed).is_err());
+    let by_grant = Cancel {
+        org,
+        actor: None,
+        grant: Some(GRANT.into()),
+    };
+    assert_eq!(exec.cancel(&by_grant).unwrap(), 1);
+    let [grant_call, other_call]: [_; 2] = calls.try_into().unwrap();
+    let cancelled = grant_call.await.unwrap();
+    assert_eq!(
+        cancelled.code,
+        Some(Code::SecretNotGranted),
+        "{cancelled:?}"
+    );
+    assert_eq!(cancelled.cause.as_deref(), Some("cancelled"));
+    assert!(!other_call.is_finished(), "the other person's call runs on");
+    let by_actor = Cancel {
+        org,
+        actor: Some(format!("user:{OTHER}")),
+        grant: None,
+    };
+    assert_eq!(exec.cancel(&by_actor).unwrap(), 1);
+    assert_eq!(other_call.await.unwrap().code, Some(Code::SecretNotGranted));
+}

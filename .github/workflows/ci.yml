@@ -135,6 +135,8 @@ jobs:
       - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked -p bma-exec --test sql_pg --test sql_mysql
+      # Slice 19's red-team case: no pooled session crosses a role, and no SET reaches the next caller.
+      - run: cargo test --locked -p bma-redteam --test pool_never_crosses
 
   # THE REQUIRED CHECK. Green only when every job above succeeded: a skipped or cancelled job is
   # not a pass. It runs when a job is red, because a skipped verdict reads as no verdict.

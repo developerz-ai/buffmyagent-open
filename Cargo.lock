@@ -670,6 +670,26 @@ dependencies = [
 [[package]]
 name = "bma-redteam"
 version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bma-broker",
+ "bma-exec",
+ "bma-resolve",
+ "bma-types",
+ "bma-vault",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tokio-rustls",
+ "zeroize",
+]
 
 [[package]]
 name = "bma-resolve"

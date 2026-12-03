@@ -13,6 +13,27 @@ publish.workspace = true
 [dependencies]
 
 [dev-dependencies]
+# pool_never_crosses (slice 19): the executor and the shared test supports of bma-broker and
+# bma-exec (a hostile TLS server, a scripted network, sealed items, a keep-alive server, the SQL
+# test databases).
+bma-broker = { workspace = true }
+bma-exec = { path = "../bma-exec" }
+bma-resolve = { path = "../bma-resolve" }
+bma-types = { workspace = true }
+bma-vault = { path = "../bma-vault" }
+base64 = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+rcgen = { workspace = true }
+rustls = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true, features = ["postgres", "mysql", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
+tokio = { workspace = true, features = ["net", "time", "rt", "rt-multi-thread", "macros", "io-util", "sync"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+zeroize = { workspace = true }
 
 [lints]
 workspace = true
