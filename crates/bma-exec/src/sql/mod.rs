@@ -7,6 +7,11 @@
 //! resolve and screen the address, then run through [`pg`] or [`mysql`] on a session of the pool
 //! ([`pool`], slice 19), whose key holds the org, the connection, the role and the secret
 //! version, so a session never crosses any of them.
+//!
+//! Known gap (slice 20): SQL through a proxy. `sqlx` dials its own socket, so a SOCKS5 tunnel
+//! needs a connector seam there first; until then `egress::admit` refuses a `sql` call with a
+//! proxy (`X_HELPER_UNSUPPORTED`, cause `sql via proxy`) and never sends it direct. See
+//! `docs/sql-roles.md`, "Known limits and follow-ups".
 
 mod calls;
 mod classify;
