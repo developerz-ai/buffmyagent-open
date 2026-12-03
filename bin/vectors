@@ -5,9 +5,14 @@
 # is the contract. It is generated in the application repository and copied here unchanged. The
 # hash beside it is what makes a hand edit or a stale copy fail the gate.
 #
-#   bin/vectors --check             # the copy matches vectors/canonical-request.sha256
+#   bin/vectors --check             # the copy matches vectors/canonical-request.sha256, and each
+#                                   # proto/<name>.json matches proto/<name>.sha256
 #   bin/vectors <checkout>          # copy from a checkout of the application repository
 #   bin/vectors <https url>         # copy from a URL that serves the file
+#
+# The helper protocol schemas run the other way: generated here (bma-proto) and copied by hash into
+# the application. Their hashes are rewritten only with the schema, by
+# `BMA_PROTO_WRITE=1 cargo test -p bma-proto --test schema_roundtrip`.
 #
 # Exit codes: 0 in sync or copied, 1 drift or a source that cannot be read, 2 usage.
 set -euo pipefail
@@ -37,6 +42,19 @@ if [ "$1" = --check ]; then
     exit 1
   fi
   echo "vectors: in sync (sha256 $actual)"
+  for schema in proto/*.json; do
+    [ -f "$schema" ] || continue
+    pin="${schema%.json}.sha256"
+    [ -f "$pin" ] || { echo "vectors: $pin is missing" >&2; exit 1; }
+    pinned="$(tr -d '[:space:]' < "$pin")"
+    actual="$(sha256_of "$schema")"
+    if [ "$pinned" != "$actual" ]; then
+      echo "vectors: $schema does not match $pin" >&2
+      echo '  Regenerate both: BMA_PROTO_WRITE=1 cargo test -p bma-proto --test schema_roundtrip' >&2
+      exit 1
+    fi
+    echo "vectors: $schema in sync (sha256 $actual)"
+  done
   exit 0
 fi
 

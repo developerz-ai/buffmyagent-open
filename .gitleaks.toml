@@ -27,5 +27,16 @@ regex = '''["'=:]\s*["']?([A-Za-z0-9+/_-]{32,}={0,2})'''
 entropy = 4.5
 
 [allowlist]
-description = "The copied vectors: public keys, signatures and digests made for publication"
-paths = ['''^vectors/canonical-request\.json$''']
+# Published test material only, each with its reason:
+# - vectors/canonical-request.json, vectors/vault-v1.json: public keys, signatures, digests and
+#   made-up keys made for publication.
+# - crates/bma-broker/tests/sigv4_vectors.rs: the AWS SigV4 test suite and its documented
+#   example credential.
+# - tests/conformance/app/bun.lock: each package's sha512 integrity digest, written by bun.
+description = "Published test vectors, the SigV4 example credential and the conformance lockfile's digests"
+paths = [
+  '''^vectors/canonical-request\.json$''',
+  '''^vectors/vault-v1\.json$''',
+  '''^crates/bma-broker/tests/sigv4_vectors\.rs$''',
+  '''^tests/conformance/app/bun\.lock$''',
+]

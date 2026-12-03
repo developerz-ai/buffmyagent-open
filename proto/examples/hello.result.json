@@ -1,0 +1,1 @@
+{"p":"bma.helper","v":1,"t":"hello.result","ok":true,"body":{"proto":1,"min_helper_version":"0.1.0","server_time":1795000000000,"evict":[],"messages":["a newer helper is available"]}}

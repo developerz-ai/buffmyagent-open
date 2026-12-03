@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# bin/fuzz: run the cargo-fuzz targets under fuzz/, one after another, for N minutes each.
+#
+#   bin/fuzz                                   # every target, 10 minutes each
+#   bin/fuzz --target device_frame --minutes 1
+#
+# A crash stops the run with libFuzzer's exit code and leaves the input in fuzz/artifacts/<target>/.
+# Make it a named regression test in the owning crate and a corpus entry, in the same change.
+#
+# Needs the nightly toolchain pinned in fuzz/rust-toolchain.toml and cargo-fuzz. Exit 75 when
+# either is missing: install them as the message says. Exit 2 on bad usage.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+
+usage() {
+  echo 'usage: bin/fuzz [--target <name>] [--minutes <n>]' >&2
+  exit 2
+}
+
+target=''
+minutes=10
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --target) [ "$#" -ge 2 ] || usage; target="$2"; shift 2 ;;
+    --minutes) [ "$#" -ge 2 ] || usage; minutes="$2"; shift 2 ;;
+    *) usage ;;
+  esac
+done
+case "$minutes" in '' | *[!0-9]*) usage ;; esac
+
+export PATH="$HOME/.cargo/bin:$PATH"
+cd fuzz
+need cargo rustup
+toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+rustup run "$toolchain" rustc --version >/dev/null 2>&1 \
+  || unavailable "the fuzz toolchain is missing: rustup toolchain install $toolchain --component rust-src"
+cargo fuzz --version >/dev/null 2>&1 || unavailable 'cargo-fuzz is missing: cargo install cargo-fuzz --locked'
+
+if [ -n "$target" ]; then
+  targets="$target"
+else
+  targets="$(cargo fuzz list)"
+fi
+for name in $targets; do
+  [ -f "fuzz_targets/$name.rs" ] || { echo "fuzz: no target $name" >&2; exit 2; }
+  # New inputs go to work/ (ignored); corpus/ holds the committed seeds and is only read.
+  mkdir -p "corpus/$name" "work/$name"
+  echo "→ $name, $minutes minutes"
+  cargo fuzz run "$name" "work/$name" "corpus/$name" -- -max_total_time=$((minutes * 60)) -rss_limit_mb=2048
+done
+echo '✓ fuzz clean'
