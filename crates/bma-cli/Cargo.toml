@@ -1,0 +1,21 @@
+[package]
+name = "bma-cli"
+version = "0.1.0"
+description = "The helper's command tree: parses arguments and runs each command"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bma-types = { workspace = true }
+bma-shim = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt"] }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt"] }
+
+[lints]
+workspace = true

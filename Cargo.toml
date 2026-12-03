@@ -22,6 +22,9 @@ publish = false
 bma-types = { path = "crates/bma-types", version = "0.1.0" }
 bma-proto = { path = "crates/bma-proto", version = "0.1.0" }
 bma-tunnel = { path = "crates/bma-tunnel", version = "0.1.0" }
+bma-broker = { path = "crates/bma-broker", version = "0.1.0" }
+bma-shim = { path = "crates/bma-shim", version = "0.1.0" }
+bma-cli = { path = "crates/bma-cli", version = "0.1.0" }
 
 # async and HTTP
 tokio = { version = "~1.54", default-features = false }
@@ -86,6 +89,15 @@ brotli = { version = "~8.0", default-features = false, features = ["std"] }
 region = "~3.0"
 hmac = "~0.13"
 tracing-subscriber = { version = "~0.3", default-features = false, features = ["std", "fmt"] }
+
+# The stdio shim (105/08): the OS keystore for a person's sign-in (Secret Service, Keychain,
+# Credential Manager, each pure Rust or the platform's own API), and the process group of a run
+# handle's peer.
+keyring-core = "~1.1"
+zbus-secret-service-keyring-store = { version = "~1.0", default-features = false, features = ["rt-tokio-crypto-rust"] }
+apple-native-keyring-store = { version = "~1.0", default-features = false, features = ["keychain"] }
+windows-native-keyring-store = { version = "~1.1", default-features = false }
+rustix = { version = "~1.1", default-features = false, features = ["std", "process"] }
 
 # The shared list above lands whole, before the crates that use it, so that slices working side by
 # side never edit this file. Cargo would warn about every entry no crate uses yet.
