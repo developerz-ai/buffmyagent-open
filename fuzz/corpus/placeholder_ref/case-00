@@ -1,0 +1,4 @@
+bma://example-key
+https://mcp.example.com/mcp
+{}
+authorization: Bearer bma://example-key

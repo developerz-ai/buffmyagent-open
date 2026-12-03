@@ -14,6 +14,17 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 bma-tunnel = { path = "../crates/bma-tunnel" }
+bma-broker = { path = "../crates/bma-broker" }
+bma-exec = { path = "../crates/bma-exec" }
+bma-resolve = { path = "../crates/bma-resolve" }
+bma-types = { path = "../crates/bma-types" }
+bma-vault = { path = "../crates/bma-vault" }
+base64 = "0.23"
+bytes = "1"
+hex = "0.4"
+http = "1"
+libc = "0.2"
+serde_json = "1"
 
 # Its own workspace: the root workspace does not build the fuzz targets.
 [workspace]
@@ -22,6 +33,69 @@ members = ["."]
 [[bin]]
 name = "device_frame"
 path = "fuzz_targets/device_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "url_parse"
+path = "fuzz_targets/url_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "redirect_location"
+path = "fuzz_targets/redirect_location.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "redact_stream"
+path = "fuzz_targets/redact_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exec_message"
+path = "fuzz_targets/exec_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vault_open"
+path = "fuzz_targets/vault_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sql_classify"
+path = "fuzz_targets/sql_classify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "reference_parse"
+path = "fuzz_targets/reference_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "placeholder_ref"
+path = "fuzz_targets/placeholder_ref.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "op_sign_in"
+path = "fuzz_targets/op_sign_in.rs"
 test = false
 doc = false
 bench = false

@@ -1,0 +1,148 @@
+name: fuzz
+
+# Nightly, and by hand: every cargo-fuzz target under fuzz/ for 20 minutes (104/18), and the
+# property tests at 10000 cases each, the SQL classifier's oracle against real Postgres and
+# MySQL included. A crash is uploaded as an artifact and opens an issue.
+#
+#   targets      the target names, read from fuzz/fuzz_targets/ (a new target needs no edit here)
+#   fuzz         one job per target: bin/fuzz with the address sanitizer on the pinned nightly
+#   properties   PROPTEST_CASES=10000 cargo test --workspace prop_
+#   report       when either failed: one open issue per failing night, the run linked
+#
+# A crash becomes a named regression test in the owning crate and a corpus entry under
+# fuzz/corpus/<target>/, in the change that fixes it (bin/fuzz says the same).
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes per target
+        default: "20"
+
+# One nightly run at a time; a run by hand waits for the scheduled one.
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  targets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      names: ${{ steps.list.outputs.names }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: list
+        run: |
+          names="$(ls fuzz/fuzz_targets | sed -n 's/\.rs$//p' | jq -R . | jq -cs .)"
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+
+  fuzz:
+    needs: targets
+    name: fuzz (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.names) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The nightly pinned in fuzz/rust-toolchain.toml.
+      - run: rustup toolchain install --no-self-update
+        working-directory: fuzz
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+          key: ${{ matrix.target }}
+      - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - env:
+          TARGET: ${{ matrix.target }}
+          MINUTES: ${{ inputs.minutes || '20' }}
+        run: bin/fuzz --target "$TARGET" --minutes "$MINUTES"
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  # The deep property run. The passwords are made up: the containers live for this job only.
+  properties:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: not-a-real-ci-password
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: not-a-real-ci-password
+        ports:
+          - 127.0.0.1:3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pnot-a-real-ci-password"
+          --health-interval 2s --health-timeout 5s --health-retries 60
+    env:
+      PROPTEST_CASES: "10000"
+      BMA_TEST_SQL_REQUIRED: "1"
+      BMA_TEST_PG_ADMIN_URL: postgres://postgres:not-a-real-ci-password@127.0.0.1:5432/postgres
+      BMA_TEST_MYSQL_ADMIN_URL: mysql://root:not-a-real-ci-password@127.0.0.1:3306/mysql
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --workspace --locked prop_
+      # A failing case is written beside its test file, to be committed as a regression.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proptest-regressions
+          path: crates/*/tests/*.proptest-regressions
+          if-no-files-found: ignore
+          retention-days: 30
+
+  report:
+    needs: [fuzz, properties]
+    if: ${{ failure() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Nightly fuzz failed: $(date -u +%Y-%m-%d)"
+          body="The fuzz workflow failed: $RUN. Download the crash or proptest-regressions artifact, make it a named regression test in the owning crate and a corpus entry, and fix it in the same change."
+          existing="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
