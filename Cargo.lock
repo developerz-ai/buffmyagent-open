@@ -582,13 +582,98 @@ dependencies = [
 ]
 
 [[package]]
+name = "bma-capability"
+version = "0.1.0"
+dependencies = [
+ "bma-broker",
+ "bma-exec",
+ "bma-types",
+ "inventory",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "bma-cli"
 version = "0.1.0"
 dependencies = [
+ "bma-approval",
+ "bma-broker",
+ "bma-daemon",
+ "bma-pairing",
+ "bma-resolve",
  "bma-shim",
  "bma-types",
+ "bma-vault",
+ "inventory",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "bma-control"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
+]
+
+[[package]]
+name = "bma-daemon"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bma-approval",
+ "bma-broker",
+ "bma-canon",
+ "bma-capability",
+ "bma-egress",
+ "bma-exec",
+ "bma-pairing",
+ "bma-proto",
+ "bma-resolve",
+ "bma-shim",
+ "bma-tunnel",
+ "bma-types",
+ "bma-vault",
+ "bytes",
+ "futures-util",
+ "getrandom 0.4.3",
+ "http",
+ "p256",
+ "rustix",
+ "rustls",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
+name = "bma-dbbridge"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
+]
+
+[[package]]
+name = "bma-egress"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
+ "bma-types",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -626,16 +711,57 @@ dependencies = [
 ]
 
 [[package]]
+name = "bma-handles"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
+]
+
+[[package]]
 name = "bma-helper"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "bma-approval",
+ "bma-broker",
+ "bma-canon",
  "bma-cli",
+ "bma-control",
+ "bma-daemon",
+ "bma-dbbridge",
+ "bma-egress",
+ "bma-handles",
+ "bma-mcphost",
+ "bma-pairing",
+ "bma-paths",
+ "bma-proc",
+ "bma-proto",
+ "bma-sandbox",
  "bma-shim",
+ "bma-types",
+ "bma-update",
+ "bma-vault",
+ "futures-util",
+ "p256",
+ "rcgen",
  "rustix",
+ "rustls",
  "serde_json",
+ "sha2",
+ "sqlx",
  "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
+name = "bma-mcphost"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
 ]
 
 [[package]]
@@ -650,6 +776,20 @@ dependencies = [
  "serde_json",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "bma-paths"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
+]
+
+[[package]]
+name = "bma-proc"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
 ]
 
 [[package]]
@@ -679,6 +819,13 @@ dependencies = [
  "serde",
  "serde_json",
  "zeroize",
+]
+
+[[package]]
+name = "bma-sandbox"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
 ]
 
 [[package]]
@@ -773,6 +920,13 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "bma-update"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
 ]
 
 [[package]]
@@ -1933,6 +2087,15 @@ checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 dependencies = [
  "block-padding",
  "hybrid-array",
+]
+
+[[package]]
+name = "inventory"
+version = "0.3.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6928282826c822ad91bf1c9a1cb90a30ba1c26770749929b4656cd6be829cd7c"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]

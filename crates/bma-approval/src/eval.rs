@@ -16,8 +16,14 @@ fn has_ci(list: Option<&Vec<String>>, value: Option<&str>) -> bool {
     list.is_none() || value.is_some_and(|value| any(list, |want| want.eq_ignore_ascii_case(value)))
 }
 
+/// A call whose body is an MCP `tools/call` (`mcp_tool` set) is of kind `mcp` too, whatever kind
+/// was relayed for its connection: a relayed kind may only add a match, never remove one.
+fn kind_holds(list: Option<&Vec<String>>, kind: &str, facts: &Facts) -> bool {
+    has(list, Some(kind)) || (facts.mcp_tool.is_some() && has(list, Some("mcp")))
+}
+
 pub(crate) fn holds(rule: &Match, facts: &Facts) -> bool {
-    has(rule.kind.as_ref(), Some(&facts.kind))
+    kind_holds(rule.kind.as_ref(), &facts.kind, facts)
         && has(rule.effect.as_ref(), Some(&facts.effect))
         && has(rule.token_kind.as_ref(), facts.token_kind.as_deref())
         && has(rule.projects.as_ref(), facts.project.as_deref())
@@ -49,7 +55,7 @@ fn connection(rule: &Match, facts: &Facts) -> bool {
     };
     let tagged = |tag: &str| have.tags.iter().any(|have| have == tag);
     has(want.ids.as_ref(), Some(&have.id))
-        && has(want.types.as_ref(), Some(&have.kind))
+        && kind_holds(want.types.as_ref(), &have.kind, facts)
         && any(want.tags_any.as_ref(), tagged)
         && want
             .tags_none

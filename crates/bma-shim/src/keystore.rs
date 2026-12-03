@@ -32,6 +32,7 @@ pub trait Keystore: Send + Sync {
 /// The operating system's store.
 pub struct OsKeystore {
     store: Arc<keyring_core::CredentialStore>,
+    service: String,
 }
 
 impl OsKeystore {
@@ -39,13 +40,20 @@ impl OsKeystore {
     /// Linux machine with no Secret Service running, for one). Blocks, and on Linux runs the
     /// D-Bus client's own runtime: call it from `spawn_blocking`, never from an async task.
     pub fn open() -> Result<Self, Code> {
+        Self::open_in(SERVICE)
+    }
+
+    /// [`OsKeystore::open`] with entries filed under `service` instead of [`SERVICE`]: the
+    /// helper daemon keeps its keys under `com.buffmyagent.helper` (`105/06`). Blocks, as `open`.
+    pub fn open_in(service: &str) -> Result<Self, Code> {
         Ok(Self {
             store: platform_store()?,
+            service: service.to_owned(),
         })
     }
 
     fn entry(&self, name: &str) -> Result<keyring_core::Entry, Code> {
-        keyring_core::Entry::new_in_store(&self.store, SERVICE, name).map_err(unavailable)
+        keyring_core::Entry::new_in_store(&self.store, &self.service, name).map_err(unavailable)
     }
 }
 

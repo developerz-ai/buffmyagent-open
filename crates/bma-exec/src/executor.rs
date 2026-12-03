@@ -10,7 +10,7 @@ use bma_types::Code;
 use serde::Deserialize;
 
 use crate::handle::HandleSink;
-use crate::hooks::{ApprovalStore, GateCheck, SeenIds};
+use crate::hooks::{Admission, ApprovalStore, GateCheck, SeenIds};
 use crate::message::{ExecRequest, Kind, VERSION};
 use crate::oauth::OAuthCustody;
 use crate::result::ExecResult;
@@ -41,9 +41,10 @@ pub struct Parts {
 /// The executor shared by the sidecar and the helper.
 pub struct Executor {
     pub(crate) parts: Parts,
-    pub(crate) seen: SeenIds,
+    pub(crate) seen: Arc<SeenIds>,
     pub(crate) cache: Arc<Cache>,
     pub(crate) oauth: Option<Arc<OAuthCustody>>,
+    pub(crate) admission: Option<Arc<dyn Admission>>,
 }
 
 impl Executor {
@@ -52,9 +53,10 @@ impl Executor {
     pub fn new(parts: Parts) -> Self {
         Self {
             parts,
-            seen: SeenIds::default(),
+            seen: Arc::new(SeenIds::default()),
             cache: Arc::new(Cache::new()),
             oauth: None,
+            admission: None,
         }
     }
 
@@ -63,6 +65,43 @@ impl Executor {
     #[must_use]
     pub fn with_oauth(mut self, custody: Arc<OAuthCustody>) -> Self {
         self.oauth = Some(custody);
+        self
+    }
+
+    /// A sibling executor for one enrolment that differs only in the broker's `profile`: it
+    /// shares this one's replay record, value cache and OAuth custody, so a request id runs at
+    /// most once across both and an evicted value is gone from both. The helper keeps one with
+    /// `Profile::Helper { local_marked: false }` and one with `true` (`105/06`, `105/18`).
+    #[must_use]
+    pub fn with_profile(&self, profile: bma_broker::Profile) -> Self {
+        let parts = &self.parts;
+        Self {
+            parts: Parts {
+                broker: Broker {
+                    profile,
+                    ..parts.broker.clone()
+                },
+                keyring: Arc::clone(&parts.keyring),
+                op: parts.op.clone(),
+                bw: parts.bw.clone(),
+                clock: Arc::clone(&parts.clock),
+                handles: Arc::clone(&parts.handles),
+                gate: Arc::clone(&parts.gate),
+                approvals: Arc::clone(&parts.approvals),
+                replica: parts.replica.clone(),
+            },
+            seen: Arc::clone(&self.seen),
+            cache: Arc::clone(&self.cache),
+            oauth: self.oauth.clone(),
+            admission: self.admission.clone(),
+        }
+    }
+
+    /// This executor telling `admission` of every request it admits ([`Admission`]); a sibling
+    /// made with [`Executor::with_profile`] tells the same one.
+    #[must_use]
+    pub fn with_admission(mut self, admission: Arc<dyn Admission>) -> Self {
+        self.admission = Some(admission);
         self
     }
 
@@ -95,14 +134,21 @@ impl Executor {
     }
 
     /// Runs one parsed request.
-    pub async fn run(&self, request: ExecRequest) -> ExecResult {
+    pub async fn run(&self, mut request: ExecRequest) -> ExecResult {
         let started = std::time::Instant::now();
         if let Err(refusal) = check::admit(self, &request) {
             return ExecResult::refusal(&request.id, &refusal);
         }
         let mut result = match request.connection.kind {
-            Kind::Http => http::run(self, &request).await,
-            Kind::McpHttp => mcp_http::run(self, &request).await,
+            // The kind request is moved out, not cloned: a large body is held once.
+            Kind::Http => match http::parse_owned(std::mem::take(&mut request.request)) {
+                Ok(parsed) => http::run_parsed(self, &request, parsed).await,
+                Err(refusal) => ExecResult::refusal(&request.id, &refusal),
+            },
+            Kind::McpHttp => match http::parse_owned(std::mem::take(&mut request.request)) {
+                Ok(parsed) => mcp_http::run(self, &request, parsed).await,
+                Err(refusal) => ExecResult::refusal(&request.id, &refusal),
+            },
             Kind::Sql => sql::run(self, &request).await,
             Kind::CfPublish | Kind::Imap => {
                 ExecResult::refusal(&request.id, &Refusal::from(Code::HelperUnsupported))

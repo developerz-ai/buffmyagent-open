@@ -14,11 +14,16 @@ use bma_canon::CanonicalRequest;
 use bma_types::{Code, OrgId};
 use serde_json::Value;
 
-use crate::message::Consent;
+use crate::message::{Consent, ExecRequest};
 
 /// What the gate sees: the canonical request the executor built, the sealed tags, the relayed
 /// consent, the approval proof and, for SQL, the statement class.
 pub struct GateInput<'a> {
+    /// The whole request, read only: its id, actor (token kind, client, run), project and
+    /// connection, for a gate that binds an approval to them (`105/05`'s `CallContext`). For the
+    /// `http` and `mcp_http` kinds its `request` (the kind request) has been moved out before the
+    /// gate runs and reads as `null`: the gate reads the call from `canonical` and `body`.
+    pub request: &'a ExecRequest,
     /// The canonical request of the call about to be sent.
     pub canonical: &'a CanonicalRequest,
     /// The sealed item's tags; empty without a secret.
@@ -29,6 +34,9 @@ pub struct GateInput<'a> {
     pub approval: Option<&'a Value>,
     /// The SQL class (`read`, `write`, `ddl`, `destructive`, `admin`, `unknown`), for SQL only.
     pub sql_class: Option<&'a str>,
+    /// The body about to be sent, decoded: the very buffer the executor sends (`http`,
+    /// `mcp_http`; empty when there is none). `None` for SQL.
+    pub body: Option<&'a [u8]>,
 }
 
 /// What the gate decided when it lets a call pass.
@@ -69,6 +77,18 @@ pub trait ApprovalStore: Send + Sync {
     /// `X_HELPER_APPROVAL_REFUSED` when it was already there (a replay), or the store's own
     /// failure. Either way nothing is sent.
     fn consume(&self, org: OrgId, nonce: &str, exp: u64) -> Result<(), Code>;
+}
+
+/// Told of every request the executor admitted, right after its id entered the replay record
+/// and before anything is resolved or dialled. The helper records the id durably here, so a
+/// request is a replay after a restart too. A refusal stops the request.
+pub trait Admission: Send + Sync {
+    /// Request `id`, valid until `exp`, was admitted.
+    ///
+    /// # Errors
+    ///
+    /// The refusal the request is answered with; nothing of it runs.
+    fn admitted(&self, id: &str, exp: u64) -> Result<(), Refusal>;
 }
 
 /// Approval nonces in this process's memory.
@@ -118,5 +138,12 @@ impl SeenIds {
         }
         ids.insert(id.to_owned(), exp);
         Ok(())
+    }
+
+    /// Takes `id` out again: its admission was refused after it was recorded.
+    pub fn forget(&self, id: &str) {
+        if let Ok(mut ids) = self.ids.lock() {
+            ids.remove(id);
+        }
     }
 }

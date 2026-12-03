@@ -32,6 +32,8 @@ pub mod stdio_env;
 
 pub use executor::{Executor, Parts, parse};
 pub use handle::{HandleOwner, HandleSink, MemoryHandles, Stored};
-pub use hooks::{AllowAll, ApprovalStore, GateCheck, GateInput, GateOutcome, MemoryApprovals};
+pub use hooks::{
+    Admission, AllowAll, ApprovalStore, GateCheck, GateInput, GateOutcome, MemoryApprovals,
+};
 pub use message::{ExecRequest, Kind, VERSION};
 pub use result::{BodyResult, ExecFlag, ExecResult, ExecWarning, HttpResult, Status};

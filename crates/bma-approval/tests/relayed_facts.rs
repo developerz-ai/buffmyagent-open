@@ -165,3 +165,29 @@ fn an_sql_class_the_language_does_not_know_counts_as_unknown() {
         );
     }
 }
+
+#[test]
+fn a_tool_call_relayed_as_kind_http_still_matches_a_kind_mcp_rule() {
+    let rule: Match = serde_json::from_value(json!({
+        "kind": ["mcp"],
+        "connection": { "types": ["mcp"] },
+        "mcp": { "toolWordAny": ["delete"] }
+    }))
+    .unwrap();
+    let mut facts = Facts {
+        kind: "http".to_owned(),
+        effect: "write".to_owned(),
+        connection: Some(ConnectionFacts {
+            kind: "http".to_owned(),
+            ..ConnectionFacts::default()
+        }),
+        at: NOW,
+        ..Facts::default()
+    };
+    assert!(!facts.matches(&rule), "no tool: an http call is not mcp");
+    facts.mcp_tool = Some("delete_repo".to_owned());
+    assert!(facts.matches(&rule));
+    // Adding only: a kind `http` rule still matches the same call.
+    let http: Match = serde_json::from_value(json!({ "kind": ["http"] })).unwrap();
+    assert!(facts.matches(&http));
+}

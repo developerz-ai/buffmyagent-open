@@ -1,0 +1,56 @@
+[package]
+name = "bma-daemon"
+version = "0.1.0"
+description = "The helper daemon: one enrolment per org, its tunnel, dispatch, exec, keys and local socket"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The daemon wires the crates of plans 104 and 105 together; it adds no HTTP client (the broker's,
+# through `rest.rs`), no TLS stack of its own (rustls with the bundled roots) and no listener but
+# its Unix socket.
+[dependencies]
+bma-approval = { workspace = true }
+bma-broker = { workspace = true }
+bma-canon = { workspace = true }
+bma-capability = { workspace = true }
+bma-egress = { workspace = true }
+bma-exec = { workspace = true }
+bma-pairing = { workspace = true }
+bma-proto = { workspace = true }
+bma-resolve = { workspace = true }
+bma-shim = { workspace = true }
+bma-tunnel = { workspace = true }
+bma-types = { workspace = true }
+bma-vault = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+futures-util = { workspace = true }
+getrandom = { workspace = true }
+http = { workspace = true }
+rustls = { workspace = true }
+secrecy = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
+tracing = { workspace = true }
+webpki-roots = { workspace = true }
+zeroize = { workspace = true, features = ["serde"] }
+
+# Owner and mode checks, the core limit, and a peek at the socket's first line, without `unsafe`.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "net", "process"] }
+
+[dev-dependencies]
+p256 = { workspace = true }
+base64 = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

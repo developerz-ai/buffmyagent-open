@@ -13,15 +13,43 @@ name = "buffmyagent"
 path = "src/main.rs"
 
 [dependencies]
+bma-broker = { workspace = true }
 bma-cli = { workspace = true }
+bma-daemon = { workspace = true }
+# Every capability crate, linked so its registration is in the binary.
+bma-control = { workspace = true }
+bma-dbbridge = { workspace = true }
+bma-egress = { workspace = true }
+bma-handles = { workspace = true }
+bma-mcphost = { workspace = true }
+bma-paths = { workspace = true }
+bma-proc = { workspace = true }
+bma-sandbox = { workspace = true }
+bma-update = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
+bma-approval = { workspace = true }
+bma-canon = { workspace = true }
+bma-pairing = { workspace = true }
+bma-proto = { workspace = true }
 bma-shim = { workspace = true }
+bma-types = { workspace = true }
+bma-vault = { workspace = true }
+base64 = { workspace = true }
+futures-util = { workspace = true, features = ["sink", "std"] }
+p256 = { workspace = true }
+rcgen = { workspace = true }
 rustix = { workspace = true }
+rustls = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
+sqlx = { workspace = true, features = ["postgres", "runtime-tokio"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
+zeroize = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "time"] }
 
 [lints]

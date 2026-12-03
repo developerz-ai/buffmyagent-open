@@ -1,0 +1,15 @@
+[package]
+name = "bma-update"
+version = "0.1.0"
+description = "The signed update client (105/16)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bma-capability = { workspace = true }
+
+[lints]
+workspace = true

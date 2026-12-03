@@ -63,6 +63,21 @@ struct Transfer {
     complete: bool,
 }
 
+/// Makes room for `more` bytes in steps of an eighth of what is held (at least one piece), never
+/// past [`TRANSFER_MAX_BYTES`]: amortized growth without a doubling buffer's spare half.
+fn grow(bytes: &mut Vec<u8>, more: usize) {
+    let needed = bytes.len().saturating_add(more);
+    if needed <= bytes.capacity() {
+        return;
+    }
+    let step = (bytes.len() / 8).max(CHUNK_RAW_BYTES);
+    let target = needed
+        .max(bytes.len().saturating_add(step))
+        .min(TRANSFER_MAX_BYTES)
+        .max(needed);
+    bytes.reserve_exact(target - bytes.len());
+}
+
 /// The helper's half: every open transfer of one enrolment.
 #[derive(Debug, Default)]
 pub struct Reassembler {
@@ -123,6 +138,7 @@ impl Reassembler {
         if data.len() > CHUNK_RAW_BYTES || transfer.bytes.len() + data.len() > TRANSFER_MAX_BYTES {
             return Err(Code::HelperFrameTooLarge);
         }
+        grow(&mut transfer.bytes, data.len());
         transfer.bytes.extend_from_slice(&data);
         transfer.next_seq = transfer.next_seq.saturating_add(1);
         transfer.seen_ms = now_ms;
@@ -140,7 +156,11 @@ impl Reassembler {
     pub fn take(&mut self, xfer: &str, now_ms: u64) -> Result<Vec<u8>, Code> {
         self.sweep(now_ms);
         match self.open.remove(xfer) {
-            Some(transfer) if transfer.complete => Ok(transfer.bytes),
+            Some(mut transfer) if transfer.complete => {
+                // The request leaves at its own size: the spare room of the last step is freed.
+                transfer.bytes.shrink_to_fit();
+                Ok(transfer.bytes)
+            }
             _ => Err(Code::HelperFrameTooLarge),
         }
     }

@@ -9,12 +9,22 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+bma-approval = { workspace = true }
+bma-broker = { workspace = true }
+bma-daemon = { workspace = true }
+bma-pairing = { workspace = true }
+bma-resolve = { workspace = true }
 bma-types = { workspace = true }
 bma-shim = { workspace = true }
-tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt"] }
+bma-vault = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+inventory = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt", "time"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt"] }
 
 [lints]

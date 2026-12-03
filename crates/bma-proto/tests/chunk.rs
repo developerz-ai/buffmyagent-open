@@ -162,3 +162,27 @@ fn the_largest_chunk_fits_inline_and_one_byte_more_is_refused() {
     let one_more = chunk("x", 0, false, &vec![0; CHUNK_RAW_BYTES + 1]);
     assert_eq!(one_more.err(), Some(Code::HelperFrameTooLarge));
 }
+
+#[test]
+fn a_large_transfer_grows_in_steps_and_leaves_at_its_own_size() {
+    use bma_proto::chunk::{Reassembler, split};
+    let bytes: Vec<u8> = (0..3_000_000_u32).map(|n| n as u8).collect();
+    let mut open = Reassembler::new();
+    let mut grown = 0;
+    let mut last = 0;
+    for piece in split("big", &bytes).unwrap() {
+        open.accept(&piece, 0).unwrap();
+        let held = open.held_bytes();
+        assert!(held > last);
+        last = held;
+        grown += 1;
+    }
+    assert!(grown > 1);
+    let taken = open.take("big", 0).unwrap();
+    assert_eq!(taken, bytes);
+    assert_eq!(
+        taken.capacity(),
+        taken.len(),
+        "no spare room left on the request"
+    );
+}
