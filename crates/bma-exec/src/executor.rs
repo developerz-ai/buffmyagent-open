@@ -18,7 +18,7 @@ use crate::hooks::{ApprovalStore, GateCheck, SeenIds};
 use crate::message::{ExecRequest, Kind, VERSION};
 use crate::oauth::OAuthCustody;
 use crate::pools::{DrainReport, Pools, PoolsConfig, full};
-use crate::result::ExecResult;
+use crate::result::{ExecFlag, ExecResult};
 use crate::work::{Cancel, WorkFacts};
 use crate::{check, http, mcp_http, sql};
 
@@ -150,6 +150,11 @@ impl Executor {
                 ExecResult::refusal(&request.id, &Refusal::from(code).with_cause(cause))
             }
         };
+        // An input filled from another call's output (a step, or the app's own graph): its
+        // result says so, whatever kind ran it.
+        if request.tainted_input && !result.flags.contains(&ExecFlag::TaintedInput) {
+            result.flags.push(ExecFlag::TaintedInput);
+        }
         result.timing_ms.total = elapsed_ms(started);
         result
     }

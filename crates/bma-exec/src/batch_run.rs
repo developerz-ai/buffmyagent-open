@@ -22,7 +22,7 @@ use crate::batch_record::{finished, token};
 use crate::executor::Executor;
 use crate::message::VERSION;
 use crate::pointer::{apply, source};
-use crate::result::{ExecFlag, ExecResult, ResultMeta, Status};
+use crate::result::{ExecResult, ResultMeta, Status};
 
 /// Runs `batch` as `plan` orders it.
 pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> BatchResult {
@@ -100,7 +100,7 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
             };
             if let Some(outcome) = outcome {
                 started[index] = true;
-                stop |= batch.stop_on_error && !ok(&outcome) && outcome.outcome == Outcome::Done;
+                stop |= batch.stop_on_error && failed(&outcome);
                 records.record(&batch.id, &outcome);
                 slots[index] = Some(outcome);
             }
@@ -108,7 +108,7 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
         let Some((index, outcome)) = running.next().await else {
             break;
         };
-        stop |= batch.stop_on_error && !ok(&outcome);
+        stop |= batch.stop_on_error && failed(&outcome);
         records.record(&batch.id, &outcome);
         slots[index] = Some(outcome);
     }
@@ -153,6 +153,12 @@ impl Drop for Running<'_> {
             self.records.abandon(self.id);
         }
     }
+}
+
+/// Ran, or was refused, and did not end `ok`: what `stop_on_error` stops on. A step that needs a
+/// decision or was skipped did not fail.
+fn failed(step: &StepResult) -> bool {
+    step.outcome == Outcome::Done && !ok(step)
 }
 
 /// Done with an `ok` result.
@@ -268,9 +274,7 @@ async fn one(exec: &Executor, job: Job) -> (usize, StepResult) {
             crate::batch_decide::decide(exec, &request, id, tainted).await,
         );
     }
-    let mut result = exec.run(request).await;
-    if filled && !result.flags.contains(&ExecFlag::TaintedInput) {
-        result.flags.push(ExecFlag::TaintedInput);
-    }
+    // `Executor::run` flags the result of a call whose input was filled.
+    let result = exec.run(request).await;
     (index, done(&id, result, tainted))
 }
