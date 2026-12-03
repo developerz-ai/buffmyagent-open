@@ -70,7 +70,11 @@ pub(crate) async fn route(
             tracing::debug!(proxy = %hop.id, "proxy failed, direct by the person's fallback");
             direct(broker, url, binding, true).await
         }
-        Err(code) => Err(Refusal::from(code).with_meta("hop", "proxy")),
+        Err(code) => {
+            // The code only: the proxy's answer may echo the login, and is never kept.
+            tracing::debug!(proxy = %hop.id, %code, "proxy hop refused");
+            Err(Refusal::from(code).with_meta("hop", "proxy"))
+        }
     }
 }
 

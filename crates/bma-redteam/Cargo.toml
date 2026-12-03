@@ -11,8 +11,29 @@ publish.workspace = true
 # Test support only: hostile peers a red-team case stands up, and the cases under tests/. Slice 17
 # owns the suite; 19 (pools) and 20 (proxies) add their cases here first.
 [dependencies]
+rustls = { workspace = true }
+tokio = { workspace = true, features = ["net", "rt", "time", "sync", "io-util", "macros"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 
 [dev-dependencies]
+# What the shared support of bma-broker's and bma-exec's tests needs, included by path.
+bma-broker = { path = "../bma-broker" }
+bma-exec = { path = "../bma-exec" }
+bma-resolve = { path = "../bma-resolve" }
+bma-types = { workspace = true }
+bma-vault = { path = "../bma-vault" }
+base64 = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+rcgen = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["net", "rt", "rt-multi-thread", "time", "sync", "io-util", "macros"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+zeroize = { workspace = true }
 
 [lints]
 workspace = true
