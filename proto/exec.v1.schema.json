@@ -1433,7 +1433,7 @@
           "type": "boolean"
         },
         "reason": {
-          "description": "Why a step did not run: `deadline`, `dependency`, `stop_on_error`, `cancelled`.",
+          "description": "Why a step did not run, or ran before: `deadline`, `dependency`, `stop_on_error`,\n`not_sent` (refused before anything was sent: a resend runs it), `recorded`.",
           "type": [
             "string",
             "null"

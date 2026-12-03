@@ -130,7 +130,8 @@ pub struct ResultMeta {
     /// When to try again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after_ms: Option<u64>,
-    /// Why a step did not run: `deadline`, `dependency`, `stop_on_error`, `cancelled`.
+    /// Why a step did not run, or ran before: `deadline`, `dependency`, `stop_on_error`,
+    /// `not_sent` (refused before anything was sent: a resend runs it), `recorded`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
