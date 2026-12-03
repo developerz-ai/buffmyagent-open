@@ -95,10 +95,37 @@ pub trait Admission: Send + Sync {
 
     /// Request `id`, admitted, was refused before it wrote anything upstream (a full pool or
     /// lane, an open breaker): it may be sent again under its id. Never called once anything of
-    /// it was sent ([`bma_broker::sent`]). The default keeps the record.
+    /// it was sent or its approval was spent ([`bma_broker::sent`]). The default keeps the
+    /// record.
     fn release(&self, id: &str) {
         let _ = id;
     }
+}
+
+/// Step 7b: an approval's nonce is spent before anything is sent. An open breaker refuses first
+/// (`timeout` is the kind's code), so the retry it asks for can still use the approval. Once
+/// spent, the call counts as sent: its id is never released, and its answer offers no retry.
+///
+/// # Errors
+///
+/// The breaker's refusal, or the approval store's.
+pub(crate) fn spend_approval(
+    exec: &crate::Executor,
+    request: &ExecRequest,
+    timeout: Code,
+) -> Result<(), Refusal> {
+    if request.approval.is_none() {
+        return Ok(());
+    }
+    let breakers = &exec.pools.breakers;
+    if let Some(retry) = breakers.blocked(request.org, request.connection.id) {
+        return Err(crate::pools::breaker_open(timeout, retry));
+    }
+    exec.parts
+        .approvals
+        .consume(request.org, &request.nonce, request.exp)?;
+    bma_broker::sent::mark();
+    Ok(())
 }
 
 /// Approval nonces in this process's memory.

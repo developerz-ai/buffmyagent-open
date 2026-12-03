@@ -209,12 +209,7 @@ async fn prepare(
             body: None,
         })
         .map_err(with_hash)?;
-    if request.approval.is_some() {
-        exec.parts
-            .approvals
-            .consume(request.org, &request.nonce, request.exp)
-            .map_err(|code| with_hash(code.into()))?;
-    }
+    crate::hooks::spend_approval(exec, request, Code::SqlTimeout).map_err(with_hash)?;
     let target = target::screened(exec, place, &resolved.binding)
         .await
         .map_err(with_hash)?;

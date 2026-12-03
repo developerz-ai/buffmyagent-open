@@ -9,53 +9,21 @@
 #[path = "../../bma-broker/tests/support/mod.rs"]
 mod support;
 
+mod admission_support;
 mod exec_support;
 mod pool_support;
 
-use std::collections::HashSet;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bma_broker::Refusal;
+use admission_support::{Ledger, run};
 use bma_broker::pool::{Bounds, ManualClock, Site};
+use bma_exec::ExecResult;
 use bma_exec::pools::PoolsConfig;
-use bma_exec::{Admission, ExecResult, Executor};
 use bma_types::Code;
 use exec_support::{bytes, executor, http_request};
 use support::{BOUND_IP, Net, OTHER_IP, Pki, Recorded, Server, broker, reply};
-
-/// A durable ledger in miniature: an id is admitted once, until it is released.
-#[derive(Default)]
-struct Ledger {
-    held: Mutex<HashSet<String>>,
-    released: Mutex<Vec<String>>,
-}
-
-impl Admission for Ledger {
-    fn admitted(&self, id: &str, _exp: u64) -> Result<(), Refusal> {
-        if self.held.lock().unwrap().insert(id.to_owned()) {
-            Ok(())
-        } else {
-            Err(Code::BrokerRequestReplayed.into())
-        }
-    }
-
-    fn release(&self, id: &str) {
-        self.held.lock().unwrap().remove(id);
-        self.released.lock().unwrap().push(id.to_owned());
-    }
-}
-
-impl Ledger {
-    fn released(&self, id: &str) -> bool {
-        self.released.lock().unwrap().iter().any(|held| held == id)
-    }
-}
-
-async fn run(exec: &Executor, message: &[u8]) -> ExecResult {
-    exec.run_json(message).await
-}
 
 #[tokio::test]
 async fn an_open_breaker_releases_the_id_and_its_retry_is_admitted() {

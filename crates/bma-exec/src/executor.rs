@@ -208,12 +208,17 @@ impl Executor {
                 result
             }
         };
-        // A full pool or lane, or an open breaker, before anything was written upstream: the id
-        // is released, in memory and in the admission's ledger, so it may be sent again.
-        if (result.meta.pool || result.meta.breaker) && !sent {
-            self.seen.forget(&id);
-            if let Some(admission) = &self.admission {
-                admission.release(&id);
+        // A full pool or lane, or an open breaker: with nothing written, the id is released (in
+        // memory and in the admission's ledger) for a retry; else it is kept, and none offered.
+        if result.meta.pool || result.meta.breaker {
+            if sent {
+                (result.meta.pool, result.meta.breaker) = (false, false);
+                result.meta.retry_after_ms = None;
+            } else {
+                self.seen.forget(&id);
+                if let Some(admission) = &self.admission {
+                    admission.release(&id);
+                }
             }
         }
         // An input filled from another call's output (a step, or the app's own graph): its

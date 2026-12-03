@@ -1,7 +1,9 @@
-//! Whether a call wrote a request upstream. The executor runs a call inside [`watch`]; the broker
-//! marks it right before it writes a request on a connection (pooled or its own, direct or
-//! through a proxy). A call refused while nothing was marked never reached an upstream, so its
-//! id may be released and the call sent again; a marked one never is.
+//! Whether a call wrote a request upstream, or spent what a retry could not get back. The
+//! executor runs a call inside [`watch`]; the broker marks it right before it writes a request
+//! on a connection (pooled or its own, direct or through a proxy), and the executor before a SQL
+//! statement and when it spends an approval. A call refused while nothing was marked never
+//! reached an upstream, so its id may be released and the call sent again; a marked one never
+//! is, and its answer offers no retry.
 
 use std::cell::Cell;
 
@@ -18,8 +20,8 @@ pub async fn watch<F: Future>(call: F) -> (F::Output, bool) {
     .await
 }
 
-/// Marks the watched call as having written a request: the broker before each request it
-/// writes, the executor before a SQL statement. Outside [`watch`], nothing.
+/// Marks the watched call as having written a request (the broker before each request, the
+/// executor before a SQL statement) or spent an approval. Outside [`watch`], nothing.
 pub fn mark() {
     let _ = SENT.try_with(|sent| sent.set(true));
 }

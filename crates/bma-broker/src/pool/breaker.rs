@@ -137,6 +137,22 @@ impl Breakers {
         }
     }
 
+    /// The time after which to retry while `(org, connection)` would refuse a call: open and not
+    /// yet due a trial, or a trial already running. Reads only: [`Breakers::admit`] still moves an
+    /// open breaker to its trial.
+    #[must_use]
+    pub fn blocked(&self, org: OrgId, connection: ConnectionId) -> Option<Duration> {
+        let now = self.clock.now();
+        let states = self.states.lock().unwrap_or_else(PoisonError::into_inner);
+        match states.get(&(org, connection))? {
+            State::Open { until, .. } if now < *until => Some(until.saturating_sub(now)),
+            State::HalfOpen { since, .. } if now < *since + self.config.open_for => {
+                Some((*since + self.config.open_for).saturating_sub(now))
+            }
+            _ => None,
+        }
+    }
+
     /// Records how a call went: `failed` for a connect failure or a 5xx answer.
     pub fn record(&self, org: OrgId, connection: ConnectionId, failed: bool) {
         let now = self.clock.now();

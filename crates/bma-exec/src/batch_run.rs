@@ -217,8 +217,9 @@ pub(crate) fn skipped(id: &str, reason: &str, tainted: bool) -> StepResult {
     }
 }
 
-/// A step that ran, or was refused. A full pool or lane or an open breaker sent nothing: the step
-/// is `not_sent`, so a resend runs it again (review round 1, M3).
+/// A step that ran, or was refused. A full pool or lane or an open breaker sent nothing (the
+/// executor drops those claims once anything was sent): the step is `not_sent`, so a resend runs
+/// it again (review round 1, M3).
 pub(crate) fn done(id: &str, result: ExecResult, tainted: bool) -> StepResult {
     let not_sent = result.meta.pool || result.meta.breaker;
     StepResult {

@@ -149,12 +149,7 @@ where
             body: Some(&body),
         })
         .map_err(with_hash)?;
-    if request.approval.is_some() {
-        exec.parts
-            .approvals
-            .consume(request.org, &request.nonce, request.exp)
-            .map_err(|code| with_hash(code.into()))?;
-    }
+    crate::hooks::spend_approval(exec, request, Code::HostTimeout).map_err(with_hash)?;
     Ok(Prepared {
         method,
         url,
