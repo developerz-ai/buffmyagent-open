@@ -51,8 +51,8 @@ impl Scoped for SqlKey {
         self.connection
     }
 
-    fn item(&self) -> Option<ItemId> {
-        Some(self.secret.item)
+    fn items(&self) -> impl Iterator<Item = ItemId> + '_ {
+        std::iter::once(self.secret.item)
     }
 }
 

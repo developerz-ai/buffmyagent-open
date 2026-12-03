@@ -11,7 +11,9 @@
 //!    knows which part of a set may go where. Then the placeholder's header must be the one the
 //!    sealed injection writes.
 //! 4. A 401 on a custodied token refreshes it once and sends the same request again, to the same
-//!    URL. `WWW-Authenticate` is never read: nothing it names is dialed.
+//!    URL. `WWW-Authenticate` is never read: nothing it names is dialed. A refresh, before the
+//!    call or after a 401, goes to the token endpoint through the call's proxy (slice 20): a
+//!    proxy that fails refuses the call, and direct only with `fallback_direct`.
 //! 5. A `text/event-stream` answer is read to its end or the call's deadline and returned as one
 //!    body; a timeout ends the stream instead of refusing the call.
 //! 6. The upstream's `mcp-session-id` never reaches a result. The broker's response allow list
@@ -27,7 +29,7 @@ use std::time::Instant;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use bma_broker::{Fetched, Injection, Refusal};
+use bma_broker::{Fetched, Injection, ProxyHop, Refusal};
 use bma_types::Code;
 use bytes::BytesMut;
 
@@ -40,7 +42,7 @@ use crate::message::ExecRequest;
 use crate::oauth::refresh::{self, CallToken};
 use crate::pools::full;
 use crate::result::{ExecResult, ExecWarning, HttpResult};
-use crate::{output, placeholder_ref, secret};
+use crate::{egress, output, placeholder_ref, secret};
 
 /// The caller headers an MCP exchange may carry.
 pub const PASSED_HEADERS: [&str; 4] = [
@@ -117,11 +119,21 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
     };
     let started = Instant::now();
     let hash = Some(prepared.request_hash.clone());
+    // Slice 20: resolved after the target's binding admitted the URL, as for `http`.
+    let login = match egress::login(exec, request).await {
+        Ok(login) => login,
+        Err(refusal) => return output::refused(request, &refusal, hash),
+    };
+    let hop = match egress::hop(request, login.as_ref()) {
+        Ok(hop) => hop,
+        Err(refusal) => return output::refused(request, &refusal, hash),
+    };
     let pool = &exec.pools.mcp;
     let opened = pool
-        .acquire(mcp_session::key(request, &prepared), || async {
-            Ok::<_, Refusal>(McpSession::default())
-        })
+        .acquire(
+            mcp_session::key(request, &prepared, hop.as_ref()),
+            || async { Ok::<_, Refusal>(McpSession::default()) },
+        )
         .await;
     let Checkout {
         lease,
@@ -135,11 +147,26 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
         }
         Err(Acquire::Open(refusal)) => return output::refused(request, &refusal, hash),
     };
-    let result = exchange(exec, request, &mut prepared, &mut session, token, dropped).await;
+    let via = Exchange {
+        token,
+        dropped,
+        hop: hop.as_ref(),
+    };
+    let result = exchange(exec, request, &mut prepared, &mut session, via).await;
     lease.release(session);
     let mut result = result;
     result.timing_ms.dial = elapsed_ms(started);
     result
+}
+
+/// What one exchange carries besides the request.
+struct Exchange<'a, 'h> {
+    /// The custodied token it used, if any.
+    token: Option<CallToken>,
+    /// The caller headers dropped.
+    dropped: Vec<ExecWarning>,
+    /// The call's proxy.
+    hop: Option<&'a ProxyHop<'h>>,
 }
 
 /// Sends the exchange in `session`, refreshes a custodied token once on a 401, and reads the
@@ -149,21 +176,25 @@ async fn exchange(
     request: &ExecRequest,
     prepared: &mut Prepared,
     session: &mut McpSession,
-    token: Option<CallToken>,
-    dropped: Vec<ExecWarning>,
+    via: Exchange<'_, '_>,
 ) -> ExecResult {
+    let Exchange {
+        token,
+        dropped,
+        hop,
+    } = via;
     let hash = Some(prepared.request_hash.clone());
     let started = Instant::now();
-    let mut fetched = match mcp_session::send(exec, request, prepared, session).await {
+    let mut fetched = match mcp_session::send(exec, request, prepared, session, hop).await {
         Ok(fetched) => fetched,
         Err(refusal) => return output::refused(request, &refusal, hash),
     };
     if let (401, Some(custodied)) = (fetched.status, &token) {
-        match refresh::after_unauthorized(exec, custodied).await {
+        match refresh::after_unauthorized(exec, custodied, hop).await {
             Ok(Some(fresh)) => {
                 drop(fetched);
                 prepared.resolved = Some(fresh);
-                fetched = match mcp_session::send(exec, request, prepared, session).await {
+                fetched = match mcp_session::send(exec, request, prepared, session, hop).await {
                     Ok(fetched) => fetched,
                     Err(refusal) => return output::refused(request, &refusal, hash),
                 };

@@ -189,6 +189,32 @@ async fn bulk_egress_and_proxy_are_never_silently_ignored() {
 }
 
 #[tokio::test]
+async fn a_proxy_id_that_is_not_a_uuid_is_refused_before_anything_is_dialed() {
+    let (exec, net) = exec_on_nothing();
+    let long = "0".repeat(4096);
+    let ids = [
+        "proxy-a",
+        "",
+        "0192F0C0-3333-7000-8000-000000000003",
+        "0192f0c0-3333-7000-8000-0000000000031",
+        "0192f0c0+3333-7000-8000-000000000003",
+        long.as_str(),
+    ];
+    for id in ids {
+        let mut message = request();
+        message["egress"] = json!({ "mode": "proxy" });
+        message["proxy"] = json!({
+            "id": id, "kind": "http_connect", "host": "proxy.example.com", "port": 8443,
+            "tls_to_proxy": true, "secret": null, "params": {}, "fallback_direct": false
+        });
+        let result = exec.run_json(&bytes(&message)).await;
+        assert_eq!(result.code, Some(Code::BrokerRequestInvalid), "{id}");
+        assert_eq!(result.cause.as_deref(), Some("proxy.id"), "{id}");
+    }
+    assert!(net.dialed.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn an_actor_without_a_person_or_agent_is_refused() {
     let (exec, _) = exec_on_nothing();
     let mut message = request();

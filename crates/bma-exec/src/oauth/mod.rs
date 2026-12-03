@@ -110,7 +110,7 @@ pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
     };
     let form = exchange_form(&grant, client.as_ref());
     let auth = client.as_ref().map(|c| (c, request.client_id.as_str()));
-    let answer = endpoint::post(exec, &token_endpoint, form, auth).await?;
+    let answer = endpoint::post(exec, &token_endpoint, form, auth, None).await?;
     let origin = Origin {
         token_endpoint,
         client_id: request.client_id.clone(),
@@ -152,7 +152,7 @@ pub async fn refresh(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         }
         None => None,
     };
-    let fresh = refresh::renew(exec, custody, &key, held.version, client).await?;
+    let fresh = refresh::renew(exec, custody, &key, held.version, client, None).await?;
     to_value(&TokenRef {
         secret_ref: key.secret_ref(),
         expires_at: fresh.set.expires_at,
@@ -199,7 +199,7 @@ pub async fn forget(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
             .client
             .as_ref()
             .map(|c| (c, held.set.client_id.as_str()));
-        let answer = endpoint::post(exec, &url, held.set.revoke_form(), auth).await;
+        let answer = endpoint::post(exec, &url, held.set.revoke_form(), auth, None).await;
         revoked = answer.is_ok_and(|answer| (200..300).contains(&answer.status));
     }
     let forgotten = custody.vault.forget(&key).await?;

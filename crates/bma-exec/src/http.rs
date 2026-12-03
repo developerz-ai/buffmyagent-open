@@ -6,7 +6,9 @@ use std::time::{Instant, SystemTime};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use bma_broker::{Binding, BoundUrl, Call, Credential, Fetched, Limits, Refusal, filter_request};
+use bma_broker::{
+    Binding, BoundUrl, Call, Credential, Fetched, Limits, ProxyHop, Refusal, filter_request,
+};
 use bma_resolve::Resolved;
 use bma_types::Code;
 use bytes::Bytes;
@@ -217,7 +219,8 @@ where
     })
 }
 
-/// Step 8: inject, send through the broker, redact as the body is read.
+/// Step 8: inject, send through the broker (through `hop`, the call's proxy, when it has one),
+/// redact as the body is read.
 ///
 /// # Errors
 ///
@@ -226,20 +229,12 @@ pub async fn send(
     exec: &Executor,
     request: &ExecRequest,
     prepared: &Prepared,
+    hop: Option<&ProxyHop<'_>>,
 ) -> Result<Fetched, Refusal> {
     let credential = prepared.resolved.as_ref().map(|resolved| Credential {
         injection: &resolved.inject,
         secret: &resolved.secret,
     });
-    // Slice 20: the proxy's login is resolved after the target's binding admitted the URL,
-    // and goes to the proxy only.
-    let login = match &request.proxy {
-        Some(proxy) => egress::resolve(exec, request, proxy).await?,
-        None => None,
-    };
-    let hop = (request.proxy.as_ref())
-        .map(|proxy| egress::hop(proxy, login.as_ref()))
-        .transpose()?;
     let (org, connection) = (request.org, request.connection.id);
     let breakers = &exec.pools.breakers;
     breakers
@@ -253,7 +248,7 @@ pub async fn send(
             version: resolved.version,
         }),
         // The broker keys a proxied connection by the hop's own `pool_key`.
-        proxy: hop.as_ref().map(bma_broker::ProxyHop::pool_key),
+        proxy: hop.map(ProxyHop::pool_key),
     };
     let fetched = exec
         .parts
@@ -275,7 +270,7 @@ pub async fn send(
                 session_tainted: request.session_tainted || request.tainted_input,
                 time: SystemTime::now(),
             },
-            hop.as_ref(),
+            hop,
         )
         .await;
     breakers.record(org, connection, crate::pools::http_failed(&fetched));
@@ -293,7 +288,7 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
         Err((refusal, hash)) => return output::refused(request, &refusal, hash),
     };
     let started = Instant::now();
-    match send(exec, request, &prepared).await {
+    match egress::send(exec, request, &prepared).await {
         Ok(fetched) => output::finish(exec, request, &prepared, fetched, started).await,
         Err(refusal) => output::refused(request, &refusal, Some(prepared.request_hash)),
     }

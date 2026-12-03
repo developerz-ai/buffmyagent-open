@@ -17,7 +17,8 @@ mod username;
 
 use std::fmt;
 
-use bma_types::Code;
+use bma_types::{Code, ItemId};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::binding::{Binding, HostPattern};
@@ -54,6 +55,8 @@ pub struct ProxyLogin<'a> {
     pub secret: &'a SecretBytes,
     /// The sealed binding: must admit the proxy's host and port.
     pub binding: &'a Binding,
+    /// The sealed item.
+    pub item: ItemId,
     /// The item version.
     pub version: u64,
 }
@@ -86,6 +89,7 @@ pub struct ProxyHop<'a> {
     tls: bool,
     binding: Binding,
     login: Option<Login<'a>>,
+    item: Option<ItemId>,
     version: Option<u64>,
     fallback_direct: bool,
 }
@@ -110,7 +114,7 @@ impl<'a> ProxyHop<'a> {
     /// break a rule ([`Code::BrokerRequestInvalid`]).
     pub fn new(spec: ProxySpec<'a>) -> Result<Self, Code> {
         let endpoint = endpoint(&spec.host, spec.port)?;
-        let (login, binding, version) = match spec.login {
+        let (login, binding, sealed) = match spec.login {
             Some(login) => {
                 if !spec.tls_to_proxy {
                     return Err(Code::HostScheme);
@@ -126,7 +130,8 @@ impl<'a> ProxyHop<'a> {
                     username,
                     secret: login.secret,
                 };
-                (Some(login_now), login.binding.clone(), Some(login.version))
+                let sealed = (login.item, login.version);
+                (Some(login_now), login.binding.clone(), Some(sealed))
             }
             None => {
                 if spec.params != ProxyParams::default() {
@@ -143,18 +148,40 @@ impl<'a> ProxyHop<'a> {
             tls: spec.tls_to_proxy,
             binding,
             login,
-            version,
+            item: sealed.map(|(item, _)| item),
+            version: sealed.map(|(_, version)| version),
             fallback_direct: spec.fallback_direct,
         })
     }
 
-    /// The proxy part of a pool key (104/19, step 10): the proxy connection's id and its
-    /// login's item version. A proxy without a login is version 0: sealed versions start at 1.
+    /// The proxy part of a pool key (104/19, step 10): the proxy connection's id, its login's
+    /// item and version, and a digest of the route the tunnel is opened and authenticated on.
+    /// A proxy without a login is version 0: sealed versions start at 1.
     #[must_use]
     pub fn pool_key(&self) -> ProxyKey {
+        let kind: &[u8] = match self.kind {
+            ProxyKind::HttpConnect => b"http_connect",
+            ProxyKind::Socks5 => b"socks5",
+        };
+        let authority = self.endpoint.authority();
+        let username = self.login.as_ref().map(|login| login.username.as_bytes());
+        let mut route = Sha256::new();
+        // Each part length-prefixed, so no two routes write the same bytes.
+        for part in [
+            kind,
+            authority.as_bytes(),
+            &[u8::from(self.tls)],
+            &[u8::from(username.is_some())],
+            username.unwrap_or_default(),
+        ] {
+            route.update((part.len() as u64).to_be_bytes());
+            route.update(part);
+        }
         ProxyKey {
             id: self.id.clone(),
             secret_version: self.version.unwrap_or(0),
+            item: self.item,
+            route: route.finalize().into(),
         }
     }
 

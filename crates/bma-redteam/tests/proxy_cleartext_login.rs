@@ -87,6 +87,7 @@ fn proxy_the_broker_refuses_a_login_without_tls_at_call_time() {
             injection: &injection,
             secret: &secret,
             binding: &binding,
+            item: bma_types::ItemId::from_u128(1),
             version: 3,
         }),
         params: ProxyParams::default(),

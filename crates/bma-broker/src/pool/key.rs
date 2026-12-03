@@ -13,8 +13,8 @@ pub trait Scoped: Clone + Eq + Hash + Send + Sync + 'static {
     fn org(&self) -> OrgId;
     /// The connection row it was opened for.
     fn connection(&self) -> ConnectionId;
-    /// The sealed item whose secret it was opened with, if any.
-    fn item(&self) -> Option<ItemId>;
+    /// Every sealed item whose secret it was opened with: the target's and the proxy login's.
+    fn items(&self) -> impl Iterator<Item = ItemId> + '_;
 }
 
 /// A secret and its version: a rotation is a new version, so a new key.
@@ -26,15 +26,22 @@ pub struct SecretVersion {
     pub version: u64,
 }
 
-/// The proxy a connection goes through (slice 20): its row and the version of its own secret,
-/// from [`ProxyHop::pool_key`](crate::ProxyHop::pool_key). `None` in a key is a direct dial; a
-/// direct entry is never handed to a proxied caller.
+/// The proxy a connection goes through (slice 20), from
+/// [`ProxyHop::pool_key`](crate::ProxyHop::pool_key): everything the tunnel was opened and
+/// authenticated with. `None` in a key is a direct dial; a direct entry is never handed to a
+/// proxied caller.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProxyKey {
     /// The proxy row's id.
     pub id: String,
     /// The version of the proxy's credential; 0 for a proxy without one.
     pub secret_version: u64,
+    /// The login's sealed item, so a drain of it reaches the tunnels it opened; `None` for a
+    /// proxy without a login.
+    pub item: Option<ItemId>,
+    /// SHA-256 over the protocol, the endpoint, TLS to the proxy and the rendered username
+    /// (country, session and minutes included): a new exit is a new tunnel.
+    pub route: [u8; 32],
 }
 
 /// The part of an HTTP key the caller knows before the dial.
@@ -73,8 +80,13 @@ impl Scoped for HttpKey {
         self.scope.connection
     }
 
-    fn item(&self) -> Option<ItemId> {
-        self.scope.secret.map(|secret| secret.item)
+    fn items(&self) -> impl Iterator<Item = ItemId> + '_ {
+        let proxy = self.scope.proxy.as_ref().and_then(|proxy| proxy.item);
+        self.scope
+            .secret
+            .map(|secret| secret.item)
+            .into_iter()
+            .chain(proxy)
     }
 }
 
@@ -93,7 +105,7 @@ impl DrainScope {
     /// True when `key` is inside the scope.
     #[must_use]
     pub fn matches<K: Scoped>(&self, key: &K) -> bool {
-        self.matches_parts(key.org(), key.connection(), key.item().into_iter())
+        self.matches_parts(key.org(), key.connection(), key.items())
     }
 
     /// True when an entry or a call with these parts is inside the scope.

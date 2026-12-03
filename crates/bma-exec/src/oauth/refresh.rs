@@ -3,13 +3,18 @@
 //! holder re-reads the current version first and calls the provider only if it is still the one
 //! that expired; the others wait (at most 10 s) and then use the version the holder wrote. The
 //! write is compare-and-set, so a second writer can never replace a newer set.
+//!
+//! A refresh for a call goes to the token endpoint through that call's proxy (slice 20), never
+//! direct unless the person set `fallback_direct`. The app's own `refresh`, `exchange` and
+//! `forget` messages carry no egress: they dial direct.
 
 use std::time::Duration;
 
-use bma_broker::{Injection, Refusal};
+use bma_broker::{Injection, ProxyHop, Refusal};
 use bma_resolve::{Resolved, SecretControl};
 use bma_types::{Code, ItemId};
 
+use crate::egress;
 use crate::executor::Executor;
 use crate::message::ExecRequest;
 use crate::oauth::client::{ClientCredential, or_sealed, sealed_exactly};
@@ -33,7 +38,8 @@ async fn current(custody: &OAuthCustody, key: &TokenKey) -> Result<Current, Refu
 }
 
 /// Replaces version `stale` with a refreshed set, unless another holder already did. `client`
-/// replaces the set's client secret (a rotated one); `None` keeps the sealed one.
+/// replaces the set's client secret (a rotated one); `None` keeps the sealed one. The token
+/// endpoint is posted to through `proxy` when there is one.
 ///
 /// # Errors
 ///
@@ -46,6 +52,7 @@ pub(crate) async fn renew(
     key: &TokenKey,
     stale: u64,
     client: Option<ClientCredential>,
+    proxy: Option<&ProxyHop<'_>>,
 ) -> Result<Current, Refusal> {
     let guard = match custody.lease.acquire(key, LEASE_WAIT).await {
         Ok(guard) => guard,
@@ -69,7 +76,7 @@ pub(crate) async fn renew(
     let client = or_sealed(client, set.client.as_ref());
     let form = set.refresh_form(client.as_ref())?;
     let auth = client.as_ref().map(|c| (c, set.client_id.as_str()));
-    let answer = endpoint::post(exec, &set.token_endpoint, form, auth).await?;
+    let answer = endpoint::post(exec, &set.token_endpoint, form, auth, proxy).await?;
     let origin = Origin {
         token_endpoint: set.token_endpoint.clone(),
         client_id: set.client_id.clone(),
@@ -98,9 +105,11 @@ pub(crate) async fn renew(
     written
 }
 
-/// The token set a call uses: refreshed first when it is about to expire.
+/// The token set a call uses: refreshed first, through the call's proxy, when it is about to
+/// expire.
 async fn for_call(
     exec: &Executor,
+    request: &ExecRequest,
     custody: &OAuthCustody,
     key: &TokenKey,
     held: Current,
@@ -116,7 +125,10 @@ async fn for_call(
             Ok(held)
         };
     }
-    renew(exec, custody, key, held.version, None).await
+    // The proxy's login is resolved only when a refresh goes out.
+    let login = egress::login(exec, request).await?;
+    let hop = egress::hop(request, login.as_ref())?;
+    renew(exec, custody, key, held.version, None, hop.as_ref()).await
 }
 
 /// Which custodied token a call used.
@@ -190,7 +202,7 @@ pub(crate) async fn call_token(
     if !held.set.row_agrees(&request.connection.hosts) {
         return Err(Code::SecretBindingMismatch.into());
     }
-    let held = for_call(exec, custody, &key, held).await?;
+    let held = for_call(exec, request, custody, &key, held).await?;
     let resolved = resolved(&held, spec.item, sealed.tags.clone())?;
     let token = CallToken {
         key,
@@ -201,7 +213,8 @@ pub(crate) async fn call_token(
     Ok(Some((token, resolved)))
 }
 
-/// After a 401: the refreshed token, once. `None` when the set has no refresh token.
+/// After a 401: the refreshed token, once, through the call's `proxy`. `None` when the set has
+/// no refresh token.
 ///
 /// # Errors
 ///
@@ -209,6 +222,7 @@ pub(crate) async fn call_token(
 pub(crate) async fn after_unauthorized(
     exec: &Executor,
     token: &CallToken,
+    proxy: Option<&ProxyHop<'_>>,
 ) -> Result<Option<Resolved>, Refusal> {
     let Some(custody) = exec.oauth.as_deref() else {
         return Ok(None);
@@ -217,7 +231,7 @@ pub(crate) async fn after_unauthorized(
     if held.version == token.version && held.set.refresh_token.is_none() {
         return Ok(None);
     }
-    let fresh = renew(exec, custody, &token.key, token.version, None).await?;
+    let fresh = renew(exec, custody, &token.key, token.version, None, proxy).await?;
     Ok(Some(resolved(&fresh, token.item, token.tags.clone())?))
 }
 

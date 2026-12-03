@@ -152,7 +152,11 @@ impl Pools {
             mcp: Pool::new(config.mcp),
             breakers: Breakers::new(config.clock.clone(), config.breaker),
             lanes: Lanes::new(config.lane_width),
-            fair: Fair::new(config.batch_workers, config.batch_queue, config.batch_org_cap),
+            fair: Fair::new(
+                config.batch_workers,
+                config.batch_queue,
+                config.batch_org_cap,
+            ),
             works: Works::default(),
             batches: BatchRecords::new(config.batch_records),
             hard_stop: config.hard_stop,
@@ -167,23 +171,20 @@ impl Pools {
     }
 
     /// `drain(scope)`, on `secret.evict`, a version change, a helper revoke and the kill switch:
-    /// idle entries close at once, in-use ones on release, and calls still running after the
-    /// hard stop (5 s) are stopped.
+    /// idle entries close at once, in-use ones on release, and calls in scope still running
+    /// after the hard stop (5 s) are stopped, whether or not they hold a pooled entry.
     pub async fn drain(&self, scope: &DrainScope) -> DrainReport {
         let in_use = self.http.drain(scope) + self.sql.drain(scope) + self.mcp.drain(scope);
         let until = Instant::now() + self.hard_stop;
-        while self.in_use(scope) > 0 && Instant::now() < until {
+        while (self.in_use(scope) > 0 || self.works.running(scope) > 0) && Instant::now() < until {
             tokio::select! {
                 () = self.http.changed(until) => {}
                 () = self.sql.changed(until) => {}
                 () = self.mcp.changed(until) => {}
+                () = self.works.changed(until) => {}
             }
         }
-        let stopped = if self.in_use(scope) > 0 {
-            self.works.stop(scope)
-        } else {
-            0
-        };
+        let stopped = self.works.stop(scope);
         DrainReport { in_use, stopped }
     }
 

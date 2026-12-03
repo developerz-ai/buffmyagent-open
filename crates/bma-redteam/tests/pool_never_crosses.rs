@@ -153,6 +153,8 @@ async fn a_key_that_differs_only_by_proxy_never_shares() {
     let proxy = |version| ProxyKey {
         id: "0192f0c0-5555-7000-8000-000000000005".into(),
         secret_version: version,
+        item: None,
+        route: [0; 32],
     };
     for wanted in [None, Some(proxy(1)), Some(proxy(2)), None, Some(proxy(1))] {
         let checkout = pool

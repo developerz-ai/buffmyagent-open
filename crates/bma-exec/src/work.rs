@@ -104,16 +104,22 @@ impl Stop {
 
 type Registry = Mutex<HashMap<u64, (WorkFacts, Arc<Stop>)>>;
 
+fn in_scope(scope: &DrainScope, facts: &WorkFacts) -> bool {
+    scope.matches_parts(facts.org, facts.connection, facts.items.iter().copied())
+}
+
 /// Every call of this executor in flight.
 #[derive(Default)]
 pub struct Works {
     next: AtomicU64,
     entries: Arc<Registry>,
+    left: Arc<Notify>,
 }
 
 /// One registered call; dropping it unregisters.
 pub struct Entered {
     entries: Arc<Registry>,
+    left: Arc<Notify>,
     id: u64,
     /// Fires when the call is cancelled or hard-stopped.
     pub stop: Arc<Stop>,
@@ -125,6 +131,7 @@ impl Drop for Entered {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.id);
+        self.left.notify_waiters();
     }
 }
 
@@ -139,6 +146,7 @@ impl Works {
             .insert(id, (facts, stop.clone()));
         Entered {
             entries: self.entries.clone(),
+            left: self.left.clone(),
             id,
             stop,
         }
@@ -166,9 +174,21 @@ impl Works {
     /// The hard stop of a drain: the calls inside `scope` still running answer
     /// `X_BROKER_DRAINING`.
     pub fn stop(&self, scope: &DrainScope) -> usize {
-        self.stop_where(Code::BrokerDraining, |facts| {
-            scope.matches_parts(facts.org, facts.connection, facts.items.iter().copied())
-        })
+        self.stop_where(Code::BrokerDraining, |facts| in_scope(scope, facts))
+    }
+
+    /// The calls inside `scope` still registered.
+    pub fn running(&self, scope: &DrainScope) -> usize {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries
+            .values()
+            .filter(|(facts, _)| in_scope(scope, facts))
+            .count()
+    }
+
+    /// Waits until a call leaves, or `until` passes.
+    pub async fn changed(&self, until: tokio::time::Instant) {
+        let _ = tokio::time::timeout_at(until, self.left.notified()).await;
     }
 
     fn stop_where(&self, code: Code, hit: impl Fn(&WorkFacts) -> bool) -> usize {

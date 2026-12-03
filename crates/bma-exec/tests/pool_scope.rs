@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 
 use bma_broker::pool::{Bounds, DrainScope, ManualClock, Site};
 use bma_exec::pools::PoolsConfig;
+use bma_exec::work::WorkFacts;
 use bma_exec::{ExecResult, Executor, Status};
-use bma_types::{Code, OrgId};
+use bma_types::{Code, ConnectionId, OrgId};
 use bma_vault::Injection;
 use exec_support::{ORG, bytes, executor, http_request, item_id, sealed_value, with_secret};
 use pool_support::{KeepAlive, keep_alive};
@@ -86,6 +87,27 @@ async fn drain_on_evict_closes_idle_at_once_and_a_call_in_flight_within_5_s() {
     // The server sees its connection go.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(server.open(), 0);
+}
+
+#[tokio::test]
+async fn drain_stops_a_call_in_scope_that_holds_no_pooled_entry() {
+    let (net, pki, _server) = world(Duration::ZERO).await;
+    let mut config = PoolsConfig::new(Site::Sidecar);
+    config.hard_stop = Duration::from_millis(200);
+    let exec = executor(broker(&net, &pki), "replica-a").with_pools(config);
+    // Registered, as a call waiting for its lane or resolving is, with no pool entry held.
+    let entered = exec.pools().works.enter(WorkFacts {
+        org: OrgId::from_str(ORG).unwrap(),
+        connection: ConnectionId::from_str(exec_support::CONNECTION).unwrap(),
+        items: vec![item_id(1)],
+        actor: "user:0192f0c0-4444-7000-8000-000000000004".into(),
+        person: None,
+        grant: None,
+    });
+    let report = exec.drain(&evict_scope()).await;
+    assert_eq!(report.in_use, 0);
+    assert_eq!(report.stopped, 1);
+    assert_eq!(entered.stop.stopped().await, Code::BrokerDraining);
 }
 
 #[tokio::test]

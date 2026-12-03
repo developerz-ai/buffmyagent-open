@@ -1,12 +1,13 @@
-//! The token endpoint and the revocation endpoint, dialed through `Broker::fetch` like any other
-//! upstream: a binding of exactly that host and port, the address screened, and every redirect
-//! refused (the call is pinned, so a `3xx` is the answer and is refused here). The answer is read
+//! The token endpoint and the revocation endpoint, dialed through `Broker::fetch_via` like any
+//! other upstream, through the call's proxy when it has one: a binding of exactly that host and
+//! port, the address screened, and every redirect refused (the call is pinned, so a `3xx` is the answer and is refused here). The answer is read
 //! to at most 64 KiB and parsed strictly; it never leaves this module as text.
 
 use std::time::SystemTime;
 
 use bma_broker::{
-    BoundUrl, Call, Credential, Injection, Limits, LimitsInput, Refusal, Scope, SecretBytes,
+    BoundUrl, Call, Credential, Injection, Limits, LimitsInput, ProxyHop, Refusal, Scope,
+    SecretBytes,
 };
 use bma_types::Code;
 use bytes::Bytes;
@@ -45,7 +46,9 @@ pub(crate) struct Answer {
 /// Posts `form` to `url`, bound to exactly its host. `client` authenticates a
 /// `client_secret_basic` client (`authorization: Basic`, injected by the broker, so the value is
 /// also scrubbed from the answer); a `client_secret_post` client's secret is in `form` already.
-/// The caller passes only the token endpoint or a URL on its host and port.
+/// The caller passes only the token endpoint or a URL on its host and port. With `proxy`, the
+/// post goes through it like the call it refreshes for: a proxy that fails is the proxy's
+/// refusal, and direct only with `fallback_direct`.
 ///
 /// # Errors
 ///
@@ -55,6 +58,7 @@ pub(crate) async fn post(
     url: &BoundUrl,
     form: Zeroizing<Vec<u8>>,
     client: Option<(&ClientCredential, &str)>,
+    proxy: Option<&ProxyHop<'_>>,
 ) -> Result<Answer, Refusal> {
     let binding = endpoint_binding(url)?;
     let basic: Option<(Injection, SecretBytes)> =
@@ -70,28 +74,31 @@ pub(crate) async fn post(
     let fetched = exec
         .parts
         .broker
-        .fetch(Call {
-            method: Method::POST,
-            url: url.clone(),
-            headers: vec![
-                (
-                    "content-type".into(),
-                    "application/x-www-form-urlencoded".into(),
-                ),
-                ("accept".into(), "application/json".into()),
-            ],
-            // Zeroed when the last reference to the body is dropped.
-            body: Bytes::from_owner(form),
-            binding: &binding,
-            scope: &scope,
-            credential,
-            // Pinned: a redirect is never re-sent anywhere.
-            approval: true,
-            gate_matched: false,
-            limits,
-            session_tainted: false,
-            time: SystemTime::now(),
-        })
+        .fetch_via(
+            Call {
+                method: Method::POST,
+                url: url.clone(),
+                headers: vec![
+                    (
+                        "content-type".into(),
+                        "application/x-www-form-urlencoded".into(),
+                    ),
+                    ("accept".into(), "application/json".into()),
+                ],
+                // Zeroed when the last reference to the body is dropped.
+                body: Bytes::from_owner(form),
+                binding: &binding,
+                scope: &scope,
+                credential,
+                // Pinned: a redirect is never re-sent anywhere.
+                approval: true,
+                gate_matched: false,
+                limits,
+                session_tainted: false,
+                time: SystemTime::now(),
+            },
+            proxy,
+        )
         .await?;
     let status = fetched.status;
     if (300..400).contains(&status) {

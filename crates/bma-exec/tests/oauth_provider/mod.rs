@@ -148,6 +148,9 @@ pub struct World {
     pub auth: Server,
     pub mcp: Server,
     pub attacker: Server,
+    /// The scripted network, for a case that adds a peer (a proxy).
+    pub net: Arc<Net>,
+    pub pki: Pki,
 }
 
 impl World {
@@ -178,6 +181,8 @@ impl World {
             auth,
             mcp,
             attacker,
+            net,
+            pki,
         }
     }
 

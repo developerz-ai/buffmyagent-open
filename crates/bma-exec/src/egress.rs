@@ -3,13 +3,17 @@
 //! changes it: no fallback to another mode is tried here, and a proxy that fails is a refusal
 //! unless the person set `fallback_direct`.
 
-use bma_broker::{Profile, ProxyHop, ProxyKind, ProxyLogin, ProxyParams, ProxySpec, Refusal};
+use bma_broker::{
+    Fetched, Profile, ProxyHop, ProxyKind, ProxyLogin, ProxyParams, ProxySpec, Refusal,
+};
 use bma_resolve::{Resolved, SecretControl};
 use bma_types::{Code, ItemId};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::check::is_uuid;
 use crate::executor::Executor;
+use crate::http;
 use crate::message::{ExecRequest, Kind};
 use crate::schema::Uuid;
 use crate::secret::{WireRef, resolve_wire};
@@ -136,29 +140,38 @@ pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusa
     if !matches!(mode, Some(EgressMode::Proxy | EgressMode::Helper)) {
         return Err(invalid("egress"));
     }
+    // Part of every proxied pool key and of the audit row: a UUID, as the schema says.
+    if !is_uuid(&proxy.id) {
+        return Err(invalid("proxy.id"));
+    }
     if proxy.secret.is_some() && !proxy.tls_to_proxy {
         return Err(Code::HostScheme.into());
     }
     match request.connection.kind {
         Kind::Http | Kind::McpHttp => Ok(()),
         Kind::Sql if proxy.kind != ProxyKindWire::Socks5 => Err(invalid("proxy.kind")),
-        // sqlx dials its own socket: the tunnel needs a connector seam there first.
+        // A known gap: sqlx dials its own socket, so a SOCKS5 tunnel needs a connector seam
+        // there first. Until then SQL through a proxy is refused, never sent direct.
         Kind::Sql => Err(Refusal::from(Code::HelperUnsupported).with_cause("sql via proxy")),
         Kind::CfPublish | Kind::Imap => Err(Code::HelperUnsupported.into()),
     }
 }
 
-/// The proxy's login, resolved from the request's sealed items like any other secret.
+/// The login of `request`'s proxy, resolved from the request's sealed items like any other
+/// secret; `None` for a direct call or a proxy without a login.
 ///
 /// # Errors
 ///
 /// The resolver's refusals.
-pub(crate) async fn resolve(
+pub(crate) async fn login(
     exec: &Executor,
     request: &ExecRequest,
-    proxy: &ProxyRequest,
 ) -> Result<Option<Resolved>, Refusal> {
-    let Some(secret) = &proxy.secret else {
+    let Some(secret) = request
+        .proxy
+        .as_ref()
+        .and_then(|proxy| proxy.secret.as_ref())
+    else {
         return Ok(None);
     };
     let wire = WireRef {
@@ -175,15 +188,20 @@ pub(crate) async fn resolve(
     ))
 }
 
-/// The broker's hop for `proxy` and its resolved login.
+/// The broker's hop for `request`'s proxy and its resolved [`login`]; `None` for a direct
+/// call. Every exchange of the call goes through it: the call's own, an MCP handshake, and an
+/// OAuth refresh at the token endpoint.
 ///
 /// # Errors
 ///
 /// [`ProxyHop::new`]'s refusals.
 pub(crate) fn hop<'a>(
-    proxy: &ProxyRequest,
+    request: &ExecRequest,
     login: Option<&'a Resolved>,
-) -> Result<ProxyHop<'a>, Refusal> {
+) -> Result<Option<ProxyHop<'a>>, Refusal> {
+    let Some(proxy) = &request.proxy else {
+        return Ok(None);
+    };
     let params = &proxy.params;
     let spec = ProxySpec {
         id: proxy.id.clone(),
@@ -198,6 +216,7 @@ pub(crate) fn hop<'a>(
             injection: &resolved.inject,
             secret: &resolved.secret,
             binding: &resolved.binding,
+            item: resolved.item_id,
             version: resolved.version,
         }),
         params: ProxyParams {
@@ -208,5 +227,23 @@ pub(crate) fn hop<'a>(
         },
         fallback_direct: proxy.fallback_direct,
     };
-    ProxyHop::new(spec).map_err(|code| Refusal::from(code).with_meta("hop", "proxy"))
+    ProxyHop::new(spec)
+        .map(Some)
+        .map_err(|code| Refusal::from(code).with_meta("hop", "proxy"))
+}
+
+/// [`http::send`] through `request`'s own proxy, or direct. The login is resolved here, after
+/// the target's binding admitted the URL, and goes to the proxy only.
+///
+/// # Errors
+///
+/// The resolver's, the hop's and the broker's refusals.
+pub(crate) async fn send(
+    exec: &Executor,
+    request: &ExecRequest,
+    prepared: &http::Prepared,
+) -> Result<Fetched, Refusal> {
+    let login = login(exec, request).await?;
+    let hop = hop(request, login.as_ref())?;
+    http::send(exec, request, prepared, hop.as_ref()).await
 }
