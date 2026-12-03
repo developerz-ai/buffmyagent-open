@@ -1,0 +1,28 @@
+[package]
+name = "bma-pairing"
+version = "0.1.0"
+description = "Helper enrolment: the pairing digest and phrase, signed REST calls, and the checks before anything is pinned"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Sans-IO: this crate builds the calls and reads the answers; the daemon (105/06) sends them
+# through the broker, the only HTTP client. Keys live in the OS keystore (105/06), handed in here.
+[dependencies]
+bma-approval = { path = "../bma-approval" }
+bma-types = { workspace = true }
+getrandom = { workspace = true }
+p256 = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+p256 = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -19,3 +19,7 @@ The file is generated elsewhere and copied here unchanged. `canonical-request.sh
 | A vector changes only with a new format or suite byte | A reader of format 1 must open every format 1 value ever written |
 | Every value in it is made up | The file is public |
 | Each output is also checked against the AAD, `info` or statement written out as text | The bytes are checked against the format's words, not only against this implementation |
+
+## Pairing vectors
+
+`pairing-v1.json` is the application's (`packages/domain/vectors/`, slice 105/04): the pairing digest and its four words, the approver key list hash, the bytes a signed helper call covers and the `X-BMA-Signature` header shapes. It is copied with `bin/vectors <checkout>` beside the canonical request vectors, pinned by `pairing-v1.sha256`, and run by `crates/bma-pairing/tests/phrase_vectors.rs`, which also checks that `wordlist_sha256` is the hash of this repository's word list.

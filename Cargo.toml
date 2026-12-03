@@ -67,6 +67,10 @@ hpke = "~0.15"
 sqlx = { version = "~0.9", default-features = false }
 sqlparser = "~0.64"
 
+# the helper's single-use ledger (bma-approval) and key generation
+redb = "~5.0"
+getrandom = "~0.4"
+
 # tests
 proptest = "~1.12"
 # JSON Schema validation of the protocol examples, offline: no HTTP or file resolution.

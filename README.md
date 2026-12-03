@@ -29,6 +29,9 @@ bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 | `crates/bma-shim` | The stdio MCP server desktop clients launch: forwards to the hub's `/mcp`, signs in with OAuth and the OS keystore, and in a headless run relays to the daemon, which holds the run's token |
 | `crates/bma-cli` | The helper's command tree |
 | `bins/helper` | The `buffmyagent` command |
+| `crates/bma-approval` | Trust roots on the helper: pinned approver keys, the local gate set, approval verification, single use. See [docs/trust.md](docs/trust.md) |
+| `crates/bma-pairing` | Enrolment: the pairing phrase a person compares once, signed calls with the helper's identity key, and what is pinned |
+| `docs/` | What the helper trusts and why |
 | `proto/` | The helper protocol's JSON Schema, generated from `bma-proto`, its hash and examples |
 | `vectors/` | The canonical request vectors every implementation must reproduce, copied by hash, and the vault format's known answers |
 | `tests/workspace_policy.rs` | Rules over the whole workspace |
