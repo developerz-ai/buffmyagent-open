@@ -29,6 +29,7 @@ pub mod line;
 pub mod loopback;
 pub mod oauth;
 mod pkce;
+mod register;
 pub mod rpc;
 pub mod run_gate;
 #[cfg(unix)]
@@ -47,5 +48,5 @@ pub use loopback::Loopback;
 pub use oauth::{AGENT_SCOPES, OAuth};
 pub use run_gate::{Peer, Processes, RunHandle, RunHandles};
 pub use serve::{Ended, serve};
-pub use signin::{SignIn, is_signed_in, login, logout};
+pub use signin::{SignIn, SignedOut, is_signed_in, login, logout};
 pub use token::{Credentials, Fixed, Token};

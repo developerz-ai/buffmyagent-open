@@ -6,6 +6,11 @@
 //!   peer's credentials, then serves the lines with the run's [`Forwarder`] until the shim closes
 //!   or the run ends.
 //!
+//! The peer is the process `SO_PEERCRED` recorded at `connect`, and its tree is read the moment
+//! the daemon accepts. A peer that connects, hands the socket on and exits, with its pid reused
+//! by a process of the run before that read, would pass; closing that window needs
+//! `SO_PEERPIDFD` (Linux 6.5), a follow-up.
+//!
 //! Unix sockets only. Windows (a named pipe and `GetNamedPipeClientProcessId` against the run's
 //! job object) comes with `bma-proc`'s job objects; until then run mode there is
 //! [`Code::HelperUnsupported`].
@@ -19,8 +24,11 @@ use tokio::net::UnixStream;
 
 use crate::forward::Forwarder;
 use crate::line::{Line, LineReader};
-use crate::run_gate::{Hello, MAX_HELLO, Peer, Processes, RunHandles, Welcome};
+use crate::run_gate::{Hello, MAX_HELLO, Peer, Processes, RunHandles, RunTree, Welcome};
 use crate::serve::serve;
+
+/// How long the daemon waits for a shim's handshake line.
+pub const HELLO_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Joins the run behind `handle` at the daemon's `socket`, then relays `input` and `output`
 /// until either side closes.
@@ -64,18 +72,23 @@ where
 }
 
 /// The daemon's side of one socket. `forwarder_for` gives the admitted run's forwarder, which
-/// holds the run's token.
+/// holds the run's token. When the run ends, the socket is closed and every request still in
+/// flight on it is dropped: nothing is sent with the run's token after its end.
 pub async fn serve_run(
     stream: UnixStream,
     handles: &RunHandles,
     forwarder_for: impl FnOnce(&str) -> Option<Arc<Forwarder>>,
 ) -> Result<(), Code> {
-    let peer = peer_of(&stream)?;
+    // Read the peer's tree before anything else: the shorter the time between its connect and
+    // this read, the smaller the window for its pid to be reused by another process.
+    let seen = handles.observe(peer_of(&stream)?);
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
-    let admitted = read_line::<Hello, _>(&mut read)
+    let hello = tokio::time::timeout(HELLO_WINDOW, read_line::<Hello, _>(&mut read))
         .await
-        .and_then(|hello| handles.admit(&hello.run_handle, peer))
+        .unwrap_or(Err(Code::HelperRunHandleRefused));
+    let admitted = hello
+        .and_then(|hello| handles.admit(&hello.run_handle, seen))
         .and_then(|admitted| {
             let forwarder = forwarder_for(&admitted.run).ok_or(Code::HelperRunHandleRefused)?;
             Ok((admitted, forwarder))
@@ -126,12 +139,13 @@ pub fn peer_of(stream: &UnixStream) -> Result<Peer, Code> {
 pub struct OsProcesses;
 
 impl Processes for OsProcesses {
-    fn group_of(&self, pid: i32) -> Option<i32> {
-        let pid = rustix::process::Pid::from_raw(pid)?;
-        rustix::process::getpgid(Some(pid))
-            .ok()
-            .map(rustix::process::Pid::as_raw_nonzero)
-            .map(std::num::NonZeroI32::get)
+    fn tree_of(&self, pid: i32) -> Option<RunTree> {
+        use rustix::process::{Pid, getpgid, getsid};
+        let pid = Pid::from_raw(pid)?;
+        Some(RunTree {
+            session: getsid(Some(pid)).ok()?.as_raw_nonzero().get(),
+            group: getpgid(Some(pid)).ok()?.as_raw_nonzero().get(),
+        })
     }
 }
 

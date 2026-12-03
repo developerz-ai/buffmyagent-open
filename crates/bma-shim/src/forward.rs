@@ -54,8 +54,14 @@ impl Forwarder {
     pub async fn request(&self, line: Vec<u8>, request: &Request) -> Reply {
         let token = match self.credentials.current().await {
             Ok(Some(token)) => token,
-            Ok(None) => return signed_out::answer(request),
-            Err(code) => return Reply::Line(refused(Some(&request.id), code)),
+            Ok(None) => {
+                return signed_out::answer(request, signed_out::SIGN_IN, Code::HelperSignedOut);
+            }
+            Err(code) => {
+                // The keystore is locked or gone: answer as signed out, and say why.
+                tracing::warn!(%code, "no sign-in could be read; answering signed out");
+                return signed_out::answer(request, &signed_out::unreadable(code), code);
+            }
         };
         if request.method == "tools/list"
             && let Some(result) = self.cache.get(request.params.get()).await

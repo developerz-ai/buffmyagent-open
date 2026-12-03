@@ -5,6 +5,8 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub mod browser;
+pub mod io;
 mod pki;
 
 use std::collections::{HashMap, HashSet};
@@ -36,6 +38,16 @@ pub struct State {
     pub minted: usize,
     /// A spent refresh token came back.
     pub replayed: bool,
+    /// Metadata says client ID metadata documents are taken (default) or not.
+    pub no_documents: bool,
+    /// Metadata publishes a registration endpoint.
+    pub registration: bool,
+    /// A refresh answers this OAuth error instead.
+    pub refresh_error: Option<&'static str>,
+    /// What the revocation endpoint answers; 0 is 200.
+    pub revoke_status: u16,
+    /// `/mcp` answers pretty-printed JSON.
+    pub pretty: bool,
     pub requests: Vec<Recorded>,
 }
 
@@ -122,21 +134,32 @@ fn json_answer(status: u16, body: Value) -> Answer {
     (status, headers, serde_json::to_vec(&body).unwrap())
 }
 
+fn metadata(state: &State, origin: &str) -> Value {
+    let mut metadata = json!({
+        "issuer": origin,
+        "authorization_endpoint": format!("{origin}/oauth/consent"),
+        "token_endpoint": format!("{origin}/oauth/token"),
+        "revocation_endpoint": format!("{origin}/oauth/revoke"),
+        "client_id_metadata_document_supported": !state.no_documents,
+    });
+    if state.registration {
+        metadata["registration_endpoint"] = json!(format!("{origin}/oauth/register"));
+    }
+    metadata
+}
+
 fn answer(state: &mut State, origin: &str, request: &Recorded) -> Answer {
     let path = request.target.split('?').next().unwrap_or_default();
     match (request.method.as_str(), path) {
         ("POST", "/mcp") => mcp(state, request),
-        ("GET", "/.well-known/oauth-authorization-server") => json_answer(
-            200,
-            json!({
-                "issuer": origin,
-                "authorization_endpoint": format!("{origin}/oauth/consent"),
-                "token_endpoint": format!("{origin}/oauth/token"),
-                "revocation_endpoint": format!("{origin}/oauth/revoke"),
-            }),
-        ),
+        ("GET", "/.well-known/oauth-authorization-server") => {
+            json_answer(200, metadata(state, origin))
+        }
         ("POST", "/oauth/token") => token(state, request),
-        ("POST", "/oauth/revoke") => (200, vec![], vec![]),
+        ("POST", "/oauth/revoke") => (state.revoke_status.max(200), vec![], vec![]),
+        ("POST", "/oauth/register") if state.registration => {
+            json_answer(201, json!({ "client_id": "registered-client-1" }))
+        }
         _ => (404, vec![], vec![]),
     }
 }
@@ -171,7 +194,12 @@ fn mcp(state: &mut State, request: &Recorded) -> Answer {
             );
         }
     };
-    json_answer(200, json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+    let answer = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+    if state.pretty {
+        let headers = vec![("content-type".to_owned(), "application/json".to_owned())];
+        return (200, headers, serde_json::to_vec_pretty(&answer).unwrap());
+    }
+    json_answer(200, answer)
 }
 
 fn form(body: &[u8]) -> HashMap<String, String> {
@@ -208,6 +236,9 @@ fn token(state: &mut State, request: &Recorded) -> Answer {
             form.get("code")
                 .is_some_and(|code| state.codes.remove(code))
                 && form.contains_key("code_verifier")
+        }
+        Some("refresh_token") if state.refresh_error.is_some() => {
+            return json_answer(400, json!({ "error": state.refresh_error }));
         }
         Some("refresh_token") => match form
             .get("refresh_token")

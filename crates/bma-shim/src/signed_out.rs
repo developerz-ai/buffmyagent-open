@@ -31,20 +31,28 @@ pub const SURFACE: [&str; 6] = [
 /// Protocol revisions this shim answers `initialize` with, newest first. Others get the newest.
 pub const LEGACY_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
-/// The answer to `request` with no sign-in.
-pub fn answer(request: &Request) -> Reply {
+/// The instruction when this machine's sign-in could not be read at all.
+#[must_use]
+pub fn unreadable(code: Code) -> String {
+    format!(
+        "This machine's BuffMyAgent sign-in could not be read ({code}). Unlock the system keystore, or run `buffmyagent mcp login` in a terminal, then restart this client's connection to BuffMyAgent."
+    )
+}
+
+/// The answer to `request` with no sign-in: `text` is the instruction, `code` the refusal.
+pub fn answer(request: &Request, text: &str, code: Code) -> Reply {
     let result = match request.method.as_str() {
-        "initialize" => initialize(request.offered_version.as_deref()),
+        "initialize" => initialize(request.offered_version.as_deref(), text),
         "ping" => json!({}),
-        "tools/list" => tools(),
+        "tools/list" => tools(text),
         "tools/call" => {
-            return Reply::LineThenExit(rpc::text_result_line(&request.id, SIGN_IN, true));
+            return Reply::LineThenExit(rpc::text_result_line(&request.id, text, true));
         }
-        _ => return Reply::Line(error(request, SIGN_IN)),
+        _ => return Reply::Line(error(request, text, code)),
     };
     match rpc::raw(result.to_string()) {
         Some(result) => Reply::Line(rpc::result_line(&request.id, &result)),
-        None => Reply::Line(error(request, SIGN_IN)),
+        None => Reply::Line(error(request, text, code)),
     }
 }
 
@@ -53,20 +61,15 @@ pub fn refused_twice(request: &Request) -> Reply {
     if request.method == "tools/call" {
         Reply::Line(rpc::text_result_line(&request.id, SIGN_IN_AGAIN, true))
     } else {
-        Reply::Line(error(request, SIGN_IN_AGAIN))
+        Reply::Line(error(request, SIGN_IN_AGAIN, Code::HelperSignedOut))
     }
 }
 
-fn error(request: &Request, message: &str) -> String {
-    rpc::error_line(
-        Some(&request.id),
-        codes::SIGNED_OUT,
-        message,
-        Some(Code::HelperSignedOut),
-    )
+fn error(request: &Request, message: &str, code: Code) -> String {
+    rpc::error_line(Some(&request.id), codes::SIGNED_OUT, message, Some(code))
 }
 
-fn initialize(offered: Option<&str>) -> serde_json::Value {
+fn initialize(offered: Option<&str>, text: &str) -> serde_json::Value {
     let version = LEGACY_VERSIONS
         .iter()
         .find(|version| Some(**version) == offered)
@@ -75,17 +78,17 @@ fn initialize(offered: Option<&str>) -> serde_json::Value {
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
         "serverInfo": { "name": "buffmyagent", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": SIGN_IN,
+        "instructions": text,
     })
 }
 
-fn tools() -> serde_json::Value {
+fn tools(text: &str) -> serde_json::Value {
     let tools: Vec<_> = SURFACE
         .iter()
         .map(|name| {
             json!({
                 "name": name,
-                "description": SIGN_IN,
+                "description": text,
                 "inputSchema": { "type": "object" },
             })
         })

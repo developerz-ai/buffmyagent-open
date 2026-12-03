@@ -1,38 +1,18 @@
 //! The stdio shim's output carries protocol lines only, even with every log at `TRACE`: logs go
 //! to the subscriber's writer (stderr in the binary), never to the protocol output. Its own test
-//! binary, so no other test's subscriber shares its callsites.
+//! binary, so no other test's subscriber shares its callsites. And an answer is one line even when
+//! the hub pretty-prints it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod support;
 
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
 
 use bma_shim::{Fixed, Forwarder, Token, serve};
 use serde_json::Value;
 use support::FakeApp;
-
-#[derive(Clone, Default)]
-struct Sink(Arc<Mutex<Vec<u8>>>);
-
-impl tokio::io::AsyncWrite for Sink {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Poll::Ready(Ok(buf.len()))
-    }
-    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-}
+use support::io::{Sink, run};
 
 /// Logs at TRACE go to the subscriber's writer; the protocol output holds JSON-RPC lines only.
 #[tokio::test]
@@ -82,5 +62,25 @@ impl std::io::Write for LogWriter {
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_pretty_printed_answer_is_still_one_line() {
+    let fake = FakeApp::start().await;
+    fake.accept("agent-token-six");
+    fake.state.lock().unwrap().pretty = true;
+    let token = Token::new("agent-token-six".to_owned());
+    let forwarder = Arc::new(Forwarder::new(
+        fake.app(),
+        Arc::new(Fixed::new(Some(token))),
+    ));
+    let input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}\n\
+                 {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n";
+    let (_, lines) = run(&forwarder, input).await;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for line in &lines {
+        let answer: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(answer["result"]["tools"].as_array().unwrap().len(), 6);
     }
 }

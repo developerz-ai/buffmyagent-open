@@ -13,7 +13,8 @@
 use std::sync::Arc;
 
 use bma_shim::{
-    App, Credentials, Ended, Fixed, Forwarder, Keystore, OAuth, OsKeystore, SignIn, login, logout,
+    App, Credentials, Ended, Fixed, Forwarder, Keystore, OAuth, OsKeystore, SignIn, SignedOut,
+    login, logout,
 };
 use bma_types::Code;
 use tokio::io::BufReader;
@@ -28,7 +29,16 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             sign_in(env).await,
             "Signed in. Desktop clients can now use `buffmyagent mcp`.",
         ),
-        ["logout"] => outcome(sign_out(env).await, "Signed out on this machine."),
+        ["logout"] => match sign_out(env).await {
+            Ok(SignedOut::RemovedHereOnly) => outcome(
+                Ok(()),
+                "Signed out on this machine. The hub did not confirm the revocation: revoke this connection in the web app to end it there too.",
+            ),
+            Ok(SignedOut::Revoked | SignedOut::WasNot) => {
+                outcome(Ok(()), "Signed out on this machine.")
+            }
+            Err(code) => outcome(Err(code), ""),
+        },
         ["--run", handle] => outcome(run_mode(env, handle).await, ""),
         _ => {
             eprintln!("{USAGE}");
@@ -87,7 +97,7 @@ async fn sign_in(env: &Env) -> Result<(), Code> {
     .await
 }
 
-async fn sign_out(env: &Env) -> Result<(), Code> {
+async fn sign_out(env: &Env) -> Result<SignedOut, Code> {
     let sign_in = sign_in_for(env, Arc::new(open_keystore().await?))?;
     logout(&sign_in).await
 }
@@ -176,8 +186,8 @@ mod tests {
     fn env() -> Env {
         Env {
             origin: "http://plain.example.com".to_owned(),
-            state_dir: std::env::temp_dir(),
-            daemon_socket: std::env::temp_dir().join("bma-cli-test-none.sock"),
+            state_dir: "target/bma-cli-test".into(),
+            daemon_socket: "target/bma-cli-test/none.sock".into(),
         }
     }
 

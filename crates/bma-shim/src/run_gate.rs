@@ -2,17 +2,20 @@
 //! and admits it only from inside that run.
 //!
 //! A handle is 32 random bytes, good on the local socket only, for one run, until the run ends.
-//! The same OS user is not enough, since every run is that user: the daemon reads the peer's
-//! process id from the socket and admits the handle only if that process is in the process group
-//! `bma-proc` recorded for the run at spawn. A handle from run B's tree, from an unrelated process
-//! of the same user, from another user, or after the run ended is refused, all with one code.
+//! The same OS user is not enough, since every run is that user. The run's tree is its session
+//! and process group ([`RunTree`]): `bma-proc` starts each run with `setsid()`, so the run is the
+//! only member of its session, and a process outside it cannot join its group (`setpgid` never
+//! crosses a session). The daemon reads the peer from the socket the moment it accepts it, and
+//! admits the handle only from a process of the daemon's user inside the run's session and group.
+//! A handle from run B's tree, from an unrelated process, from another user, before the run's
+//! tree is attached, or after the run ended is refused, all with one code.
 //!
 //! The run's agent token never leaves the daemon: the shim in the run's tree sends lines, the
 //! daemon forwards them with the token it holds in memory ([`crate::serve`] over the socket).
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -23,6 +26,15 @@ use zeroize::Zeroizing;
 
 use crate::oauth::random;
 
+/// A run's processes: its session and its process group, as `bma-proc` started it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunTree {
+    /// The session id: the run's leader, started with `setsid()`.
+    pub session: i32,
+    /// The process group id.
+    pub group: i32,
+}
+
 /// Who is at the other end of the socket, as the operating system reports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Peer {
@@ -32,10 +44,19 @@ pub struct Peer {
     pub uid: u32,
 }
 
-/// Reads a live process's group. A seam: the daemon asks the OS, tests a table.
+/// A peer with its tree, read once when the daemon accepted the socket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seen {
+    /// Its user.
+    pub uid: u32,
+    /// Its session and group then; `None` when it had none to read (gone, or no pid).
+    pub tree: Option<RunTree>,
+}
+
+/// Reads a live process's session and group. A seam: the daemon asks the OS, tests a table.
 pub trait Processes: Send + Sync {
-    /// The process group of `pid`, `None` when there is no such process.
-    fn group_of(&self, pid: i32) -> Option<i32>;
+    /// The tree of `pid`, `None` when there is no such process.
+    fn tree_of(&self, pid: i32) -> Option<RunTree>;
 }
 
 /// A handle as text, for the run's command line. Prints as a placeholder.
@@ -66,7 +87,7 @@ pub struct Admitted {
 
 struct Run {
     id: String,
-    group: i32,
+    tree: Option<RunTree>,
     ended: watch::Sender<bool>,
 }
 
@@ -87,18 +108,30 @@ impl RunHandles {
         }
     }
 
-    /// A new handle for run `id`, whose processes are in group `group`.
-    pub fn issue(&self, id: &str, group: i32) -> Result<RunHandle, Code> {
+    /// A new handle for run `id`, before its processes exist: it goes on the run's command line.
+    /// Refused until [`RunHandles::attach`] names the run's tree.
+    pub fn issue(&self, id: &str) -> Result<RunHandle, Code> {
         let bytes = Zeroizing::new(random::<32>()?);
         let text = Zeroizing::new(URL_SAFE_NO_PAD.encode(*bytes));
         let (ended, _) = watch::channel(false);
         let run = Run {
             id: id.to_owned(),
-            group,
+            tree: None,
             ended,
         };
         self.table()?.insert(Sha256::digest(*bytes).into(), run);
         Ok(RunHandle(text))
+    }
+
+    /// Records run `id`'s tree once `bma-proc` started it. Set once: a second call is refused.
+    pub fn attach(&self, id: &str, tree: RunTree) -> Result<(), Code> {
+        let mut runs = self.table()?;
+        let run = runs
+            .values_mut()
+            .find(|run| run.id == id && run.tree.is_none())
+            .ok_or(Code::HelperRunHandleRefused)?;
+        run.tree = Some(tree);
+        Ok(())
     }
 
     /// Ends run `id`: its handle is refused from now on, and admitted sockets are told.
@@ -114,13 +147,23 @@ impl RunHandles {
         }
     }
 
-    /// Admits `handle` from `peer`, or refuses with [`Code::HelperRunHandleRefused`].
-    pub fn admit(&self, handle: &str, peer: Peer) -> Result<Admitted, Code> {
+    /// Reads `peer`'s tree now. The daemon calls it the moment it accepts a socket, before the
+    /// handshake, so the process it reads is the one that connected.
+    #[must_use]
+    pub fn observe(&self, peer: Peer) -> Seen {
+        Seen {
+            uid: peer.uid,
+            tree: peer.pid.and_then(|pid| self.processes.tree_of(pid)),
+        }
+    }
+
+    /// Admits `handle` from `seen`, or refuses with [`Code::HelperRunHandleRefused`].
+    pub fn admit(&self, handle: &str, seen: Seen) -> Result<Admitted, Code> {
         let refused = |why: &'static str| {
-            tracing::info!(why, pid = peer.pid, "run handle refused");
+            tracing::info!(why, "run handle refused");
             Code::HelperRunHandleRefused
         };
-        if peer.uid != self.owner {
+        if seen.uid != self.owner {
             return Err(refused("another user"));
         }
         let bytes = Zeroizing::new(
@@ -136,9 +179,9 @@ impl RunHandles {
         let run = runs
             .get(&digest)
             .ok_or_else(|| refused("unknown or ended"))?;
-        let pid = peer.pid.ok_or_else(|| refused("no peer process id"))?;
-        if self.processes.group_of(pid) != Some(run.group) {
-            return Err(refused("outside the run's process group"));
+        let tree = run.tree.ok_or_else(|| refused("the run has not started"))?;
+        if seen.tree != Some(tree) {
+            return Err(refused("outside the run's session and group"));
         }
         Ok(Admitted {
             run: run.id.clone(),
@@ -146,7 +189,7 @@ impl RunHandles {
         })
     }
 
-    fn table(&self) -> Result<std::sync::MutexGuard<'_, HashMap<[u8; 32], Run>>, Code> {
+    fn table(&self) -> Result<MutexGuard<'_, HashMap<[u8; 32], Run>>, Code> {
         self.runs.lock().map_err(|_| Code::HelperRunHandleRefused)
     }
 }

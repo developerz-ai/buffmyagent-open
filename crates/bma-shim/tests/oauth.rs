@@ -6,41 +6,17 @@
 mod support;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
 use bma_shim::keystore::entry_name;
-use bma_shim::{Credentials, Keystore, Loopback, MemoryKeystore, OAuth, SignIn, login, logout};
+use bma_shim::{Credentials, Keystore, Loopback, MemoryKeystore, OAuth, SignIn, logout};
 use bma_types::Code;
 use sha2::{Digest, Sha256};
+use support::browser::{browser_get, port_of, sign_in_through, state_dir};
 use support::{FakeApp, decode};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-
-fn state_dir() -> PathBuf {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, Ordering::SeqCst);
-    std::env::temp_dir().join(format!("bma-shim-oauth-{}-{n}", std::process::id()))
-}
-
-fn port_of(redirect: &str) -> u16 {
-    let rest = redirect.strip_prefix("http://127.0.0.1:").unwrap();
-    rest.split('/').next().unwrap().parse().unwrap()
-}
-
-/// What a browser does with the redirect: one GET, the answer read whole.
-async fn browser_get(port: u16, query: &str) -> String {
-    let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let request =
-        format!("GET /callback?{query} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n");
-    tcp.write_all(request.as_bytes()).await.unwrap();
-    let mut answer = String::new();
-    tcp.read_to_string(&mut answer).await.unwrap();
-    answer
-}
 
 #[tokio::test]
 async fn the_loopback_takes_one_callback_then_closes() {
@@ -81,41 +57,6 @@ async fn no_callback_in_the_window_is_refused() {
     let loopback = Loopback::bind().await.unwrap();
     let refused = loopback.wait("s", Duration::from_millis(50)).await;
     assert_eq!(refused.unwrap_err(), Code::HelperSignInFailed);
-}
-
-fn query_of(url: &str) -> HashMap<String, String> {
-    let (_, query) = url.split_once('?').unwrap();
-    query
-        .split('&')
-        .map(|pair| pair.split_once('=').unwrap())
-        .map(|(k, v)| (decode(k), decode(v)))
-        .collect()
-}
-
-/// Signs in through the fake, playing the browser. Returns the authorization URL's query.
-async fn sign_in_through(
-    fake: &FakeApp,
-    sign_in: &SignIn,
-) -> (Result<(), Code>, HashMap<String, String>) {
-    fake.state
-        .lock()
-        .unwrap()
-        .codes
-        .insert("code-one".to_owned());
-    let seen = Arc::new(std::sync::Mutex::new(HashMap::new()));
-    let keep = seen.clone();
-    let outcome = login(sign_in, move |url| {
-        let query = query_of(url);
-        *keep.lock().unwrap() = query.clone();
-        let port = port_of(&query["redirect_uri"]);
-        let state = query["state"].clone();
-        tokio::spawn(
-            async move { browser_get(port, &format!("state={state}&code=code-one")).await },
-        );
-    })
-    .await;
-    let query = seen.lock().unwrap().clone();
-    (outcome, query)
 }
 
 #[tokio::test]
@@ -168,8 +109,7 @@ fn expired(fake: &FakeApp, keystore: &MemoryKeystore) {
         .unwrap()
         .refresh
         .insert("refresh-token-0".to_owned(), false);
-    let record =
-        r#"{"access_token":"access-token-0","expires_at":0,"refresh_token":"refresh-token-0"}"#;
+    let record = r#"{"client_id":"https://app.example.com/c.json","access_token":"access-token-0","expires_at":0,"refresh_token":"refresh-token-0"}"#;
     keystore.set(&entry_name(&fake.origin), record).unwrap();
 }
 

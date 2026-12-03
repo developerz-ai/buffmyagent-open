@@ -6,55 +6,14 @@
 
 mod support;
 
-use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
 
 use bma_shim::token::Pending;
-use bma_shim::{Credentials, Ended, Fixed, Forwarder, MAX_LINE, Token, serve};
+use bma_shim::{Credentials, Ended, Fixed, Forwarder, MAX_LINE, Token};
 use serde_json::Value;
 use support::FakeApp;
-
-/// An output the test reads back.
-#[derive(Clone, Default)]
-struct Sink(Arc<Mutex<Vec<u8>>>);
-
-impl tokio::io::AsyncWrite for Sink {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<std::io::Result<usize>> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Poll::Ready(Ok(buf.len()))
-    }
-    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl Sink {
-    fn lines(&self) -> Vec<String> {
-        let bytes = self.0.lock().unwrap().clone();
-        String::from_utf8(bytes)
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    }
-}
-
-async fn run(forwarder: &Arc<Forwarder>, input: &str) -> (Ended, Vec<String>) {
-    let sink = Sink::default();
-    let ended = serve(input.as_bytes(), sink.clone(), forwarder.clone())
-        .await
-        .unwrap();
-    (ended, sink.lines())
-}
+use support::io::run;
 
 fn signed_in(fake: &FakeApp, token: &str) -> Arc<Forwarder> {
     fake.accept(token);
@@ -186,37 +145,6 @@ async fn a_401_refreshes_once_and_retries_and_a_second_names_login() {
     let text = answer["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("buffmyagent mcp login"), "{text}");
     assert_eq!(credentials.refreshes.load(Ordering::SeqCst), 2);
-}
-
-#[tokio::test]
-async fn signed_out_initialize_is_answered_and_the_first_tool_call_ends_the_shim() {
-    let fake = FakeApp::start().await;
-    let forwarder = Arc::new(Forwarder::new(fake.app(), Arc::new(Fixed::new(None))));
-    let (ended, lines) = run(
-        &forwarder,
-        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,
-    )
-    .await;
-    assert_eq!(ended, Ended::Closed);
-    let init: Value = serde_json::from_str(&lines[0]).unwrap();
-    assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-    let (_, lines) = run(
-        &forwarder,
-        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
-    )
-    .await;
-    let list: Value = serde_json::from_str(&lines[0]).unwrap();
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
-    let input = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"docs\"}}\n\
-                 {\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"docs\"}}\n";
-    let (ended, lines) = run(&forwarder, input).await;
-    assert_eq!(ended, Ended::SignedOut);
-    let call: Value = serde_json::from_str(&lines[0]).unwrap();
-    assert_eq!(
-        call["result"]["content"][0]["text"],
-        bma_shim::signed_out::SIGN_IN
-    );
-    assert!(fake.requests("/mcp").is_empty(), "nothing reached the hub");
 }
 
 #[tokio::test]

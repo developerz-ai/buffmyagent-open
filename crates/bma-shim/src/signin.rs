@@ -28,14 +28,16 @@ const EXPIRY_MARGIN_SECS: u64 = 30;
 
 #[derive(Serialize, Deserialize)]
 struct Record {
+    client_id: String,
     access_token: String,
     expires_at: u64,
     refresh_token: String,
 }
 
 impl Record {
-    fn of(grant: &Grant) -> Self {
+    fn of(grant: &Grant, client_id: &str) -> Self {
         Self {
+            client_id: client_id.to_owned(),
             access_token: grant.access.reveal().to_owned(),
             expires_at: now().saturating_add(grant.expires_in),
             refresh_token: grant.refresh.reveal().to_owned(),
@@ -126,9 +128,13 @@ impl SignIn {
         }
         let endpoints = self.endpoints().await?;
         let refresh = Token::new(record.refresh_token.clone());
-        match self.oauth.refresh(endpoints, &refresh).await? {
+        match self
+            .oauth
+            .refresh(endpoints, &record.client_id, &refresh)
+            .await?
+        {
             Some(grant) => {
-                self.write(&Record::of(&grant)).await?;
+                self.write(&Record::of(&grant, &record.client_id)).await?;
                 Ok(Some(grant.access))
             }
             None => {
@@ -159,39 +165,65 @@ impl Credentials for SignIn {
 }
 
 /// Signs in through the browser. `show` gets the URL to open; the listener waits up to 5 minutes
-/// for one callback. On success the grant is in the keystore.
+/// for one callback. On success the grant is in the keystore, and a grant this machine held before
+/// is revoked, best effort, so it does not stay live on the hub.
 pub async fn login(sign_in: &SignIn, show: impl FnOnce(&str)) -> Result<(), Code> {
     let endpoints = sign_in.endpoints().await?;
     let attempt = Attempt::new()?;
     let loopback = Loopback::bind().await?;
     let redirect = loopback.redirect_uri();
-    show(&sign_in.oauth.authorize_url(endpoints, &attempt, &redirect));
+    let client_id = sign_in.oauth.client_for(endpoints, &redirect).await?;
+    let oauth = &sign_in.oauth;
+    show(&oauth.authorize_url(endpoints, &client_id, &attempt, &redirect));
     let code = loopback.wait(&attempt.state, CALLBACK_WINDOW).await?;
-    let grant = sign_in
-        .oauth
-        .exchange(endpoints, &attempt, &code, &redirect)
+    let grant = oauth
+        .exchange(endpoints, &client_id, &attempt, &code, &redirect)
         .await?;
     let _held = lock(sign_in.lock.clone()).await?;
-    sign_in.write(&Record::of(&grant)).await
+    if let Some(before) = sign_in.read().await? {
+        let _ = revoke(sign_in, &before).await;
+    }
+    sign_in.write(&Record::of(&grant, &client_id)).await
 }
 
-/// Revokes the refresh token, best effort, and removes the entry. Signed out already is fine.
-pub async fn logout(sign_in: &SignIn) -> Result<(), Code> {
+/// What [`logout`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SignedOut {
+    /// The hub revoked the grant, and the entry is gone.
+    Revoked,
+    /// The entry is gone, but the hub did not confirm the revocation: the grant may still be
+    /// live until it expires or the person revokes it in the web app.
+    RemovedHereOnly,
+    /// There was no sign-in on this machine.
+    WasNot,
+}
+
+/// Revokes the refresh token and removes the entry. The entry goes even when the hub cannot be
+/// reached; the answer says whether the hub confirmed.
+pub async fn logout(sign_in: &SignIn) -> Result<SignedOut, Code> {
     let _held = lock(sign_in.lock.clone()).await?;
-    if let Some(record) = sign_in.read().await? {
-        let refresh = Token::new(record.refresh_token.clone());
-        match sign_in.endpoints().await {
-            Ok(endpoints) => {
-                if let Err(code) = sign_in.oauth.revoke(endpoints, &refresh).await {
-                    tracing::warn!(%code, "could not revoke the refresh token; removing it here");
-                }
-            }
-            Err(code) => {
-                tracing::warn!(%code, "could not reach the hub; removing the sign-in here")
-            }
-        }
+    let Some(record) = sign_in.read().await? else {
+        return Ok(SignedOut::WasNot);
+    };
+    let revoked = revoke(sign_in, &record).await;
+    sign_in.delete().await?;
+    Ok(match revoked {
+        Ok(()) => SignedOut::Revoked,
+        Err(_) => SignedOut::RemovedHereOnly,
+    })
+}
+
+async fn revoke(sign_in: &SignIn, record: &Record) -> Result<(), Code> {
+    let refresh = Token::new(record.refresh_token.clone());
+    let endpoints = sign_in.endpoints().await?;
+    let revoked = sign_in
+        .oauth
+        .revoke(endpoints, &record.client_id, &refresh)
+        .await;
+    if let Err(code) = revoked {
+        tracing::warn!(%code, "the hub did not confirm the revocation");
     }
-    sign_in.delete().await
+    revoked
 }
 
 /// True when this machine holds a sign-in for the app.

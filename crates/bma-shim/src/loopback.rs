@@ -19,6 +19,9 @@ use zeroize::Zeroizing;
 /// How long the listener waits for the browser.
 pub const CALLBACK_WINDOW: Duration = Duration::from_secs(5 * 60);
 
+/// How long open connections may take to finish once the listener stops taking new ones.
+const CLOSE_WINDOW: Duration = Duration::from_secs(2);
+
 /// The callback path.
 pub const CALLBACK_PATH: &str = "/callback";
 
@@ -62,10 +65,17 @@ impl Loopback {
         let server = axum::serve(self.listener, router).with_graceful_shutdown(async move {
             let _ = stopped.await;
         });
-        let server = tokio::spawn(async move { server.await });
+        let mut server = tokio::spawn(async move { server.await });
         let outcome = tokio::time::timeout(within, received).await;
         let _ = stop.send(());
-        let _ = server.await;
+        // A connection that never finishes its request would hold the graceful stop open.
+        if tokio::time::timeout(CLOSE_WINDOW, &mut server)
+            .await
+            .is_err()
+        {
+            server.abort();
+            let _ = server.await;
+        }
         let params = match outcome {
             Ok(Ok(params)) => params,
             Ok(Err(_)) | Err(_) => return Err(Code::HelperSignInFailed),

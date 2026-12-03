@@ -11,6 +11,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bma_shim::run_gate::RunTree;
 use bma_shim::run_mode::{OsProcesses, own_uid, serve_run};
 use bma_shim::{App, Fixed, Forwarder, RunHandles, Token};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -51,22 +52,18 @@ fn memory_holds(pid: u32, needle: &[u8]) -> bool {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_shim_in_a_run_never_holds_the_runs_token() {
-    // The run's process group, as bma-proc would start it: a leader, then the agent's tree.
-    let mut leader = Command::new("sleep")
-        .arg("60")
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let group = leader.id().unwrap() as i32;
+    // The daemon issues the run's handle, bma-proc starts the run in a session of its own (here
+    // the shim is the whole run), then the daemon attaches the run's tree and starts accepting.
     let handles = Arc::new(RunHandles::new(own_uid(), Arc::new(OsProcesses)));
-    let handle = handles.issue("run-a", group).unwrap();
+    let handle = handles.issue("run-a").unwrap();
+    let (attached, accept) = tokio::sync::oneshot::channel::<()>();
 
     let socket = std::env::temp_dir().join(format!("bma-helper-{}.sock", std::process::id()));
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).unwrap();
     let daemon = handles.clone();
     tokio::spawn(async move {
+        accept.await.unwrap();
         let (stream, _) = listener.accept().await.unwrap();
         // An app the broker refuses to dial (loopback): the answers are errors, and the token
         // is in this process only.
@@ -76,17 +73,28 @@ async fn the_shim_in_a_run_never_holds_the_runs_token() {
         let _ = serve_run(stream, &daemon, |_| Some(forwarder)).await;
     });
 
-    let mut shim = Command::new(env!("CARGO_BIN_EXE_buffmyagent"))
+    let mut shim = Command::new("setsid")
+        .arg(env!("CARGO_BIN_EXE_buffmyagent"))
         .args(["mcp", "--run", handle.reveal()])
         .env("BMA_DAEMON_SOCKET", &socket)
         .env("BMA_LOG", "trace")
-        .process_group(group)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
+    let pid = shim.id().unwrap() as i32;
+    handles
+        .attach(
+            "run-a",
+            RunTree {
+                session: pid,
+                group: pid,
+            },
+        )
+        .unwrap();
+    attached.send(()).unwrap();
     let mut stdin = shim.stdin.take().unwrap();
     stdin
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n")
@@ -145,6 +153,5 @@ async fn the_shim_in_a_run_never_holds_the_runs_token() {
         stderr.contains("joining the run"),
         "TRACE logs went to stderr: {stderr}"
     );
-    leader.kill().await.unwrap();
     let _ = std::fs::remove_file(&socket);
 }
