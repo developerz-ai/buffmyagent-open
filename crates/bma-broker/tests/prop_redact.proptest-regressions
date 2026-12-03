@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# 104/18 "Tests to add": each seed below caught a bug planted on a throwaway branch and is
+# replayed first on every run. Its shrunk case is also a named #[test] in the same file.
+#
+# seeded bug: each chunk redacted alone (prop_redact_regression_secret_split_across_chunks)
+cc 5b33c080469e1aa12eb7979d08b60c1e9cb8dc17e20eff2d4713e202d51a2d46 # shrinks to (secret, body) = ([0, 0, 0, 0, 94, 1, 229, 11], [0, 0, 0, 0, 0, 0, 17, 110, 12, 15, 133, 129, 52, 133, 97, 132, 146, 65, 65, 65, 65, 65, 70, 52, 66, 53, 81, 115]), cuts = [12115915641246655593, 729051581341908197, 2962709729023856996, 1123891103542614320, 12487183825166529870, 8371542236291302364, 15879923113366800638, 14522506214521744363, 17696592184778649898, 18296363334814220522]

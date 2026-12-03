@@ -43,6 +43,7 @@ tokio = { workspace = true, features = ["net", "time", "rt", "macros", "io-util"
 hyper = { workspace = true, features = ["server", "http2"] }
 rcgen = { workspace = true }
 brotli = { workspace = true }
+proptest = { workspace = true }
 
 [lints]
 workspace = true

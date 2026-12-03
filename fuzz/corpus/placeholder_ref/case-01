@@ -1,0 +1,4 @@
+bma://example-key
+https://mcp.example.com/mcp?k=bma%3A%2F%2Fexample-key
+{}
+x-api-key: bma://example-key

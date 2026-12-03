@@ -14,7 +14,11 @@ fuzz_target!(|data: &[u8]| {
     };
     match decode_node_frame(text) {
         Some(NodeFrame::Request { id, .. }) => assert!(is_id(&id)),
-        Some(NodeFrame::Hello { v, heartbeat_ms, max_frame_bytes }) => {
+        Some(NodeFrame::Hello {
+            v,
+            heartbeat_ms,
+            max_frame_bytes,
+        }) => {
             assert!(v >= 1 && heartbeat_ms > 0 && max_frame_bytes > 0);
         }
         _ => {}
