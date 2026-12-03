@@ -1,0 +1,110 @@
+//! The OAuth custody messages, v1 (`proto/oauth.v1.schema.json`): what the sidecar's
+//! `/v1/oauth/{exchange,refresh,forget}` and the helper's tunnel hand [`super::exchange`],
+//! [`super::refresh`] and [`super::forget`], and what those answer. Strict: every object refuses
+//! a field it does not know. Answers carry references only, never a token.
+//!
+//! Field names are the app's (`packages/domain/src/gateway/ports.ts`, `TokenExchange`,
+//! `ForgetTarget`, `SealedTokenRef`) in snake case; `104/13` maps them.
+
+use bma_types::{ConnectionId, OrgId};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+use crate::schema::Uuid;
+
+/// `oauth.exchange`: one authorization code to trade at the token endpoint. No `Debug`: it
+/// carries the code and the PKCE verifier.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExchangeRequest {
+    /// Always `1`.
+    pub v: u64,
+    /// The org row's UUID.
+    #[schemars(with = "Uuid")]
+    pub org: OrgId,
+    /// The connector the tokens are granted for and bound to.
+    #[schemars(with = "Uuid")]
+    pub connection: ConnectionId,
+    /// One opaque id per sign-in attempt, `[A-Za-z0-9_-]{1,128}`: the sealed tokens are filed
+    /// under it, so the attempt can be forgotten without the reference.
+    pub attempt: String,
+    /// The token endpoint, `https`. Dialed with a binding of exactly its host.
+    pub token_endpoint: String,
+    /// RFC 8707 `resource`: the upstream MCP server's URL. Its host is the access token's only
+    /// host.
+    pub resource: String,
+    /// The authorization code.
+    #[schemars(with = "String")]
+    pub code: Zeroizing<String>,
+    /// The PKCE verifier (RFC 7636).
+    #[schemars(with = "String")]
+    pub verifier: Zeroizing<String>,
+    /// The redirect URI the code was issued to.
+    pub redirect_uri: String,
+    /// The client id: our client ID metadata document's URL, or one the person pasted.
+    pub client_id: String,
+}
+
+/// `oauth.refresh`: refresh the set a reference names, now.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshRequest {
+    /// Always `1`.
+    pub v: u64,
+    /// The org row's UUID.
+    #[schemars(with = "Uuid")]
+    pub org: OrgId,
+    /// The connector.
+    #[schemars(with = "Uuid")]
+    pub connection: ConnectionId,
+    /// What `exchange` answered.
+    pub secret_ref: String,
+}
+
+/// `oauth.forget`: destroy the set one reference or one attempt names, and only it. Exactly one
+/// of `secret_ref` and `attempt`. Forgetting none is no error.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ForgetRequest {
+    /// Always `1`.
+    pub v: u64,
+    /// The org row's UUID.
+    #[schemars(with = "Uuid")]
+    pub org: OrgId,
+    /// The connector.
+    #[schemars(with = "Uuid")]
+    pub connection: ConnectionId,
+    /// What `exchange` answered.
+    #[serde(default)]
+    pub secret_ref: Option<String>,
+    /// The sign-in attempt `exchange` was given.
+    #[serde(default)]
+    pub attempt: Option<String>,
+    /// RFC 7009, from the authorization server's metadata. It must be on the token endpoint's
+    /// host and port, else `X_HOST_NOT_BOUND` and nothing is forgotten.
+    #[serde(default)]
+    pub revocation_endpoint: Option<String>,
+}
+
+/// What `exchange` and `refresh` answer: a reference, never a token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TokenRef {
+    /// `bma://oauth-<40 hex>`: what the connector row stores as `secret_ref`.
+    pub secret_ref: String,
+    /// Unix seconds when the access token expires, as the token endpoint said, else null.
+    pub expires_at: Option<u64>,
+    /// The scope the upstream granted, as it wrote it.
+    pub scope: Option<String>,
+}
+
+/// What `forget` answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Forgotten {
+    /// A sealed set was there and is destroyed.
+    pub forgotten: bool,
+    /// The revocation endpoint accepted the revocation.
+    pub revoked: bool,
+}

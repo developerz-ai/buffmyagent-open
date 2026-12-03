@@ -1,0 +1,65 @@
+[package]
+name = "bma-sidecar"
+version = "0.1.0"
+description = "The cloud sidecar: the executor behind an HTTP contract, for managed-vault and secretless calls"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The library holds the router, the auth layer, metrics, hardening and the probe, so tests drive
+# the app in process; `main.rs` only reads the environment, hardens, builds the parts and serves.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "bma-sidecar"
+path = "src/main.rs"
+
+[dependencies]
+bma-broker = { path = "../../crates/bma-broker" }
+bma-exec = { path = "../../crates/bma-exec" }
+bma-resolve = { path = "../../crates/bma-resolve" }
+bma-types = { workspace = true }
+bma-vault = { path = "../../crates/bma-vault" }
+axum = { workspace = true }
+# The server half only: one HTTP/1.1 connection per accepted socket (src/serve.rs).
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio", "service"] }
+bytes = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "signal", "sync", "macros"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+zeroize = { workspace = true }
+
+# Process hardening without `unsafe` (security rule 7): core limit, mlockall, uid and, on Linux,
+# PR_SET_DUMPABLE. Not in the workspace list, so pinned here.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "~1.1", default-features = false, features = ["std", "process", "mm"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "macros", "io-util", "sync"] }
+# The balancer in tests/stateless.rs and the in-process calls of tests/contract.rs drive a Router
+# as a tower Service. Not in the workspace list, so pinned here.
+tower = { version = "~0.5", default-features = false, features = ["util"] }
+# The test balancer serves with axum::serve.
+axum = { workspace = true, features = ["tokio", "http1"] }
+# tests/support (the broker's hostile TLS servers and scripted network), compiled into the tests.
+hyper = { workspace = true, features = ["server", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+rcgen = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+
+[lints]
+workspace = true

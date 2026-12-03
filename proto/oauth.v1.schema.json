@@ -1,0 +1,246 @@
+{
+  "$defs": {
+    "ExchangeRequest": {
+      "additionalProperties": false,
+      "description": "`oauth.exchange`: one authorization code to trade at the token endpoint. No `Debug`: it\ncarries the code and the PKCE verifier.",
+      "properties": {
+        "attempt": {
+          "description": "One opaque id per sign-in attempt, `[A-Za-z0-9_-]{1,128}`: the sealed tokens are filed\nunder it, so the attempt can be forgotten without the reference.",
+          "type": "string"
+        },
+        "client_id": {
+          "description": "The client id: our client ID metadata document's URL, or one the person pasted.",
+          "type": "string"
+        },
+        "code": {
+          "description": "The authorization code.",
+          "type": "string"
+        },
+        "connection": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The connector the tokens are granted for and bound to."
+        },
+        "org": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The org row's UUID."
+        },
+        "redirect_uri": {
+          "description": "The redirect URI the code was issued to.",
+          "type": "string"
+        },
+        "resource": {
+          "description": "RFC 8707 `resource`: the upstream MCP server's URL. Its host is the access token's only\nhost.",
+          "type": "string"
+        },
+        "token_endpoint": {
+          "description": "The token endpoint, `https`. Dialed with a binding of exactly its host.",
+          "type": "string"
+        },
+        "v": {
+          "description": "Always `1`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "verifier": {
+          "description": "The PKCE verifier (RFC 7636).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "v",
+        "org",
+        "connection",
+        "attempt",
+        "token_endpoint",
+        "resource",
+        "code",
+        "verifier",
+        "redirect_uri",
+        "client_id"
+      ],
+      "type": "object"
+    },
+    "ForgetRequest": {
+      "additionalProperties": false,
+      "description": "`oauth.forget`: destroy the set one reference or one attempt names, and only it. Exactly one\nof `secret_ref` and `attempt`. Forgetting none is no error.",
+      "properties": {
+        "attempt": {
+          "default": null,
+          "description": "The sign-in attempt `exchange` was given.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "connection": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The connector."
+        },
+        "org": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The org row's UUID."
+        },
+        "revocation_endpoint": {
+          "default": null,
+          "description": "RFC 7009, from the authorization server's metadata. It must be on the token endpoint's\nhost and port, else `X_HOST_NOT_BOUND` and nothing is forgotten.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secret_ref": {
+          "default": null,
+          "description": "What `exchange` answered.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "v": {
+          "description": "Always `1`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "org",
+        "connection"
+      ],
+      "type": "object"
+    },
+    "Forgotten": {
+      "additionalProperties": false,
+      "description": "What `forget` answers.",
+      "properties": {
+        "forgotten": {
+          "description": "A sealed set was there and is destroyed.",
+          "type": "boolean"
+        },
+        "revoked": {
+          "description": "The revocation endpoint accepted the revocation.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "forgotten",
+        "revoked"
+      ],
+      "type": "object"
+    },
+    "RefreshRequest": {
+      "additionalProperties": false,
+      "description": "`oauth.refresh`: refresh the set a reference names, now.",
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The connector."
+        },
+        "org": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The org row's UUID."
+        },
+        "secret_ref": {
+          "description": "What `exchange` answered.",
+          "type": "string"
+        },
+        "v": {
+          "description": "Always `1`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "org",
+        "connection",
+        "secret_ref"
+      ],
+      "type": "object"
+    },
+    "TokenRef": {
+      "additionalProperties": false,
+      "description": "What `exchange` and `refresh` answer: a reference, never a token.",
+      "properties": {
+        "expires_at": {
+          "description": "Unix seconds when the access token expires, as the token endpoint said, else null.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "scope": {
+          "description": "The scope the upstream granted, as it wrote it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secret_ref": {
+          "description": "`bma://oauth-<40 hex>`: what the connector row stores as `secret_ref`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "secret_ref"
+      ],
+      "type": "object"
+    },
+    "Uuid": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+    }
+  },
+  "$id": "https://github.com/developerz-ai/buffmyagent-open/proto/oauth.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ExchangeRequest"
+    },
+    {
+      "$ref": "#/$defs/RefreshRequest"
+    },
+    {
+      "$ref": "#/$defs/ForgetRequest"
+    },
+    {
+      "$ref": "#/$defs/TokenRef"
+    },
+    {
+      "$ref": "#/$defs/Forgotten"
+    }
+  ],
+  "title": "Upstream OAuth custody messages v1",
+  "x-messages": [
+    {
+      "call": "exchange",
+      "ref": "#/$defs/ExchangeRequest",
+      "side": "request"
+    },
+    {
+      "call": "refresh",
+      "ref": "#/$defs/RefreshRequest",
+      "side": "request"
+    },
+    {
+      "call": "forget",
+      "ref": "#/$defs/ForgetRequest",
+      "side": "request"
+    },
+    {
+      "call": "exchange, refresh",
+      "ref": "#/$defs/TokenRef",
+      "side": "answer"
+    },
+    {
+      "call": "forget",
+      "ref": "#/$defs/Forgotten",
+      "side": "answer"
+    }
+  ]
+}

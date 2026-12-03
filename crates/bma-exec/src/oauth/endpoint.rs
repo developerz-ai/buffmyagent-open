@@ -1,0 +1,200 @@
+//! The token endpoint and the revocation endpoint, dialed through `Broker::fetch` like any other
+//! upstream: a binding of exactly that host and port, the address screened, and every redirect
+//! refused (the call is pinned, so a `3xx` is the answer and is refused here). The answer is read
+//! to at most 64 KiB and parsed strictly; it never leaves this module as text.
+
+use std::time::SystemTime;
+
+use bma_broker::{BoundUrl, Call, Limits, LimitsInput, Refusal, Scope, SecretBytes};
+use bma_types::Code;
+use bytes::Bytes;
+use http::Method;
+use serde::Deserialize;
+use zeroize::Zeroizing;
+
+use crate::executor::Executor;
+use crate::oauth::token::{self, TokenSet, copy_secret, endpoint_binding};
+
+/// The largest token endpoint answer read.
+pub const MAX_ANSWER: u64 = 64 * 1024;
+
+/// The longest `scope` kept.
+const MAX_SCOPE: usize = 2048;
+
+/// The longest `expires_in` believed: a year. A longer one is a malformed answer.
+const MAX_EXPIRES_IN: u64 = 366 * 24 * 3600;
+
+/// RFC 6749 section 5.2 error codes: the only upstream text a refusal may carry.
+const KNOWN_ERRORS: &[&str] = &[
+    "invalid_request",
+    "invalid_client",
+    "unauthorized_client",
+    "unsupported_grant_type",
+    "invalid_scope",
+];
+
+/// A status and a body, at most [`MAX_ANSWER`] bytes.
+pub(crate) struct Answer {
+    pub status: u16,
+    pub body: Bytes,
+}
+
+/// Posts `form` to `url`, bound to exactly its host.
+///
+/// # Errors
+///
+/// The broker's refusal; `X_HOST_REDIRECT_UNBOUND` for a redirect, which is never followed.
+pub(crate) async fn post(
+    exec: &Executor,
+    url: &BoundUrl,
+    form: Zeroizing<Vec<u8>>,
+) -> Result<Answer, Refusal> {
+    let binding = endpoint_binding(url)?;
+    let scope = Scope::default();
+    let limits = Limits::from(LimitsInput {
+        max_response_bytes: Some(MAX_ANSWER),
+        ..LimitsInput::default()
+    });
+    let fetched = exec
+        .parts
+        .broker
+        .fetch(Call {
+            method: Method::POST,
+            url: url.clone(),
+            headers: vec![
+                (
+                    "content-type".into(),
+                    "application/x-www-form-urlencoded".into(),
+                ),
+                ("accept".into(), "application/json".into()),
+            ],
+            // Zeroed when the last reference to the body is dropped.
+            body: Bytes::from_owner(form),
+            binding: &binding,
+            scope: &scope,
+            credential: None,
+            // Pinned: a redirect is never re-sent anywhere.
+            approval: true,
+            gate_matched: false,
+            limits,
+            session_tainted: false,
+            time: SystemTime::now(),
+        })
+        .await?;
+    let status = fetched.status;
+    if (300..400).contains(&status) {
+        return Err(Refusal::from(Code::HostRedirectUnbound).with_cause("token endpoint redirect"));
+    }
+    let body = fetched.body.collect().await?;
+    Ok(Answer { status, body })
+}
+
+/// A successful token answer.
+pub(crate) struct Granted {
+    access: SecretBytes,
+    refresh: Option<SecretBytes>,
+    token_type: String,
+    expires_in: Option<u64>,
+    scope: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Wire {
+    access_token: Zeroizing<String>,
+    token_type: String,
+    #[serde(default)]
+    expires_in: Option<u64>,
+    #[serde(default)]
+    refresh_token: Option<Zeroizing<String>>,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+/// Parses a token answer. A `2xx` must carry a bearer access token of the right shape; fields
+/// RFC 6749 does not name (`id_token`, `refresh_token_expires_in`) are ignored. Anything else
+/// is the provider's refusal.
+///
+/// # Errors
+///
+/// `X_SECRET_REVOKED` for `invalid_grant`, `X_SECRET_NOT_GRANTED` for another refusal,
+/// `X_SECRET_SOURCE_UNAVAILABLE` for a `5xx` or `429`, `X_SECRET_VALUE_INVALID` for a
+/// malformed answer, `X_SECRET_FORMAT_UNSUPPORTED` for a token type other than bearer.
+pub(crate) fn granted(answer: &Answer) -> Result<Granted, Refusal> {
+    if !(200..300).contains(&answer.status) {
+        return Err(refused(answer));
+    }
+    let wire: Wire = serde_json::from_slice(&answer.body)
+        .map_err(|_| Refusal::from(Code::SecretValueInvalid).with_cause("token answer"))?;
+    if !wire.token_type.eq_ignore_ascii_case("bearer") {
+        return Err(Refusal::from(Code::SecretFormatUnsupported).with_cause("token_type"));
+    }
+    let scope_ok = wire.scope.as_ref().is_none_or(|scope| {
+        scope.len() <= MAX_SCOPE && scope.bytes().all(|b| b == b' ' || b.is_ascii_graphic())
+    });
+    let expires_ok = wire.expires_in.is_none_or(|at| at <= MAX_EXPIRES_IN);
+    if !scope_ok || !expires_ok {
+        return Err(Refusal::from(Code::SecretValueInvalid).with_cause("token answer"));
+    }
+    Ok(Granted {
+        access: token::secret(&wire.access_token)?,
+        refresh: wire
+            .refresh_token
+            .as_ref()
+            .map(|t| token::secret(t.as_str()))
+            .transpose()?,
+        token_type: String::from("Bearer"),
+        expires_in: wire.expires_in,
+        scope: wire.scope,
+    })
+}
+
+fn refused(answer: &Answer) -> Refusal {
+    #[derive(Deserialize)]
+    struct Error {
+        error: String,
+    }
+    let error = serde_json::from_slice::<Error>(&answer.body).ok();
+    match error.as_ref().map(|e| e.error.as_str()) {
+        Some("invalid_grant") => Code::SecretRevoked.into(),
+        Some(known) if KNOWN_ERRORS.contains(&known) => {
+            Refusal::from(Code::SecretNotGranted).with_cause(known.to_owned())
+        }
+        _ if answer.status >= 500 || answer.status == 429 => Code::SecretSourceUnavailable.into(),
+        _ => Code::SecretNotGranted.into(),
+    }
+}
+
+/// Where a granted set came from.
+pub(crate) struct Origin {
+    pub token_endpoint: BoundUrl,
+    pub client_id: String,
+    pub resource: BoundUrl,
+}
+
+impl Granted {
+    /// The new set. From a refresh, `previous` gives what the answer left out: a provider that
+    /// does not rotate (Google) sends no new refresh token, and the old one stays valid.
+    pub(crate) fn into_set(
+        self,
+        now: u64,
+        origin: Origin,
+        previous: Option<&TokenSet>,
+    ) -> TokenSet {
+        let refresh = self
+            .refresh
+            .or_else(|| previous.and_then(|set| set.refresh_token.as_ref().map(copy_secret)));
+        let scope = self
+            .scope
+            .or_else(|| previous.and_then(|set| set.scope.clone()));
+        TokenSet {
+            access_token: self.access,
+            refresh_token: refresh,
+            token_type: self.token_type,
+            expires_at: self.expires_in.map(|seconds| now.saturating_add(seconds)),
+            scope,
+            token_endpoint: origin.token_endpoint,
+            client_id: origin.client_id,
+            resource: origin.resource,
+        }
+    }
+}

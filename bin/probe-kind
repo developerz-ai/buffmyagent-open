@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# bin/probe-kind: the egress probe fails closed in a kind cluster with the broker's NetworkPolicy.
+#
+#   bin/probe-kind              # makes the cluster bma-probe if missing, deletes it after if it made it
+#   bin/probe-kind --keep       # keeps the cluster
+#
+# Builds the image (bma-sidecar:probe), loads it, applies bins/bma-sidecar/deploy/netpol.kind.yml,
+# waits for the stand-in app service, then runs `probe-egress` from two pods with the same
+# targets: without the policy it must fail (the app connects: the probe can see a reachable
+# target), behind the policy it must pass (every target blocked).
+#
+# The CNI must enforce NetworkPolicy: a recent kind's kindnet does. If the broker pod reaches the
+# app, the policy was not enforced, and this fails.
+#
+# Needs docker, kind and kubectl: exit 75 when one is missing (infra, owner-provided: a machine
+# with kind). Exit 1 when the probe does not behave, 2 on bad usage.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+
+keep=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --keep) keep=1; shift ;;
+    *) echo 'usage: bin/probe-kind [--keep]' >&2; exit 2 ;;
+  esac
+done
+
+need docker
+for tool in kind kubectl; do
+  command -v "$tool" >/dev/null 2>&1 \
+    || unavailable "'$tool' is missing: infra, owner-provided (a machine with docker, kind and kubectl; see https://kind.sigs.k8s.io)"
+done
+docker info >/dev/null 2>&1 || unavailable 'the docker daemon does not answer'
+
+cluster=bma-probe
+context="kind-$cluster"
+deploy=bins/bma-sidecar/deploy
+made=0
+if ! kind get clusters 2>/dev/null | grep -qx "$cluster"; then
+  kind create cluster --name "$cluster" --wait 180s
+  made=1
+fi
+cleanup() {
+  kubectl --context "$context" delete -f "$deploy/probe.kind.yml" --ignore-not-found >/dev/null 2>&1 || true
+  kubectl --context "$context" delete -f "$deploy/netpol.kind.yml" --ignore-not-found >/dev/null 2>&1 || true
+  if [ "$made" = 1 ] && [ "$keep" = 0 ]; then kind delete cluster --name "$cluster" >/dev/null 2>&1 || true; fi
+}
+trap cleanup EXIT
+
+fail() {
+  printf 'probe-kind: FAIL %s\n' "$1" >&2
+  exit 1
+}
+
+docker build -q -f Dockerfile.sidecar -t bma-sidecar:probe . >/dev/null
+kind load docker-image bma-sidecar:probe --name "$cluster"
+k() { kubectl --context "$context" "$@"; }
+k apply -f "$deploy/netpol.kind.yml"
+k -n bma-open rollout status deploy/app --timeout=180s
+k apply -f "$deploy/probe.kind.yml"
+
+# The exit code of a probe pod once it ends.
+ended() {
+  local ns="$1" pod="$2"
+  k -n "$ns" wait "pod/$pod" --timeout=120s \
+    --for=jsonpath='{.status.containerStatuses[0].state.terminated.reason}' >/dev/null 2>&1 \
+    || k -n "$ns" wait "pod/$pod" --timeout=1s --for=jsonpath='{.status.phase}'=Failed >/dev/null 2>&1 \
+    || true
+  k -n "$ns" get "pod/$pod" -o jsonpath='{.status.containerStatuses[0].state.terminated.exitCode}'
+}
+
+control="$(ended bma-open probe-control)"
+k -n bma-open logs probe-control >&2 || true
+[ "$control" = 1 ] || fail "without the policy the probe exited '$control', not 1: it cannot see a reachable target"
+echo 'probe-kind: ok   without the policy the probe fails (the app connects)'
+
+broker="$(ended bma-broker probe-broker)"
+k -n bma-broker logs probe-broker >&2 || true
+[ "$broker" = 0 ] || fail "behind the policy the probe exited '$broker', not 0: a target connected or the policy is not enforced"
+echo 'probe-kind: ok   behind the policy every target is blocked'
+echo 'probe-kind: passed'

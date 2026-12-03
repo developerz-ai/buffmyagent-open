@@ -6,6 +6,7 @@ name: ci
 #   check (<os>)   bin/check: format, clippy, cargo deny, tests, vectors hash
 #   wasm           bin/wasm: the browser build of bma-vault, linted and tested in headless Chrome
 #   secrets        bin/secrets: gitleaks over the commits a pull request adds; on main, every ref
+#   sql            the `sql` kind against real Postgres and MySQL service containers (Linux only)
 #   ci             the one verdict over the jobs above
 #
 # `ci` is a REQUIRED check and keeps that name: branch protection looks the verdict up by it.
@@ -97,10 +98,48 @@ jobs:
         run: |
           if [ -n "$BASE" ]; then bin/secrets "$BASE..HEAD"; else bin/secrets; fi
 
+  # The `sql` kind against real databases (slice 104/10). Service containers run on Linux
+  # runners only, so this is its own job; elsewhere those tests skip. BMA_TEST_SQL_REQUIRED turns
+  # a missing database URL into a failure here, never a silent skip. The passwords are made up:
+  # the containers live for this job only and listen on the runner's loopback.
+  sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: not-a-real-ci-password
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: not-a-real-ci-password
+        ports:
+          - 127.0.0.1:3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pnot-a-real-ci-password"
+          --health-interval 2s --health-timeout 5s --health-retries 60
+    env:
+      BMA_TEST_SQL_REQUIRED: "1"
+      BMA_TEST_PG_ADMIN_URL: postgres://postgres:not-a-real-ci-password@127.0.0.1:5432/postgres
+      BMA_TEST_MYSQL_ADMIN_URL: mysql://root:not-a-real-ci-password@127.0.0.1:3306/mysql
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked -p bma-exec --test sql_pg --test sql_mysql
+
   # THE REQUIRED CHECK. Green only when every job above succeeded: a skipped or cancelled job is
   # not a pass. It runs when a job is red, because a skipped verdict reads as no verdict.
   ci:
-    needs: [check, wasm, secrets]
+    needs: [check, wasm, secrets, sql]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -109,8 +148,10 @@ jobs:
           CHECK: ${{ needs.check.result }}
           WASM: ${{ needs.wasm.result }}
           SECRETS: ${{ needs.secrets.result }}
+          SQL: ${{ needs.sql.result }}
         run: |
           echo "check: $CHECK"
           echo "wasm: $WASM"
           echo "secrets: $SECRETS"
-          [ "$CHECK" = success ] && [ "$WASM" = success ] && [ "$SECRETS" = success ]
+          echo "sql: $SQL"
+          [ "$CHECK" = success ] && [ "$WASM" = success ] && [ "$SECRETS" = success ] && [ "$SQL" = success ]

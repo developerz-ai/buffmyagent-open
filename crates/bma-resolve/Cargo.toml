@@ -9,12 +9,16 @@ repository.workspace = true
 publish.workspace = true
 
 # No database and no HTTP client of its own: the executor hands the sealed items in, the result
-# is in bma-broker's types, and a vendor source (slice 104/08) reaches its manager through it.
+# is in bma-broker's types. A vendor source (slice 104/08) runs the vendor's official CLI as a
+# subprocess (op, bws); the network policy and the adapter token's sealed binding bound it.
 [dependencies]
 bma-broker = { path = "../bma-broker" }
 bma-types = { workspace = true }
 bma-vault = { path = "../bma-vault" }
-zeroize = { workspace = true }
+# The `bws` JSON: only ids, names and the one field asked for are kept.
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+zeroize = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 zeroize = { workspace = true }

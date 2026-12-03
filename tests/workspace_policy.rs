@@ -272,6 +272,11 @@ const DISALLOWED_ALLOWED: &[&str] = &[
     // The helper's control-plane origin, parsed once there. It never carries a credential for
     // an upstream: that goes through bma-broker.
     "crates/bma-tunnel/src/dial.rs",
+    // An upstream OAuth token set: the refresh form for the token endpoint, the access token as
+    // its own credential, the sealed value (slice 104/11).
+    "crates/bma-exec/src/oauth/token.rs",
+    // The `sql` kind's login: the driver takes the database password as text (slice 104/10).
+    "crates/bma-exec/src/sql/credential.rs",
 ];
 /// The crates that may depend on `url`, and the one file in each that may name its type.
 const URL_CRATES: &[(&str, &str)] = &[

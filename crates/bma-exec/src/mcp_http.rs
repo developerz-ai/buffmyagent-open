@@ -1,0 +1,188 @@
+//! The `mcp_http` kind (slice 11): one raw MCP transport exchange (`POST`, `GET` or `DELETE`),
+//! run as the `http` kind ([`http::prepare_with`], [`http::send`]) with these differences.
+//!
+//! 1. Before step 2, the reference placeholder of `fetchFor` ([`placeholder_ref`]) is found and
+//!    its header removed; the connection's reference anywhere else refuses the call.
+//! 2. Only the caller headers MCP needs pass ([`PASSED_HEADERS`]); every other one, the caller's
+//!    own `authorization` included, is dropped with a `header_dropped` warning.
+//! 3. Step 4: a connection whose secret is a token set in this executor's OAuth custody gets the
+//!    access token alone, bound to the resource host alone, refreshed first when it expires
+//!    within 60 s. A sealed `oauth_access_token` item in the request is refused: only custody
+//!    knows which part of a set may go where. Then the placeholder's header must be the one the
+//!    sealed injection writes.
+//! 4. A 401 on a custodied token refreshes it once and sends the same request again, to the same
+//!    URL. `WWW-Authenticate` is never read: nothing it names is dialed.
+//! 5. A `text/event-stream` answer is read to its end or the call's deadline and returned as one
+//!    body; a timeout ends the stream instead of refusing the call.
+//! 6. The upstream's `mcp-session-id` never reaches a result. The broker's response allow list
+//!    already drops it, and the result headers are filtered again here so a wider allow list
+//!    cannot return it. Slice 19 keeps it in the pool entry and replays it.
+//!
+//! The canonical request is `bma_canon::http_request` over what is sent: the method, the URL,
+//! the headers left after 1 and 2 (the credential the broker writes is not among them) and the
+//! body's exact bytes. So an approval of an MCP exchange binds the JSON-RPC body as sent.
+
+use std::time::Instant;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use bma_broker::{Fetched, Injection, Refusal};
+use bma_types::Code;
+use bytes::BytesMut;
+
+use crate::executor::{Executor, elapsed_ms};
+use crate::http::{self, Prepared};
+use crate::message::ExecRequest;
+use crate::oauth::refresh::{self, CallToken};
+use crate::result::{ExecResult, ExecWarning, HttpResult};
+use crate::{output, placeholder_ref, secret};
+
+/// The caller headers an MCP exchange may carry.
+pub const PASSED_HEADERS: [&str; 4] = [
+    "mcp-protocol-version",
+    "accept",
+    "content-type",
+    "last-event-id",
+];
+
+/// The upstream's session id header: never returned.
+pub const SESSION_HEADER: &str = "mcp-session-id";
+
+/// Keeps [`PASSED_HEADERS`] and answers a warning for each header dropped.
+fn keep_mcp_headers(headers: &mut Vec<(String, String)>) -> Vec<ExecWarning> {
+    let mut dropped = Vec::new();
+    headers.retain(|(name, _)| {
+        let lower = name.to_ascii_lowercase();
+        let keep = PASSED_HEADERS.contains(&lower.as_str());
+        if !keep {
+            dropped.push(ExecWarning::HeaderDropped { header: lower });
+        }
+        keep
+    });
+    dropped
+}
+
+/// Runs one MCP transport exchange.
+pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
+    let mut call = match http::parse_request(request) {
+        Ok(call) => call,
+        Err(refusal) => return ExecResult::refusal(&request.id, &refusal),
+    };
+    if !matches!(call.method.as_str(), "POST" | "GET" | "DELETE") {
+        let refusal = Refusal::from(Code::HostMethodNotAllowed);
+        return ExecResult::refusal(&request.id, &refusal);
+    }
+    // A body that does not decode is refused by step 2's sibling in `prepare`.
+    let body = call
+        .body_b64
+        .as_deref()
+        .and_then(|text| URL_SAFE_NO_PAD.decode(text.as_bytes()).ok())
+        .unwrap_or_default();
+    let placeholder =
+        match placeholder_ref::take(&request.connection, &mut call.headers, &call.url, &body) {
+            Ok(found) => found,
+            Err(refusal) => return ExecResult::refusal(&request.id, &refusal),
+        };
+    let dropped = keep_mcp_headers(&mut call.headers);
+    let mut token: Option<CallToken> = None;
+    let (slot, placeholder) = (&mut token, &placeholder);
+    let resolve = move || async move {
+        let resolved = match refresh::call_token(exec, request).await? {
+            Some((custodied, resolved)) => {
+                *slot = Some(custodied);
+                Some(resolved)
+            }
+            None => secret::resolve(exec, request).await?,
+        };
+        if let Some(resolved) = &resolved {
+            if resolved.inject == Injection::OauthAccessToken && slot.is_none() {
+                return Err(Refusal::from(Code::SecretFormatUnsupported)
+                    .with_cause("oauth token set outside custody"));
+            }
+            placeholder_ref::check(placeholder.as_ref(), &resolved.inject)?;
+        } else if placeholder.is_some() {
+            return Err(Code::SecretReferenceInvalid.into());
+        }
+        Ok(resolved)
+    };
+    let prepared = http::prepare_with(exec, request, call, resolve).await;
+    let mut prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err((refusal, hash)) => return output::refused(request, &refusal, hash),
+    };
+    let started = Instant::now();
+    let hash = Some(prepared.request_hash.clone());
+    let mut fetched = match http::send(exec, request, &prepared).await {
+        Ok(fetched) => fetched,
+        Err(refusal) => return output::refused(request, &refusal, hash),
+    };
+    if let (401, Some(custodied)) = (fetched.status, &token) {
+        match refresh::after_unauthorized(exec, custodied).await {
+            Ok(Some(fresh)) => {
+                drop(fetched);
+                prepared.resolved = Some(fresh);
+                fetched = match http::send(exec, request, &prepared).await {
+                    Ok(fetched) => fetched,
+                    Err(refusal) => return output::refused(request, &refusal, hash),
+                };
+            }
+            Ok(None) => {}
+            Err(refusal) => return output::refused(request, &refusal, hash),
+        }
+    }
+    finish(exec, request, &prepared, fetched, dropped, started).await
+}
+
+/// Step 9 for an MCP answer: a stream ends at the deadline, the session id is removed.
+async fn finish(
+    exec: &Executor,
+    request: &ExecRequest,
+    prepared: &Prepared,
+    mut fetched: Fetched,
+    dropped: Vec<ExecWarning>,
+    started: Instant,
+) -> ExecResult {
+    let hash = Some(prepared.request_hash.clone());
+    let content_type = fetched
+        .headers
+        .iter()
+        .find(|(name, _)| name == "content-type")
+        .map(|(_, value)| value.clone());
+    let stream = content_type
+        .as_deref()
+        .is_some_and(|value| value.trim_start().starts_with("text/event-stream"));
+    let mut collected = BytesMut::new();
+    while let Some(chunk) = fetched.body.next_chunk().await {
+        match chunk {
+            Ok(bytes) => collected.extend_from_slice(&bytes),
+            // An event stream is read until the deadline: what arrived is the answer.
+            Err(Code::HostTimeout) if stream => break,
+            Err(code) => return output::refused(request, &Refusal::from(code), hash),
+        }
+    }
+    let (body, stored) = match output::body_result(exec, request, collected.freeze(), content_type)
+    {
+        Ok(done) => done,
+        Err(refusal) => return output::refused(request, &refusal, hash),
+    };
+    let mut headers = std::mem::take(&mut fetched.headers);
+    headers.retain(|(name, _)| !name.eq_ignore_ascii_case(SESSION_HEADER));
+    let mut result = ExecResult::ok(&request.id);
+    result.flags = fetched.flags().into_iter().map(Into::into).collect();
+    result.redactions = fetched.redactions();
+    result.warnings = dropped;
+    result
+        .warnings
+        .extend(fetched.warnings.drain(..).map(Into::into));
+    result.warnings.extend(stored);
+    result.http = Some(HttpResult {
+        status: fetched.status,
+        headers,
+        final_url: std::mem::take(&mut fetched.final_url),
+    });
+    result.body = Some(body);
+    result.request_hash = hash;
+    result.timing_ms.resolve = prepared.resolve_ms;
+    result.timing_ms.dial = elapsed_ms(started);
+    result
+}

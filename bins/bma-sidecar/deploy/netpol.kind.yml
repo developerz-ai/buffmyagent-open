@@ -1,0 +1,103 @@
+# The broker's NetworkPolicy, as slice 12 asks plan 112 for it, on a kind cluster (bin/probe-kind).
+# Model: infrastructure@0fde0542:stacks/apps/db-mcp-gateway/manifests/netpol.yml.
+#
+# - bma-broker: the sidecar's namespace, with the policy. Ingress only from pods of role web or
+#   worker, port 8443. Egress: DNS (UDP and TCP 53) to cluster DNS only; TCP on any port to the
+#   public internet, never to 10/8, 172.16/12, 192.168/16, 100.64/10 or 169.254/16. kind's pods
+#   (10.244/16), services (10.96/12) and nodes (172.18/16) all fall in those.
+# - bma-open: no policy. Holds the stand-in app service, the probe's reachable target.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bma-broker
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bma-open
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: broker
+  namespace: bma-broker
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchExpressions:
+              - { key: role, operator: In, values: [web, worker] }
+      ports:
+        - { protocol: TCP, port: 8443 }
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+          podSelector:
+            matchLabels: { k8s-app: kube-dns }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16]
+      ports:
+        - { protocol: TCP }
+---
+# The stand-in app service: the sidecar image itself, serving /healthz on 8443.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: app-token
+  namespace: bma-open
+type: Opaque
+stringData:
+  token: probe-kind-only-not-a-secret-0123456789abcdef
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  namespace: bma-open
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: app }
+  template:
+    metadata:
+      labels: { app: app, role: web }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 65532 }
+      containers:
+        - name: app
+          image: bma-sidecar:probe
+          imagePullPolicy: Never
+          env:
+            - name: BROKER_APP_TOKEN
+              valueFrom: { secretKeyRef: { name: app-token, key: token } }
+          ports:
+            - { containerPort: 8443 }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8443 }
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - { name: tmp, emptyDir: {} }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: app
+  namespace: bma-open
+spec:
+  selector: { app: app }
+  ports:
+    - { port: 8443, targetPort: 8443 }
