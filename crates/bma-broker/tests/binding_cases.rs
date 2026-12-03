@@ -84,6 +84,11 @@ fn bad_patterns_are_refused_at_creation() {
         "https://api.example.com",
         "api.example.com/path",
         "api.example.com:443",
+        "127.1",
+        "0x7f.1",
+        "2130706433",
+        "a.example.123",
+        "*.0x7f",
     ] {
         assert_eq!(
             HostPattern::parse(pattern),

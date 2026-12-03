@@ -115,6 +115,14 @@ async fn the_cloud_admits_public_addresses_only() {
         screened(&["24.0.0.1", "2600::1"], url, &private_ok, &cloud).await,
         Ok(false)
     );
+    // A denied range is denied in every IPv6 spelling of its addresses.
+    for spelled in ["::ffff:23.0.0.9", "64:ff9b::1700:9", "2002:1700:9::1"] {
+        assert_eq!(
+            screened(&[spelled], url, &private_ok, &cloud).await,
+            Err(Code::HostPrivateAddress),
+            "{spelled}"
+        );
+    }
     assert_eq!(
         screened(&[], url, &private_ok, &cloud).await,
         Err(Code::HostDns)
