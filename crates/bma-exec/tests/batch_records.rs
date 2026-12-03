@@ -73,9 +73,13 @@ fn key(org: &str, id: &str) -> RecordKey {
 }
 
 fn big_step(id: &str) -> StepResult {
+    sized_step(id, 200 * 1024)
+}
+
+fn sized_step(id: &str, body: usize) -> StepResult {
     let mut result = bma_exec::ExecResult::ok("");
     result.body = Some(bma_exec::BodyResult::Inline {
-        inline_b64: URL_SAFE_NO_PAD.encode(vec![b'x'; 200 * 1024]),
+        inline_b64: URL_SAFE_NO_PAD.encode(vec![b'x'; body]),
     });
     StepResult {
         id: id.into(),
@@ -123,6 +127,31 @@ fn one_org_cannot_fill_the_record_and_records_are_short_lived() {
         .begin(&key(ORG, &ulid()), [0; 32], None, NOW + 3600, NOW + 61)
         .unwrap();
     assert_eq!(records.len(), 1, "both older records expired");
+}
+
+#[test]
+fn the_byte_caps_hold_while_a_record_grows() {
+    let records = BatchRecords::new(RecordLimits {
+        max_batches: 100,
+        max_bytes: 40 * 1024,
+        retain_secs: 600,
+    });
+    let key = key(ORG, &ulid());
+    records.begin(&key, [0; 32], None, NOW + 60, NOW).unwrap();
+    // Twenty steps of 3 KiB bodies against an org share of 4 KiB.
+    for n in 0..20 {
+        records.record(&key, &sized_step(&format!("s{n}"), 3 * 1024));
+    }
+    let kept = records.bytes();
+    assert!(kept < 4 * 1024 + 20 * 1024, "{kept} bytes kept");
+    records.finish(&key, &[]);
+    let resumed = records.begin(&key, [0; 32], None, NOW + 60, NOW).unwrap();
+    assert_eq!(resumed.len(), 20, "every step is still recorded as finished");
+    let without_body = resumed
+        .values()
+        .filter(|step| step.result.as_ref().unwrap().body.is_none())
+        .count();
+    assert!(without_body >= 18, "{without_body} steps lost their body");
 }
 
 #[tokio::test]

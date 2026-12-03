@@ -17,7 +17,7 @@ use bma_broker::Refusal;
 use bma_types::{Code, OrgId};
 
 use crate::batch_digest::token_of;
-pub use crate::batch_digest::{digest, token, trimmed};
+pub use crate::batch_digest::{digest, token, trimmed, without_body};
 use crate::batch_message::{Outcome, StepResult};
 
 /// The `meta.reason` of a step refused before anything was sent: it did not finish, so a resend
@@ -149,7 +149,9 @@ impl BatchRecords {
             record.touched = clock;
             return Ok(record.done.clone());
         }
-        self.make_room(&mut state, key.org)?;
+        if !self.room(&mut state, key.org, 1, 1) {
+            return Err(busy("batch record"));
+        }
         let record = Record {
             digest,
             exp: exp.min(now.saturating_add(self.limits.retain_secs)),
@@ -162,42 +164,48 @@ impl BatchRecords {
         Ok(HashMap::new())
     }
 
-    /// Room for one more record of `org`: under its share, then under the process's bounds.
-    fn make_room(&self, state: &mut State, org: OrgId) -> Result<(), Refusal> {
+    /// Room for `records` more records and `bytes` more bytes of `org`: under its share, then
+    /// under the process's bounds, closing the oldest idle records. False when only running
+    /// records hold the room.
+    fn room(&self, state: &mut State, org: OrgId, records: usize, bytes: usize) -> bool {
         let limits = &self.limits;
-        loop {
-            let (count, bytes) = usage(state, Some(org));
-            if count < limits.org_batches() && bytes < limits.org_bytes() {
-                break;
+        let bounds = [
+            (Some(org), limits.org_batches(), limits.org_bytes()),
+            (None, limits.max_batches, limits.max_bytes),
+        ];
+        bounds.into_iter().all(|(of, max_count, max_bytes)| {
+            loop {
+                let (count, held) = usage(state, of);
+                if count + records <= max_count && held.saturating_add(bytes) <= max_bytes {
+                    break true;
+                }
+                if !evict_oldest(state, of) {
+                    break false;
+                }
             }
-            if !evict_oldest(state, Some(org)) {
-                return Err(busy("batch record"));
-            }
-        }
-        loop {
-            let (count, bytes) = usage(state, None);
-            if count < limits.max_batches && bytes < limits.max_bytes {
-                return Ok(());
-            }
-            if !evict_oldest(state, None) {
-                return Err(busy("batch record"));
-            }
-        }
+        })
     }
 
     /// Records one finished step of batch `key` as soon as it finished, so a run that is dropped
-    /// halfway never runs it again. Kept trimmed ([`trimmed`]).
+    /// halfway never runs it again. Kept trimmed ([`trimmed`]), and the byte caps hold as the
+    /// record grows (review round 2, R2-8): when closing idle records does not make room, the
+    /// step is kept without its body ([`without_body`]).
     pub fn record(&self, key: &RecordKey, step: &StepResult) {
         if !finished(step) {
             return;
         }
-        let (kept, bytes) = trimmed(step);
+        let (mut kept, mut bytes) = trimmed(step);
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(record) = state.records.get(key) else {
+            return;
+        };
+        let old = record.done.get(&step.id).map_or(0, |old| trimmed(old).1);
+        if !self.room(&mut state, key.org, 0, bytes.saturating_sub(old)) {
+            (kept, bytes) = without_body(kept);
+        }
         if let Some(record) = state.records.get_mut(key) {
-            record.bytes = record.bytes.saturating_add(bytes);
-            if let Some(old) = record.done.insert(step.id.clone(), kept) {
-                record.bytes = record.bytes.saturating_sub(trimmed(&old).1);
-            }
+            record.bytes = record.bytes.saturating_sub(old).saturating_add(bytes);
+            record.done.insert(step.id.clone(), kept);
         }
     }
 

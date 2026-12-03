@@ -94,17 +94,30 @@ pub(crate) fn token_of(text: &str) -> Option<Token> {
 /// once, `fill source not kept`, never left `not_sent`. Answers the copy and its size.
 #[must_use]
 pub fn trimmed(step: &StepResult) -> (StepResult, usize) {
-    let mut kept = step.clone();
-    if let Some(result) = kept.result.as_mut() {
-        let large = size(&result.body).saturating_add(size(&result.sql)) > MAX_FILL_BYTES;
-        if large {
-            result.body = None;
-            result.sql = None;
-            result.meta.reason = Some(BODY_NOT_KEPT.to_owned());
-        }
+    let large = step.result.as_ref().is_some_and(|result| {
+        size(&result.body).saturating_add(size(&result.sql)) > MAX_FILL_BYTES
+    });
+    if large {
+        return without_body(step.clone());
     }
-    let bytes = serde_json::to_vec(&kept).map_or(0, |text| text.len());
-    (kept, bytes)
+    (step.clone(), held(step))
+}
+
+/// `step` with its body and SQL result dropped and its `meta.reason` saying so, and its size.
+#[must_use]
+pub fn without_body(mut step: StepResult) -> (StepResult, usize) {
+    if let Some(result) = step.result.as_mut() {
+        result.body = None;
+        result.sql = None;
+        result.meta.reason = Some(BODY_NOT_KEPT.to_owned());
+    }
+    let bytes = held(&step);
+    (step, bytes)
+}
+
+/// The bytes a kept step counts for.
+fn held(step: &StepResult) -> usize {
+    serde_json::to_vec(step).map_or(0, |text| text.len())
 }
 
 /// The JSON size of `value`; one that does not serialize counts as too large.
