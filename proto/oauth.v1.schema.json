@@ -262,7 +262,7 @@
         },
         "revocation_endpoint": {
           "default": null,
-          "description": "RFC 7009, from the authorization server's metadata. It must be on the token endpoint's\nhost and port, else `X_HOST_NOT_BOUND` and nothing is forgotten.",
+          "description": "RFC 7009, from the authorization server's metadata. It must be on the token endpoint's\nhost and port; one that is not, or that does not parse, is never dialed: the revocation is\nskipped (`revoked: false`) and the set is still forgotten.",
           "type": [
             "string",
             "null"

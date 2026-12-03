@@ -214,7 +214,8 @@ pub struct ForgetRequest {
     #[serde(default)]
     pub attempt: Option<String>,
     /// RFC 7009, from the authorization server's metadata. It must be on the token endpoint's
-    /// host and port, else `X_HOST_NOT_BOUND` and nothing is forgotten.
+    /// host and port; one that is not, or that does not parse, is never dialed: the revocation is
+    /// skipped (`revoked: false`) and the set is still forgotten.
     #[serde(default)]
     pub revocation_endpoint: Option<String>,
     /// Slice 20: the connector's way out, as on `ExecRequest`. Null: the executor's own address.

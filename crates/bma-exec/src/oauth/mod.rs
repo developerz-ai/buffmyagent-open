@@ -178,8 +178,9 @@ pub async fn refresh(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
 ///
 /// # Errors
 ///
-/// As [`exchange`], and `X_HOST_NOT_BOUND` for a revocation endpoint off the token endpoint's
-/// host (nothing is forgotten then).
+/// As [`exchange`]. A revocation endpoint that does not parse, or is off the token endpoint's
+/// host, is never dialed: the revocation is skipped (`revoked: false`) and the set is still
+/// forgotten.
 pub async fn forget(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
     let custody = custody(exec)?;
     let request: ForgetRequest = parse(body)?;
@@ -193,11 +194,11 @@ pub async fn forget(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         }
         _ => return Err(invalid("secret_ref or attempt")),
     };
+    // Only the revocation needs it: a URL that does not parse skips it, never the forget.
     let revocation = request
         .revocation_endpoint
         .as_deref()
-        .map(BoundUrl::parse)
-        .transpose()?;
+        .and_then(|text| BoundUrl::parse(text).ok());
     let Some(held) = custody.vault.current(&key).await? else {
         return to_value(&Forgotten {
             forgotten: false,
@@ -207,7 +208,7 @@ pub async fn forget(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
     };
     let (mut revoked, mut proxy_fallback) = (false, false);
     if let Some(url) = revocation {
-        (revoked, proxy_fallback) = endpoint::revoke(exec, &held.set, &url, &way).await?;
+        (revoked, proxy_fallback) = endpoint::revoke(exec, &held.set, &url, &way).await;
     }
     let forgotten = custody.vault.forget(&key).await?;
     to_value(&Forgotten {
