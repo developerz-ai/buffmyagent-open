@@ -142,7 +142,9 @@ fn encodings(value: &[u8]) -> Vec<Vec<u8>> {
 /// The base64 characters that depend on `value` alone when it sits inside a larger encoded text
 /// (`Bearer <secret>`, a JSON document), at each of the three byte offsets modulo 3: the
 /// characters that mix in a neighbouring byte are dropped at both ends. Forms under
-/// [`SHORT_SECRET`] characters are left out: in unrelated base64 they would match too much.
+/// [`SHORT_SECRET`] characters are left out: in unrelated base64 they would match too much. So a
+/// secret of 4 or 5 bytes gets no embedded form at all; it is scrubbed only whole and in its
+/// plain encodings, under the `short_secret` warning.
 fn embedded_base64(value: &[u8], engine: &base64::engine::GeneralPurpose) -> Vec<Vec<u8>> {
     (0..3usize)
         .filter_map(|shift| {

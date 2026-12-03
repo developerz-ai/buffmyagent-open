@@ -124,27 +124,29 @@ async fn http2_is_spoken_when_the_server_chooses_it() {
 }
 
 #[tokio::test]
-async fn a_silent_first_address_does_not_use_up_the_dial() {
+async fn four_silent_addresses_do_not_use_up_the_dial() {
     let pki = Pki::new();
     let server = Server::start(
         pki.server(&["api.example.com"], &[b"http/1.1"]),
         Arc::new(|_| reply(200, &[], b"ok")),
     )
     .await;
+    let silent = ["23.0.0.11", "23.0.0.12", "23.0.0.13", "23.0.0.14"];
     let net = Arc::new(Net::default());
-    net.answer("api.example.com", &[&[support::OTHER_IP, BOUND_IP]])
-        .silent(support::OTHER_IP)
-        .route(BOUND_IP, server.addr);
+    net.answer(
+        "api.example.com",
+        &[&[silent[0], silent[1], silent[2], silent[3], BOUND_IP]],
+    )
+    .route(BOUND_IP, server.addr);
+    for ip in silent {
+        net.silent(ip);
+    }
     let (hosts, scope) = (binding(&["api.example.com"]), Scope::default());
-    let started = std::time::Instant::now();
+    // A fixed 3 s per address would spend 12 s on the silent four, past the 10 s dial.
     let fetched = broker(&net, &pki)
         .fetch(call("https://api.example.com/", &hosts, &scope))
         .await
         .unwrap();
     assert_eq!(fetched.status, 200);
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(8),
-        "{:?}",
-        started.elapsed()
-    );
+    assert_eq!(net.dialed.lock().unwrap().len(), 5);
 }

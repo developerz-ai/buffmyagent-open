@@ -134,6 +134,10 @@ impl Zlib {
             input = &input[consumed..];
             self.done = status == Status::StreamEnd;
             let stalled = consumed == 0 && produced == 0;
+            if !self.done && stalled && !input.is_empty() {
+                // The decoder took nothing and gave nothing: fail closed, never drop input.
+                return Err(Code::HostUnreachable);
+            }
             if !self.done && (stalled || (input.is_empty() && produced < self.out.len())) {
                 return Ok(());
             }

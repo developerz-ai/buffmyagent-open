@@ -273,10 +273,10 @@ const DISALLOWED_ALLOWED: &[&str] = &[
     // an upstream: that goes through bma-broker.
     "crates/bma-tunnel/src/dial.rs",
 ];
-/// The crates that may depend on `url`, each parsing in the one file listed above.
-const URL_CRATES: &[&str] = &[
-    "crates/bma-broker/Cargo.toml",
-    "crates/bma-tunnel/Cargo.toml",
+/// The crates that may depend on `url`, and the one file in each that may name its type.
+const URL_CRATES: &[(&str, &str)] = &[
+    ("crates/bma-broker", "src/url.rs"),
+    ("crates/bma-tunnel", "src/dial.rs"),
 ];
 const RESOLVER_CRATES: &[&str] = &["crates/bma-resolve/"];
 
@@ -286,6 +286,19 @@ fn depends_on_url(manifest: &str) -> bool {
     manifest.lines().any(|line| {
         let line = line.trim_start();
         line.starts_with("url ") || line.starts_with("url=") || line.starts_with("url.")
+    })
+}
+
+/// True when source text names the `url` crate (`url::Url`, `use url::`, `parse::<url::Url>`),
+/// not this crate's own `url` module (`crate::url::`, `self::url::`, `super::url::`).
+fn names_url_crate(text: &str) -> bool {
+    text.match_indices("url::").any(|(at, _)| {
+        let before = &text[..at];
+        let joined = before.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        let own = ["crate::", "self::", "super::"]
+            .iter()
+            .any(|p| before.ends_with(p));
+        !joined && !own
     })
 }
 
@@ -353,6 +366,17 @@ fn a_planted_url_dependency_is_found() {
 }
 
 #[test]
+fn a_planted_url_crate_use_is_found() {
+    assert!(names_url_crate("use url::Url;"));
+    assert!(names_url_crate("let u = text.parse::<url::Url>();"));
+    assert!(names_url_crate("fn f(u: &::url::Url) {}"));
+    assert!(!names_url_crate("use crate::url::{BoundUrl, Host};"));
+    assert!(!names_url_crate("pub use self::url::BoundUrl;"));
+    assert!(!names_url_crate("let u = BoundUrl::parse(text);"));
+    assert!(!names_url_crate("bound_url::parse"));
+}
+
+#[test]
 fn only_listed_crates_parse_urls() {
     let mut manifests = Vec::new();
     for top in ["crates", "bins"] {
@@ -360,7 +384,10 @@ fn only_listed_crates_parse_urls() {
     }
     let broker = root().join("crates/bma-broker/Cargo.toml");
     assert!(depends_on_url(&fs::read_to_string(&broker).unwrap()));
-    let listed: Vec<PathBuf> = URL_CRATES.iter().map(|path| root().join(path)).collect();
+    let listed: Vec<PathBuf> = URL_CRATES
+        .iter()
+        .map(|(dir, _)| root().join(dir).join("Cargo.toml"))
+        .collect();
     let others: Vec<PathBuf> = manifests
         .into_iter()
         .filter(|path| path.ends_with("Cargo.toml") && !listed.contains(path))
@@ -371,16 +398,19 @@ fn only_listed_crates_parse_urls() {
         [] as [PathBuf; 0],
         "a crate outside URL_CRATES depends on url"
     );
-    // Inside the broker, only url.rs names the parser's type.
-    let mut sources = Vec::new();
-    files_under(&root().join("crates/bma-broker/src"), &mut sources);
-    for path in sources.iter().filter(|p| !p.ends_with("url.rs")) {
-        let text = fs::read_to_string(path).unwrap();
+    // Inside each listed crate, only its one file names the parser's type.
+    for (dir, file) in URL_CRATES {
+        let mut sources = Vec::new();
+        files_under(&root().join(dir).join("src"), &mut sources);
+        let own = root().join(dir).join(file);
         assert!(
-            !text.contains("url::Url") && !text.contains("use url::"),
-            "{}",
-            path.display()
+            sources.contains(&own),
+            "{dir}/{file} is gone: update URL_CRATES"
         );
+        for path in sources.iter().filter(|path| **path != own) {
+            let text = fs::read_to_string(path).unwrap();
+            assert!(!names_url_crate(&text), "{}", path.display());
+        }
     }
 }
 

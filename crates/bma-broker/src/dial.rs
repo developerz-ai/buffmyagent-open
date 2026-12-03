@@ -24,6 +24,11 @@ pub const CONNECT_DEADLINE: Duration = Duration::from_secs(10);
 /// addresses each gets its share of [`CONNECT_DEADLINE`] instead.
 pub const ADDRESS_DEADLINE: Duration = Duration::from_secs(3);
 
+/// The part of [`CONNECT_DEADLINE`] kept for the TLS handshake.
+pub const TLS_RESERVE: Duration = Duration::from_secs(3);
+/// The least time an address gets, however many there are.
+pub const MIN_ADDRESS_SHARE: Duration = Duration::from_millis(250);
+
 /// The future a [`Connect`] returns.
 pub type Connecting = Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send>>;
 
@@ -115,8 +120,11 @@ async fn first_answering(
     connect: &dyn Connect,
 ) -> Result<TcpStream, Code> {
     // Every address gets its turn inside the dial's deadline, at most ADDRESS_DEADLINE each.
+    // TLS keeps TLS_RESERVE of the dial's deadline.
     let count = u32::try_from(addrs.len().max(1)).unwrap_or(u32::MAX);
-    let budget = ADDRESS_DEADLINE.min(CONNECT_DEADLINE / count);
+    let budget = ADDRESS_DEADLINE
+        .min(CONNECT_DEADLINE.saturating_sub(TLS_RESERVE) / count)
+        .max(MIN_ADDRESS_SHARE);
     for addr in addrs {
         let attempt = tokio::time::timeout(budget, connect.connect(SocketAddr::new(*addr, port)));
         if let Ok(Ok(tcp)) = attempt.await {

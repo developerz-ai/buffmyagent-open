@@ -72,6 +72,20 @@ fn a_secret_inside_a_larger_base64_text_is_scrubbed_at_every_offset() {
 }
 
 #[test]
+fn a_short_secret_does_not_scrub_unrelated_base64() {
+    // 6 bytes: its embedded base64 forms are 6 to 7 characters, under the 8-character floor.
+    let secret = SecretBytes::new(b"pa55wd".to_vec());
+    let (needles, warnings) = Needles::build(&[&secret], &[]).unwrap();
+    assert_eq!(warnings, [Warning::ShortSecret]);
+    // At byte offset 1, characters 2 to 8 depend on the secret alone: exactly its embedded form.
+    let shifted = STANDARD.encode(b"xpa55wd");
+    let inner = &shifted[2..9];
+    let unrelated = format!("QUFB{inner}QUFB");
+    let (out, hits) = needles.scrub(unrelated.as_bytes());
+    assert_eq!((out, hits), (unrelated.into_bytes(), 0));
+}
+
+#[test]
 fn one_byte_chunks_are_scrubbed_too() {
     let secret = SecretBytes::new(SECRET.to_vec());
     let (needles, _) = Needles::build(&[&secret], &[]).unwrap();
