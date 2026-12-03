@@ -15,7 +15,9 @@ fn part_ok(part: &str) -> bool {
     (1..=128).contains(&count)
         && part != "."
         && part != ".."
-        && !part.chars().any(|c| c.is_control() || matches!(c, '/' | '?' | '#' | '%' | '\\'))
+        && !part
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '/' | '?' | '#' | '%' | '\\'))
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -28,14 +30,27 @@ fuzz_target!(|data: &[u8]| {
     match reference {
         Reference::Bma { name } => {
             assert!((1..=63).contains(&name.len()) && !name.starts_with('-'));
-            assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+            assert!(
+                name.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            );
         }
-        Reference::Op { vault, item, section, field } => {
-            for part in [Some(&vault), Some(&item), section.as_ref(), Some(&field)].into_iter().flatten() {
+        Reference::Op {
+            vault,
+            item,
+            section,
+            field,
+        } => {
+            for part in [Some(&vault), Some(&item), section.as_ref(), Some(&field)]
+                .into_iter()
+                .flatten()
+            {
                 assert!(part_ok(part), "op part");
             }
         }
-        Reference::Bw { project, secret, .. } => {
+        Reference::Bw {
+            project, secret, ..
+        } => {
             assert!(part_ok(&project) && part_ok(&secret), "bw part");
         }
     }

@@ -21,7 +21,9 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(rest) else {
         return;
     };
-    let (base, location) = text.split_once('\n').unwrap_or(("https://api.example.com/v1/", text));
+    let (base, location) = text
+        .split_once('\n')
+        .unwrap_or(("https://api.example.com/v1/", text));
     let Ok(base) = BoundUrl::parse(base) else {
         return;
     };
@@ -31,7 +33,14 @@ fuzz_target!(|data: &[u8]| {
     }
     let binding = Binding::new(hosts, vec![], false);
     let status = STATUSES[usize::from(status) % STATUSES.len()];
-    let hop = next_hop(status, Some(location), &base, &Method::GET, &Bytes::new(), false);
+    let hop = next_hop(
+        status,
+        Some(location),
+        &base,
+        &Method::GET,
+        &Bytes::new(),
+        false,
+    );
     let Ok(Next::Follow { url, .. }) = hop else {
         return;
     };
@@ -42,7 +51,8 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(url.port(), 443);
     let by_hand = match url.host() {
         Host::Name(name) => {
-            name.split_once('.').is_some_and(|(first, parent)| !first.is_empty() && parent == "example.com")
+            name.split_once('.')
+                .is_some_and(|(first, parent)| !first.is_empty() && parent == "example.com")
                 || *url.host() == *base.host()
         }
         Host::Ip(_) => url.host() == base.host(),

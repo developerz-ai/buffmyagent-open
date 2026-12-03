@@ -59,7 +59,10 @@ fn strict_objects(message: &Value) -> Vec<Vec<String>> {
     paths
 }
 
-fn object_at<'a>(value: &'a mut Value, path: &[String]) -> Option<&'a mut serde_json::Map<String, Value>> {
+fn object_at<'a>(
+    value: &'a mut Value,
+    path: &[String],
+) -> Option<&'a mut serde_json::Map<String, Value>> {
     let mut at = value;
     for key in path {
         at = match at {
@@ -89,7 +92,10 @@ fuzz_target!(|data: &[u8]| {
     for path in strict_objects(&message) {
         if let Some(changed) = with_unknown(&message, &path) {
             let bytes = serde_json::to_vec(&changed).expect("json");
-            assert!(parse(&bytes).is_err(), "an unknown field at {path:?} was accepted");
+            assert!(
+                parse(&bytes).is_err(),
+                "an unknown field at {path:?} was accepted"
+            );
         }
     }
     for shape in 0..2 {
@@ -102,7 +108,10 @@ fuzz_target!(|data: &[u8]| {
                 0 => serde_json::from_value::<HttpRequest>(changed).is_err(),
                 _ => serde_json::from_value::<SqlRequest>(changed).is_err(),
             };
-            assert!(refused, "an unknown field in the kind's request was accepted");
+            assert!(
+                refused,
+                "an unknown field in the kind's request was accepted"
+            );
         }
     }
 });

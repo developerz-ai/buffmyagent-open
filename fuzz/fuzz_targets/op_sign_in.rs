@@ -26,7 +26,10 @@ fuzz_target!(|data: &[u8]| {
     let Ok(host) = sign_in_host(&SecretBytes::new(token)) else {
         return;
     };
-    let Some(region) = [OpRegion::Com, OpRegion::Ca, OpRegion::Eu].into_iter().find(|r| r.host() == host) else {
+    let Some(region) = [OpRegion::Com, OpRegion::Ca, OpRegion::Eu]
+        .into_iter()
+        .find(|r| r.host() == host)
+    else {
         return;
     };
     let url = BoundUrl::parse(&format!("https://{host}/")).expect("a region host parses");

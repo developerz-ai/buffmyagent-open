@@ -3,7 +3,10 @@
 //! Input: one byte for the secret's length (8 to 71), the secret, one byte for the number of
 //! cuts, one byte per cut, then the body. Asserts the property of `prop_redact.rs`: no encoding
 //! of the secret comes out (raw, base64, base64url with and without padding, percent-encoded,
-//! lower and upper hex), and a body without any of them comes out unchanged.
+//! lower and upper hex), and the output is the same whatever the chunking: what scrubbing the
+//! whole body at once gives. (A body without the secret can still lose bytes: the redactor also
+//! scrubs the base64 characters a secret fixes inside a longer encoded text, which a random
+//! body holds now and then.)
 
 #![no_main]
 
@@ -41,7 +44,9 @@ fn encodings(secret: &[u8]) -> Vec<Vec<u8>> {
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -63,8 +68,12 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let (needles, _) = Needles::build(&[&SecretBytes::new(secret.to_vec())], &[]).expect("needles");
+    let (whole, _) = needles.scrub(body);
     let mut redactor = Redactor::new(needles);
-    let mut cuts: Vec<usize> = cuts.iter().map(|&c| usize::from(c) * body.len() / 255).collect();
+    let mut cuts: Vec<usize> = cuts
+        .iter()
+        .map(|&c| usize::from(c) * body.len() / 255)
+        .collect();
     cuts.sort_unstable();
     let mut out = Vec::new();
     let mut from = 0;
@@ -77,7 +86,5 @@ fuzz_target!(|data: &[u8]| {
     for form in &forms {
         assert!(!contains(&out, form), "an encoding of the secret came out");
     }
-    if forms.iter().all(|form| !contains(body, form)) {
-        assert_eq!(out, body, "a body without the secret was changed");
-    }
+    assert_eq!(out, whole, "the chunking changed the output");
 });

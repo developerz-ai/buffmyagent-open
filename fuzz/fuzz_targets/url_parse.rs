@@ -16,14 +16,24 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let serialized = url.as_str();
-    let rest = serialized.strip_prefix("https://").expect("scheme https");
+    assert!(serialized.starts_with("https://"), "scheme https");
     let authority = url.authority();
-    assert!(rest.starts_with(&authority), "the serialized authority is the checked one");
     assert!(!authority.contains('@'), "no userinfo");
+    // The URL made of what the dial and the request line read is the same URL. (An IPv6 host may
+    // print in another form than the serialization: `::ffff:7f00:1`.)
+    let rebuilt = format!("https://{authority}{}", url.path_and_query());
+    assert_eq!(
+        BoundUrl::parse(&rebuilt).as_ref(),
+        Ok(&url),
+        "the authority is the checked one"
+    );
     let host = url.host().to_string();
     assert!(!host.contains('%') && !host.bytes().any(|b| b.is_ascii_control()));
     if let Host::Name(name) = url.host() {
-        assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.'));
+        assert!(
+            name.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+        );
     }
     assert_eq!(BoundUrl::parse(serialized).as_ref(), Ok(&url));
 });

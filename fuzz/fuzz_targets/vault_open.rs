@@ -2,7 +2,8 @@
 //! recipient.
 //!
 //! Asserts: no panic, and nothing opens: random input never authenticates, so neither a key nor
-//! a plaintext comes back. The seeds are real ciphertexts and wraps with one bit flipped.
+//! a plaintext comes back. The seeds are real ciphertexts and wraps sealed under another item
+//! key and for another recipient: the right shape, never one mutation away from opening here.
 
 #![no_main]
 
@@ -26,8 +27,17 @@ fuzz_target!(|data: &[u8]| {
     let at = usize::from(u16::from_le_bytes(*at));
     let (ciphertext, wrap) = rest.split_at(at.min(rest.len()));
     let key = ItemKey::from_bytes(&[7; 32]).expect("key");
-    assert!(open_item(&address, ciphertext, &key).is_err(), "a ciphertext opened");
+    assert!(
+        open_item(&address, ciphertext, &key).is_err(),
+        "a ciphertext opened"
+    );
     let recipient = KeyPair::derive(&[9; 32]).expect("recipient");
-    assert!(unwrap_item_key(&address, wrap, &recipient).is_err(), "a wrap opened");
-    assert!(open_item(&address, data, &key).is_err(), "the whole input opened");
+    assert!(
+        unwrap_item_key(&address, wrap, &recipient).is_err(),
+        "a wrap opened"
+    );
+    assert!(
+        open_item(&address, data, &key).is_err(),
+        "the whole input opened"
+    );
 });

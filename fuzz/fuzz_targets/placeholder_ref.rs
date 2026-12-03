@@ -14,7 +14,10 @@ use libfuzzer_sys::fuzz_target;
 use serde_json::json;
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -22,7 +25,8 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let mut lines = text.split('\n');
-    let (Some(reference), Some(url), Some(body)) = (lines.next(), lines.next(), lines.next()) else {
+    let (Some(reference), Some(url), Some(body)) = (lines.next(), lines.next(), lines.next())
+    else {
         return;
     };
     let mut headers: Vec<(String, String)> = lines
@@ -43,7 +47,10 @@ fuzz_target!(|data: &[u8]| {
     };
     let reference = reference.as_bytes();
     for (_, value) in &headers {
-        assert!(!contains(value.as_bytes(), reference), "a reference left in a header");
+        assert!(
+            !contains(value.as_bytes(), reference),
+            "a reference left in a header"
+        );
     }
     assert!(!contains(url.as_bytes(), reference) && !contains(body.as_bytes(), reference));
     match found {
@@ -52,12 +59,17 @@ fuzz_target!(|data: &[u8]| {
             let carried = before.iter().any(|(name, value)| {
                 let value = value.trim();
                 let bare = match value.split_once(' ') {
-                    Some((scheme, rest)) if scheme.eq_ignore_ascii_case("bearer") => rest.trim_start(),
+                    Some((scheme, rest)) if scheme.eq_ignore_ascii_case("bearer") => {
+                        rest.trim_start()
+                    }
                     _ => value,
                 };
                 name.to_ascii_lowercase() == placeholder.header && bare.as_bytes() == reference
             });
-            assert!(carried, "the placeholder header did not carry the reference");
+            assert!(
+                carried,
+                "the placeholder header did not carry the reference"
+            );
         }
         None => assert_eq!(headers, before),
     }

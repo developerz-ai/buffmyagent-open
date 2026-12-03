@@ -194,3 +194,15 @@ fn prop_url_regression_ends_with_host_match() {
         assert!(!binding.admits(&url), "{input}");
     }
 }
+
+/// The `url_parse` fuzz target's find (corpus `ipv6-mapped-other-form`): an IPv4-mapped IPv6
+/// host serializes as `[::ffff:7f00:1]` while `authority()` prints `[::ffff:127.0.0.1]`. Two
+/// spellings of one address: the URL built from the authority is the same `BoundUrl`.
+#[test]
+fn prop_url_regression_mapped_ipv6_authority_is_the_same_host() {
+    let url = BoundUrl::parse("https://[::ffff:7f00:1]/").unwrap();
+    assert_eq!(url.as_str(), "https://[::ffff:7f00:1]/");
+    assert_eq!(url.authority(), "[::ffff:127.0.0.1]");
+    let rebuilt = format!("https://{}{}", url.authority(), url.path_and_query());
+    assert_eq!(BoundUrl::parse(&rebuilt).unwrap(), url);
+}

@@ -101,6 +101,16 @@ proptest! {
     }
 
     #[test]
+    fn prop_redact_the_chunking_never_changes_the_output(
+        (secret, body) in secret().prop_flat_map(body_with),
+        cuts in prop::collection::vec(any::<usize>(), 0..12),
+    ) {
+        let (needles, _) = Needles::build(&[&SecretBytes::new(secret.clone())], &[]).unwrap();
+        let (whole, count) = needles.scrub(&body);
+        prop_assert_eq!(redact(&secret, &body, &cuts), (whole, count));
+    }
+
+    #[test]
     fn prop_redact_a_body_without_the_secret_is_unchanged(
         secret in secret(),
         body in prop::collection::vec(any::<u8>(), 0..512),
@@ -136,5 +146,25 @@ fn prop_redact_regression_secret_split_across_chunks() {
                 assert!(!contains(&out, &form), "cut at {cut}");
             }
         }
+    }
+}
+
+/// The `redact_stream` fuzz target's first find (corpus `embedded-base64-in-body`): a body with
+/// no listed encoding of the secret, but the base64 characters the secret fixes inside a longer
+/// encoded text (`AAAAAF4B5Q`). Those are scrubbed by design (slice 05: a secret inside
+/// `Bearer …` or JSON is encoded with its neighbours), and the same whatever the chunking.
+#[test]
+fn prop_redact_regression_embedded_base64_is_scrubbed_in_any_chunking() {
+    let secret = vec![0, 0, 0, 0, 94, 1, 229, 11];
+    let body = b"\x11n\x0c\x0f\x85\x81AAAAAF4B5Q\xae\xaes".to_vec();
+    let (needles, _) = Needles::build(&[&SecretBytes::new(secret.clone())], &[]).unwrap();
+    let (whole, count) = needles.scrub(&body);
+    assert_eq!(count, 1);
+    for cut in 0..=body.len() {
+        assert_eq!(
+            redact(&secret, &body, &[cut]),
+            (whole.clone(), 1),
+            "cut at {cut}"
+        );
     }
 }
