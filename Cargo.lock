@@ -582,6 +582,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bma-capability"
+version = "0.1.0"
+dependencies = [
+ "bma-broker",
+ "bma-exec",
+ "bma-types",
+ "inventory",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "bma-cli"
 version = "0.1.0"
 dependencies = [
@@ -589,6 +601,27 @@ dependencies = [
  "bma-types",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "bma-control"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
+]
+
+[[package]]
+name = "bma-dbbridge"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
+]
+
+[[package]]
+name = "bma-egress"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
 ]
 
 [[package]]
@@ -626,6 +659,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bma-handles"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
+]
+
+[[package]]
 name = "bma-helper"
 version = "0.1.0"
 dependencies = [
@@ -636,6 +676,13 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "bma-mcphost"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
 ]
 
 [[package]]
@@ -650,6 +697,20 @@ dependencies = [
  "serde_json",
  "thiserror",
  "zeroize",
+]
+
+[[package]]
+name = "bma-paths"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
+]
+
+[[package]]
+name = "bma-proc"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
 ]
 
 [[package]]
@@ -679,6 +740,13 @@ dependencies = [
  "serde",
  "serde_json",
  "zeroize",
+]
+
+[[package]]
+name = "bma-sandbox"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
 ]
 
 [[package]]
@@ -773,6 +841,13 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "bma-update"
+version = "0.1.0"
+dependencies = [
+ "bma-capability",
 ]
 
 [[package]]
@@ -1933,6 +2008,15 @@ checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 dependencies = [
  "block-padding",
  "hybrid-array",
+]
+
+[[package]]
+name = "inventory"
+version = "0.3.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6928282826c822ad91bf1c9a1cb90a30ba1c26770749929b4656cd6be829cd7c"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]

@@ -25,6 +25,25 @@ bma-tunnel = { path = "crates/bma-tunnel", version = "0.1.0" }
 bma-broker = { path = "crates/bma-broker", version = "0.1.0" }
 bma-shim = { path = "crates/bma-shim", version = "0.1.0" }
 bma-cli = { path = "crates/bma-cli", version = "0.1.0" }
+bma-canon = { path = "crates/bma-canon", version = "0.1.0" }
+bma-vault = { path = "crates/bma-vault", version = "0.1.0" }
+bma-resolve = { path = "crates/bma-resolve", version = "0.1.0" }
+bma-exec = { path = "crates/bma-exec", version = "0.1.0" }
+bma-approval = { path = "crates/bma-approval", version = "0.1.0" }
+bma-pairing = { path = "crates/bma-pairing", version = "0.1.0" }
+# The helper (105/06): the capability registry, the daemon, and one crate per capability. Each
+# lands as a stub that answers X_HELPER_UNSUPPORTED and is filled by its own slice.
+bma-capability = { path = "crates/bma-capability", version = "0.1.0" }
+bma-daemon = { path = "crates/bma-daemon", version = "0.1.0" }
+bma-dbbridge = { path = "crates/bma-dbbridge", version = "0.1.0" }
+bma-mcphost = { path = "crates/bma-mcphost", version = "0.1.0" }
+bma-handles = { path = "crates/bma-handles", version = "0.1.0" }
+bma-proc = { path = "crates/bma-proc", version = "0.1.0" }
+bma-sandbox = { path = "crates/bma-sandbox", version = "0.1.0" }
+bma-paths = { path = "crates/bma-paths", version = "0.1.0" }
+bma-control = { path = "crates/bma-control", version = "0.1.0" }
+bma-egress = { path = "crates/bma-egress", version = "0.1.0" }
+bma-update = { path = "crates/bma-update", version = "0.1.0" }
 
 # async and HTTP
 tokio = { version = "~1.54", default-features = false }
@@ -102,6 +121,12 @@ zbus-secret-service-keyring-store = { version = "~1.0", default-features = false
 apple-native-keyring-store = { version = "~1.0", default-features = false, features = ["keychain"] }
 windows-native-keyring-store = { version = "~1.1", default-features = false }
 rustix = { version = "~1.1", default-features = false, features = ["std", "process"] }
+
+# The helper (105/06 to 14, 18): the registry of commands and capabilities found at link time,
+# the linear-time pattern engine of handle.search, and scratch directories in tests.
+inventory = "~0.3"
+regex = { version = "~1.13", default-features = false, features = ["std", "perf"] }
+tempfile = "~3.27"
 
 # The shared list above lands whole, before the crates that use it, so that slices working side by
 # side never edit this file. Cargo would warn about every entry no crate uses yet.

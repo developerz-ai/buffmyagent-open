@@ -1,0 +1,15 @@
+[package]
+name = "bma-control"
+version = "0.1.0"
+description = "Kill switch, local logs, doctor and report (105/14)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+bma-capability = { workspace = true }
+
+[lints]
+workspace = true
