@@ -73,20 +73,40 @@ Push a tag `sidecar-vX.Y.Z` on a commit that is already on `main`:
 git tag -a sidecar-v0.1.0 -m 'sidecar 0.1.0' <commit on main> && git push origin sidecar-v0.1.0
 ```
 
+Only a repository admin can create a `sidecar-v*` tag, and nobody can move or delete one: the tag
+ruleset `sidecar release tags` (Settings, Rules, Rulesets) says so. That ruleset is what keeps a
+release on reviewed code. A tag push runs the workflow file of the tagged commit, so the
+workflow's own check that the commit is on `main` is a second line, not the first.
+
 [`.github/workflows/release-sidecar.yml`](../.github/workflows/release-sidecar.yml) builds
 `Dockerfile.sidecar` for `linux/amd64`, runs `bin/sidecar-smoke` against that image and only
 then pushes it to `ghcr.io/developerz-ai/bma-sidecar` with two tags, `X.Y.Z` and the full commit
-id. There is no `latest`. It signs the digest with cosign keyless (Sigstore, the workflow's
-GitHub OIDC identity) and attaches SLSA build provenance; the run's summary prints
-`ghcr.io/developerz-ai/bma-sidecar@sha256:…`. A tag that is not `sidecar-vX.Y.Z` or points off
-`main` publishes nothing. Running the workflow by hand on a branch builds and smoke-tests only.
+id. There is no `latest`, and a tag already in the registry is never overwritten: the run stops
+instead. It signs the digest with cosign keyless (Sigstore, the workflow's GitHub OIDC identity)
+and attaches SLSA build provenance; the run's summary prints
+`ghcr.io/developerz-ai/bma-sidecar@sha256:…`. Running the workflow by hand on a branch builds and
+smoke-tests only.
 
-Consumers pin the digest, never a tag, and verify it before rolling it out:
+After the first release, once: a new GHCR package is private. Make it public at
+<https://github.com/orgs/developerz-ai/packages/container/bma-sidecar/settings>, Danger Zone,
+Change visibility, Public (the organisation's Settings, Packages must allow public packages), and
+check that the package's settings list this repository under Manage Actions access. Until then an
+anonymous pull or verify fails.
+
+The push comes before the signature: if signing or the attestation fails, the tags exist
+unsigned until the failed jobs are re-run, which signs the same digest. So a consumer pins the
+digest, never a tag, and verifies it before rolling it out:
 
 ```sh
+version=X.Y.Z
 image=ghcr.io/developerz-ai/bma-sidecar@sha256:<digest>
 cosign verify "$image" \
-  --certificate-identity-regexp '^https://github\.com/developerz-ai/buffmyagent-open/\.github/workflows/release-sidecar\.yml@refs/tags/sidecar-v' \
+  --certificate-identity "https://github.com/developerz-ai/buffmyagent-open/.github/workflows/release-sidecar.yml@refs/tags/sidecar-v$version" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
-gh attestation verify "oci://$image" --repo developerz-ai/buffmyagent-open
+gh attestation verify "oci://$image" --repo developerz-ai/buffmyagent-open \
+  --signer-workflow developerz-ai/buffmyagent-open/.github/workflows/release-sidecar.yml
 ```
+
+Without a known version, `--certificate-identity-regexp
+'^https://github\.com/developerz-ai/buffmyagent-open/\.github/workflows/release-sidecar\.yml@refs/tags/sidecar-v'`
+accepts any release of this workflow.

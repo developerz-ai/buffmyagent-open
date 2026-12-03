@@ -128,11 +128,24 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      # Two tags, one digest: the version and the full commit id. Never `latest`.
+      # Two tags, one digest: the version and the full commit id. Never `latest`. A published tag
+      # never moves: a re-run, a dispatch on an old tag or a second tag on the same commit stops
+      # here instead of pointing it at a new digest.
       - id: push
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
+          for tag in "$VERSION" "$GITHUB_SHA"; do
+            # Only a clear "not found" lets the push go on; any other failure is not an answer.
+            if out="$(docker buildx imagetools inspect "$IMAGE:$tag" 2>&1)"; then
+              echo "::error::$IMAGE:$tag is already published; a release tag is never overwritten"
+              exit 1
+            fi
+            case "$out" in
+              *"not found"*) ;;
+              *) echo "::error::cannot tell whether $IMAGE:$tag exists: $out"; exit 1 ;;
+            esac
+          done
           for tag in "$VERSION" "$GITHUB_SHA"; do
             docker tag bma-sidecar:ci "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
