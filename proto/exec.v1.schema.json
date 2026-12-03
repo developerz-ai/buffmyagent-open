@@ -445,7 +445,11 @@
                 "X_HELPER_FRAME_TOO_LARGE",
                 "X_HELPER_RUN_LIMIT",
                 "X_HELPER_BUSY",
-                "X_HELPER_GATE_SET_BEHIND"
+                "X_HELPER_GATE_SET_BEHIND",
+                "X_HELPER_SIGNED_OUT",
+                "X_HELPER_SIGN_IN_FAILED",
+                "X_HELPER_KEYSTORE_UNAVAILABLE",
+                "X_HELPER_RUN_HANDLE_REFUSED"
               ],
               "type": "string"
             },

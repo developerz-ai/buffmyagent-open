@@ -40,6 +40,7 @@ impl Status {
             | HelperOffline
             | HelperTimeout
             | HelperBusy
+            | HelperKeystoreUnavailable
             | BrokerDraining => Self::Error,
             CanonicalInvalid
             | HostUrlInvalid
@@ -88,7 +89,10 @@ impl Status {
             | HelperPathRefused
             | HelperFrameTooLarge
             | HelperRunLimit
-            | HelperGateSetBehind => Self::Refused,
+            | HelperGateSetBehind
+            | HelperSignedOut
+            | HelperSignInFailed
+            | HelperRunHandleRefused => Self::Refused,
         }
     }
 }
