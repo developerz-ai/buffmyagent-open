@@ -8,6 +8,8 @@
 //! - Secret memory, injection, redaction, limits, taint (104/05): [`SecretBytes`],
 //!   [`Injection`], [`Needles`] and [`Redactor`], the header rules, [`Limits`], [`Flag`], and
 //!   [`SafeFields`] for the binaries' logs.
+//! - Pools (104/19): [`pool`], one generic keyed pool with its bounds, breakers and metrics, and
+//!   [`Broker::fetch_pooled`], which reuses a connection only inside one security scope.
 
 mod addr;
 mod binding;
@@ -17,12 +19,14 @@ mod decode;
 mod dial;
 mod error;
 mod fetch;
+mod fetched;
 mod headers;
 mod inject;
 mod limits;
 mod lock;
 mod log;
 pub mod method;
+pub mod pool;
 mod profile;
 mod redact;
 mod redirect;
@@ -42,6 +46,7 @@ pub use decode::Decoder;
 pub use dial::{CONNECT_DEADLINE, Connect, Connecting, Direct, Trust};
 pub use error::Refusal;
 pub use fetch::{Broker, Call, Credential, Fetched, USER_AGENT_VALUE};
+pub use fetched::SESSION_HEADER;
 pub use headers::{filter_request, filter_response};
 pub use inject::{Injection, Outgoing};
 pub use limits::{Limits, LimitsInput};

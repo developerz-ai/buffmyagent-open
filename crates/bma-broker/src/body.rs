@@ -1,5 +1,6 @@
 //! [`Body`]: a response body as the caller reads it. Decoded, capped, scrubbed, and timed:
-//! idle between chunks and the call's deadline.
+//! idle between chunks and the call's deadline. A pooled response's body holds its connection:
+//! dropped after a clean end it goes back to the pool, otherwise it is closed.
 
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -12,6 +13,7 @@ use tokio::time::Instant;
 
 use crate::decode::Decoder;
 use crate::limits::{DECODE_RATIO, RATIO_FLOOR};
+use crate::pool::Held;
 use crate::redact::Redactor;
 
 /// A response body. Read it with [`Body::next_chunk`] or [`Body::collect`].
@@ -23,6 +25,9 @@ pub struct Body {
     idle: Duration,
     deadline: Instant,
     done: bool,
+    /// The stream ended and the decoder finished: the connection may carry another request.
+    clean: bool,
+    held: Option<Held>,
 }
 
 impl Body {
@@ -46,6 +51,8 @@ impl Body {
             idle,
             deadline,
             done: false,
+            clean: false,
+            held: None,
         }
     }
 
@@ -76,6 +83,17 @@ impl Body {
             all.extend_from_slice(&chunk?);
         }
         Ok(Bytes::from(all))
+    }
+
+    /// Keeps the pooled connection this body arrives on.
+    pub(crate) fn hold(&mut self, held: Option<Held>) {
+        self.held = held;
+    }
+
+    /// True once the body was read to its end without an error.
+    #[must_use]
+    pub fn ended_clean(&self) -> bool {
+        self.clean
     }
 
     /// Replacements the redactor made in the body so far.
@@ -110,6 +128,7 @@ impl Body {
                 }
                 let mut out = self.redactor.push(&decoded).to_vec();
                 out.extend_from_slice(&self.redactor.finish());
+                self.clean = true;
                 Ok(Some(Bytes::from(out)))
             }
             Some(Err(_)) => Err(Code::HostUnreachable),
@@ -123,6 +142,16 @@ impl Body {
                     .push(&data, &mut |bytes| meter.take(bytes, &mut decoded))?;
                 Ok(Some(self.redactor.push(&decoded)))
             }
+        }
+    }
+}
+
+impl Drop for Body {
+    fn drop(&mut self) {
+        if let Some(held) = self.held.take()
+            && self.clean
+        {
+            held.lease.release(held.sender);
         }
     }
 }

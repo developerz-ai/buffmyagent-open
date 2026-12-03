@@ -15,22 +15,28 @@ use zeroize::Zeroizing;
 
 use crate::binding::Binding;
 use crate::body::Body;
-use crate::client::{Wire, send};
+use crate::client::{Wire, handshake};
 use crate::decode::Decoder;
 use crate::dial::{Connect, Trust, dial};
 use crate::error::Refusal;
+pub use crate::fetched::Fetched;
+use crate::fetched::SESSION_HEADER;
 use crate::headers::{filter_request, filter_response};
 use crate::inject::{Injection, Outgoing};
 use crate::limits::Limits;
+use crate::pool::{Held, HttpPool, HttpScope};
 use crate::profile::Profile;
 use crate::redact::{Needles, Redactor};
 use crate::redirect::{MAX_REDIRECTS, Next, next_hop};
 use crate::resolve::{Resolve, screen};
 use crate::scope::Scope;
 use crate::secret::SecretBytes;
-use crate::taint::{Flag, TaintFacts, flags};
+use crate::taint::TaintFacts;
 use crate::url::BoundUrl;
 use crate::warning::Warning;
+
+/// A pool and the scope a call may share its connections in.
+type Pooling<'p> = Option<(&'p HttpPool, &'p HttpScope)>;
 
 /// What the broker sends as `user-agent`.
 pub const USER_AGENT_VALUE: &str = "buffmyagent-broker";
@@ -85,44 +91,29 @@ pub struct Call<'a> {
     pub time: SystemTime,
 }
 
-/// A response. Read the body, then the flags.
-pub struct Fetched {
-    /// The status code.
-    pub status: u16,
-    /// Allowed headers, scrubbed.
-    pub headers: Vec<(String, String)>,
-    /// The URL of the last hop, scrubbed.
-    pub final_url: String,
-    /// The body, decoded, capped and scrubbed as it is read.
-    pub body: Body,
-    /// Dropped headers, short secrets.
-    pub warnings: Vec<Warning>,
-    facts: TaintFacts,
-}
-
-impl Fetched {
-    /// The taint flags, counting the body's replacements read so far.
-    #[must_use]
-    pub fn flags(&self) -> Vec<Flag> {
-        flags(TaintFacts {
-            redactions: self.facts.redactions + self.body.redactions(),
-            ..self.facts
-        })
-    }
-
-    /// Replacements in headers, URL and body so far.
-    #[must_use]
-    pub fn redactions(&self) -> u64 {
-        self.facts.redactions + self.body.redactions()
-    }
-}
-
 impl Broker {
-    /// Runs `call`. A refusal's cause and meta are scrubbed like the response.
+    /// Runs `call` on connections of its own, one per hop. A refusal's cause and meta are
+    /// scrubbed like the response.
     pub async fn fetch(&self, call: Call<'_>) -> Result<Fetched, Refusal> {
+        self.run(None, call).await
+    }
+
+    /// Runs `call` on connections of `pool` keyed by `scope` (slice 19): a connection is reused
+    /// only by a call with the same scope, host, port and pin. The credential is written into
+    /// each request, never kept on a connection.
+    pub async fn fetch_pooled(
+        &self,
+        pool: &HttpPool,
+        scope: &HttpScope,
+        call: Call<'_>,
+    ) -> Result<Fetched, Refusal> {
+        self.run(Some((pool, scope)), call).await
+    }
+
+    async fn run(&self, pooling: Pooling<'_>, call: Call<'_>) -> Result<Fetched, Refusal> {
         let (needles, mut warnings) = needles_for(call.credential)?;
         let deadline = Instant::now() + call.limits.deadline;
-        let run = self.hops(&call, &needles, &mut warnings, deadline);
+        let run = self.hops(pooling, &call, &needles, &mut warnings, deadline);
         let outcome = match tokio::time::timeout_at(deadline, run).await {
             Ok(outcome) => outcome,
             Err(_) => Err(Refusal::from(Code::HostTimeout)),
@@ -132,6 +123,7 @@ impl Broker {
 
     async fn hops(
         &self,
+        pooling: Pooling<'_>,
         call: &Call<'_>,
         needles: &Needles,
         warnings: &mut Vec<Warning>,
@@ -182,11 +174,6 @@ impl Broker {
             let Outgoing {
                 target, headers, ..
             } = outgoing;
-            let screened =
-                screen(&url, call.binding, &self.profile, self.resolver.as_ref()).await?;
-            dialed_private |= screened.private;
-            let dialed = dial(&url, &screened.addrs, &self.trust, self.connect.as_ref()).await?;
-            tracing::debug!(host = %url.host(), port = url.port(), method = %method, hop, "dialed");
             let wire = Wire {
                 method: method.clone(),
                 url: &url,
@@ -194,7 +181,10 @@ impl Broker {
                 headers,
                 body: body.clone(),
             };
-            let response = send(dialed, wire).await?;
+            let (response, mut held, private) =
+                self.exchange(pooling, &url, call.binding, wire).await?;
+            dialed_private |= private;
+            tracing::debug!(host = %url.host(), port = url.port(), method = %method, hop, "dialed");
             let status = response.status().as_u16();
             tracing::debug!(host = %url.host(), status, "answered");
             let location = response
@@ -221,7 +211,7 @@ impl Broker {
                     let decoder = Decoder::for_encoding(encoding)?;
                     let (headers, header_hits) = filter_response(&head.headers, needles);
                     let (final_url, url_hits) = needles.scrub_str(url.as_str());
-                    let body = Body::new(
+                    let mut body = Body::new(
                         incoming,
                         decoder,
                         Redactor::new(needles.clone()),
@@ -229,6 +219,12 @@ impl Broker {
                         call.limits.idle,
                         deadline,
                     );
+                    body.hold(held.take());
+                    let upstream_session = head
+                        .headers
+                        .get(SESSION_HEADER)
+                        .and_then(|value| value.to_str().ok())
+                        .map(|value| needles.scrub_str(value).0);
                     let facts = TaintFacts {
                         session_tainted: call.session_tainted,
                         credential: call.credential.is_some(),
@@ -242,12 +238,33 @@ impl Broker {
                         final_url,
                         body,
                         warnings: std::mem::take(warnings),
+                        upstream_session,
                         facts,
                     });
                 }
             }
         }
         Err(Code::HostRedirectLimit.into())
+    }
+}
+
+impl Broker {
+    /// One hop: on a pooled connection, or on one of its own screened and dialed here.
+    async fn exchange(
+        &self,
+        pooling: Pooling<'_>,
+        url: &BoundUrl,
+        binding: &Binding,
+        wire: Wire<'_>,
+    ) -> Result<(http::Response<hyper::body::Incoming>, Option<Held>, bool), Refusal> {
+        if let Some((pool, scope)) = pooling {
+            let (response, held, private) = pool.exchange(self, scope, url, binding, wire).await?;
+            return Ok((response, Some(held), private));
+        }
+        let screened = screen(url, binding, &self.profile, self.resolver.as_ref()).await?;
+        let dialed = dial(url, &screened.addrs, &self.trust, self.connect.as_ref()).await?;
+        let response = handshake(dialed).await?.send(wire).await?;
+        Ok((response, None, screened.private))
     }
 }
 
