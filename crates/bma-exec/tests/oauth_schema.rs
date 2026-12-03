@@ -57,6 +57,14 @@ fn each_message_validates_and_unknown_fields_do_not() {
             "token_endpoint": "https://auth.example.com/token",
             "resource": "https://mcp.example.com/mcp", "code": "code", "verifier": "verifier",
             "redirect_uri": "https://app.example.com/cb", "client_id": "client",
+            "binding": {
+                "reference": "bma://oauth-binding",
+                "item": "0192f0c0-7777-7000-8000-000000000030",
+                "items": [{
+                    "item_id": "0192f0c0-7777-7000-8000-000000000030", "version": 1,
+                    "vault": "private", "ciphertext": "AA", "signer": "AA", "signature": "AA",
+                }],
+            },
         }),
         json!({
             "v": 1, "org": "0192f0c0-1111-7000-8000-000000000001",

@@ -65,6 +65,48 @@ pub async fn resolve(exec: &Executor, request: &ExecRequest) -> Result<Option<Re
     Ok(Some(resolved))
 }
 
+/// A sealed reference carried by a message other than an `ExecRequest` (an OAuth client secret,
+/// a connection's binding item): its text, item, control fields and sealed items.
+pub(crate) struct WireRef<'a> {
+    pub reference: &'a str,
+    pub item: bma_types::ItemId,
+    pub control: SecretControl,
+    pub items: &'a [WireItem],
+}
+
+/// Resolves `wire` in `org` for `connection`, with no row hosts and no fallback.
+///
+/// # Errors
+///
+/// The resolver's refusals, `X_BROKER_REQUEST_INVALID` for an item that cannot be read.
+pub(crate) async fn resolve_wire(
+    exec: &Executor,
+    org: OrgId,
+    connection: bma_types::ConnectionId,
+    wire: &WireRef<'_>,
+) -> Result<Resolved, Refusal> {
+    let reference = secret_ref(wire.reference, wire.item)?;
+    let items = sealed_items(org, wire.items)?;
+    let current = current_of(wire.items);
+    let control = wire.control;
+    let deadline = Instant::now() + SOURCE_DEADLINE;
+    with_resolver(exec, move |resolver, cache| {
+        let input = ResolveInput {
+            org,
+            connection_id: connection,
+            reference: &reference,
+            fallback: &[],
+            control,
+            row_hosts: &[],
+            items: &items,
+            current: &current,
+            deadline,
+        };
+        Ok(resolver.resolve(&input, cache)?)
+    })
+    .await
+}
+
 /// Runs `run` on the blocking pool with this executor's resolver and value cache: a vendor
 /// source is a child process with a deadline. The cache locks itself only to look up and store,
 /// so concurrent calls never wait on each other's vendor fetch.

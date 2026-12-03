@@ -2,10 +2,12 @@
 //! statements that are `admin` whatever the parser makes of them. It reads `sqlparser`'s tokens,
 //! so a keyword inside a string, a quoted identifier, a comment or a dollar-quoted body is never
 //! a keyword here. MySQL's executable comments (`/*!50000 DROP TABLE t */`) are expanded by the
-//! tokenizer of the MySQL dialect: what the server runs, this reads.
+//! tokenizer of the MySQL dialect: what the server runs, this reads. MariaDB's own form
+//! (`/*M!100100 DELETE FROM t */`), or any other comment that still opens with `!` after the
+//! tokenizer, is code this cannot read: it makes the statement `unknown`.
 
-use sqlparser::dialect::Dialect as SqlDialect;
-use sqlparser::tokenizer::{Token, Tokenizer};
+use sqlparser::dialect::{Dialect as SqlDialect, MySqlDialect};
+use sqlparser::tokenizer::{Token, Tokenizer, Whitespace};
 
 /// What the tokens say.
 pub(crate) struct Lexed {
@@ -15,6 +17,8 @@ pub(crate) struct Lexed {
     pub keyword: String,
     /// The tokens alone make it `admin`.
     pub admin: bool,
+    /// A MySQL-dialect comment the server may run (`/*M!...*/`): the statement is `unknown`.
+    pub executable: bool,
 }
 
 /// First words that are `admin` on their own.
@@ -81,9 +85,15 @@ pub(crate) fn lex(dialect: &dyn SqlDialect, sql: &str) -> Option<Lexed> {
     let mut open = false;
     let mut first: Vec<String> = Vec::new();
     let mut words: Vec<String> = Vec::new();
+    let mut executable = false;
+    let mysql = dialect.is::<MySqlDialect>();
     for token in &tokens {
         match token {
             Token::SemiColon => open = false,
+            Token::Whitespace(Whitespace::MultiLineComment(text)) if mysql => {
+                let head = text.trim_start().to_ascii_uppercase();
+                executable |= head.starts_with("M!") || head.starts_with('!');
+            }
             Token::Whitespace(_) | Token::EOF => {}
             other => {
                 if !open {
@@ -106,6 +116,7 @@ pub(crate) fn lex(dialect: &dyn SqlDialect, sql: &str) -> Option<Lexed> {
         statements,
         keyword: keyword(&first),
         admin: is_admin(&first, &words),
+        executable,
     })
 }
 

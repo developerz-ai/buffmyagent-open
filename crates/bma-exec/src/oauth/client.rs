@@ -10,14 +10,13 @@
 use std::fmt;
 
 use bma_broker::{BoundUrl, Injection, Refusal, SecretBytes};
-use bma_resolve::{ResolveInput, SecretControl};
 use bma_types::{Code, ConnectionId, OrgId};
 
 use crate::executor::Executor;
 use crate::oauth::form::{Form, encoded};
 use crate::oauth::message::{ClientAuth, ClientSecret};
 use crate::oauth::token::{MAX_TOKEN, copy_secret};
-use crate::secret::{SOURCE_DEADLINE, current_of, sealed_items, secret_ref, with_resolver};
+use crate::secret::resolve_wire;
 
 /// A resolved client secret and how it is sent. `Debug` prints the method only.
 pub struct ClientCredential {
@@ -50,29 +49,7 @@ pub(crate) async fn resolve(
     spec: &ClientSecret,
     token_endpoint: &BoundUrl,
 ) -> Result<ClientCredential, Refusal> {
-    let reference = secret_ref(&spec.reference, spec.item)?;
-    let items = sealed_items(org, &spec.items)?;
-    let current = current_of(&spec.items);
-    let control = SecretControl {
-        revoked: spec.revoked,
-        expires_at: spec.expires_at,
-    };
-    let deadline = std::time::Instant::now() + SOURCE_DEADLINE;
-    let resolved = with_resolver(exec, move |resolver, cache| {
-        let input = ResolveInput {
-            org,
-            connection_id: connection,
-            reference: &reference,
-            fallback: &[],
-            control,
-            row_hosts: &[],
-            items: &items,
-            current: &current,
-            deadline,
-        };
-        Ok(resolver.resolve(&input, cache)?)
-    })
-    .await?;
+    let resolved = resolve_wire(exec, org, connection, &spec.wire()).await?;
     // Only where its own sealed binding allows: the token endpoint must be one of its hosts.
     resolved.binding.check(token_endpoint)?;
     let secret = client_secret(resolved.secret)?;

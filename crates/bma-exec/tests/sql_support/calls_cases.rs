@@ -1,5 +1,5 @@
-//! Part of `classify_cases.rs`: `EXPLAIN` options, and function calls the parser cannot see
-//! into (slice 10, step 5): `Classified.calls_functions` is set for a call off
+//! Part of `classify_cases.rs`: `EXPLAIN` options, definitions replaced in place, MariaDB's
+//! executable comments, and function calls the parser cannot see into (slice 10, step 5): `Classified.calls_functions` is set for a call off
 //! `bma_exec::sql::PURE_FUNCTIONS`, and the class itself stays.
 
 use bma_exec::message::Dialect::{Mysql, Postgres};
@@ -18,6 +18,12 @@ fn a_call_outside_the_pure_list_is_seen() {
         (Postgres, "SELECT * FROM t WHERE id = f()", "read"),
         (Postgres, "WITH x AS (SELECT f()) SELECT * FROM x", "read"),
         (Postgres, "INSERT INTO t VALUES (f())", "write"),
+        // `nextval` advances a sequence: not pure.
+        (
+            Postgres,
+            "INSERT INTO t (id) VALUES (nextval('s'))",
+            "write",
+        ),
         (
             Postgres,
             "CREATE TABLE u AS SELECT dblink_exec('x', 'y')",
@@ -43,7 +49,6 @@ fn a_call_outside_the_pure_list_is_seen() {
             Postgres,
             "SELECT date_trunc('day', ts), jsonb_build_object('a', 1) FROM t",
         ),
-        (Postgres, "INSERT INTO t (id) VALUES (nextval('s'))"),
         (Postgres, "EXPLAIN SELECT my_func()"),
         (Mysql, "SELECT IFNULL(a, 0), DATE_FORMAT(b, '%Y') FROM t"),
     ] {
@@ -93,5 +98,42 @@ fn explain_keeps_its_statement_class_unless_every_option_only_plans() {
     ];
     for (dialect, sql, want) in cases {
         assert_eq!(classify(*dialect, sql).class, *want, "{sql}");
+    }
+}
+
+#[test]
+fn replacing_a_definition_and_hidden_code_are_not_ddl_or_read() {
+    for (dialect, sql, want) in [
+        (
+            Postgres,
+            "CREATE OR REPLACE VIEW v AS SELECT 1",
+            "destructive",
+        ),
+        (Postgres, "CREATE VIEW v AS SELECT 1", "ddl"),
+        (
+            Postgres,
+            "CREATE OR REPLACE FUNCTION f() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql",
+            "destructive",
+        ),
+        (
+            Postgres,
+            "CREATE OR REPLACE TRIGGER tr AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()",
+            "destructive",
+        ),
+        (Postgres, "ALTER VIEW v RENAME TO w", "destructive"),
+        (Mysql, "CREATE OR REPLACE VIEW v AS SELECT 1", "destructive"),
+        (Mysql, "ALTER VIEW v AS SELECT 2", "destructive"),
+        // MariaDB runs `/*M!...*/`; the parser reads a comment.
+        (
+            Mysql,
+            "/*M!DELETE FROM t WHERE id IN*/ (SELECT 1)",
+            "unknown",
+        ),
+        (Mysql, "SELECT 1 /*M!, evil() */", "unknown"),
+        (Mysql, "SELECT 1 /*M!100100 , evil() */", "unknown"),
+        (Mysql, "SELECT 1 /* M is a letter */", "read"),
+        (Postgres, "SELECT 1 /*M! not run by Postgres */", "read"),
+    ] {
+        assert_eq!(classify(dialect, sql).class, want, "{sql}");
     }
 }

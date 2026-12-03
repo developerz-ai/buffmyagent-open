@@ -116,6 +116,45 @@ fn past_the_deadline_the_whole_process_group_is_killed() {
     let pid = dir.read("grandchild").trim().to_owned();
     assert!(!pid.is_empty());
     // Killed: gone, or a zombie waiting for init to reap it. Never still sleeping.
+    assert!(
+        !grandchild_alive(&pid),
+        "the grandchild {pid} outlived the deadline"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_grandchild_holding_stdout_after_a_clean_exit_is_killed_and_the_answer_returns() {
+    let dir = Dir::new("op-held-stdout");
+    // The grandchild inherits stdout and keeps it open; the CLI answers and exits 0.
+    let op = fake_op(
+        &dir,
+        "/bin/sleep 30 &\necho $! > \"$D/grandchild\"\nprintf '%s' 'not-a-real-op-value'",
+    );
+    let started = Instant::now();
+    let value = op
+        .fetch(
+            "agents/example/credential",
+            &token(&op_token()),
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+    assert_eq!(value.expose(), b"not-a-real-op-value");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    let pid = dir.read("grandchild").trim().to_owned();
+    assert!(
+        !grandchild_alive(&pid),
+        "the grandchild {pid} outlived the call"
+    );
+}
+
+/// True while `pid` lives and is not a zombie, waiting up to 2 s for it to go.
+#[cfg(target_os = "linux")]
+fn grandchild_alive(pid: &str) -> bool {
     let alive = || {
         std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
             !stat
@@ -130,5 +169,5 @@ fn past_the_deadline_the_whole_process_group_is_killed() {
     while alive() && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert!(!alive(), "the grandchild {pid} outlived the deadline");
+    alive()
 }

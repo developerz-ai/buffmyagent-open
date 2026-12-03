@@ -61,6 +61,9 @@ pub(crate) async fn renew(
     if held.version != stale {
         return Ok(held);
     }
+    if held.set.revoked {
+        return Err(Code::SecretRevoked.into());
+    }
     let set = &held.set;
     let client = or_sealed(client, set.client.as_ref());
     let form = set.refresh_form(client.as_ref())?;
@@ -71,7 +74,22 @@ pub(crate) async fn renew(
         client_id: set.client_id.clone(),
         resource: set.resource.clone(),
     };
-    let renewed = endpoint::granted(&answer)?.into_set(exec.now(), origin, Some(set), client);
+    let granted = match endpoint::granted(&answer) {
+        Ok(granted) => granted,
+        Err(refusal) => {
+            // `invalid_grant`: the refresh token is dead. Kept as revoked, so the next call
+            // answers at once instead of posting it again. A lost race here changes nothing: the
+            // other writer's set is the newer one.
+            if refusal.code == Code::SecretRevoked {
+                let _ = custody
+                    .vault
+                    .put(key, Some(stale), set.revoked_copy())
+                    .await;
+            }
+            return Err(refusal);
+        }
+    };
+    let renewed = granted.into_set(exec.now(), origin, Some(set), client);
     custody.vault.put(key, Some(stale), renewed).await?;
     let written = current(custody, key).await;
     drop(guard);
@@ -83,8 +101,8 @@ async fn for_call(
     exec: &Executor,
     custody: &OAuthCustody,
     key: &TokenKey,
+    held: Current,
 ) -> Result<Current, Refusal> {
-    let held = current(custody, key).await?;
     let now = exec.now();
     if !held.set.expiring(now, EXPIRY_SKEW_SECONDS) {
         return Ok(held);
@@ -115,8 +133,11 @@ pub(crate) struct CallToken {
 ///
 /// # Errors
 ///
-/// `X_SECRET_REVOKED` when the row says so, `X_SECRET_NOT_FOUND` for an `oauth-` reference
-/// custody does not hold, and the refresh's refusals.
+/// `X_SECRET_REVOKED` when the row says so or the provider did (`invalid_grant`),
+/// `X_SECRET_EXPIRED` past the row's `expires_at` (less [`EXPIRY_SKEW_SECONDS`]),
+/// `X_SECRET_NOT_FOUND` for an `oauth-` reference custody does not hold,
+/// `X_SECRET_BINDING_MISMATCH` when the row's hosts do not agree with the set's sealed hosts
+/// (nothing is sent then), and the refresh's refusals.
 pub(crate) async fn call_token(
     exec: &Executor,
     request: &ExecRequest,
@@ -130,12 +151,26 @@ pub(crate) async fn call_token(
     if spec.revoked {
         return Err(Code::SecretRevoked.into());
     }
+    let skew = bma_resolve::resolver::EXPIRY_SKEW_SECONDS;
+    if spec
+        .expires_at
+        .is_some_and(|at| exec.now().saturating_add(skew) >= at)
+    {
+        return Err(Code::SecretExpired.into());
+    }
     let key = TokenKey {
         org: request.org,
         connection: request.connection.id,
         name,
     };
-    let held = for_call(exec, custody, &key).await?;
+    let held = current(custody, &key).await?;
+    if held.set.revoked {
+        return Err(Code::SecretRevoked.into());
+    }
+    if !held.set.row_agrees(&request.connection.hosts) {
+        return Err(Code::SecretBindingMismatch.into());
+    }
+    let held = for_call(exec, custody, &key, held).await?;
     let resolved = resolved(&held, spec.item)?;
     let token = CallToken {
         key,
@@ -171,7 +206,7 @@ fn resolved(held: &Current, item: ItemId) -> Result<Resolved, Refusal> {
         binding: held.set.access_binding()?,
         database: None,
         inject: Injection::OauthAccessToken,
-        tags: Vec::new(),
+        tags: held.set.tags.clone(),
         item_id: item,
         version: held.version,
         answered_by: 0,

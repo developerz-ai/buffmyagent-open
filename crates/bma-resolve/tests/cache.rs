@@ -35,6 +35,27 @@ fn resolve_with(
     items: &[bma_resolve::SealedItem],
     item: u8,
 ) {
+    let current = current_of(items);
+    let value = try_resolve(clock, source, cache, items, &current, item).unwrap();
+    assert_eq!(value, FETCHED);
+}
+
+/// Every item at its sealed version, as the app sends it.
+fn current_of(items: &[bma_resolve::SealedItem]) -> Vec<(bma_types::ItemId, u64)> {
+    items
+        .iter()
+        .map(|item| (item.address.item, item.address.version))
+        .collect()
+}
+
+fn try_resolve(
+    clock: &FakeClock,
+    source: &dyn Source,
+    cache: &Cache,
+    items: &[bma_resolve::SealedItem],
+    current: &[(bma_types::ItemId, u64)],
+    item: u8,
+) -> Result<Vec<u8>, Code> {
     let helper = helper();
     let keyring = HelperKeyring::new(&helper, &WRITERS);
     let resolver = Resolver {
@@ -55,20 +76,12 @@ fn resolve_with(
         control: SecretControl::default(),
         row_hosts: &[],
         items,
-        // Every item at its sealed version, as the app sends it. Leaked: test lifetime only.
-        current: Box::leak(
-            items
-                .iter()
-                .map(|item| (item.address.item, item.address.version))
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        ),
+        current,
         deadline: Instant::now() + Duration::from_secs(10),
     };
-    assert_eq!(
-        resolver.resolve(&input, cache).unwrap().secret.expose(),
-        FETCHED
-    );
+    resolver
+        .resolve(&input, cache)
+        .map(|resolved| resolved.secret.expose().to_vec())
 }
 
 fn items(count: u8) -> Vec<bma_resolve::SealedItem> {
@@ -179,4 +192,39 @@ fn a_stalled_source_does_not_hold_up_another_call_on_the_same_cache() {
         );
     });
     assert_eq!(cache.len(), 2);
+}
+
+#[test]
+fn a_cached_value_needs_the_adapter_as_the_app_holds_it_now() {
+    let world = (
+        FakeClock(Cell::new(1_000)),
+        FakeSource::answering(Ok(FETCHED)),
+    );
+    let cache = Cache::new();
+    let mut items = items(1);
+    call(&world, &cache, &items, 1);
+    assert_eq!(world.1.calls.borrow().len(), 1);
+    // The adapter withdrawn (no current version): refused, the cache is not served.
+    let withdrawn: Vec<_> = current_of(&items)
+        .into_iter()
+        .filter(|(id, _)| *id != item_id(0))
+        .collect();
+    let refused = try_resolve(&world.0, &world.1, &cache, &items, &withdrawn, 1);
+    assert_eq!(refused.unwrap_err(), bma_types::Code::SecretVersionConflict);
+    // The adapter rotated to version 2: the cached value is not reused, the new token fetches.
+    items[0] = sealed_at(
+        ORG,
+        item_id(0),
+        2,
+        &plain(value(b"not-a-real-rotated-token"), "my.1password.com"),
+        &helper(),
+    );
+    call(&world, &cache, &items, 1);
+    let calls = world.1.calls.borrow();
+    assert_eq!(calls.len(), 2, "a rotated adapter is a cache miss");
+    assert_eq!(calls[1].1, b"not-a-real-rotated-token");
+    drop(calls);
+    // Evicting the adapter drops every value it fetched.
+    cache.evict(item_id(0));
+    assert!(cache.is_empty());
 }

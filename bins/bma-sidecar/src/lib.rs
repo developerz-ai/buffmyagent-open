@@ -29,6 +29,6 @@ pub mod tokens;
 pub mod wiring;
 
 pub use config::{Config, ConfigError, ProbeConfig};
-pub use http::{AppState, ROUTES, metrics_router, router};
+pub use http::{AppState, Limits, ROUTES, metrics_router, router};
 pub use keys::{ManagedKeyring, NoKeyService, SystemClock};
 pub use tokens::AppTokens;

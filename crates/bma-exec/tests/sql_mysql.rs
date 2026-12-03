@@ -216,6 +216,7 @@ async fn rows_come_back_as_json_with_their_types() {
     let rows = result.sql.as_ref().unwrap();
     assert_eq!((rows.row_count, rows.truncated), (3, true));
     assert_no_password(&result);
+    sql_support::cases::mysql_literals_read_as_classified(&mut db, &place(&parts)).await;
 }
 
 #[tokio::test]
@@ -233,8 +234,9 @@ async fn the_probe_warns_a_read_connection_whose_role_can_write() {
         json!([]),
         json!({}),
     );
-    let parsed = bma_exec::parse(&serde_json::to_vec(&call).unwrap()).unwrap();
-    let report = bma_exec::sql::probe(&helper(), &parsed).await.unwrap();
+    let mut call = call;
+    call["request"] = json!({ "dialect": "mysql" });
+    let report = sql_support::probe(&call).await.unwrap();
     assert!(!report.is_superuser && report.can_write_any, "{report:?}");
     assert_eq!(report.warnings, [bma_exec::sql::WRITE_WARNING]);
 }

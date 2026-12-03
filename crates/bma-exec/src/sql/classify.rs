@@ -97,6 +97,7 @@ pub fn classify(dialect: Dialect, sql: &str) -> Classified {
         statements: 1,
         keyword: String::new(),
         admin: false,
+        executable: false,
     });
     let mut walk = Walk::default();
     let class = match Parser::parse_sql(parser_dialect, sql) {
@@ -106,7 +107,11 @@ pub fn classify(dialect: Dialect, sql: &str) -> Classified {
         }
         _ => Class::Unknown,
     };
-    let class = if lexed.admin { Class::Admin } else { class };
+    let class = match (lexed.admin, lexed.executable) {
+        (true, _) => Class::Admin,
+        (false, true) => Class::Unknown,
+        (false, false) => class,
+    };
     Classified {
         class: class.as_str().to_owned(),
         statement: lexed.keyword,

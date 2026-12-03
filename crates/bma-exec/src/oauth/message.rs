@@ -11,8 +11,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use bma_resolve::SecretControl;
+
 use crate::message::WireItem;
 use crate::schema::Uuid;
+use crate::secret::WireRef;
 
 /// `oauth.exchange`: one authorization code to trade at the token endpoint. No `Debug`: it
 /// carries the code and the PKCE verifier.
@@ -45,10 +48,62 @@ pub struct ExchangeRequest {
     pub redirect_uri: String,
     /// The client id: our client ID metadata document's URL, or one the person pasted.
     pub client_id: String,
+    /// The connector's sealed item: its sealed binding must admit `resource` and
+    /// `token_endpoint` (plan step 4: the binding hosts are the resource server host and the
+    /// token endpoint host), else `X_HOST_NOT_BOUND` before the token endpoint is dialed. The
+    /// person's vault wrote it, so the app cannot widen it. Its tags go with the set.
+    pub binding: SealedRef,
     /// A confidential client's secret, when the client has one. Kept with the sealed set, so
     /// every later refresh and revocation authenticates with it too.
     #[serde(default)]
     pub client_secret: Option<ClientSecret>,
+}
+
+/// A sealed item named by a message, with what the resolver needs to open it.
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SealedRef {
+    /// `bma://` text.
+    pub reference: String,
+    /// The sealed item.
+    #[schemars(with = "Uuid")]
+    pub item: ItemId,
+    /// Revoked by a person.
+    #[serde(default)]
+    pub revoked: bool,
+    /// Unix seconds.
+    #[serde(default)]
+    pub expires_at: Option<u64>,
+    /// The sealed items, each at the version the app holds current.
+    pub items: Vec<WireItem>,
+}
+
+impl SealedRef {
+    pub(crate) fn wire(&self) -> WireRef<'_> {
+        WireRef {
+            reference: &self.reference,
+            item: self.item,
+            control: SecretControl {
+                revoked: self.revoked,
+                expires_at: self.expires_at,
+            },
+            items: &self.items,
+        }
+    }
+}
+
+impl ClientSecret {
+    pub(crate) fn wire(&self) -> WireRef<'_> {
+        WireRef {
+            reference: &self.reference,
+            item: self.item,
+            control: SecretControl {
+                revoked: self.revoked,
+                expires_at: self.expires_at,
+            },
+            items: &self.items,
+        }
+    }
 }
 
 /// How a confidential client authenticates at the token endpoint (RFC 6749 section 2.3.1, the

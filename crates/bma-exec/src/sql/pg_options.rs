@@ -63,6 +63,10 @@ pub fn options(session: &Session<'_>, addr: IpAddr) -> Result<PgConnectOptions, 
         .ssl_mode(ssl)
         .statement_cache_capacity(0)
         .disable_statement_logging();
+    // The server reads `'a\'` as the classifier does: a database or role setting of
+    // `standard_conforming_strings = off` would end the literal elsewhere. A startup option wins
+    // over both.
+    let options = options.options([("standard_conforming_strings", "on")]);
     Ok(if session.read_only {
         options.options([("default_transaction_read_only", "on")])
     } else {
@@ -140,7 +144,7 @@ mod tests {
                 assert_eq!(options.get_application_name(), Some("buffmyagent"));
                 assert_eq!(
                     options.get_options(),
-                    Some("-c default_transaction_read_only=on")
+                    Some("-c standard_conforming_strings=on -c default_transaction_read_only=on")
                 );
                 assert!(!format!("{options:?}").contains("evil"));
             }

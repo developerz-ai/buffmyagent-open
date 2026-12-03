@@ -15,7 +15,7 @@ use bma_vault::{Content, ExternalRef, ExternalSource, ItemBinding, ItemPlain, op
 use crate::cache::{Cache, CacheKey, Clock};
 use crate::convert;
 use crate::input::{ResolveInput, Resolved, SecretRef, Source};
-use crate::keyring::Keyring;
+use crate::keyring::{Keyring, SealedItem};
 use crate::reference::Reference;
 
 /// How far an executor's clock may be behind: a secret this close to its expiry is expired.
@@ -74,7 +74,8 @@ impl Resolver<'_> {
         Err(last)
     }
 
-    fn open(&self, input: &ResolveInput<'_>, item: ItemId) -> Result<(ItemPlain, CacheKey), Code> {
+    /// The one sealed version of `item`, and it is the one the app holds current. No decryption.
+    fn sealed<'i>(input: &'i ResolveInput<'_>, item: ItemId) -> Result<&'i SealedItem, Code> {
         let mut found = input
             .items
             .iter()
@@ -92,6 +93,11 @@ impl Resolver<'_> {
         if *version != sealed.address.version {
             return Err(Code::SecretVersionConflict);
         }
+        Ok(sealed)
+    }
+
+    fn open(&self, input: &ResolveInput<'_>, item: ItemId) -> Result<(ItemPlain, CacheKey), Code> {
+        let sealed = Self::sealed(input, item)?;
         let key = self.keyring.item_key(sealed)?;
         let plain = open_item(&sealed.address, &sealed.ciphertext, &key)?;
         Ok((plain, CacheKey::of(sealed)))
@@ -149,9 +155,12 @@ impl Resolver<'_> {
         now: u64,
         depth: usize,
     ) -> Result<SecretBytes, Code> {
-        // A hit returns within the 60 seconds after a fetch even if the adapter changed since:
-        // no token is sent, and `secret.evict` drops the entry at once.
-        if let Some(value) = cache.get(key, now) {
+        // The adapter as the app holds it now is part of the key: a hit needs the same adapter
+        // version and ciphertext, checked before the cache is read. A withdrawn or rotated
+        // adapter misses (or refuses), and `secret.evict` of either item drops the entry.
+        let adapter_item = Self::sealed(input, external.adapter_item)?;
+        let key = key.clone().with_adapter(adapter_item);
+        if let Some(value) = cache.get(&key, now) {
             return Ok(value);
         }
         // The sealed path, not the row's copy, is what is fetched: it must keep the grammar.
@@ -187,7 +196,7 @@ impl Resolver<'_> {
             return Err(Code::SecretBindingMismatch);
         }
         let value = source.fetch(&external.path, &token.secret, input.deadline)?;
-        cache.put(key.clone(), &value, now);
+        cache.put(key, &value, now);
         Ok(value)
     }
 }

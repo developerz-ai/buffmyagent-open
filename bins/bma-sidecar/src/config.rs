@@ -12,6 +12,7 @@
 //! | `BROKER_PROBE_TARGETS` | `probe-egress`: comma-separated `host:port` that must not connect | |
 //! | `BROKER_PROBE_RELAY` | `probe-egress`: the relay's `host:port`, which must connect (slice 24) | none |
 //! | `POD_NAME`, `HOSTNAME` | The replica name handles carry | random |
+//! | `BROKER_MAX_IN_FLIGHT` | `/v1` calls one replica runs at once; past it 503 `X_HELPER_BUSY` | `256` |
 //! | `BROKER_SCRATCH_DIR` | An absolute, writable directory for each `op` call's `HOME`. With a read-only root the pod mounts an `emptyDir` here (plan 112) | `/tmp` |
 //!
 //! `BROKER_EGRESS_ADDRS` (slice 22) and the key service settings (slice 25) are read by those
@@ -24,6 +25,7 @@ use std::str::FromStr;
 use bma_broker::Cidr;
 use zeroize::Zeroizing;
 
+use crate::http::Limits;
 use crate::tokens::{AppTokens, MIN_TOKEN_BYTES};
 
 /// `BROKER_SCRATCH_DIR` when unset.
@@ -42,6 +44,8 @@ pub struct Config {
     pub deny: Vec<Cidr>,
     /// The replica's name, when the environment gives one.
     pub replica: Option<String>,
+    /// The in-flight limit and the body-read timeout (30 s, fixed).
+    pub limits: Limits,
     /// Where each `op` call's `HOME` is made. Checked writable at start when `op` is installed.
     pub scratch: PathBuf,
 }
@@ -78,6 +82,9 @@ pub enum ConfigError {
     /// A range that does not parse.
     #[error("BROKER_DENY_CIDRS must be comma-separated address/length ranges")]
     BadCidr,
+    /// An in-flight limit that is not a whole number from 1.
+    #[error("BROKER_MAX_IN_FLIGHT must be a whole number from 1")]
+    BadInFlight,
     /// A scratch directory that is not an absolute path.
     #[error("BROKER_SCRATCH_DIR must be an absolute path")]
     BadScratch,
@@ -120,12 +127,20 @@ impl Config {
         if !scratch.is_absolute() {
             return Err(ConfigError::BadScratch);
         }
+        let mut limits = Limits::default();
+        if let Some(text) = vars.get("BROKER_MAX_IN_FLIGHT") {
+            limits.max_in_flight = match usize::from_str(text.trim()) {
+                Ok(max) if max > 0 => max,
+                _ => return Err(ConfigError::BadInFlight),
+            };
+        }
         Ok(Self {
             port: port(vars, "PORT", 8443)?,
             metrics_port: port(vars, "METRICS_PORT", 9090)?,
             tokens,
             deny,
             replica,
+            limits,
             scratch,
         })
     }

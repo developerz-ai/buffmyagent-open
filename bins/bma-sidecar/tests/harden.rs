@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+use bma_sidecar::Limits;
 use bma_sidecar::config::{Config, ConfigError, ProbeConfig};
 use bma_sidecar::harden::{HardenError, refuse_database_env};
 use bma_sidecar::probe::{self, Reach};
@@ -100,12 +101,20 @@ fn config_takes_the_tokens_out_and_checks_every_value() {
     );
     assert!(config.tokens.admits(TOKEN.as_bytes()));
     assert_eq!(config.scratch, Path::new("/tmp"));
+    assert_eq!(config.limits, Limits::default());
+    assert_eq!(config.limits.max_in_flight, 256);
     let set = Config::from_vars(&mut vars(&[
         ("BROKER_APP_TOKEN", TOKEN),
         ("BROKER_SCRATCH_DIR", "/scratch"),
     ]))
     .unwrap();
     assert_eq!(set.scratch, Path::new("/scratch"));
+    let busy = Config::from_vars(&mut vars(&[
+        ("BROKER_APP_TOKEN", TOKEN),
+        ("BROKER_MAX_IN_FLIGHT", "8"),
+    ]))
+    .unwrap();
+    assert_eq!(busy.limits.max_in_flight, 8);
     assert_eq!(format!("{:?}", config.tokens), "AppTokens(..)");
     let cases: &[(&[(&str, &str)], ConfigError)] = &[
         (
@@ -130,6 +139,10 @@ fn config_takes_the_tokens_out_and_checks_every_value() {
         (
             &[("BROKER_APP_TOKEN", TOKEN), ("BROKER_SCRATCH_DIR", "tmp")],
             ConfigError::BadScratch,
+        ),
+        (
+            &[("BROKER_APP_TOKEN", TOKEN), ("BROKER_MAX_IN_FLIGHT", "0")],
+            ConfigError::BadInFlight,
         ),
     ];
     for (pairs, expected) in cases {

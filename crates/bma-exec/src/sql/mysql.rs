@@ -28,6 +28,11 @@ use super::mysql_codec;
 use super::target::{Session, Tls};
 use crate::result::SqlColumn;
 
+/// The session's `sql_mode`: MySQL 8's default, without `PIPES_AS_CONCAT`,
+/// `NO_BACKSLASH_ESCAPES`, `ANSI_QUOTES` or `ANSI`.
+const SQL_MODE: &str = "SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,\
+    NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'";
+
 /// The server's `max_execution_time` is this much later than the client's timer.
 pub const GRACE: Duration = Duration::from_millis(1500);
 
@@ -132,6 +137,10 @@ async fn transaction(
     for setup in [
         "SET SESSION innodb_lock_wait_timeout = 5",
         "SET SESSION lock_wait_timeout = 5",
+        // The server must read quotes and backslashes as the classifier did: a global
+        // `NO_BACKSLASH_ESCAPES` or `ANSI_QUOTES` (or `ANSI`) would end a string literal where
+        // the classifier saw it go on. The mode is pinned, the server's default otherwise.
+        SQL_MODE,
         // A read session refuses DDL too: `START TRANSACTION READ ONLY` alone does not, since
         // MySQL commits the transaction before a DDL statement and runs it outside.
         if session.read_only {
@@ -159,11 +168,10 @@ async fn transaction(
             } else {
                 "COMMIT"
             };
-            sqlx::raw_sql(end)
-                .execute(&mut connection)
-                .await
-                .map_err(failed)?;
+            let ended = sqlx::raw_sql(end).execute(&mut connection).await;
+            // The end ran or failed: either way nothing of the call is left to cancel.
             disarm(guard);
+            ended.map_err(failed)?;
             let _ = connection.close().await;
             Ok(collected)
         }

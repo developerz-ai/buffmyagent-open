@@ -268,30 +268,3 @@ async fn custody_is_per_connection_and_refusals_are_coded() {
     let refused = bma_exec::oauth::exchange(&plain, &exchange_body("attempt-0003")).await;
     assert_eq!(refused.unwrap_err().code, Code::HelperUnsupported);
 }
-
-#[test]
-fn the_sealed_value_is_the_jcs_token_set_and_debug_prints_no_token() {
-    use bma_broker::{BoundUrl, SecretBytes};
-    let set = bma_exec::oauth::TokenSet {
-        access_token: SecretBytes::new(ACCESS_1.into()),
-        refresh_token: Some(SecretBytes::new(REFRESH_1.into())),
-        token_type: "Bearer".into(),
-        expires_at: Some(1_900_003_600),
-        scope: None,
-        token_endpoint: BoundUrl::parse(oauth_provider::TOKEN_URL).unwrap(),
-        client_id: "client-1".into(),
-        resource: BoundUrl::parse(oauth_provider::MCP_URL).unwrap(),
-        client: None,
-    };
-    let sealed = set.sealed_value().unwrap();
-    let expected = format!(
-        r#"{{"access_token":"{ACCESS_1}","client_id":"client-1","expires_at":1900003600,"refresh_token":"{REFRESH_1}","scope":null,"token_endpoint":"https://auth.example.com/token","token_type":"Bearer"}}"#
-    );
-    assert_eq!(String::from_utf8(sealed.to_vec()).unwrap(), expected);
-    let back = bma_exec::oauth::TokenSet::from_sealed_value(&sealed, set.resource.clone()).unwrap();
-    assert_eq!(back.sealed_value().unwrap().to_vec(), sealed.to_vec());
-    no_token_in(&format!("{set:?} {back:?}"));
-    let wrong = br#"{"access_token":"a","extra":1}"#;
-    let refused = bma_exec::oauth::TokenSet::from_sealed_value(wrong, set.resource.clone());
-    assert_eq!(refused.unwrap_err().code, Code::SecretFormatUnsupported);
-}

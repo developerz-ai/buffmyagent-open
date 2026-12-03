@@ -127,11 +127,10 @@ async fn transaction(
             } else {
                 "COMMIT"
             };
-            sqlx::raw_sql(end)
-                .execute(&mut connection)
-                .await
-                .map_err(failed)?;
+            let ended = sqlx::raw_sql(end).execute(&mut connection).await;
+            // The end ran or failed: either way nothing of the call is left to cancel.
             disarm(guard);
+            ended.map_err(failed)?;
             let _ = connection.close().await;
             Ok(collected)
         }

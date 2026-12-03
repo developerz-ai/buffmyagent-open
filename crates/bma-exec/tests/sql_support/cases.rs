@@ -121,3 +121,74 @@ pub async fn commit_runs_inside_the_deadline(db: &mut admin::Pg, role: &str, tab
     let count = db.count(&format!("SELECT count(*) FROM {table}")).await;
     assert_eq!(count, 0, "nothing was committed");
 }
+
+/// Step 4: a `read` runs in a read-only transaction on a write connection too. `lower(1)` is on
+/// the pure list, but `lower(integer)` is not a built-in: it resolves to the role's own function
+/// (its schema is first on the search path), which writes.
+pub async fn a_read_on_a_write_connection_is_read_only(
+    db: &mut admin::Pg,
+    role: &str,
+    table: &str,
+) {
+    db.exec(&format!("CREATE SCHEMA {role} AUTHORIZATION {role}"))
+        .await;
+    db.exec(&format!(
+        "CREATE FUNCTION {role}.lower(integer) RETURNS int LANGUAGE sql VOLATILE \
+             AS $$ INSERT INTO public.{table} VALUES ($1) RETURNING n $$"
+    ))
+    .await;
+    db.exec(&format!(
+        "ALTER FUNCTION {role}.lower(integer) OWNER TO {role}"
+    ))
+    .await;
+    let call = request(
+        "postgres",
+        "write",
+        &place(db, role),
+        "SELECT lower(1)",
+        json!([]),
+        json!({}),
+    );
+    let result = run(&helper(), &call).await;
+    assert_eq!(code(&result), Some("X_SQL_READ_ONLY"), "{result:?}");
+    let count = db.count(&format!("SELECT count(*) FROM {table}")).await;
+    assert_eq!(count, 0);
+}
+
+/// A role whose `standard_conforming_strings` is off would read `'a\' -- '` as one literal and
+/// run what follows; the session's startup option keeps the server reading what the classifier
+/// read: one literal `a\`, then a comment.
+pub async fn string_literals_read_as_classified(db: &mut admin::Pg, role: &str) {
+    db.exec(&format!(
+        "ALTER ROLE {role} SET standard_conforming_strings = off"
+    ))
+    .await;
+    let sql = "SELECT 'a\\' -- ', 2";
+    let call = request(
+        "postgres",
+        "read",
+        &place(db, role),
+        sql,
+        json!([]),
+        json!({}),
+    );
+    let result = run(&helper(), &call).await;
+    assert_eq!(code(&result), None, "{result:?}");
+    let rows = result.sql.as_ref().unwrap();
+    assert_eq!(rows.rows_inline, vec![vec![Value::from("a\\")]]);
+}
+
+/// A global `sql_mode` with `NO_BACKSLASH_ESCAPES` and `ANSI_QUOTES` would end `'a\'` early and
+/// write a file; the session's pinned mode reads one literal, as the classifier did.
+pub async fn mysql_literals_read_as_classified(db: &mut admin::My, login: &Login<'_>) {
+    db.exec("SET GLOBAL sql_mode = 'NO_BACKSLASH_ESCAPES,ANSI_QUOTES'")
+        .await;
+    let sql = "SELECT 'a\\' INTO DUMPFILE \"/tmp/bma-x\" #'";
+    let call = request("mysql", "read", login, sql, json!([]), json!({}));
+    let result = run(&helper(), &call).await;
+    db.exec("SET GLOBAL sql_mode = DEFAULT").await;
+    assert_eq!(code(&result), None, "{result:?}");
+    let rows = result.sql.as_ref().unwrap();
+    let literal = "a' INTO DUMPFILE \"/tmp/bma-x\" #";
+    assert_eq!(rows.rows_inline, vec![vec![Value::from(literal)]]);
+}

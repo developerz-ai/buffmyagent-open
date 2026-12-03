@@ -10,6 +10,13 @@ use super::classify::Class;
 pub(super) fn shallow(statement: &Statement) -> (Class, bool) {
     use Statement as S;
     let class = match statement {
+        // Replacing a definition loses the old one: as destructive as dropping it.
+        S::CreateView(view) if view.or_replace || view.or_alter => Class::Destructive,
+        S::CreateFunction(function) if function.or_replace || function.or_alter => {
+            Class::Destructive
+        }
+        S::CreateTrigger(trigger) if trigger.or_replace || trigger.or_alter => Class::Destructive,
+        S::CreateProcedure { or_alter: true, .. } => Class::Destructive,
         S::Query(_)
         | S::ExplainTable { .. }
         | S::ShowFunctions { .. }
@@ -56,10 +63,10 @@ pub(super) fn shallow(statement: &Statement) -> (Class, bool) {
         | S::CreateCollation(_)
         | S::CreateAggregate(_)
         | S::CreateMacro { .. }
-        | S::Comment { .. }
-        | S::AlterView(_) => Class::Ddl,
+        | S::Comment { .. } => Class::Ddl,
         S::AlterTable(alter) if alter.operations.iter().all(adds) => Class::Ddl,
         S::AlterTable(_)
+        | S::AlterView(_)
         | S::AlterIndex { .. }
         | S::AlterSchema(_)
         | S::AlterFunction(_)

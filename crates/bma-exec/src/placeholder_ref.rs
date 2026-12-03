@@ -16,6 +16,8 @@
 //!   percent-encoded), the body or another header, or a header that holds a reference of another
 //!   connection, is `X_SECRET_REFERENCE_INVALID`. A placeholder on a connection without a secret
 //!   is too.
+//! - An empty reference (the connection's or a fallback's) is `X_SECRET_REFERENCE_INVALID`
+//!   before anything is matched: it would match an empty header and be found everywhere.
 
 use bma_broker::{Injection, Refusal};
 use bma_types::Code;
@@ -50,7 +52,9 @@ pub fn take(
     if let Some(spec) = &connection.secret {
         known.extend(spec.fallback.iter().map(|f| f.reference.as_str()));
     }
-    known.retain(|text| !text.is_empty());
+    if known.iter().any(|text| text.trim().is_empty()) {
+        return Err(invalid());
+    }
     let mut found = None;
     let mut kept = Vec::with_capacity(headers.len());
     for (name, value) in headers.drain(..) {
@@ -141,4 +145,52 @@ fn percent_decoded(text: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn connection(reference: &str, fallback: Option<&str>) -> Connection {
+        let fallback: Vec<_> = fallback
+            .map(
+                |text| json!({ "reference": text, "item": "0192f0c0-7777-7000-8000-000000000002" }),
+            )
+            .into_iter()
+            .collect();
+        serde_json::from_value(json!({
+            "id": "0192f0c0-3333-7000-8000-000000000003",
+            "kind": "mcp_http",
+            "hosts": ["mcp.example.com"],
+            "secret": {
+                "reference": reference,
+                "item": "0192f0c0-7777-7000-8000-000000000001",
+                "fallback": fallback,
+            },
+        }))
+        .unwrap()
+    }
+
+    fn take_from(
+        connection: &Connection,
+        header: (&str, &str),
+    ) -> Result<Option<Placeholder>, Refusal> {
+        let mut headers = vec![(header.0.to_owned(), header.1.to_owned())];
+        take(connection, &mut headers, "https://mcp.example.com/", b"")
+    }
+
+    #[test]
+    fn an_empty_reference_is_refused_and_never_matches_an_empty_header() {
+        for (primary, fallback) in [("", None), (" ", None), ("bma://ok", Some(""))] {
+            let refused = take_from(&connection(primary, fallback), ("x-empty", ""));
+            assert_eq!(refused.unwrap_err().code, Code::SecretReferenceInvalid);
+        }
+        let found = take_from(
+            &connection("bma://ok", Some("bma://other")),
+            ("authorization", "Bearer bma://ok"),
+        );
+        assert_eq!(found.unwrap().unwrap().header, "authorization");
+    }
 }

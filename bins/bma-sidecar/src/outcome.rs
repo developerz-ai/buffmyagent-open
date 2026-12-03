@@ -8,10 +8,11 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::response::Response;
 use bma_broker::Refusal;
+use bma_exec::message::Dialect;
 use bma_exec::{Status, sql};
 use bma_types::Code;
 use http::StatusCode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::http::{ApiError, AppState, json, read_body};
@@ -58,15 +59,26 @@ fn outcome(
     json(StatusCode::OK, &body)
 }
 
-/// `POST /v1/probe/sql`: an `ExecRequest` without `request` (a body that carries one is 400).
-/// The executor sees it with `request: {}`.
+/// `request` of a probe: the dialect, and nothing else.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProbeRequest {
+    dialect: Dialect,
+}
+
+/// `POST /v1/probe/sql`: an `ExecRequest` whose `request` is `{ "dialect": "postgres" }` or
+/// `{ "dialect": "mysql" }`; any other `request`, or none, is 400.
 pub async fn probe_sql(State(state): State<Arc<AppState>>, body: Body) -> Response {
     let started = Instant::now();
-    let mut value: Value = match parse(body).await {
+    let value: Value = match parse(&state, body).await {
         Ok(value) => value,
         Err(error) => return counted(&state, "probe_sql", "sql", started, error),
     };
-    let Some(object) = value.as_object_mut().filter(|o| !o.contains_key("request")) else {
+    let dialect_only = value
+        .get("request")
+        .and_then(|request| ProbeRequest::deserialize(request).ok())
+        .is_some_and(|probe| matches!(probe.dialect, Dialect::Postgres | Dialect::Mysql));
+    if !dialect_only {
         return counted(
             &state,
             "probe_sql",
@@ -74,8 +86,7 @@ pub async fn probe_sql(State(state): State<Arc<AppState>>, body: Body) -> Respon
             started,
             ApiError::invalid("request"),
         );
-    };
-    object.insert("request".into(), Value::Object(serde_json::Map::new()));
+    }
     let request = match serde_json::to_vec(&value).map(|bytes| bma_exec::parse(&bytes)) {
         Ok(Ok(request)) => request,
         Ok(Err((_, refusal))) if refusal.code == Code::HelperUnsupported => {
@@ -104,7 +115,7 @@ pub async fn probe_sql(State(state): State<Arc<AppState>>, body: Body) -> Respon
 /// The OAuth routes: the body must be a JSON object; its shape is `bma_exec::oauth`'s to judge.
 async fn oauth(state: &AppState, route: &'static str, body: Body, which: OAuth) -> Response {
     let started = Instant::now();
-    let bytes = match read_body(body).await {
+    let bytes = match read_body(body, state.body_timeout).await {
         Ok(bytes) => bytes,
         Err(error) => return counted(state, route, "mcp_http", started, error),
     };

@@ -2,7 +2,8 @@
 # Model: infrastructure@0fde0542:stacks/apps/db-mcp-gateway/manifests/netpol.yml.
 #
 # - bma-broker: the sidecar's namespace, with the policy. Ingress only from pods of role web or
-#   worker, port 8443. Egress: DNS (UDP and TCP 53) to cluster DNS only; TCP on any port to the
+#   worker, port 8443, and from the `monitoring` namespace (the Prometheus scraper), port 9090
+#   (/metrics). Plan 112: name the scraper's namespace here if it is not `monitoring`. Egress: DNS (UDP and TCP 53) to cluster DNS only; TCP on any port to the
 #   public internet, never to 10/8, 172.16/12, 192.168/16, 100.64/10 or 169.254/16. kind's pods
 #   (10.244/16), services (10.96/12) and nodes (172.18/16) all fall in those.
 # - bma-open: no policy. Holds the stand-in app service, the probe's reachable target.
@@ -32,6 +33,11 @@ spec:
               - { key: role, operator: In, values: [web, worker] }
       ports:
         - { protocol: TCP, port: 8443 }
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: monitoring }
+      ports:
+        - { protocol: TCP, port: 9090 }
   egress:
     - to:
         - namespaceSelector:

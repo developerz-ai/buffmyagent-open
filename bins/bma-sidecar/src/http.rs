@@ -1,13 +1,13 @@
-//! The router, the layer every `/v1` route sits behind (drain, then bearer), the 40 MiB body
-//! limit and the error body `{ code, cause }`.
+//! The router, the layer every `/v1` route sits behind (drain, bearer, then the in-flight
+//! limit), the 40 MiB body limit, the body-read timeout and the error body `{ code, cause }`.
 //!
 //! Errors of the transport are HTTP statuses: 400 malformed, 401 bearer, 404 no such route or
-//! handle, 405 method, 413 over 40 MiB, 503 draining. An execution outcome is HTTP 200 with
-//! `ExecResult.status`.
+//! handle, 405 method, 408 a body not read within the timeout, 413 over 40 MiB, 503 draining or
+//! busy. An execution outcome is HTTP 200 with `ExecResult.status`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -21,6 +21,7 @@ use bytes::Bytes;
 use http::{HeaderValue, Method, StatusCode, header};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use serde::Serialize;
+use tokio::sync::Semaphore;
 
 use crate::metrics::{Metrics, NO_KIND};
 use crate::tokens::AppTokens;
@@ -28,6 +29,24 @@ use crate::{outcome, routes};
 
 /// The largest request body: 40 MiB.
 pub const BODY_MAX: usize = 40 * 1024 * 1024;
+
+/// How much one replica takes on at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// `/v1` calls running at once; past it a call is 503 `X_HELPER_BUSY`.
+    pub max_in_flight: usize,
+    /// How long a request body may take to arrive; past it the call is 408.
+    pub body_timeout: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_in_flight: 256,
+            body_timeout: Duration::from_secs(30),
+        }
+    }
+}
 
 /// Every route the contract port serves, with its metrics label. `proto/sidecar.v1.openapi.json`
 /// documents exactly these (`tests/contract.rs`).
@@ -54,17 +73,29 @@ pub struct AppState {
     pub draining: AtomicBool,
     /// Counters.
     pub metrics: Metrics,
+    /// Permits for `/v1` calls in flight.
+    in_flight: Semaphore,
+    /// How long a request body may take to arrive.
+    pub body_timeout: Duration,
 }
 
 impl AppState {
-    /// The state over `exec`, accepting `tokens`.
+    /// The state over `exec`, accepting `tokens`, with the default [`Limits`].
     #[must_use]
     pub fn new(exec: Executor, tokens: AppTokens) -> Arc<Self> {
+        Self::with_limits(exec, tokens, Limits::default())
+    }
+
+    /// The state over `exec`, accepting `tokens`, within `limits`.
+    #[must_use]
+    pub fn with_limits(exec: Executor, tokens: AppTokens, limits: Limits) -> Arc<Self> {
         Arc::new(Self {
             exec,
             tokens,
             draining: AtomicBool::new(false),
             metrics: Metrics::default(),
+            in_flight: Semaphore::new(limits.max_in_flight),
+            body_timeout: limits.body_timeout,
         })
     }
 
@@ -116,9 +147,11 @@ pub fn metrics_router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-/// Drain first, then the bearer, before the handler reads a byte of the body.
+/// Drain first, then the bearer, then a permit of the in-flight limit, held until the answer,
+/// before the handler reads a byte of the body.
 async fn guard(State(state): State<Arc<AppState>>, request: Request, next: Next) -> Response {
     let started = Instant::now();
+    let mut permit = None;
     let refused = if state.is_draining() {
         Some(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -131,8 +164,15 @@ async fn guard(State(state): State<Arc<AppState>>, request: Request, next: Next)
             Code::BrokerUnauthorized,
             "bearer",
         ))
-    } else {
+    } else if let Ok(held) = state.in_flight.try_acquire() {
+        permit = Some(held);
         None
+    } else {
+        Some(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Code::HelperBusy,
+            "in flight",
+        ))
     };
     match refused {
         Some(error) => {
@@ -142,7 +182,11 @@ async fn guard(State(state): State<Arc<AppState>>, request: Request, next: Next)
                 .observe(route, NO_KIND, error.code.as_str(), started.elapsed());
             error.into_response()
         }
-        None => next.run(request).await,
+        None => {
+            let answer = next.run(request).await;
+            drop(permit);
+            answer
+        }
     }
 }
 
@@ -222,13 +266,14 @@ pub fn json<T: Serialize>(status: StatusCode, value: &T) -> Response {
     }
 }
 
-/// The whole body, at most [`BODY_MAX`].
+/// The whole body, at most [`BODY_MAX`], within `timeout`.
 ///
 /// # Errors
 ///
-/// 413 `X_BROKER_BODY_TOO_LARGE` past the limit, counted as it is read, 400 for a
-/// body that breaks off.
-pub async fn read_body(body: Body) -> Result<Bytes, ApiError> {
+/// 413 `X_BROKER_BODY_TOO_LARGE` past the limit, counted as it is read, 408
+/// `X_BROKER_REQUEST_INVALID` (cause `timeout`) when it has not all arrived within `timeout`, 400
+/// for a body that breaks off.
+pub async fn read_body(body: Body, timeout: Duration) -> Result<Bytes, ApiError> {
     let too_large = || {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -236,7 +281,15 @@ pub async fn read_body(body: Body) -> Result<Bytes, ApiError> {
             "over 40 MiB",
         )
     };
-    match Limited::new(body, BODY_MAX).collect().await {
+    let read = tokio::time::timeout(timeout, Limited::new(body, BODY_MAX).collect());
+    let Ok(read) = read.await else {
+        return Err(ApiError::new(
+            StatusCode::REQUEST_TIMEOUT,
+            Code::BrokerRequestInvalid,
+            "timeout",
+        ));
+    };
+    match read {
         Ok(collected) => Ok(collected.to_bytes()),
         Err(error) if error.downcast_ref::<LengthLimitError>().is_some() => Err(too_large()),
         Err(_) => Err(ApiError::invalid("body")),

@@ -99,7 +99,7 @@ async fn broker(vars: &mut BTreeMap<String, String>) -> ExitCode {
         },
     };
     let parts = wiring::parts(broker, op, replica.clone());
-    let state = AppState::new(Executor::new(parts), config.tokens.clone());
+    let state = AppState::with_limits(Executor::new(parts), config.tokens.clone(), config.limits);
     let any = |port| SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
     let (listener, metrics) = match (
         TcpListener::bind(any(config.port)).await,

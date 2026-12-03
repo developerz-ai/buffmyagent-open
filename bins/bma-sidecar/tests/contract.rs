@@ -75,7 +75,7 @@ fn good_body(path: &str) -> Value {
         "/v1/classify/sql" => json!({ "dialect": "postgres", "sql": "SELECT 1" }),
         "/v1/probe/sql" => {
             let mut body = exec_request(2, "https://api.example.com/x");
-            body.as_object_mut().unwrap().remove("request");
+            body["request"] = json!({ "dialect": "postgres" });
             body["connection"]["kind"] = json!("sql");
             body
         }
@@ -205,20 +205,54 @@ async fn an_exec_of_another_version_is_an_unsupported_result() {
 }
 
 #[tokio::test]
-async fn probe_sql_refuses_a_body_with_a_request() {
+async fn probe_sql_reaches_the_probe_with_its_dialect() {
     let (_, router, _) = lone();
-    let mut body = good_body("/v1/probe/sql");
-    body["request"] = json!({});
-    let (status, answer) = call(
-        &router,
-        post("/v1/probe/sql", Some(TOKEN), body.to_string()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        as_json(&answer),
-        json!({ "code": "X_BROKER_REQUEST_INVALID", "cause": "request" })
-    );
+    for (n, dialect) in [(20, "postgres"), (21, "mysql")] {
+        let mut body = exec_request(n, "https://api.example.com/x");
+        body["connection"]["kind"] = json!("sql");
+        body["request"] = json!({ "dialect": dialect });
+        let (status, answer) = call(
+            &router,
+            post("/v1/probe/sql", Some(TOKEN), body.to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{dialect}");
+        // Past the dialect: a probe without a secret is refused by `sql::probe` for that.
+        let answer = as_json(&answer);
+        assert_eq!(answer["code"], "X_SECRET_NOT_FOUND", "{dialect}: {answer}");
+        assert_eq!(answer["cause"], "sql needs a secret", "{dialect}");
+    }
+}
+
+#[tokio::test]
+async fn probe_sql_takes_only_a_dialect_in_request() {
+    let (_, router, _) = lone();
+    for request in [
+        None,
+        Some(json!({})),
+        Some(json!({ "dialect": "oracle" })),
+        Some(json!({ "dialect": "postgres", "sql": "SELECT 1" })),
+        Some(json!("postgres")),
+    ] {
+        let mut body = good_body("/v1/probe/sql");
+        match &request {
+            Some(value) => body["request"] = value.clone(),
+            None => {
+                body.as_object_mut().unwrap().remove("request");
+            }
+        }
+        let (status, answer) = call(
+            &router,
+            post("/v1/probe/sql", Some(TOKEN), body.to_string()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{request:?}");
+        assert_eq!(
+            as_json(&answer),
+            json!({ "code": "X_BROKER_REQUEST_INVALID", "cause": "request" }),
+            "{request:?}"
+        );
+    }
 }
 
 #[tokio::test]

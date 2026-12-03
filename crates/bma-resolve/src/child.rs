@@ -66,6 +66,9 @@ pub(crate) fn collect(child: &mut Child, call: &Call<'_>) -> Result<Finished, Co
         // The readers end when the pipes close; their buffers are zeroed when they drop.
         return Err(Code::SecretSourceUnavailable);
     };
+    // A clean exit too: anything the CLI left behind (holding stdout open, say) is not ours to
+    // keep, and the pipes close only when it is gone.
+    kill_group(child);
     let finished = Finished {
         success: status.success(),
         stdout: received(&out, call.deadline)?,
@@ -94,8 +97,11 @@ fn wait_until(child: &mut Child, deadline: Instant) -> Result<std::process::Exit
     }
 }
 
-/// Kills the child's process group: the CLI and anything it started. Before the child is
-/// reaped, so the group id is still the child's own and cannot name another process's group.
+/// Kills the child's process group: the CLI and anything it started. On the refusal path the
+/// child is not reaped yet, so the id is still its own. After a clean exit the child is reaped,
+/// but Linux and the BSDs never hand out a pid that is still some group's id: while anything of
+/// the group lives the id is ours, and once nothing does there is nothing to signal (a new
+/// process given the number is not a group leader unless it makes itself one in that instant).
 fn kill_group(child: &Child) {
     #[cfg(unix)]
     {

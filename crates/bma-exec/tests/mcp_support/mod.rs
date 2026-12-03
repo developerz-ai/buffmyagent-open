@@ -71,6 +71,11 @@ impl Keyring for TestKeyring {
 
 /// An executor with the helper's keyring on `broker`.
 pub fn executor(broker: Broker) -> Executor {
+    executor_with_gate(broker, Arc::new(AllowAll))
+}
+
+/// [`executor`] with `gate` in place of `AllowAll`.
+pub fn executor_with_gate(broker: Broker, gate: Arc<dyn bma_exec::GateCheck>) -> Executor {
     Executor::new(Parts {
         broker,
         keyring: Arc::new(TestKeyring),
@@ -78,7 +83,7 @@ pub fn executor(broker: Broker) -> Executor {
         bw: None,
         clock: Arc::new(FixedClock),
         handles: Arc::new(MemoryHandles::new()),
-        gate: Arc::new(AllowAll),
+        gate,
         approvals: Arc::new(MemoryApprovals::default()),
         replica: "replica-a".into(),
     })
@@ -94,6 +99,17 @@ pub fn item_id(n: u8) -> ItemId {
 
 /// A sealed private-vault value bound to `hosts`.
 pub fn seal(item: ItemId, value: &[u8], hosts: &[&str], inject: Injection) -> SealedItem {
+    seal_tagged(item, value, hosts, inject, &[])
+}
+
+/// [`seal`] with sealed `tags`.
+pub fn seal_tagged(
+    item: ItemId,
+    value: &[u8],
+    hosts: &[&str],
+    inject: Injection,
+    tags: &[&str],
+) -> SealedItem {
     let plain = ItemPlain {
         content: Content::Value(SecretValue::new(Zeroizing::new(value.to_vec())).unwrap()),
         binding: ItemBinding {
@@ -103,7 +119,7 @@ pub fn seal(item: ItemId, value: &[u8], hosts: &[&str], inject: Injection) -> Se
             database: None,
         },
         inject,
-        tags: vec![],
+        tags: tags.iter().map(|t| (*t).to_owned()).collect(),
         created_by: PERSON.into(),
         created_at: 1_893_456_000,
     };

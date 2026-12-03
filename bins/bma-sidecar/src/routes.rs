@@ -47,7 +47,7 @@ pub async fn metrics(State(state): State<Arc<AppState>>) -> Response {
 /// is 400; a `v` other than 1 is an `ExecResult` with `X_HELPER_UNSUPPORTED`, as on a helper.
 pub async fn exec(State(state): State<Arc<AppState>>, body: Body) -> Response {
     let started = Instant::now();
-    let bytes = match read_body(body).await {
+    let bytes = match read_body(body, state.body_timeout).await {
         Ok(bytes) => bytes,
         Err(error) => return counted(&state, "exec", NO_KIND, started, error),
     };
@@ -120,7 +120,7 @@ struct ReadBody {
 /// `POST /v1/handles/read`: the bytes, at most 128 KiB. Another owner's handle reads as unknown.
 pub async fn handles_read(State(state): State<Arc<AppState>>, body: Body) -> Response {
     let started = Instant::now();
-    let read: ReadBody = match parse(body).await {
+    let read: ReadBody = match parse(&state, body).await {
         Ok(read) => read,
         Err(error) => return counted(&state, "handles_read", NO_KIND, started, error),
     };
@@ -160,7 +160,7 @@ struct ClassifyBody {
 /// `POST /v1/classify/sql`: `{ class, statement, objects, unbounded }`. Pure.
 pub async fn classify_sql(State(state): State<Arc<AppState>>, body: Body) -> Response {
     let started = Instant::now();
-    match parse::<ClassifyBody>(body).await {
+    match parse::<ClassifyBody>(&state, body).await {
         Ok(input) => {
             let classified = sql::classify(input.dialect, &input.sql);
             state
@@ -183,7 +183,7 @@ struct EvictBody {
 /// `POST /v1/evict`: drops the items' cached values and every handle of the org. 204.
 pub async fn evict(State(state): State<Arc<AppState>>, body: Body) -> Response {
     let started = Instant::now();
-    match parse::<EvictBody>(body).await {
+    match parse::<EvictBody>(&state, body).await {
         Ok(input) => {
             state.exec.evict(&input.item_ids);
             state.exec.parts().handles.drop_org(input.org);
@@ -197,8 +197,11 @@ pub async fn evict(State(state): State<Arc<AppState>>, body: Body) -> Response {
 }
 
 /// A body as `T`, strictly. The serde message can quote the input, so only its category goes out.
-pub(crate) async fn parse<T: serde::de::DeserializeOwned>(body: Body) -> Result<T, ApiError> {
-    let bytes = read_body(body).await?;
+pub(crate) async fn parse<T: serde::de::DeserializeOwned>(
+    state: &AppState,
+    body: Body,
+) -> Result<T, ApiError> {
+    let bytes = read_body(body, state.body_timeout).await?;
     serde_json::from_slice(&bytes)
         .map_err(|error| ApiError::invalid(if error.is_data() { "shape" } else { "syntax" }))
 }

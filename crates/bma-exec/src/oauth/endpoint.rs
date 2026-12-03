@@ -210,6 +210,8 @@ impl Granted {
             client_id: origin.client_id,
             resource: origin.resource,
             client,
+            tags: previous.map(|set| set.tags.clone()).unwrap_or_default(),
+            revoked: false,
         }
     }
 }

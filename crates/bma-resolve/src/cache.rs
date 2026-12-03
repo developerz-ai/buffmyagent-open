@@ -30,13 +30,17 @@ pub trait Clock {
 }
 
 /// What a cached value belongs to: the org, item and version, and the exact ciphertext that was
-/// authenticated and opened. Another ciphertext under the same ids is another entry.
+/// authenticated and opened, and the same for the adapter item whose token fetched it. Another
+/// ciphertext under the same ids, or another adapter version, is another entry: a rotated or
+/// withdrawn adapter token is never bypassed by a cached value.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CacheKey {
     /// Org, item and version.
     pub address: ItemAddress,
     /// SHA-256 of the item ciphertext, lowercase hex.
     pub ciphertext_sha256: String,
+    /// The adapter item's address and ciphertext hash, for an external value.
+    pub adapter: Option<(ItemAddress, String)>,
 }
 
 impl CacheKey {
@@ -46,7 +50,15 @@ impl CacheKey {
         Self {
             address: item.address,
             ciphertext_sha256: sha256_hex(&item.ciphertext),
+            adapter: None,
         }
+    }
+
+    /// This key, for the value fetched with `adapter`'s token.
+    #[must_use]
+    pub fn with_adapter(mut self, adapter: &SealedItem) -> Self {
+        self.adapter = Some((adapter.address, sha256_hex(&adapter.ciphertext)));
+        self
     }
 }
 
@@ -116,9 +128,15 @@ impl Cache {
         );
     }
 
-    /// Drops one item's entries (`secret.evict`).
+    /// Drops one item's entries, and every value fetched with it as the adapter (`secret.evict`).
     pub fn evict(&self, item: ItemId) {
-        self.entries().retain(|key, _| key.address.item != item);
+        self.entries().retain(|key, _| {
+            key.address.item != item
+                && key
+                    .adapter
+                    .as_ref()
+                    .is_none_or(|(adapter, _)| adapter.item != item)
+        });
     }
 
     /// Drops everything (the kill switch).
@@ -154,6 +172,7 @@ mod tests {
                 version,
             },
             ciphertext_sha256: ciphertext.to_owned(),
+            adapter: None,
         }
     }
 

@@ -3,7 +3,7 @@
   "info": {
     "title": "BuffMyAgent cloud sidecar",
     "version": "1.0.0",
-    "description": "The contract between the app and the cloud sidecar (plan 104, slice 12). Port $PORT (default 8443). Prometheus text at GET /metrics on $METRICS_PORT (default 9090), outside this document. Every /v1 route needs a bearer token (BROKER_APP_TOKEN or BROKER_APP_TOKEN_NEXT). Transport errors are HTTP statuses with the body {code, cause}: 400 malformed, 401 bearer, 404 unknown route or handle, 405 method, 413 over 40 MiB, 503 draining. An execution outcome is HTTP 200 with ExecResult.status. Until slice 25's approval store shared by every replica, an ExecRequest carrying an approval is refused with X_HELPER_UNSUPPORTED and nothing is dialed. Not served yet: /v1/exec/batch (slice 19), the vault and key routes (25, 27), /v1/watch/tick (21), /v1/egress/* (22), /v1/proxyprov/* (26)."
+    "description": "The contract between the app and the cloud sidecar (plan 104, slice 12). Port $PORT (default 8443). Prometheus text at GET /metrics on $METRICS_PORT (default 9090), outside this document. Every /v1 route needs a bearer token (BROKER_APP_TOKEN or BROKER_APP_TOKEN_NEXT). Transport errors are HTTP statuses with the body {code, cause}: 400 malformed, 401 bearer, 404 unknown route or handle, 405 method, 408 a body not read within 30 s, 413 over 40 MiB, 503 draining or busy (more than $BROKER_MAX_IN_FLIGHT /v1 calls at once, default 256: X_HELPER_BUSY, retry later). The sidecar enforces no gate: until slice 25's signed gates the app's policy decides, and every call the app sends is run. An execution outcome is HTTP 200 with ExecResult.status. Until slice 25's approval store shared by every replica, an ExecRequest carrying an approval is refused with X_HELPER_UNSUPPORTED and nothing is dialed. Not served yet: /v1/exec/batch (slice 19), the vault and key routes (25, 27), /v1/watch/tick (21), /v1/egress/* (22), /v1/proxyprov/* (26)."
   },
   "components": {
     "securitySchemes": {
@@ -93,7 +93,8 @@
       "Malformed": { "description": "X_BROKER_REQUEST_INVALID", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "Unauthorized": { "description": "X_BROKER_UNAUTHORIZED", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "TooLarge": { "description": "X_BROKER_BODY_TOO_LARGE: over 40 MiB", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-      "Draining": { "description": "X_BROKER_DRAINING", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+      "Timeout": { "description": "X_BROKER_REQUEST_INVALID, cause timeout: the body did not arrive within 30 s", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Draining": { "description": "X_BROKER_DRAINING while draining, or X_HELPER_BUSY past the in-flight limit", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
     }
   },
   "paths": {
@@ -121,6 +122,7 @@
           "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecResult" } } } },
           "400": { "$ref": "#/components/responses/Malformed" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
           "413": { "$ref": "#/components/responses/TooLarge" },
           "503": { "$ref": "#/components/responses/Draining" }
         }
@@ -136,6 +138,7 @@
           "400": { "$ref": "#/components/responses/Malformed" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "404": { "description": "X_BROKER_HANDLE_NOT_FOUND: unknown, expired, evicted or another owner's", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "408": { "$ref": "#/components/responses/Timeout" },
           "413": { "$ref": "#/components/responses/TooLarge" },
           "503": { "$ref": "#/components/responses/Draining" }
         }
@@ -150,6 +153,7 @@
           "200": { "description": "The class", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Classified" } } } },
           "400": { "$ref": "#/components/responses/Malformed" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
           "413": { "$ref": "#/components/responses/TooLarge" },
           "503": { "$ref": "#/components/responses/Draining" }
         }
@@ -157,13 +161,14 @@
     },
     "/v1/probe/sql": {
       "post": {
-        "summary": "Probes a sql connection's role. The body is an ExecRequest without `request`: one that carries it is 400.",
+        "summary": "Probes a sql connection's role. The body is an ExecRequest whose request is exactly {\"dialect\": \"postgres\"} or {\"dialect\": \"mysql\"}: any other request, or none, is 400 with cause request.",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecRequest" } } } },
         "responses": {
           "200": { "description": "result is the probe report", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
           "400": { "$ref": "#/components/responses/Malformed" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
           "413": { "$ref": "#/components/responses/TooLarge" },
           "503": { "$ref": "#/components/responses/Draining" }
         }
@@ -178,6 +183,7 @@
           "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
           "400": { "$ref": "#/components/responses/Malformed" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
           "413": { "$ref": "#/components/responses/TooLarge" },
           "503": { "$ref": "#/components/responses/Draining" }
         }
@@ -192,6 +198,7 @@
           "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
           "400": { "$ref": "#/components/responses/Malformed" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
           "413": { "$ref": "#/components/responses/TooLarge" },
           "503": { "$ref": "#/components/responses/Draining" }
         }
@@ -206,6 +213,7 @@
           "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
           "400": { "$ref": "#/components/responses/Malformed" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
           "413": { "$ref": "#/components/responses/TooLarge" },
           "503": { "$ref": "#/components/responses/Draining" }
         }
@@ -220,6 +228,7 @@
           "204": { "description": "Dropped" },
           "400": { "$ref": "#/components/responses/Malformed" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
           "413": { "$ref": "#/components/responses/TooLarge" },
           "503": { "$ref": "#/components/responses/Draining" }
         }

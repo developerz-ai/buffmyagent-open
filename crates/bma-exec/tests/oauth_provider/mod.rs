@@ -11,7 +11,12 @@ use bma_exec::Executor;
 use bma_exec::oauth::OAuthCustody;
 use serde_json::{Value, json};
 
-use crate::mcp_support::{CONNECTION, ORG, executor, mcp_request, serve, with_secret};
+use bma_vault::Injection;
+
+use crate::mcp_support::{
+    CONNECTION, ORG, executor, executor_with_gate, item_id, mcp_request, seal_tagged, serve, wire,
+    with_secret,
+};
 use crate::support::{
     BOUND_IP, Handler, Net, OTHER_IP, Pki, Recorded, Server, THIRD_IP, broker, reply,
 };
@@ -147,6 +152,15 @@ pub struct World {
 
 impl World {
     pub async fn new(provider: Arc<Provider>, resource: Handler) -> Self {
+        Self::with_gate(provider, resource, Arc::new(bma_exec::AllowAll)).await
+    }
+
+    /// [`World::new`] with `gate` on the first replica.
+    pub async fn with_gate(
+        provider: Arc<Provider>,
+        resource: Handler,
+        gate: Arc<dyn bma_exec::GateCheck>,
+    ) -> Self {
         let (pki, net) = (Pki::new(), Arc::new(Net::default()));
         let answering = provider.clone();
         let token: Handler = Arc::new(move |recorded| answering.answer(recorded));
@@ -154,7 +168,8 @@ impl World {
         let mcp = serve(&net, &pki, MCP_HOST, BOUND_IP, resource).await;
         let attacker = serve(&net, &pki, ATTACKER_HOST, THIRD_IP, echo()).await;
         let custody = Arc::new(OAuthCustody::in_memory());
-        let exec = Arc::new(executor(broker(&net, &pki)).with_oauth(custody.clone()));
+        let exec =
+            Arc::new(executor_with_gate(broker(&net, &pki), gate).with_oauth(custody.clone()));
         let replica = Arc::new(executor(broker(&net, &pki)).with_oauth(custody));
         Self {
             exec,
@@ -183,6 +198,22 @@ impl World {
     }
 }
 
+/// The connector's sealed binding item: bound to `hosts`, tagged `prod`.
+pub fn binding(hosts: &[&str]) -> Value {
+    let sealed = seal_tagged(
+        item_id(30),
+        b"oauth-binding",
+        hosts,
+        Injection::OauthAccessToken,
+        &["prod"],
+    );
+    json!({
+        "reference": "bma://oauth-binding",
+        "item": item_id(30).to_string(),
+        "items": [wire(&sealed)],
+    })
+}
+
 pub fn exchange_body(attempt: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "v": 1,
@@ -195,6 +226,7 @@ pub fn exchange_body(attempt: &str) -> Vec<u8> {
         "verifier": "verifier-0123456789-0123456789-0123456789-abc",
         "redirect_uri": "https://app.example.com/connectors/oauth/callback",
         "client_id": "https://app.example.com/oauth/client-metadata.json",
+        "binding": binding(&[MCP_HOST, AUTH_HOST]),
     }))
     .unwrap()
 }

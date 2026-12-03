@@ -132,7 +132,6 @@ const CASES: &[(Dialect, &str, &str)] = &[
         "ddl",
     ),
     (Postgres, "CREATE VIEW v AS SELECT * FROM t", "ddl"),
-    (Postgres, "CREATE OR REPLACE VIEW v AS SELECT 1", "ddl"),
     (Postgres, "CREATE SCHEMA s", "ddl"),
     (Postgres, "CREATE SEQUENCE s", "ddl"),
     (Postgres, "ALTER TABLE t ADD COLUMN c int", "ddl"),

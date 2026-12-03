@@ -74,6 +74,10 @@
           "description": "One opaque id per sign-in attempt, `[A-Za-z0-9_-]{1,128}`: the sealed tokens are filed\nunder it, so the attempt can be forgotten without the reference.",
           "type": "string"
         },
+        "binding": {
+          "$ref": "#/$defs/SealedRef",
+          "description": "The connector's sealed item: its sealed binding must admit `resource` and\n`token_endpoint` (plan step 4: the binding hosts are the resource server host and the\ntoken endpoint host), else `X_HOST_NOT_BOUND` before the token endpoint is dialed. The\nperson's vault wrote it, so the app cannot widen it. Its tags go with the set."
+        },
         "client_id": {
           "description": "The client id: our client ID metadata document's URL, or one the person pasted.",
           "type": "string"
@@ -134,7 +138,8 @@
         "code",
         "verifier",
         "redirect_uri",
-        "client_id"
+        "client_id",
+        "binding"
       ],
       "type": "object"
     },
@@ -246,6 +251,48 @@
         "org",
         "connection",
         "secret_ref"
+      ],
+      "type": "object"
+    },
+    "SealedRef": {
+      "additionalProperties": false,
+      "description": "A sealed item named by a message, with what the resolver needs to open it.",
+      "properties": {
+        "expires_at": {
+          "default": null,
+          "description": "Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "item": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The sealed item."
+        },
+        "items": {
+          "description": "The sealed items, each at the version the app holds current.",
+          "items": {
+            "$ref": "#/$defs/WireItem"
+          },
+          "type": "array"
+        },
+        "reference": {
+          "description": "`bma://` text.",
+          "type": "string"
+        },
+        "revoked": {
+          "default": false,
+          "description": "Revoked by a person.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reference",
+        "item",
+        "items"
       ],
       "type": "object"
     },

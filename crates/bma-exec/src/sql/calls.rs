@@ -12,7 +12,8 @@
 
 use sqlparser::ast::{Expr, ObjectName, ObjectNamePart, TableFactor};
 
-/// Built-in functions that read their arguments and nothing else (or write only a sequence).
+/// Built-in functions that read their arguments and nothing else. `nextval` is not one: it
+/// advances a sequence, which a read-only transaction refuses.
 #[rustfmt::skip]
 pub const PURE_FUNCTIONS: &[&str] = &[
     // aggregates and windows
@@ -46,7 +47,7 @@ pub const PURE_FUNCTIONS: &[&str] = &[
     "json_object", "json_array", "json_contains", "json_length", "json_keys",
     // generators and ids
     "generate_series", "unnest", "array_length", "cardinality", "gen_random_uuid", "uuid",
-    "nextval", "currval",
+    "currval",
 ];
 
 /// The call `expr` makes, when it is one and not on the list.

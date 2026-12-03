@@ -4,8 +4,8 @@
 //! the token endpoint host ([`endpoint_binding`]), each inside its own form or header. A
 //! confidential client's secret, when there is one, goes with them to the token endpoint only.
 //!
-//! This file reads token bytes (to build a form, the sealed value, the access credential), so it
-//! is listed in `tests/workspace_policy.rs`.
+//! This file reads token bytes (to build a form, the access credential), so it is listed in
+//! `tests/workspace_policy.rs`. The sealed value is `sealed.rs`.
 
 #![allow(clippy::disallowed_methods)]
 
@@ -13,12 +13,10 @@ use std::fmt;
 
 use bma_broker::{Binding, BoundUrl, HostPattern, Refusal, SecretBytes};
 use bma_types::Code;
-use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::oauth::client::{ClientCredential, auth_name, post_client};
+use crate::oauth::client::{ClientCredential, post_client};
 use crate::oauth::form::Form;
-use crate::oauth::message::ClientAuth;
 
 /// The longest token accepted, in bytes.
 pub const MAX_TOKEN: usize = 4096;
@@ -45,6 +43,12 @@ pub struct TokenSet {
     /// A confidential client's secret, sent only to the token endpoint host. `None`: a public
     /// client.
     pub client: Option<ClientCredential>,
+    /// The connector's sealed tags, from the binding item at the exchange. Part of the sealed
+    /// binding, not of the sealed value.
+    pub tags: Vec<String>,
+    /// The provider answered `invalid_grant`: the refresh token is dead, and every call answers
+    /// `X_SECRET_REVOKED` without a request until the set is forgotten.
+    pub revoked: bool,
 }
 
 impl fmt::Debug for TokenSet {
@@ -57,6 +61,8 @@ impl fmt::Debug for TokenSet {
             .field("token_endpoint", &self.token_endpoint.host())
             .field("resource", &self.resource.host())
             .field("client", &self.client.as_ref().map(|c| c.method))
+            .field("tags", &self.tags)
+            .field("revoked", &self.revoked)
             .finish_non_exhaustive()
     }
 }
@@ -87,113 +93,42 @@ impl TokenSet {
         endpoint_binding(&self.resource)
     }
 
+    /// This set, marked revoked: what is kept after `invalid_grant`.
+    #[must_use]
+    pub fn revoked_copy(&self) -> Self {
+        Self {
+            access_token: copy_secret(&self.access_token),
+            refresh_token: self.refresh_token.as_ref().map(copy_secret),
+            token_type: self.token_type.clone(),
+            expires_at: self.expires_at,
+            scope: self.scope.clone(),
+            token_endpoint: self.token_endpoint.clone(),
+            client_id: self.client_id.clone(),
+            resource: self.resource.clone(),
+            client: self.client.as_ref().map(ClientCredential::copy),
+            tags: self.tags.clone(),
+            revoked: true,
+        }
+    }
+
+    /// True when the connection row's hosts agree with this set: the row names the resource
+    /// host, and nothing but it and the token endpoint host (the set's sealed binding hosts).
+    #[must_use]
+    pub fn row_agrees(&self, row: &[String]) -> bool {
+        let resource = self.resource.host().to_string();
+        let endpoint = self.token_endpoint.host().to_string();
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        row.iter().any(|host| same(host, &resource))
+            && row
+                .iter()
+                .all(|host| same(host, &resource) || same(host, &endpoint))
+    }
+
     /// True when the access token expires within `skew` seconds of `now`.
     #[must_use]
     pub fn expiring(&self, now: u64, skew: u64) -> bool {
         self.expires_at
             .is_some_and(|at| now.saturating_add(skew) >= at)
-    }
-
-    /// The sealed value: JCS `{access_token, client_id, expires_at, refresh_token, scope,
-    /// token_endpoint, token_type}` (keys in JCS order), absent values `null`. A confidential
-    /// client's set adds `client_auth` and `client_secret`; a public client's has neither key, so
-    /// its sealed form is unchanged.
-    ///
-    /// # Errors
-    ///
-    /// `X_SECRET_VALUE_INVALID` for a token that is not text.
-    pub fn sealed_value(&self) -> Result<Zeroizing<Vec<u8>>, Refusal> {
-        let refresh = self
-            .refresh_token
-            .as_ref()
-            .map(|t| text(t.expose()))
-            .transpose()?;
-        let access = text(self.access_token.expose())?;
-        let client = match &self.client {
-            Some(client) => Some((auth_name(client.method), text(client.secret.expose())?)),
-            None => None,
-        };
-        let mut fields = vec![("access_token", Value::Text(Some(access)))];
-        if let Some((method, _)) = client {
-            fields.push(("client_auth", Value::Text(Some(method))));
-        }
-        fields.push(("client_id", Value::Text(Some(&self.client_id))));
-        if let Some((_, secret)) = client {
-            fields.push(("client_secret", Value::Text(Some(secret))));
-        }
-        fields.extend([
-            ("expires_at", Value::Number(self.expires_at)),
-            ("refresh_token", Value::Text(refresh)),
-            ("scope", Value::Text(self.scope.as_deref())),
-            (
-                "token_endpoint",
-                Value::Text(Some(self.token_endpoint.as_str())),
-            ),
-            ("token_type", Value::Text(Some(&self.token_type))),
-        ]);
-        // Reserved up front: a reallocation would leave a copy of a token in freed memory.
-        let size: usize = fields.iter().map(|(_, value)| value.len()).sum();
-        let mut out = Zeroizing::new(Vec::with_capacity(2 * size + 256));
-        for (at, (name, value)) in fields.iter().enumerate() {
-            out.push(if at == 0 { b'{' } else { b',' });
-            json_string(&mut out, name);
-            out.push(b':');
-            match value {
-                Value::Text(Some(text)) => json_string(&mut out, text),
-                Value::Number(Some(number)) => out.extend_from_slice(number.to_string().as_bytes()),
-                Value::Text(None) | Value::Number(None) => out.extend_from_slice(b"null"),
-            }
-        }
-        out.push(b'}');
-        Ok(out)
-    }
-
-    /// Reads a sealed value back, with the resource from the sealed binding.
-    ///
-    /// # Errors
-    ///
-    /// `X_SECRET_FORMAT_UNSUPPORTED` for anything but the exact shape.
-    pub fn from_sealed_value(bytes: &[u8], resource: BoundUrl) -> Result<Self, Refusal> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Sealed {
-            access_token: Zeroizing<String>,
-            refresh_token: Option<Zeroizing<String>>,
-            token_type: String,
-            expires_at: Option<u64>,
-            scope: Option<String>,
-            token_endpoint: String,
-            client_id: String,
-            #[serde(default)]
-            client_auth: Option<ClientAuth>,
-            #[serde(default)]
-            client_secret: Option<Zeroizing<String>>,
-        }
-        let sealed: Sealed = serde_json::from_slice(bytes)
-            .map_err(|_| Refusal::from(Code::SecretFormatUnsupported))?;
-        let client = match (sealed.client_auth, &sealed.client_secret) {
-            (Some(method), Some(value)) => Some(ClientCredential {
-                secret: secret(value.as_str())?,
-                method,
-            }),
-            (None, None) => None,
-            _ => return Err(Code::SecretFormatUnsupported.into()),
-        };
-        Ok(Self {
-            access_token: secret(&sealed.access_token)?,
-            refresh_token: sealed
-                .refresh_token
-                .as_ref()
-                .map(|t| secret(t.as_str()))
-                .transpose()?,
-            token_type: sealed.token_type,
-            expires_at: sealed.expires_at,
-            scope: sealed.scope,
-            token_endpoint: BoundUrl::parse(&sealed.token_endpoint)?,
-            client_id: sealed.client_id,
-            resource,
-            client,
-        })
     }
 
     /// `grant_type=refresh_token`, for the token endpoint only, with `client`'s secret when it is
@@ -248,29 +183,4 @@ pub(crate) fn secret(text: &str) -> Result<SecretBytes, Refusal> {
         return Err(Code::SecretValueInvalid.into());
     }
     Ok(SecretBytes::new(text.as_bytes().to_vec()))
-}
-
-/// A JSON string as JCS writes it (serde_json's escaping is the same for strings).
-fn json_string(out: &mut Vec<u8>, text: &str) {
-    // Writing a `&str` into a `Vec` cannot fail.
-    let _ = serde_json::to_writer(&mut *out, text);
-}
-
-fn text(bytes: &[u8]) -> Result<&str, Refusal> {
-    std::str::from_utf8(bytes).map_err(|_| Refusal::from(Code::SecretValueInvalid))
-}
-
-/// One value of the sealed form.
-enum Value<'a> {
-    Text(Option<&'a str>),
-    Number(Option<u64>),
-}
-
-impl Value<'_> {
-    fn len(&self) -> usize {
-        match self {
-            Value::Text(text) => text.map_or(4, str::len),
-            Value::Number(_) => 20,
-        }
-    }
 }

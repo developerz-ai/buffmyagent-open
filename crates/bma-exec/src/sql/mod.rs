@@ -112,7 +112,8 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
     let session = Session {
         target: &prepared.target,
         login: &prepared.login,
-        read_only: request.connection.scope.mode == Mode::Read,
+        // Step 4: a `read` runs in a read-only transaction on a write connection too.
+        read_only: request.connection.scope.mode == Mode::Read || prepared.class == Class::Read,
         until,
     };
     let (sql, params) = (&prepared.sql.sql, &prepared.params);
@@ -181,10 +182,8 @@ fn admit_class(classified: &Classified, mode: Mode) -> Result<Class, Refusal> {
         class = Class::Unknown;
     }
     match (mode, class) {
-        (Mode::Write, Class::Admin) => Err(Refusal::from(Code::SqlDialect).with_cause(format!(
-            "{} is run by the database's owner, not through an agent",
-            classified.statement
-        ))),
+        (Mode::Write, Class::Admin) => Err(Refusal::from(Code::SqlDialect)
+            .with_cause("an admin statement is run by the database's owner, not through an agent")),
         (Mode::Write, _) | (Mode::Read, Class::Read) => Ok(class),
         (Mode::Read, Class::Unknown) => Err(Code::SqlUnparseable.into()),
         (Mode::Read, _) => Err(Code::SqlReadOnly.into()),
@@ -264,20 +263,15 @@ async fn prepare(
     })
 }
 
-/// Probes the role of a `sql` connection, in a read-only session. The request's `request`
-/// names the dialect; no statement of the caller's runs.
+/// Probes the role of a `sql` connection, in a read-only session. The request's `request` is
+/// `{ "dialect": ... }` and nothing else; no statement of the caller's runs.
 ///
 /// # Errors
 ///
 /// The admission, secret, binding and screening refusals, or the connection's.
 pub async fn probe(exec: &Executor, request: &ExecRequest) -> Result<ProbeReport, Refusal> {
     check::admit(exec, request)?;
-    let dialect: Dialect = request
-        .request
-        .get("dialect")
-        .cloned()
-        .and_then(|dialect| serde_json::from_value(dialect).ok())
-        .ok_or_else(|| Refusal::from(Code::BrokerRequestInvalid).with_cause("dialect"))?;
+    let dialect = probe::dialect(request)?;
     let until = Instant::now() + Limits::from(request.limits).deadline;
     let resolved = secret::resolve(exec, request)
         .await?

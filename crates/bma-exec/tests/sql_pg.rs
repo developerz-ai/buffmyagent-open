@@ -263,8 +263,15 @@ async fn the_probe_warns_a_read_connection_whose_role_can_write() {
         json!([]),
         json!({}),
     );
-    let parsed = bma_exec::parse(&serde_json::to_vec(&call).unwrap()).unwrap();
-    let report = bma_exec::sql::probe(&helper(), &parsed).await.unwrap();
+    let refused = sql_support::probe(&call).await.unwrap_err();
+    assert_eq!(
+        refused.code.as_str(),
+        "X_BROKER_REQUEST_INVALID",
+        "only the dialect"
+    );
+    let mut call = call;
+    call["request"] = json!({ "dialect": "postgres" });
+    let report = sql_support::probe(&call).await.unwrap();
     assert!(!report.is_superuser && report.can_write_any, "{report:?}");
     assert_eq!(report.warnings, [bma_exec::sql::WRITE_WARNING]);
     assert!(!report.server_version.is_empty());
@@ -282,4 +289,7 @@ async fn limits_errors_and_calls_hold() {
         .await;
     let (role, table) = owner(&mut db).await;
     sql_support::cases::commit_runs_inside_the_deadline(&mut db, &role, &table).await;
+    let (role, table) = owner(&mut db).await;
+    sql_support::cases::a_read_on_a_write_connection_is_read_only(&mut db, &role, &table).await;
+    sql_support::cases::string_literals_read_as_classified(&mut db, &role).await;
 }

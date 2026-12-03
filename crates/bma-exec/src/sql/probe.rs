@@ -13,6 +13,24 @@ use super::target::Session;
 use super::{mysql, pg};
 use crate::message::Dialect;
 
+/// The probe's `request`: the dialect, and nothing else.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProbeRequest {
+    dialect: Dialect,
+}
+
+/// The dialect of a probe's `request` (`{ "dialect": "postgres" }`).
+///
+/// # Errors
+///
+/// `X_BROKER_REQUEST_INVALID` for another shape.
+pub fn dialect(request: &crate::message::ExecRequest) -> Result<Dialect, Refusal> {
+    serde_json::from_value::<ProbeRequest>(request.request.clone())
+        .map(|probe| probe.dialect)
+        .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("dialect"))
+}
+
 /// The advice a read connection gets when its role can change anything.
 pub const WRITE_WARNING: &str =
     "this read connection's role can write: give it SELECT only (docs/sql-roles.md)";

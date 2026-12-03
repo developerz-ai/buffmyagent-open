@@ -256,6 +256,12 @@ pub async fn run(executor: &Executor, request: &Value) -> ExecResult {
         .await
 }
 
+/// Probes with the request `call` on the helper.
+pub async fn probe(call: &Value) -> Result<bma_exec::sql::ProbeReport, bma_broker::Refusal> {
+    let parsed = bma_exec::parse(&serde_json::to_vec(call).unwrap()).unwrap();
+    bma_exec::sql::probe(&helper(), &parsed).await
+}
+
 /// The result's code, for assertions.
 pub fn code(result: &ExecResult) -> Option<&'static str> {
     result.code.map(Code::as_str)
