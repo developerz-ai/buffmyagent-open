@@ -5,6 +5,7 @@
 //! | Variable | Default |
 //! |---|---|
 //! | `BMA_ORIGIN` | `https://buffmyagent.com` |
+//! | `BMA_CONFIG_DIR` | `$XDG_CONFIG_HOME/buffmyagent`, `~/.config/buffmyagent`; `~/Library/Application Support/BuffMyAgent` on macOS; `%APPDATA%\BuffMyAgent` on Windows |
 //! | `BMA_STATE_DIR` | `$XDG_STATE_HOME/buffmyagent`, `~/.local/state/buffmyagent`; `~/Library/Application Support/buffmyagent` on macOS; `%LOCALAPPDATA%\buffmyagent` on Windows |
 //! | `BMA_DAEMON_SOCKET` | `$XDG_RUNTIME_DIR/buffmyagent/daemon.sock`, else `daemon.sock` in the state directory |
 //! | `BMA_LOG` | `warn`; one of `error`, `warn`, `info`, `debug`, `trace` |
@@ -39,6 +40,28 @@ fn state_dir() -> PathBuf {
     base.join("buffmyagent")
 }
 
+fn config_dir() -> PathBuf {
+    if let Some(dir) = var("BMA_CONFIG_DIR") {
+        return PathBuf::from(dir);
+    }
+    let home = || {
+        var("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+    };
+    if cfg!(windows) {
+        var("APPDATA")
+            .map_or_else(home, PathBuf::from)
+            .join("BuffMyAgent")
+    } else if cfg!(target_os = "macos") {
+        home().join("Library/Application Support/BuffMyAgent")
+    } else {
+        var("XDG_CONFIG_HOME")
+            .map_or_else(|| home().join(".config"), PathBuf::from)
+            .join("buffmyagent")
+    }
+}
+
 fn daemon_socket(state: &std::path::Path) -> PathBuf {
     if let Some(path) = var("BMA_DAEMON_SOCKET") {
         return PathBuf::from(path);
@@ -69,6 +92,7 @@ async fn main() {
     let state_dir = state_dir();
     let env = Env {
         origin: var("BMA_ORIGIN").unwrap_or_else(|| DEFAULT_ORIGIN.to_owned()),
+        config_dir: config_dir(),
         daemon_socket: daemon_socket(&state_dir),
         state_dir,
     };

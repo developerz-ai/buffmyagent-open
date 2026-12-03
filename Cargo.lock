@@ -599,6 +599,7 @@ version = "0.1.0"
 dependencies = [
  "bma-shim",
  "bma-types",
+ "inventory",
  "tokio",
  "tracing",
 ]

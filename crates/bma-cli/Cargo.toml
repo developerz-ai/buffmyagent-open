@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 bma-types = { workspace = true }
 bma-shim = { workspace = true }
+inventory = { workspace = true }
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt"] }
 tracing = { workspace = true }
 
