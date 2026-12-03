@@ -90,6 +90,12 @@ impl Stop {
         self.notify.notify_waiters();
     }
 
+    /// The code, when the work is already stopped.
+    #[must_use]
+    pub fn fired(&self) -> Option<Code> {
+        *self.code.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Resolves with the code once the work is stopped.
     pub async fn stopped(&self) -> Code {
         loop {
@@ -225,4 +231,14 @@ pub(crate) fn facts(request: &ExecRequest) -> WorkFacts {
         person: actor.person.clone(),
         grant: actor.grant.clone(),
     }
+}
+
+/// What a stopped call answers: `drained` for a drain's hard stop, else `cancelled`.
+pub(crate) fn stop_refusal(code: Code) -> Refusal {
+    let cause = if code == Code::BrokerDraining {
+        "drained"
+    } else {
+        "cancelled"
+    };
+    Refusal::from(code).with_cause(cause)
 }

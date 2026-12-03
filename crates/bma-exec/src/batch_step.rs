@@ -1,7 +1,6 @@
 //! One batch step once it may start: a worker's turn, bounded and cancellable, then the call
 //! through `Executor::run_entered` or, for a `resolved` step, its decision.
 
-use bma_broker::Refusal;
 use bma_types::{Code, OrgId};
 use serde_json::Value;
 use tokio::time::Instant;
@@ -11,7 +10,7 @@ use crate::batch_run::{done, refused, skipped};
 use crate::executor::Executor;
 use crate::pools::full;
 use crate::result::ExecResult;
-use crate::work::Entered;
+use crate::work::{Entered, stop_refusal};
 
 /// One step ready to start.
 pub(crate) struct Job {
@@ -61,7 +60,11 @@ pub(crate) async fn one(
             None => std::future::pending().await,
         }
     };
+    // Biased, the stop first: a step whose work was cancelled while it waited never starts,
+    // even when its worker is free at the same instant.
     let _turn = tokio::select! {
+        biased;
+        code = stopped => return (index, refused(&id, &stop_refusal(code), tainted)),
         turn = turn => match turn {
             Ok(Ok(turn)) => turn,
             Ok(Err(refusal)) => return (index, refused(&id, &refusal, tainted)),
@@ -70,10 +73,6 @@ pub(crate) async fn one(
             }
             Err(_) => return (index, refused(&id, &full(Code::HelperBusy, wait), tainted)),
         },
-        code = stopped => {
-            let cause = if code == Code::BrokerDraining { "drained" } else { "cancelled" };
-            return (index, refused(&id, &Refusal::from(code).with_cause(cause), tainted));
-        }
     };
     if Instant::now() >= deadline {
         return (index, skipped(&id, "deadline", tainted));

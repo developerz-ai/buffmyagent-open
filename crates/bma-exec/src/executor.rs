@@ -4,13 +4,11 @@
 
 use std::sync::Arc;
 
-use bma_broker::{Broker, Refusal};
+use bma_broker::pool::DrainScope;
+use bma_broker::{Broker, Limits, Refusal};
 use bma_resolve::{Cache, Clock, Keyring, Source};
 use bma_types::Code;
 use serde::Deserialize;
-
-use bma_broker::Limits;
-use bma_broker::pool::DrainScope;
 use tokio::time::Instant;
 
 use crate::handle::HandleSink;
@@ -19,7 +17,7 @@ use crate::message::{ExecRequest, Kind, VERSION};
 use crate::oauth::OAuthCustody;
 use crate::pools::{DrainReport, Pools, PoolsConfig, full};
 use crate::result::{ExecFlag, ExecResult};
-use crate::work::{Cancel, Entered};
+use crate::work::{Cancel, Entered, stop_refusal};
 use crate::{check, http, mcp_http, sql};
 
 /// What an executor is built from. The sidecar and the helper differ only here.
@@ -179,14 +177,17 @@ impl Executor {
         self.run_entered(request, None).await
     }
 
-    /// [`Executor::run`] for a call already registered as work (a batch step registers when its
-    /// batch starts, so a cancel reaches it while it waits for a worker).
+    /// [`Executor::run`] for a call registered as work when its batch started, so a cancel reaches
+    /// it while it waits for a worker; one stopped by then answers before admission.
     pub(crate) async fn run_entered(
         &self,
         mut request: ExecRequest,
         entered: Option<Entered>,
     ) -> ExecResult {
         let started = std::time::Instant::now();
+        if let Some(code) = entered.as_ref().and_then(|e| e.stop.fired()) {
+            return ExecResult::refusal(&request.id, &stop_refusal(code));
+        }
         if let Err(refusal) = check::admit(self, &request) {
             return ExecResult::refusal(&request.id, &refusal);
         }
@@ -198,14 +199,13 @@ impl Executor {
         // A stopped call may have written: only a call that ran to its answer can tell.
         let mut sent = true;
         let mut result = tokio::select! {
+            // Biased, the stop first: a stopped call is never polled into sending.
+            biased;
+            code = stopped => ExecResult::refusal(&id, &stop_refusal(code)),
             // Boxed: the kind's future is large, and the watch must not double it on the stack.
             (result, wrote) = bma_broker::sent::watch(Box::pin(self.dispatch(&mut request))) => {
                 sent = wrote;
                 result
-            }
-            code = stopped => {
-                let cause = if code == Code::BrokerDraining { "drained" } else { "cancelled" };
-                ExecResult::refusal(&id, &Refusal::from(code).with_cause(cause))
             }
         };
         // A full pool or lane, or an open breaker, before anything was written upstream: the id
