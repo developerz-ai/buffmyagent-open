@@ -3,7 +3,9 @@
 //! One JSON object `{ "v": 1, "keys": { "<account>": "<base64url>" } }`, mode 0600, replaced by
 //! writing a fresh sibling and renaming it over. The file holds key material in the clear on
 //! disk, protected only by its mode and the user's account: `doctor` says so, and the OS keystore
-//! is always tried first for a new enrolment. Every read and write holds one lock.
+//! is always tried first for a new enrolment. Every read and write holds a lock on the sibling
+//! `keys.bin.lock` (`flock`), so two processes (the daemon and `enroll`) never lose a write, and
+//! each write goes through a fresh temporary file of its own name.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -68,18 +70,37 @@ impl FileKeys {
     ///
     /// `X_HELPER_KEYSTORE_UNAVAILABLE` when it cannot be written.
     pub fn create(config_dir: &Path) -> Result<Self, Code> {
+        // The first headless enrolment: nothing exists yet.
+        crate::state::private_dir(config_dir).map_err(unavailable)?;
         let keys = Self {
             path: config_dir.join(KEYS_FILE),
             lock: Mutex::new(()),
         };
-        if !keys.path.exists() {
-            keys.write(&Body {
-                v: 1,
-                keys: BTreeMap::new(),
-            })?;
+        {
+            let _held = keys.hold()?;
+            if !keys.path.exists() {
+                keys.write(&Body {
+                    v: 1,
+                    keys: BTreeMap::new(),
+                })?;
+            }
         }
         check_mode(&keys.path)?;
         Ok(keys)
+    }
+
+    /// This process's lock, then the lock every process takes on `keys.bin.lock`.
+    fn hold(&self) -> Result<(std::sync::MutexGuard<'_, ()>, fs::File), Code> {
+        let local = self.lock.lock().map_err(unavailable)?;
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let file = options
+            .open(self.path.with_extension("bin.lock"))
+            .map_err(unavailable)?;
+        file.lock().map_err(unavailable)?;
+        Ok((local, file))
     }
 
     fn read(&self) -> Result<Body, Code> {
@@ -97,7 +118,7 @@ impl FileKeys {
     }
 
     fn change(&self, edit: impl FnOnce(&mut Body)) -> Result<(), Code> {
-        let _held = self.lock.lock().map_err(unavailable)?;
+        let _held = self.hold()?;
         let mut body = self.read()?;
         edit(&mut body);
         self.write(&body)
@@ -106,7 +127,7 @@ impl FileKeys {
 
 impl KeyStore for FileKeys {
     fn get(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, Code> {
-        let _held = self.lock.lock().map_err(unavailable)?;
+        let _held = self.hold()?;
         let body = self.read()?;
         body.keys
             .get(account)
@@ -163,8 +184,10 @@ fn check_mode(path: &Path) -> Result<(), Code> {
 ///
 /// The disk refused.
 pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".tmp");
+    name.push(format!(".{}.{n}.tmp", std::process::id()));
     let temporary = path.with_file_name(name);
     match fs::remove_file(&temporary) {
         Ok(()) => {}

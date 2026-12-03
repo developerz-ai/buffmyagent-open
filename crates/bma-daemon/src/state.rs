@@ -36,6 +36,12 @@ pub struct Layout {
 /// Why a directory was refused.
 #[derive(Debug, thiserror::Error)]
 pub enum DirError {
+    /// The state root is the config root, sits in its enrolments, or holds them: an org's
+    /// directories of one root could then be another's of the other.
+    #[error(
+        "the state directory {0} overlaps the config directory's enrolments: set BMA_STATE_DIR elsewhere"
+    )]
+    Overlap(PathBuf),
     /// Group or world writable, or another user's.
     #[error("{0} is open to other users: run `chmod 700` on it")]
     Open(PathBuf),
@@ -72,12 +78,42 @@ impl Layout {
         })
     }
 
+    /// Refuses roots that overlap: the state root equal to the config root, inside
+    /// `<config>/enrolments`, or holding it. Compared as written and lowercased, since a
+    /// case-insensitive disk (macOS, Windows) makes `State` and `state` one folder.
+    ///
+    /// # Errors
+    ///
+    /// [`DirError::Overlap`].
+    pub fn check(&self) -> Result<(), DirError> {
+        let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+        let enrolments = self.config_dir.join(ENROLMENTS);
+        for (config, state, enrolments) in [
+            (
+                self.config_dir.clone(),
+                self.state_dir.clone(),
+                enrolments.clone(),
+            ),
+            (
+                lower(&self.config_dir),
+                lower(&self.state_dir),
+                lower(&enrolments),
+            ),
+        ] {
+            if state == config || state.starts_with(&enrolments) || enrolments.starts_with(&state) {
+                return Err(DirError::Overlap(self.state_dir.clone()));
+            }
+        }
+        Ok(())
+    }
+
     /// Creates (0700) or checks every directory of `slug`.
     ///
     /// # Errors
     ///
     /// A directory open to others, not a directory, or the disk refused.
     pub fn prepare(&self, slug: &str) -> Result<Dirs, DirError> {
+        self.check()?;
         let dirs = self
             .dirs(slug)
             .ok_or_else(|| DirError::NotADirectory(PathBuf::from(slug)))?;
@@ -119,6 +155,7 @@ impl Layout {
     /// `X_HELPER_BUSY` when another daemon holds it; `X_HELPER_ENROLMENT_INVALID` when the
     /// directory is refused.
     pub fn lock(&self) -> Result<File, Code> {
+        self.check()?;
         private_dir(&self.state_dir)?;
         let mut options = fs::OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);

@@ -6,7 +6,7 @@
 //! | [`state`], [`keystore`], [`keyfile`], [`keys`], [`trust`] | Directories and modes, the three keys per enrolment, the trust files |
 //! | [`enrolment`], [`install`] | One org live; writing a new one (`enroll`) and removing it (`unenroll`) |
 //! | [`dispatch`], [`flight`], [`transfer`], [`changes`] | A node request end to end: decode, pause, 64 in flight, route, reply |
-//! | [`exec`], [`gate`] | The executor of `104` wired to local keys and local gates |
+//! | [`exec`], [`gate`], [`facts`] | The executor of `104` wired to local keys and local gates |
 //! | [`hello`] | `hello` and `status` frames, `hello.result` |
 //! | [`rest`], [`tokens`], [`net`] | The control plane's REST routes, the `bmh_` token, roots and links |
 //! | [`sealed`], [`runs`] | Messages sealed to this helper; a run's token, held for its shim session only |
@@ -19,6 +19,7 @@ pub mod daemon;
 pub mod dispatch;
 pub mod enrolment;
 pub mod exec;
+pub mod facts;
 pub mod flight;
 pub mod gate;
 pub mod harden;

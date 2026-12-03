@@ -5,26 +5,22 @@
 //! | Step | Who |
 //! |---|---|
 //! | Pins and gates re-read for every call, so a change or a tampered file counts at once | [`LocalGate`] |
-//! | Facts: the executor's own (kind, effect, method, host, path, SQL class, sealed tags), plus the relayed token kind, project, agent and taint, which may only add a match | [`facts_of`] |
+//! | Facts: see [`crate::facts`] | [`facts_of`] |
 //! | A proof that released the call: its nonce and the request id are committed to `consumed.redb` by `Gate::check` | `bma-approval` |
 //! | A proof sent with a call it did not need: its nonce is committed here, so it is spent either way | [`LocalGate`] |
 //! | `ApprovalStore::consume`: passes only when the gate committed that nonce, never consumes twice and never skips | [`LedgerApprovals`] |
-//!
-//! Known gaps, all toward more gating: header names, the SQL statement kind and objects are not
-//! in `GateInput`, so a rule on them sees them empty; an SQL statement counts as unbounded.
 
 use std::sync::Arc;
 
-use bma_approval::facts::{ConnectionFacts, HttpFacts, SqlFacts};
 use bma_approval::ledger::{CLOCK_SKEW, Consumption, Ledger};
-use bma_approval::proof::host_of;
-use bma_approval::{ApprovalProof, CallContext, Consent, Facts, Reason, Verdict};
+use bma_approval::{ApprovalProof, CallContext, Consent, Reason, Verdict};
 use bma_broker::Refusal;
-use bma_exec::message::TokenKind;
 use bma_exec::{ApprovalStore, GateCheck, GateInput, GateOutcome};
 use bma_resolve::Clock;
 use bma_types::{Code, OrgId};
 
+pub use crate::facts::facts_of;
+use crate::facts::token_kind;
 use crate::trust::Trust;
 
 /// The gate of one enrolment.
@@ -42,14 +38,6 @@ impl LocalGate {
     }
 }
 
-fn token_kind(kind: TokenKind) -> &'static str {
-    match kind {
-        TokenKind::Client => "client",
-        TokenKind::Api => "api",
-        TokenKind::Agent => "agent",
-    }
-}
-
 /// An approval refusal as the executor answers it: the reason in `cause` (an `ExecResult` keeps
 /// only the cause) and in `meta.reason`.
 fn refused(reason: Reason) -> Refusal {
@@ -62,62 +50,6 @@ fn from_approval(refusal: bma_approval::Refusal) -> Refusal {
     match refusal.reason {
         Some(reason) => refused(reason),
         None => Refusal::from(refusal.code),
-    }
-}
-
-/// What a rule may read about the call in `input`, at `now`.
-#[must_use]
-pub fn facts_of(input: &GateInput<'_>, now: u64) -> Facts {
-    let canonical = input.canonical;
-    let request = input.request;
-    let (kind, effect) = match (canonical.method.as_str(), input.sql_class) {
-        ("SQL", class) => (
-            "sql",
-            Facts::effect_of_sql_class(class.unwrap_or("unknown")),
-        ),
-        ("MCP", _) => ("mcp", "write"),
-        (method, _) => ("http", Facts::effect_of_method(method)),
-    };
-    let http = (kind == "http").then(|| {
-        let path = canonical
-            .url
-            .split_once("://")
-            .and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..]))
-            .unwrap_or("/");
-        HttpFacts {
-            method: canonical.method.clone(),
-            host: host_of(&canonical.url)
-                .unwrap_or_default()
-                .to_ascii_lowercase(),
-            path: path.split(['?', '#']).next().unwrap_or("/").to_owned(),
-            header_names: Vec::new(),
-        }
-    });
-    let sql = (kind == "sql").then(|| SqlFacts {
-        class: input.sql_class.unwrap_or("unknown").to_owned(),
-        statement: String::new(),
-        objects: Vec::new(),
-        unbounded: true,
-    });
-    Facts {
-        kind: kind.to_owned(),
-        effect: effect.to_owned(),
-        http,
-        sql,
-        mcp_tool: None,
-        secret_tags: input.tags.to_vec(),
-        at: now,
-        token_kind: Some(token_kind(request.actor.token_kind).to_owned()),
-        connection: Some(ConnectionFacts {
-            id: request.connection.id.to_string(),
-            kind: kind.to_owned(),
-            tags: Vec::new(),
-            environment: "unknown".to_owned(),
-        }),
-        project: Some(request.project.id.clone()),
-        agent_definition: request.actor.agent.clone(),
-        tainted: request.session_tainted || request.tainted_input,
-        ..Facts::default()
     }
 }
 

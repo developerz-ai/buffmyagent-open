@@ -184,7 +184,8 @@ async fn open_all(
 /// Hardening failed, another daemon holds the state directory or the socket, or the socket
 /// cannot be bound.
 pub async fn run(config: Config) -> Result<(), Code> {
-    crate::harden::apply().map_err(|_| Code::HelperUnsupported)?;
+    let keep_dumpable = crate::harden::keeps_dumpable(&config.options);
+    crate::harden::apply(keep_dumpable).map_err(|_| Code::HelperUnsupported)?;
     let _lock = config.layout.lock()?;
     let (enrolments, failed, store) = open_all(&config.layout, &config.options).await;
     for ctx in &enrolments {
@@ -277,6 +278,9 @@ async fn wait_for_stop(mut stopped: watch::Receiver<bool>) {
 /// Stops accepting, drains, tells every capability, stops every tunnel.
 pub async fn shutdown(core: &Core) {
     core.stop.send_replace(true);
+    for ctx in &core.enrolments {
+        ctx.begin_stopping();
+    }
     let drains = core.enrolments.iter().map(|ctx| ctx.flight.idle());
     if tokio::time::timeout(DRAIN, futures_util::future::join_all(drains))
         .await

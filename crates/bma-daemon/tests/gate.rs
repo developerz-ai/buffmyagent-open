@@ -109,3 +109,38 @@ async fn no_trusted_writer_means_nothing_decrypts() {
     let result = exec(&ctx, sql_exec(ORG_A, item, 1, "SELECT 1", false)).await;
     assert_eq!(result["code"], "X_SECRET_DECRYPT_FAILED");
 }
+
+#[tokio::test]
+async fn an_oauth_body_of_another_org_is_refused() {
+    let world = World::new();
+    world.seed("acme", ORG_A, Vec::new(), None);
+    let ctx = world.open("acme");
+    for t in ["oauth.exchange", "oauth.refresh", "oauth.forget"] {
+        for org in [serde_json::json!(ORG_B), serde_json::json!(null)] {
+            let body = serde_json::json!({ "v": 1, "org": org, "attempt": "a" });
+            let reply = handle(&ctx, frame(t, body), Cancel::never()).await;
+            assert_eq!(reply["code"], "X_BROKER_REQUEST_INVALID", "{t}: {reply}");
+            assert_eq!(reply["body"]["meta"]["field"], "org", "{t}: {reply}");
+        }
+    }
+    // Its own org passes this check and reaches the executor's own parse.
+    let body = serde_json::json!({ "v": 1, "org": ORG_A, "attempt": "a" });
+    let reply = handle(&ctx, frame("oauth.forget", body), Cancel::never()).await;
+    assert_ne!(reply["body"]["meta"]["field"], "org", "{reply}");
+}
+
+#[tokio::test]
+async fn an_ungated_request_id_is_a_replay_after_a_restart() {
+    let world = World::new();
+    let material = world.seed("acme", ORG_A, Vec::new(), Some(&writers()));
+    let vault = *material.keys().unwrap().vault.public_key();
+    let item = sql_login(ORG_A, &vault, 1, "app", "app", "not-a-real-password-001");
+    let call = sql_exec(ORG_A, item, 1, "SELECT 1", false);
+    let ctx = world.open("acme");
+    let first = exec(&ctx, call.clone()).await;
+    assert_ne!(first["code"], "X_BROKER_REQUEST_REPLAYED", "{first}");
+    drop(ctx);
+    let restarted = world.open("acme");
+    let again = exec(&restarted, call).await;
+    assert_eq!(again["code"], "X_BROKER_REQUEST_REPLAYED", "{again}");
+}

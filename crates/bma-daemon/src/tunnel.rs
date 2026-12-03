@@ -99,6 +99,7 @@ pub fn connect(ctx: &Arc<EnrolmentCtx>, net: &Net) -> Result<(), Code> {
                 _ = status.tick() => {
                     let Some(ctx) = weak.upgrade() else { break };
                     ctx.trust().purge(bma_resolve::Clock::now(&crate::exec::SystemClock));
+                    ctx.transfers.sweep();
                     hello::send_status(&ctx);
                 }
             }

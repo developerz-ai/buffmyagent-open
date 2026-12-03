@@ -9,7 +9,7 @@
 //! | Backend | When |
 //! |---|---|
 //! | [`OsKeys`]: Secret Service, Keychain, Credential Manager | the default |
-//! | [`FileKeys`]: `keys.bin`, mode 0600 in the config directory | Linux with no Secret Service; once it exists it is used, so keys are read where they were written. `doctor` says so |
+//! | [`FileKeys`]: `keys.bin`, mode 0600 in the config directory | Linux with no Secret Service. `doctor` says so |
 //! | [`MemoryKeys`] | tests |
 //!
 //! The OS backend reuses `bma-shim`'s platform glue (`OsKeystore::open_in`) under the service
@@ -144,17 +144,70 @@ impl KeyStore for MemoryKeys {
     }
 }
 
-/// The store the daemon reads: `keys.bin` when it exists in `config_dir`, else the OS keystore.
-/// Blocks.
+/// The store the daemon reads: `keys.bin` when it exists in `config_dir`, then the OS keystore,
+/// account by account ([`Fallback`]). Blocks.
 ///
 /// # Errors
 ///
 /// `X_HELPER_KEYSTORE_UNAVAILABLE` when neither answers.
 pub fn open(config_dir: &Path) -> Result<Arc<dyn KeyStore>, Code> {
-    if config_dir.join(KEYS_FILE).exists() {
-        return Ok(Arc::new(FileKeys::open(config_dir)?));
+    let file = if config_dir.join(KEYS_FILE).exists() {
+        Some(Arc::new(FileKeys::open(config_dir)?) as Arc<dyn KeyStore>)
+    } else {
+        None
+    };
+    let os = OsKeys::open()
+        .ok()
+        .map(|os| Arc::new(os) as Arc<dyn KeyStore>);
+    match (file, os) {
+        (Some(file), os) => Ok(Arc::new(Fallback {
+            first: file,
+            then: os,
+        })),
+        (None, Some(os)) => Ok(os),
+        (None, None) => Err(Code::HelperKeystoreUnavailable),
     }
-    Ok(Arc::new(OsKeys::open()?))
+}
+
+/// Two stores read in turn, account by account: `keys.bin` first, then the OS keystore, so an
+/// enrolment written to either keeps working when the other appears. Writes go to the OS
+/// keystore when it answers, else to `keys.bin`; a delete removes the account from both.
+pub struct Fallback {
+    /// Read first.
+    pub first: Arc<dyn KeyStore>,
+    /// Read when `first` has no entry; written to when present.
+    pub then: Option<Arc<dyn KeyStore>>,
+}
+
+impl KeyStore for Fallback {
+    fn get(&self, account: &str) -> Result<Option<Zeroizing<Vec<u8>>>, Code> {
+        if let Some(found) = self.first.get(account)? {
+            return Ok(Some(found));
+        }
+        match &self.then {
+            Some(then) => then.get(account),
+            None => Ok(None),
+        }
+    }
+
+    fn put(&self, account: &str, value: &[u8]) -> Result<(), Code> {
+        match &self.then {
+            Some(then) => then.put(account, value),
+            None => self.first.put(account, value),
+        }
+    }
+
+    fn delete(&self, account: &str) -> Result<(), Code> {
+        self.first.delete(account)?;
+        match &self.then {
+            Some(then) => then.delete(account),
+            None => Ok(()),
+        }
+    }
+
+    fn kind(&self) -> StoreKind {
+        self.first.kind()
+    }
 }
 
 /// The store a new enrolment writes to: [`open`], and on Linux with no OS keystore a new

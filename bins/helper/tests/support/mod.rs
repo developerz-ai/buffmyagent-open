@@ -81,13 +81,22 @@ impl World {
         self.dir.join("r/d.sock")
     }
 
-    /// Starts `buffmyagent run` on this world.
+    /// Starts `buffmyagent run` on this world, dumpable so a test can read its `/proc` entries.
     pub fn start(&self) -> Helper {
+        self.start_with(true)
+    }
+
+    /// Starts `buffmyagent run`; `dumpable: false` is the production hardening.
+    pub fn start_with(&self, dumpable: bool) -> Helper {
         let n = NEXT.fetch_add(1, Ordering::SeqCst);
         let stderr = std::fs::File::create(self.dir.join(format!("stderr-{n}.log"))).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_buffmyagent"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_buffmyagent"));
+        command.env_clear();
+        if dumpable {
+            command.env("BMA_TEST_KEEP_DUMPABLE", "1");
+        }
+        let child = command
             .arg("run")
-            .env_clear()
             .env("HOME", &self.dir)
             .env("BMA_CONFIG_DIR", self.config())
             .env("BMA_STATE_DIR", self.state())

@@ -195,6 +195,7 @@ pub fn exec_bytes(body: Json, transfers: &Transfers) -> Result<Vec<u8>, Refusal>
 /// Runs one `exec` for enrolment `org`, on the executor its connection's mark picks.
 pub async fn exec(
     executors: &Executors,
+    trust: &Trust,
     marks_dir: &Path,
     org: OrgId,
     bytes: Vec<u8>,
@@ -210,9 +211,31 @@ pub async fn exec(
         let refused = Refusal::from(Code::BrokerRequestInvalid).with_cause("org");
         return ExecResult::refusal(&request.id, &refused);
     }
+    if let Err(refused) = record_id(trust, &request.id, request.exp) {
+        return ExecResult::refusal(&request.id, &refused);
+    }
     let marks = LocalMarks::load(marks_dir);
     let executor = executors.for_connection(&marks, request.connection.id);
     executor.run(request).await
+}
+
+/// Records an admitted request id in `consumed.redb` until its `exp`, so a call the executor ran
+/// once (gated or not) is a replay after a restart too; the executor's own record is memory only.
+/// A malformed or expired id is left to the executor, which refuses it without recording it.
+fn record_id(trust: &Trust, id: &str, exp: u64) -> Result<(), Refusal> {
+    use bma_approval::ledger::{CLOCK_SKEW, Consumption, Ledger};
+    if !bma_exec::check::is_ulid(id) || exp <= SystemClock.now() {
+        return Ok(());
+    }
+    let record = Consumption {
+        once: vec![format!("exec:{id}")],
+        until: exp.saturating_add(CLOCK_SKEW),
+        task: None,
+    };
+    trust
+        .ledger()
+        .commit(&record)
+        .map_err(|_| Refusal::from(Code::BrokerRequestReplayed))
 }
 
 /// `secret.evict`: forget the items' values now.
@@ -227,13 +250,28 @@ pub fn evict(executors: &Executors, body: Json) -> Result<Vec<bma_types::ItemId>
     Ok(evict.item_ids)
 }
 
-/// `oauth.exchange`, `oauth.refresh`, `oauth.forget`, on the executor that dials public
-/// addresses (an OAuth endpoint is never a local connection).
+/// `oauth.exchange`, `oauth.refresh`, `oauth.forget` of enrolment `org`, on the executor that
+/// dials public addresses (an OAuth endpoint is never a local connection). A body naming another
+/// org is refused before anything is resolved, as `exec` is.
 ///
 /// # Errors
 ///
-/// The executor's refusal.
-pub async fn oauth(executors: &Executors, t: &str, body: Json) -> Result<Json, Refusal> {
+/// `X_BROKER_REQUEST_INVALID` (cause `org`) for another or no org; the executor's refusal.
+pub async fn oauth(
+    executors: &Executors,
+    org: OrgId,
+    t: &str,
+    body: Json,
+) -> Result<Json, Refusal> {
+    let named = body
+        .get("org")
+        .and_then(Value::as_str)
+        .and_then(|text| text.parse::<OrgId>().ok());
+    if named != Some(org) {
+        return Err(Refusal::from(Code::BrokerRequestInvalid)
+            .with_cause("org")
+            .with_meta("field", "org"));
+    }
     let bytes = serde_json::to_vec(&Value::Object(body))
         .map_err(|_| refusal(Code::BrokerRequestInvalid))?;
     let exec = executors.plain();

@@ -107,4 +107,43 @@ async fn org_a_never_reaches_org_b() {
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|row| row["tunnel"] == "online"), "{status}");
     assert!(helper.stop().await.success());
+
+    // Separate pause: org A paused (its `paused` file, as `105/14` writes it), org B not.
+    std::fs::write(world.state().join("acme/paused"), "pause-1").unwrap();
+    let helper = world.start();
+    let (mut on_a, mut on_b) = both(&world, &a).await;
+    let item_a = sql_login(ORG_A, &a.vault, 1, "app", "app", "not-a-real-password-003");
+    let paused = on_a
+        .request(envelope(
+            "exec",
+            sql_exec(ORG_A, item_a, 1, "SELECT 1", false),
+        ))
+        .await;
+    assert_eq!(paused["code"], "X_HELPER_PAUSED", "{paused}");
+    assert_eq!(on_a.request(envelope("ping", json!({}))).await["ok"], true);
+    let item_b = sql_login(ORG_B, &b.vault, 1, "app", "app", "not-a-real-password-003");
+    let running = on_b
+        .request(envelope(
+            "exec",
+            sql_exec(ORG_B, item_b, 1, "SELECT 1", false),
+        ))
+        .await;
+    assert_eq!(running["ok"], true, "{running}");
+    assert_ne!(running["code"], "X_HELPER_PAUSED");
+    let status = helper.ask("status").await;
+    let paused_rows: Vec<_> = status["enrolments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["org"].clone(), r["paused"].clone()))
+        .collect();
+    assert!(
+        paused_rows.contains(&(json!("acme"), json!(true))),
+        "{status}"
+    );
+    assert!(
+        paused_rows.contains(&(json!("bravo"), json!(false))),
+        "{status}"
+    );
+    assert!(helper.stop().await.success());
 }

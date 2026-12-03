@@ -5,6 +5,7 @@
 //! `enrolment.json`, never from a frame.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bma_capability::{BoxFuture, Built, Dirs, Host, Scope, Shutdown, Stopped, build_all};
@@ -36,6 +37,10 @@ pub struct Options {
     pub net: Net,
     /// Directories searched for `op` and `bws`.
     pub cli_dirs: Vec<PathBuf>,
+    /// Debug builds only, for the end-to-end tests that read the daemon's `/proc` entries: skip
+    /// `PR_SET_DUMPABLE` 0. A release build has no such field.
+    #[cfg(debug_assertions)]
+    pub keep_dumpable: bool,
 }
 
 /// One enrolment, live.
@@ -65,6 +70,7 @@ pub struct EnrolmentCtx {
     pub(crate) rest: Rest,
     pub(crate) link: Link,
     paused: Mutex<Option<String>>,
+    stopping: AtomicBool,
 }
 
 impl EnrolmentCtx {
@@ -135,6 +141,7 @@ impl EnrolmentCtx {
             rest,
             link: Link::default(),
             paused: Mutex::new(paused),
+            stopping: AtomicBool::new(false),
         });
         let weak = Arc::downgrade(&ctx);
         let scope = Scope {
@@ -190,6 +197,18 @@ impl EnrolmentCtx {
     #[must_use]
     pub fn tokens(&self) -> &Arc<HelperTokens> {
         &self.tokens
+    }
+
+    /// From now on every request is answered `X_HELPER_OFFLINE` before admission: the daemon is
+    /// shutting down and drains what is already running.
+    pub fn begin_stopping(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    /// The daemon is shutting down.
+    #[must_use]
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
     }
 
     /// Requests in flight now.

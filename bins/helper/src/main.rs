@@ -6,14 +6,15 @@
 //! |---|---|
 //! | `BMA_ORIGIN` | `https://buffmyagent.com` |
 //! | `BMA_CONFIG_DIR` | `$XDG_CONFIG_HOME/buffmyagent`, `~/.config/buffmyagent`; `~/Library/Application Support/BuffMyAgent` on macOS; `%APPDATA%\BuffMyAgent` on Windows |
-//! | `BMA_STATE_DIR` | `$XDG_STATE_HOME/buffmyagent`, `~/.local/state/buffmyagent`; `~/Library/Application Support/buffmyagent` on macOS; `%LOCALAPPDATA%\buffmyagent` on Windows |
+//! | `BMA_STATE_DIR` | `$XDG_STATE_HOME/buffmyagent`, `~/.local/state/buffmyagent`; `<config dir>/state` on macOS; `%LOCALAPPDATA%\buffmyagent` on Windows |
 //! | `BMA_DAEMON_SOCKET` | `$XDG_RUNTIME_DIR/buffmyagent/daemon.sock`, else `daemon.sock` in the state directory |
 //! | `BMA_LOG` | `warn`; one of `error`, `warn`, `info`, `debug`, `trace` |
 //! | `PATH` | where `op` and `bws` are looked for |
 //!
 //! A debug build also reads `BMA_TEST_CA_PEM` (a PEM file of test roots: the control plane may
-//! then be on loopback) and `BMA_TEST_LINK` (a `ws://` loopback tunnel URL), for the end-to-end
-//! tests against a fake cloud. That code is under `cfg(debug_assertions)`: a release binary has
+//! then be on loopback), `BMA_TEST_LINK` (a `ws://` loopback tunnel URL) and
+//! `BMA_TEST_KEEP_DUMPABLE` (skip `PR_SET_DUMPABLE` 0, so a test can read the daemon's `/proc`),
+//! for the end-to-end tests against a fake cloud. That code is under `cfg(debug_assertions)`: a release binary has
 //! neither the reads nor `bma_daemon::Net::for_tests` (`tests/release_has_no_test_net.rs`).
 
 use std::path::PathBuf;
@@ -31,6 +32,11 @@ fn state_dir() -> PathBuf {
     if let Some(dir) = var("BMA_STATE_DIR") {
         return PathBuf::from(dir);
     }
+    // macOS: `state/` inside the config folder (105/06's layout), never the config folder itself,
+    // which a case-insensitive disk would make one folder with the enrolments.
+    if cfg!(target_os = "macos") {
+        return config_dir().join("state");
+    }
     let home = || {
         var("HOME")
             .map(PathBuf::from)
@@ -38,8 +44,6 @@ fn state_dir() -> PathBuf {
     };
     let base = if cfg!(windows) {
         var("LOCALAPPDATA").map_or_else(home, PathBuf::from)
-    } else if cfg!(target_os = "macos") {
-        home().join("Library/Application Support")
     } else {
         var("XDG_STATE_HOME").map_or_else(|| home().join(".local/state"), PathBuf::from)
     };
@@ -128,6 +132,23 @@ fn net() -> bma_daemon::Net {
     bma_daemon::Net::production()
 }
 
+#[cfg(debug_assertions)]
+fn options() -> bma_daemon::Options {
+    bma_daemon::Options {
+        net: net(),
+        cli_dirs: cli_dirs(),
+        keep_dumpable: var("BMA_TEST_KEEP_DUMPABLE").is_some(),
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn options() -> bma_daemon::Options {
+    bma_daemon::Options {
+        net: net(),
+        cli_dirs: cli_dirs(),
+    }
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -137,10 +158,7 @@ async fn main() {
         .fmt_fields(bma_broker::SafeFields)
         .init();
     tracing::trace!(capabilities = CAPABILITIES.len(), "linked");
-    bma_daemon::settings::install(bma_daemon::Options {
-        net: net(),
-        cli_dirs: cli_dirs(),
-    });
+    bma_daemon::settings::install(options());
     let state_dir = state_dir();
     let env = Env {
         origin: var("BMA_ORIGIN").unwrap_or_else(|| DEFAULT_ORIGIN.to_owned()),

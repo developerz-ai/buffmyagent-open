@@ -46,3 +46,30 @@ fn a_second_daemon_on_one_state_directory_is_busy() {
     drop(held);
     assert!(layout.lock().is_ok());
 }
+
+#[test]
+fn a_state_root_overlapping_the_enrolments_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("Config");
+    for state in [
+        config.clone(),
+        config.join("enrolments"),
+        config.join("enrolments/acme"),
+        dir.path().join("config"),
+        dir.path().to_path_buf(),
+        config.join("ENROLMENTS/x"),
+    ] {
+        let layout = Layout::new(&config, &state);
+        assert!(
+            matches!(layout.check(), Err(DirError::Overlap(_))),
+            "{}",
+            state.display()
+        );
+        assert!(layout.prepare("acme").is_err());
+        assert!(layout.lock().is_err());
+    }
+    // The macOS default, `<config>/state`, is fine.
+    let layout = Layout::new(&config, config.join("state"));
+    assert!(layout.check().is_ok());
+    assert!(layout.prepare("acme").is_ok());
+}

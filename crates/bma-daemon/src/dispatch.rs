@@ -11,7 +11,6 @@
 //! A refusal's `meta` rides in the reply body as `{ "meta": { … } }`. A tunnel cancel, a kill or a
 //! shutdown fires the request's [`Cancel`]. No body is ever logged.
 
-use std::pin::pin;
 use std::sync::Arc;
 
 use bma_broker::Refusal;
@@ -81,6 +80,9 @@ pub async fn handle(ctx: &Arc<EnrolmentCtx>, frame: Value, mut request_cancel: C
         }
     };
     let t = envelope.t;
+    if ctx.is_stopping() {
+        return reply(&t, Err(Refusal::from(Code::HelperOffline)));
+    }
     if ctx.paused().is_some() && !answers_while_paused(&t) {
         return reply(&t, Err(Refusal::from(Code::HelperPaused)));
     }
@@ -88,17 +90,35 @@ pub async fn handle(ctx: &Arc<EnrolmentCtx>, frame: Value, mut request_cancel: C
         return reply(&t, Err(Refusal::from(Code::HelperBusy)));
     };
     let (source, cancel) = Cancel::pair();
-    let mut work = pin!(route(ctx, &t, envelope.body, cancel));
+    let mut work = Box::pin(route(ctx, &t, envelope.body, cancel));
     let mut fired = false;
+    let dropped_on_cancel = drops_on_cancel(&t);
     let answer = loop {
         tokio::select! {
             answer = &mut work => break answer,
             () = request_cancel.cancelled(), if !fired => { fired = true; source.cancel(); }
             () = slot.cancel.cancelled(), if !fired => { fired = true; source.cancel(); }
         }
+        if fired && dropped_on_cancel {
+            break Err(Refusal::from(Code::HelperOffline).with_cause("stopped"));
+        }
     };
+    // Dropping the work drops the broker's connection: an upstream sees it close.
+    drop(work);
     drop(slot);
     reply(&t, answer)
+}
+
+/// The daemon's own calls that run through the executor. On a tunnel cancel, a kill or a
+/// shutdown their future is dropped (its dial and its upstream connection with it) and the
+/// request is answered `X_HELPER_OFFLINE`: the helper stopped it. A capability is told through
+/// its `Cancel` instead and answers itself.
+#[must_use]
+pub fn drops_on_cancel(t: &str) -> bool {
+    matches!(
+        t,
+        "exec" | "oauth.exchange" | "oauth.refresh" | "oauth.forget"
+    )
 }
 
 async fn route(
@@ -113,7 +133,14 @@ async fn route(
         }),
         "exec" => {
             let bytes = exec::exec_bytes(body, &ctx.transfers)?;
-            let result = exec::exec(&ctx.executors, &ctx.dirs.enrolment, ctx.org, bytes).await;
+            let result = exec::exec(
+                &ctx.executors,
+                &ctx.trust,
+                &ctx.dirs.enrolment,
+                ctx.org,
+                bytes,
+            )
+            .await;
             json_of(&result)
         }
         "chunk" => {
@@ -127,7 +154,7 @@ async fn route(
             Ok(Json::new())
         }
         "oauth.exchange" | "oauth.refresh" | "oauth.forget" => {
-            exec::oauth(&ctx.executors, t, body).await
+            exec::oauth(&ctx.executors, ctx.org, t, body).await
         }
         "gate.change" => changes::gate_change(ctx, body),
         "approver.add" | "approver.revoke" | "resume" => changes::approver(ctx, t, body),

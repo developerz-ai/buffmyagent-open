@@ -67,6 +67,20 @@ impl Transfers {
             .map_or((0, 0), |open| (open.open_transfers(), open.held_bytes()))
     }
 
+    /// Drops every transfer idle past its limit now: run on the 60 s `status` tick, so an
+    /// abandoned transfer does not wait for the next `chunk` to be freed.
+    pub fn sweep(&self) {
+        let now = self.now_ms();
+        self.sweep_at(now);
+    }
+
+    /// [`Transfers::sweep`] as if `now_ms` milliseconds had passed since this record began.
+    pub fn sweep_at(&self, now_ms: u64) {
+        if let Ok(mut open) = self.open.lock() {
+            open.sweep(now_ms);
+        }
+    }
+
     /// Drops every open transfer (shutdown, kill).
     pub fn clear(&self) {
         if let Ok(mut open) = self.open.lock() {
