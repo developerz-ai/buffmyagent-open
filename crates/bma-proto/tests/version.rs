@@ -110,7 +110,8 @@ fn an_unknown_body_field_is_ignored_except_in_exec() {
     );
     assert!(registry::lookup("exec").unwrap().strict);
     assert!(registry::lookup("exec.batch").unwrap().strict);
-    assert_eq!(MESSAGES.iter().filter(|m| m.strict).count(), 2);
+    assert!(registry::lookup("exec.cancel").unwrap().strict);
+    assert_eq!(MESSAGES.iter().filter(|m| m.strict).count(), 3);
     let not_an_object = json!({"p": "bma.helper", "v": 1, "t": "ping", "body": [1]});
     assert_eq!(
         refused_with(&decode(&not_an_object, &Policy::default())),
