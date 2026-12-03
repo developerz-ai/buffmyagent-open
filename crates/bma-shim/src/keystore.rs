@@ -36,7 +36,8 @@ pub struct OsKeystore {
 
 impl OsKeystore {
     /// Opens this system's store. [`Code::HelperKeystoreUnavailable`] when there is none (a
-    /// Linux machine with no Secret Service running, for one).
+    /// Linux machine with no Secret Service running, for one). Blocks, and on Linux runs the
+    /// D-Bus client's own runtime: call it from `spawn_blocking`, never from an async task.
     pub fn open() -> Result<Self, Code> {
         Ok(Self {
             store: platform_store()?,

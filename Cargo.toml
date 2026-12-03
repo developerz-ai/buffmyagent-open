@@ -94,7 +94,7 @@ tracing-subscriber = { version = "~0.3", default-features = false, features = ["
 # Credential Manager, each pure Rust or the platform's own API), and the process group of a run
 # handle's peer.
 keyring-core = "~1.1"
-zbus-secret-service-keyring-store = { version = "~1.0", default-features = false, features = ["rt-tokio-crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "~1.0", default-features = false, features = ["rt-async-io-crypto-rust"] }
 apple-native-keyring-store = { version = "~1.0", default-features = false, features = ["keychain"] }
 windows-native-keyring-store = { version = "~1.1", default-features = false }
 rustix = { version = "~1.1", default-features = false, features = ["std", "process"] }

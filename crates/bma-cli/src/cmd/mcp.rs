@@ -77,7 +77,7 @@ fn sign_in_for(env: &Env, keystore: Arc<dyn Keystore>) -> Result<SignIn, Code> {
 }
 
 async fn sign_in(env: &Env) -> Result<(), Code> {
-    let sign_in = sign_in_for(env, Arc::new(OsKeystore::open()?))?;
+    let sign_in = sign_in_for(env, Arc::new(open_keystore().await?))?;
     login(&sign_in, |url| {
         eprintln!(
             "Open this address in a browser to sign in (it is valid for 5 minutes):\n\n  {url}\n"
@@ -88,7 +88,7 @@ async fn sign_in(env: &Env) -> Result<(), Code> {
 }
 
 async fn sign_out(env: &Env) -> Result<(), Code> {
-    let sign_in = sign_in_for(env, Arc::new(OsKeystore::open()?))?;
+    let sign_in = sign_in_for(env, Arc::new(open_keystore().await?))?;
     logout(&sign_in).await
 }
 
@@ -100,7 +100,7 @@ async fn serve(env: &Env) -> i32 {
             return exit::USAGE;
         }
     };
-    let credentials: Arc<dyn Credentials> = match OsKeystore::open() {
+    let credentials: Arc<dyn Credentials> = match open_keystore().await {
         Ok(keystore) => Arc::new(SignIn::new(
             OAuth::new(app.clone()),
             Arc::new(keystore),
@@ -120,6 +120,14 @@ async fn serve(env: &Env) -> i32 {
             exit::REFUSED
         }
     }
+}
+
+/// The OS keystore, opened off the async threads: the Secret Service client runs its own runtime
+/// and blocks on it.
+async fn open_keystore() -> Result<OsKeystore, Code> {
+    tokio::task::spawn_blocking(OsKeystore::open)
+        .await
+        .map_err(|_| Code::HelperKeystoreUnavailable)?
 }
 
 #[cfg(unix)]
