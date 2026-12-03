@@ -1,0 +1,172 @@
+//! External values, cached in memory because vendor APIs rate limit: 60 seconds per item
+//! version, at most 256 entries, zeroized when evicted (the broker's `SecretBytes` zeroizes on
+//! drop). `evict_all` serves `secret.evict` and the kill switch. Values we hold (`bma://`) are
+//! never cached: they are opened for the call and dropped with it.
+
+use std::collections::HashMap;
+
+use bma_broker::SecretBytes;
+use bma_types::ItemId;
+use bma_vault::ItemAddress;
+use bma_vault::format::sha256_hex;
+
+use crate::keyring::SealedItem;
+
+/// How long an external value is kept, in seconds.
+pub const TTL_SECONDS: u64 = 60;
+/// The most entries kept.
+pub const MAX_ENTRIES: usize = 256;
+
+/// The executor's clock, in Unix seconds. Tests drive a fake one.
+pub trait Clock {
+    /// Now.
+    fn now(&self) -> u64;
+}
+
+/// What a cached value belongs to: the org, item and version, and the exact ciphertext that was
+/// authenticated and opened. Another ciphertext under the same ids is another entry.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CacheKey {
+    /// Org, item and version.
+    pub address: ItemAddress,
+    /// SHA-256 of the item ciphertext, lowercase hex.
+    pub ciphertext_sha256: String,
+}
+
+impl CacheKey {
+    /// The key of a sealed item.
+    #[must_use]
+    pub fn of(item: &SealedItem) -> Self {
+        Self {
+            address: item.address,
+            ciphertext_sha256: sha256_hex(&item.ciphertext),
+        }
+    }
+}
+
+struct Entry {
+    value: SecretBytes,
+    stored_at: u64,
+}
+
+/// The cache, keyed by [`CacheKey`].
+#[derive(Default)]
+pub struct Cache {
+    entries: HashMap<CacheKey, Entry>,
+}
+
+impl Cache {
+    /// An empty cache.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A copy of a live entry, or nothing. An expired entry is dropped, and so zeroized, here.
+    #[allow(clippy::disallowed_methods)] // A resolver crate: copies a cached value out.
+    pub(crate) fn get(&mut self, key: &CacheKey, now: u64) -> Option<SecretBytes> {
+        let live = self.entries.get(key).is_some_and(|entry| {
+            now.saturating_sub(entry.stored_at) < TTL_SECONDS && now >= entry.stored_at
+        });
+        if !live {
+            self.entries.remove(key);
+            return None;
+        }
+        let bytes = self.entries.get(key)?.value.expose().to_vec();
+        Some(SecretBytes::new(bytes))
+    }
+
+    /// Stores a value, first dropping expired entries and then the oldest when full.
+    #[allow(clippy::disallowed_methods)] // A resolver crate: keeps its own copy of a value.
+    pub(crate) fn put(&mut self, key: CacheKey, value: &SecretBytes, now: u64) {
+        let value = SecretBytes::new(value.expose().to_vec());
+        self.entries.retain(|_, entry| {
+            now.saturating_sub(entry.stored_at) < TTL_SECONDS && now >= entry.stored_at
+        });
+        while self.entries.len() >= MAX_ENTRIES {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.stored_at)
+                .map(|(key, _)| key.clone());
+            match oldest {
+                Some(oldest) => self.entries.remove(&oldest),
+                None => break,
+            };
+        }
+        self.entries.insert(
+            key,
+            Entry {
+                value,
+                stored_at: now,
+            },
+        );
+    }
+
+    /// Drops one item's entries (`secret.evict`).
+    pub fn evict(&mut self, item: ItemId) {
+        self.entries.retain(|key, _| key.address.item != item);
+    }
+
+    /// Drops everything (the kill switch).
+    pub fn evict_all(&mut self) {
+        self.entries.clear();
+    }
+
+    /// How many entries are held.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// True when nothing is held.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods)] // Reads the values it cached.
+mod tests {
+    use bma_types::OrgId;
+
+    use super::*;
+
+    fn key(item: u128, version: u64, ciphertext: &str) -> CacheKey {
+        CacheKey {
+            address: ItemAddress {
+                org: OrgId::from_u128(1),
+                item: ItemId::from_u128(item),
+                version,
+            },
+            ciphertext_sha256: ciphertext.to_owned(),
+        }
+    }
+
+    fn value(byte: u8) -> SecretBytes {
+        SecretBytes::new(vec![byte; 8])
+    }
+
+    #[test]
+    fn full_drops_the_oldest_and_expired_entries_go_first() {
+        let mut cache = Cache::new();
+        for n in 0..300u64 {
+            cache.put(key(u128::from(n), 1, "c"), &value(1), 1_000 + n / 10);
+        }
+        assert_eq!(cache.len(), MAX_ENTRIES);
+        // The first entries, stored earliest, were the ones dropped.
+        assert!(cache.get(&key(0, 1, "c"), 1_030).is_none());
+        assert!(cache.get(&key(299, 1, "c"), 1_030).is_some());
+        // Once every entry has expired, the next store finds the cache empty.
+        cache.put(key(999, 1, "c"), &value(2), 1_000 + TTL_SECONDS + 30);
+        assert_eq!(cache.len(), 1);
+        // A clock that went backwards does not serve an entry from the future.
+        assert!(cache.get(&key(999, 1, "c"), 1_000).is_none());
+        // Another version, or another ciphertext under the same ids, is another entry.
+        cache.put(key(5, 1, "c"), &value(3), 2_000);
+        assert!(cache.get(&key(5, 2, "c"), 2_000).is_none());
+        assert!(cache.get(&key(5, 1, "forged"), 2_000).is_none());
+        assert_eq!(cache.get(&key(5, 1, "c"), 2_000).unwrap().expose(), [3; 8]);
+    }
+}

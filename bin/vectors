@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# bin/vectors: the canonical request vectors, copied by hash.
+# bin/vectors: the canonical request vectors, copied by hash, and this repository's own vault
+# vectors, pinned by hash.
 #
 # Every implementation of the canonical request must produce the same bytes, and the vectors file
 # is the contract. It is generated in the application repository and copied here unchanged. The
 # hash beside it is what makes a hand edit or a stale copy fail the gate.
 #
-#   bin/vectors --check             # the copy matches vectors/canonical-request.sha256, and each
+#   bin/vectors --check             # each vectors file matches its .sha256 beside it, and each
 #                                   # proto/<name>.json matches proto/<name>.sha256
+#   bin/vectors --pin-vault         # pin vectors/vault-v1.json after a deliberate format change
 #   bin/vectors <checkout>          # copy from a checkout of the application repository
 #   bin/vectors <https url>         # copy from a URL that serves the file
 #
@@ -24,24 +26,40 @@ HASH=vectors/canonical-request.sha256
 SOURCE_PATH=packages/domain/vectors/canonical-request.json
 
 usage() {
-  echo 'usage: bin/vectors --check | <checkout> | <https url>' >&2
+  echo 'usage: bin/vectors --check | --pin-vault | <checkout> | <https url>' >&2
   exit 2
 }
 
 [ "$#" -eq 1 ] || usage
 
-if [ "$1" = --check ]; then
-  [ -f "$FILE" ] && [ -f "$HASH" ] || { echo "vectors: $FILE or $HASH is missing" >&2; exit 1; }
-  pinned="$(tr -d '[:space:]' < "$HASH")"
-  actual="$(sha256_of "$FILE")"
+# The files pinned by hash. vault-v1.json is written here (tests/vectors.rs of bma-vault) and
+# copied by hash into the application repository (slice 104/14).
+PINNED=(canonical-request vault-v1)
+
+check_one() {
+  local file="vectors/$1.json" hash="vectors/$1.sha256" pinned actual
+  [ -f "$file" ] && [ -f "$hash" ] || { echo "vectors: $file or $hash is missing" >&2; return 1; }
+  pinned="$(tr -d '[:space:]' < "$hash")"
+  actual="$(sha256_of "$file")"
   if [ "$pinned" != "$actual" ]; then
-    echo "vectors: $FILE does not match $HASH" >&2
+    echo "vectors: $file does not match $hash" >&2
     echo "  pinned $pinned" >&2
     echo "  actual $actual" >&2
-    echo '  The copy is never edited here. Copy it again: bin/vectors <checkout>' >&2
-    exit 1
+    return 1
   fi
-  echo "vectors: in sync (sha256 $actual)"
+  echo "vectors: $1 in sync (sha256 $actual)"
+}
+
+if [ "$1" = --check ]; then
+  status=0
+  for name in "${PINNED[@]}"; do
+    check_one "$name" || status=1
+  done
+  if [ "$status" -ne 0 ]; then
+    echo '  canonical-request.json is never edited here: copy it again with bin/vectors <checkout>.' >&2
+    echo '  vault-v1.json changes only with a new format byte: bin/vectors --pin-vault.' >&2
+    exit "$status"
+  fi
   for schema in proto/*.json; do
     [ -f "$schema" ] || continue
     pin="${schema%.json}.sha256"
@@ -55,6 +73,12 @@ if [ "$1" = --check ]; then
     fi
     echo "vectors: $schema in sync (sha256 $actual)"
   done
+  exit 0
+fi
+
+if [ "$1" = --pin-vault ]; then
+  sha256_of vectors/vault-v1.json > vectors/vault-v1.sha256
+  echo "vectors: vault-v1 pinned (sha256 $(cat vectors/vault-v1.sha256))"
   exit 0
 fi
 

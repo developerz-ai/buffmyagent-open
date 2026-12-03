@@ -1,0 +1,123 @@
+{
+  "adapter_item": "0192f0c0-8888-7000-8000-000000000008",
+  "attestations": [
+    {
+      "added_at": 1893456000,
+      "item": "0192f0c0-7777-7000-8000-000000000007",
+      "kind": "helper",
+      "name": "helper-attested-by-uvk",
+      "org": "0192f0c0-1111-7000-8000-000000000001",
+      "recipient_public": "047d4df40f71baad3733f95cebe8d097d6977558e647c4f64e69a0a4bfdf38cc2f583cbd8b484a3db536967f2021c6cadca9b9d99d7a9f40f24f22e8983a748a11",
+      "signature_der": "3046022100bc27475dbb74d1a8a337ebcc0c951a45fc2a095e56a2c06b4bc055282218aa850221009e9506f088966137871502f5582df53abab2ffef0a634b0c93167c9f421307cb",
+      "signer_public": "04a1abb7146f606c848904ea40caaefc0a6067b8f3dbde610e44a93878fe640f73703fa1adf550f00ba454f3966ceae7413688bed869d465eaa8adf9f5dfcbb571",
+      "statement": "{\"added_at\":1893456000,\"ctx\":\"bma-vault/v1/recipient\",\"item\":\"0192f0c0-7777-7000-8000-000000000007\",\"kind\":\"helper\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"recipient_key_sha256\":\"edcbc7355e5a51bd489b8bf77f1d92fddab7dcf02592660fc0613b715c8704ca\"}"
+    }
+  ],
+  "envelopes": [
+    {
+      "aad": "{\"ctx\":\"bma-vault/v1/envelope\",\"kind\":\"passphrase\",\"uvk\":\"f2405b500a65c1edd32daeb7db80ace11cd6ad4b8fa9ab6e39999e4cf5b97e43\"}",
+      "cost": {
+        "m_kib": 32768,
+        "p": 1,
+        "t": 2
+      },
+      "envelope": "01018182838485868788898a8b8c8d8e8f900000800000000002000000019192939495969798999a9b9cbfcd5d0efae6efaa99f9ec92383bd27ba307491a155084561664c0816360fe3274dd7a96b24dbeb3c5e460d88302f4c8cc5547bf8eb722be90350362dcb2f5c78dae55eb12d62abfa689eb71609f2bef",
+      "kind": "passphrase",
+      "name": "passphrase-floor-cost",
+      "passphrase": "correct horse battery staple",
+      "random": "8182838485868788898a8b8c8d8e8f909192939495969798999a9b9c"
+    },
+    {
+      "device_ikm": "5151515151515151515151515151515151515151515151515151515151515151",
+      "device_public": "0427988a1f8a5af2269603b0fb5114ab016701fb1468212d97c01b3566038fb63b37f9b4aa356d888b0fad09cb147f6c5e306dac65aaa7e02f94c7b52c7f62a257",
+      "envelope": "010204d13fd0aac386a0ef9dc33077d92160ce383fc367ce43135ec14c566fd48d2a3917cf7ffe361ab2b3a83497886a1ead51b0c5da342fdc78182479ec8d508df5dda599c9f0bd41c3d922c65c931b145ded152e0bc7e65ddea85f1f2446a9d76749d60a97fc9a3f59228bc34b5a05fa2ba1dc7ab8fe25fe1004867582984a1e28d053c5182879750b91013b056360c878cf",
+      "info": "{\"ctx\":\"bma-vault/v1/envelope\",\"kind\":\"device\",\"uvk\":\"f2405b500a65c1edd32daeb7db80ace11cd6ad4b8fa9ab6e39999e4cf5b97e43\"}",
+      "kind": "device",
+      "name": "device",
+      "random": "9192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0"
+    },
+    {
+      "aad": "{\"ctx\":\"bma-vault/v1/envelope\",\"kind\":\"recovery\",\"uvk\":\"f2405b500a65c1edd32daeb7db80ace11cd6ad4b8fa9ab6e39999e4cf5b97e43\"}",
+      "envelope": "0103c1c2c3c4c5c6c7c8c9cacbccdcac162c3c9205f9cb4f58f51b98836ffedb430e974f8df3d3a6d2dec115ae895c2814628fdf06196ee4ab3e6c4e26f75e81bdc7053aa547b1bbf76f6fdf522abc089c03cd0153f34731056098c6663e",
+      "kind": "recovery",
+      "name": "recovery",
+      "random": "c1c2c3c4c5c6c7c8c9cacbcc",
+      "recovery_bytes": "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0",
+      "recovery_key": "UGRK-HJFF-U2T2-RKNK-VOWK-3LVP-WCY3-FM5U-WW3L-POFZ-XK53-ZPN6-X7AA"
+    }
+  ],
+  "format": 1,
+  "hpke": [
+    {
+      "aad": "616164",
+      "ct": "6d39a7a7d0d13e8d7479791b1cf3a102573394a539343161a5",
+      "enc": "04a92719c6195d5085104f469a8b9814d5838ff72b60501e2c4466e5e67b325ac98536d7b61a1af4b78e5b7f951c0900be863c403ce65c9bfcb9382657222d18c4",
+      "ikm_e": "4270e54ffd08d79d5928020af4686d8f6b7d35dbe470265f1f5aa22816ce860e",
+      "ikm_r": "668b37171f1072f3cf12ea8a236a45df23fc13b82af3609ad1e354f6ef817550",
+      "info": "696e666f",
+      "name": "suite-v1-with-rfc9180-a3-keys",
+      "pk_em": "04a92719c6195d5085104f469a8b9814d5838ff72b60501e2c4466e5e67b325ac98536d7b61a1af4b78e5b7f951c0900be863c403ce65c9bfcb9382657222d18c4",
+      "pk_rm": "04fe8c19ce0905191ebc298a9245792531f26f0cece2460639e8bc39cb7f706a826a779b4cf969b8a0e539c7f62fb3d30ad6aa8f80e30f1d128aafd68a2ce72ea0",
+      "pt": "706c61696e74657874"
+    }
+  ],
+  "items": [
+    {
+      "aad": "{\"ctx\":\"bma-vault/v1/item\",\"item\":\"0192f0c0-7777-7000-8000-000000000007\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"version\":3}",
+      "item": "0192f0c0-7777-7000-8000-000000000007",
+      "item_key": "1111111111111111111111111111111111111111111111111111111111111111",
+      "name": "value-item",
+      "nonce": "212121212121212121212121",
+      "org": "0192f0c0-1111-7000-8000-000000000001",
+      "plain": "{\"binding\":{\"allow_private\":false,\"hosts\":[\"api.example.com\"],\"ports\":[443]},\"created_at\":1893456000,\"created_by\":\"0192f0c0-4444-7000-8000-000000000004\",\"inject\":{\"kind\":\"header\",\"name\":\"x-api-key\",\"prefix\":\"\"},\"kind\":\"value\",\"tags\":[\"prod\",\"billing-api\"],\"value\":\"bm90LWEtcmVhbC10b2tlbi0wMDAx\"}",
+      "sealed": "0101212121212121212121212121139b7d851458a9b896d7b36c714dcd9f1ba5042b0ff774255d8584d29c91f0fcb47cd28c08d3ec276f9e657a87d3d3e184a4b79055b1308d2a6c6696c6e5ed05ab69f7023b1cd1a94d66487a29e73585769cbea22f1c2a2a3fd53ee7ea3ed72afbb340b618e82cf580c531e9e0194096f1d3400f77db9bec4520d1bb56164881641b1d39c9d212d451b58b73f1adff4af5cb560077ee02df62c8298661eebfcd895f7c4e1b66e5b9889e1292fcec1a1c4e0b22a28d91ef7fa5462c971265a372cdec5583a063156fdb76f299928549618a2efc3cc5e6b8ddc8265ae4beff2187f982479ac8badcb0330b24c8c209c238b10b0eaadc9f61329e500917c21f7b0c5bdf9ddd69409c3825fa93e74c09da496d5062448f7306a0e1ee9365796e12549640dd285a06c24061b63ca5084e5f40f714c7079ece22",
+      "version": 3
+    },
+    {
+      "aad": "{\"ctx\":\"bma-vault/v1/item\",\"item\":\"0192f0c0-7777-7000-8000-000000000007\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"version\":3}",
+      "item": "0192f0c0-7777-7000-8000-000000000007",
+      "item_key": "1111111111111111111111111111111111111111111111111111111111111111",
+      "name": "external-item",
+      "nonce": "222222222222222222222222",
+      "org": "0192f0c0-1111-7000-8000-000000000001",
+      "plain": "{\"binding\":{\"allow_private\":false,\"database\":\"app\",\"hosts\":[\"db.example.com\"],\"ports\":[5432]},\"created_at\":1893456000,\"created_by\":\"0192f0c0-4444-7000-8000-000000000004\",\"external\":{\"adapter_item\":\"0192f0c0-8888-7000-8000-000000000008\",\"path\":\"agents/example-api/credential\",\"source\":\"op\"},\"inject\":{\"kind\":\"sql_password\"},\"kind\":\"external\",\"tags\":[]}",
+      "sealed": "01012222222222222222222222226cd56520aeabf631821de4476ac785b970e4929218e8da2a262a28d26f8009702053896632dc98bc2f2b880fdc7a2845c3f0b240fd1d098ac756d0a2c00f8d9c1df47d5521e9343c880e5bb34ac5dc7c8acfd74d21d480666d32e3f7438e23b7fa24326a1c33d42f28bed7264c62ac11562fda976003e55ef15e065a748b4bba3dbadadda93011417a7061e5d47b5a283c283ad7aac2103b3ca5556c5b22043d2b406b3768820bb9d708502d7589fa0bdb23ff802dad5070dc47908aeb129c039ce4afe36e126c38a1fa10275edff944c253286e7ed6d754a83e41ad66ee370b455ce3dee25b1f985bf4a90272511f6a151e16526769302f6b0239c4e9b36393b9b4068ec8bcc56303dd49389a829d7f1904d31804db956b4e279bdd443c0c740804210f9e0f0058b54dc337cfaed77cc874d001beae260fa43057234bbacbcbddd345e6ded08537e5e01407afe90158c676582e66d003b3508bffad08ea94341d93b3a0ca3b4fe649187983303d84",
+      "version": 3
+    }
+  ],
+  "note": "Every value here is made up. `random` is the byte stream the operation drew, in order.",
+  "schema": 1,
+  "suite": "HPKE DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM; base mode",
+  "uvk": {
+    "fingerprint": "f2405b500a65c1edd32daeb7db80ace11cd6ad4b8fa9ab6e39999e4cf5b97e43",
+    "hpke_public": "045864aa8afdd60e38f39ec9a28d9719c273654690310c5c268bc70adecad75975d2a3cfff4abb3f373a0c725ba9bc936a5b1936074c13c9089d130fa79672a557",
+    "random": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+    "signing_public": "04a1abb7146f606c848904ea40caaefc0a6067b8f3dbde610e44a93878fe640f73703fa1adf550f00ba454f3966ceae7413688bed869d465eaa8adf9f5dfcbb571"
+  },
+  "versions": [
+    {
+      "ciphertext_sha256": "c47057acd15d8c6d2666ca8dc5a300cc3ee82296bb0d26ecead6c752284d9a41",
+      "item": "0192f0c0-7777-7000-8000-000000000007",
+      "name": "value-item-version-signed-by-uvk",
+      "org": "0192f0c0-1111-7000-8000-000000000001",
+      "signature_der": "30440220120007eec7a82685dfd34611d4956a8c25ceb87a2ec924daa7588addfe1d439a02203cf451422ebc606016a1cf8a7476d299bb1ce754ced94fbf8bfec95203f4d097",
+      "signer_public": "04a1abb7146f606c848904ea40caaefc0a6067b8f3dbde610e44a93878fe640f73703fa1adf550f00ba454f3966ceae7413688bed869d465eaa8adf9f5dfcbb571",
+      "statement": "{\"ciphertext_sha256\":\"c47057acd15d8c6d2666ca8dc5a300cc3ee82296bb0d26ecead6c752284d9a41\",\"ctx\":\"bma-vault/v1/item-version\",\"item\":\"0192f0c0-7777-7000-8000-000000000007\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"version\":3}",
+      "version": 3
+    }
+  ],
+  "wraps": [
+    {
+      "info": "{\"ctx\":\"bma-vault/v1/wrap\",\"item\":\"0192f0c0-7777-7000-8000-000000000007\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"recipient\":\"edcbc7355e5a51bd489b8bf77f1d92fddab7dcf02592660fc0613b715c8704ca\",\"version\":3}",
+      "item": "0192f0c0-7777-7000-8000-000000000007",
+      "item_key": "1111111111111111111111111111111111111111111111111111111111111111",
+      "name": "item-key-to-helper",
+      "org": "0192f0c0-1111-7000-8000-000000000001",
+      "random": "7172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f90",
+      "recipient_ikm": "6161616161616161616161616161616161616161616161616161616161616161",
+      "recipient_public": "047d4df40f71baad3733f95cebe8d097d6977558e647c4f64e69a0a4bfdf38cc2f583cbd8b484a3db536967f2021c6cadca9b9d99d7a9f40f24f22e8983a748a11",
+      "version": 3,
+      "wrap": "010104b149c3873e9b17544fbcbba87019973526baaa1c030269dd96ab3d734748cc75343d11582196b381457823d4d4e4bc0098b3fe548af19c6af00fbae0585140fe8b8b559cf3adec82e236e1228d4de93ec0c1215ae38a971d17e21d38df6e601ccddbe3b79308bb3689b953337ae775ee"
+    }
+  ]
+}

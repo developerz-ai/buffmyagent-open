@@ -1,0 +1,45 @@
+[package]
+name = "bma-vault"
+version = "0.1.0"
+description = "The private vault format: sealed items, key wraps, envelopes and recipient attestations"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+# rlib for the helper and the sidecar, cdylib for the browser build (feature `wasm`).
+crate-type = ["rlib", "cdylib"]
+
+# The browser build is the wasm32 build: src/wasm.rs holds its bindings (handles, never key bytes
+# as JS strings), and the browser's crypto.getRandomValues is the random source.
+
+[dependencies]
+bma-canon = { path = "../bma-canon" }
+bma-types = { workspace = true }
+aes-gcm = { workspace = true, features = ["zeroize"] }
+argon2 = { workspace = true, features = ["zeroize"] }
+getrandom = "~0.4"
+hkdf = { workspace = true }
+p256 = { workspace = true, features = ["ecdh"] }
+sha2 = { workspace = true }
+# NFC before Argon2: one passphrase typed on two systems is one key.
+unicode-normalization = "~0.1.24"
+zeroize = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+zeroize = { workspace = true }
+aes-gcm = { workspace = true }
+p256 = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "~0.4", features = ["wasm_js"] }
+wasm-bindgen = "~0.2.130"
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "~0.3.80"
+
+[lints]
+workspace = true

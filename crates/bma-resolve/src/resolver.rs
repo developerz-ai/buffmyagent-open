@@ -1,0 +1,197 @@
+//! The resolver: a reference in, the secret and its sealed binding out.
+//!
+//! Order, for each reference tried: the request's control fields (revoked, expiry) before any
+//! decryption; the sealed item; its key from the [`Keyring`]; the item opened; the sealed binding
+//! compared with the connection row's hosts; then the value, or the vendor [`Source`] with the
+//! adapter token resolved by this same flow (depth 2). The binding returned is the sealed one,
+//! the only binding the executors enforce.
+
+use std::collections::BTreeSet;
+
+use bma_broker::{BoundUrl, SecretBytes};
+use bma_types::{Code, ItemId};
+use bma_vault::{Content, ExternalRef, ExternalSource, ItemBinding, ItemPlain, open_item};
+
+use crate::cache::{Cache, CacheKey, Clock};
+use crate::convert;
+use crate::input::{ResolveInput, Resolved, SecretRef, Source};
+use crate::keyring::Keyring;
+use crate::reference::Reference;
+
+/// How far an executor's clock may be behind: a secret this close to its expiry is expired.
+pub const EXPIRY_SKEW_SECONDS: u64 = 60;
+
+/// The executor's resolver: its keyring, the vendor sources it has, its cache and clock.
+pub struct Resolver<'a> {
+    /// The keyring.
+    pub keyring: &'a dyn Keyring,
+    /// 1Password, when this executor has it.
+    pub op: Option<&'a dyn Source>,
+    /// Bitwarden, when this executor has it.
+    pub bw: Option<&'a dyn Source>,
+    /// The clock, in Unix seconds.
+    pub clock: &'a dyn Clock,
+}
+
+impl Resolver<'_> {
+    /// Resolves the connection's reference, then its fallbacks in order on
+    /// `X_SECRET_SOURCE_UNAVAILABLE` only.
+    ///
+    /// # Errors
+    ///
+    /// `X_SECRET_REVOKED`, `X_SECRET_EXPIRED`, `X_SECRET_NOT_FOUND`, `X_SECRET_BINDING_MISMATCH`,
+    /// `X_SECRET_REFERENCE_INVALID`, `X_HELPER_REQUIRED`, `X_SECRET_DECRYPT_FAILED`,
+    /// `X_SECRET_FORMAT_UNSUPPORTED`, `X_SECRET_SOURCE_UNAVAILABLE`, `X_SECRET_VERSION_CONFLICT`,
+    /// and the broker's refusal of a sealed binding or injection.
+    pub fn resolve(&self, input: &ResolveInput<'_>, cache: &mut Cache) -> Result<Resolved, Code> {
+        let now = self.clock.now();
+        if input.control.revoked {
+            return Err(Code::SecretRevoked);
+        }
+        if input
+            .control
+            .expires_at
+            .is_some_and(|at| now.saturating_add(EXPIRY_SKEW_SECONDS) >= at)
+        {
+            return Err(Code::SecretExpired);
+        }
+        let mut last = Code::SecretSourceUnavailable;
+        for (index, reference) in std::iter::once(input.reference)
+            .chain(input.fallback)
+            .enumerate()
+        {
+            match self.one(input, reference, cache, now, 0) {
+                Ok(mut resolved) => {
+                    resolved.answered_by = index;
+                    return Ok(resolved);
+                }
+                Err(Code::SecretSourceUnavailable) => last = Code::SecretSourceUnavailable,
+                Err(code) => return Err(code),
+            }
+        }
+        Err(last)
+    }
+
+    fn open(&self, input: &ResolveInput<'_>, item: ItemId) -> Result<(ItemPlain, CacheKey), Code> {
+        let mut found = input
+            .items
+            .iter()
+            .filter(|sealed| sealed.address.org == input.org && sealed.address.item == item);
+        let sealed = found.next().ok_or(Code::SecretNotFound)?;
+        // Two versions of one item: which one is used must not depend on the cloud's order.
+        if found.next().is_some() {
+            return Err(Code::SecretVersionConflict);
+        }
+        // Exactly one current version for every item opened, and it is the sealed one.
+        let mut current = input.current.iter().filter(|(id, _)| *id == item);
+        let (Some((_, version)), None) = (current.next(), current.next()) else {
+            return Err(Code::SecretVersionConflict);
+        };
+        if *version != sealed.address.version {
+            return Err(Code::SecretVersionConflict);
+        }
+        let key = self.keyring.item_key(sealed)?;
+        let plain = open_item(&sealed.address, &sealed.ciphertext, &key)?;
+        Ok((plain, CacheKey::of(sealed)))
+    }
+
+    fn one(
+        &self,
+        input: &ResolveInput<'_>,
+        reference: &SecretRef,
+        cache: &mut Cache,
+        now: u64,
+        depth: usize,
+    ) -> Result<Resolved, Code> {
+        let (plain, key) = self.open(input, reference.item)?;
+        if depth == 0 && !row_agrees(input.row_hosts, &plain.binding) {
+            return Err(Code::SecretBindingMismatch);
+        }
+        let binding = convert::binding(&plain.binding)?;
+        let inject = convert::injection(&plain.inject)?;
+        let secret = match (&reference.reference, plain.content) {
+            // Moved into the broker's locked buffer without a copy.
+            (Reference::Bma { .. }, Content::Value(value)) => {
+                SecretBytes::new(std::mem::take(&mut *value.into_bytes()))
+            }
+            (Reference::Op { .. }, Content::External(external))
+                if external.source == ExternalSource::Op =>
+            {
+                self.external(input, &external, &key, cache, now, depth)?
+            }
+            (Reference::Bw { .. }, Content::External(external))
+                if external.source == ExternalSource::Bw =>
+            {
+                self.external(input, &external, &key, cache, now, depth)?
+            }
+            _ => return Err(Code::SecretReferenceInvalid),
+        };
+        Ok(Resolved {
+            secret,
+            binding,
+            database: plain.binding.database,
+            inject,
+            tags: plain.tags,
+            item_id: key.address.item,
+            version: key.address.version,
+            answered_by: 0,
+        })
+    }
+
+    fn external(
+        &self,
+        input: &ResolveInput<'_>,
+        external: &ExternalRef,
+        key: &CacheKey,
+        cache: &mut Cache,
+        now: u64,
+        depth: usize,
+    ) -> Result<SecretBytes, Code> {
+        // A hit returns within the 60 seconds after a fetch even if the adapter changed since:
+        // no token is sent, and `secret.evict` drops the entry at once.
+        if let Some(value) = cache.get(key, now) {
+            return Ok(value);
+        }
+        // The sealed path, not the row's copy, is what is fetched: it must keep the grammar.
+        let scheme = match external.source {
+            ExternalSource::Op => "op://",
+            ExternalSource::Bw => "bw://",
+        };
+        format!("{scheme}{}", external.path).parse::<Reference>()?;
+        let source = match external.source {
+            ExternalSource::Op => self.op,
+            ExternalSource::Bw => self.bw,
+        }
+        .ok_or(Code::SecretSourceUnavailable)?;
+        // The adapter token is itself a value we hold, opened by this same flow.
+        let adapter = SecretRef {
+            reference: Reference::Bma {
+                name: String::from("adapter"),
+            },
+            item: external.adapter_item,
+        };
+        // The adapter is opened with a `bma` reference, so it must be a value: an external
+        // adapter is refused there, which bounds the depth at two.
+        let token = self.one(input, &adapter, cache, now, depth + 1)?;
+        // The token goes only where its own sealed binding allows: an adapter item is a value we
+        // hold like any other, and any value item of the org could be named as one.
+        let endpoints = source.endpoints();
+        let allowed = !endpoints.is_empty()
+            && endpoints.iter().all(|(host, port)| {
+                BoundUrl::parse(&format!("https://{host}:{port}/"))
+                    .is_ok_and(|url| token.binding.admits(&url))
+            });
+        if !allowed {
+            return Err(Code::SecretBindingMismatch);
+        }
+        let value = source.fetch(&external.path, &token.secret, input.deadline)?;
+        cache.put(key.clone(), &value, now);
+        Ok(value)
+    }
+}
+
+/// True when the row names no host, or exactly the sealed hosts (as sets).
+fn row_agrees(row: &[String], sealed: &ItemBinding) -> bool {
+    row.is_empty()
+        || row.iter().collect::<BTreeSet<_>>() == sealed.hosts.iter().collect::<BTreeSet<_>>()
+}

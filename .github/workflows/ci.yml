@@ -4,7 +4,8 @@ name: ci
 # release is built for, plus the secret scan over the commits.
 #
 #   check (<os>)   bin/check: format, clippy, cargo deny, tests, vectors hash
-#   secrets        bin/secrets: gitleaks over every commit of every ref that was fetched
+#   wasm           bin/wasm: the browser build of bma-vault, linted and tested in headless Chrome
+#   secrets        bin/secrets: gitleaks over the commits a pull request adds; on main, every ref
 #   ci             the one verdict over the jobs above
 #
 # `ci` is a REQUIRED check and keeps that name: branch protection looks the verdict up by it.
@@ -61,6 +62,21 @@ jobs:
           github_token: ${{ github.token }}
       - run: bin/check
 
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # wasm-pack at the version pinned in .mise.toml. Chrome is on the runner.
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          github_token: ${{ github.token }}
+      - run: bin/wasm
+
   secrets:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -73,20 +89,28 @@ jobs:
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           github_token: ${{ github.token }}
-      - run: bin/secrets
+      # A pull request: the commits it adds over its base, the range the pre-push hook reads. The
+      # full clone also holds every other branch, and a finding there is that branch's verdict,
+      # not this one's. A push to main: every commit of every ref.
+      - env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE" ]; then bin/secrets "$BASE..HEAD"; else bin/secrets; fi
 
   # THE REQUIRED CHECK. Green only when every job above succeeded: a skipped or cancelled job is
   # not a pass. It runs when a job is red, because a skipped verdict reads as no verdict.
   ci:
-    needs: [check, secrets]
+    needs: [check, wasm, secrets]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - env:
           CHECK: ${{ needs.check.result }}
+          WASM: ${{ needs.wasm.result }}
           SECRETS: ${{ needs.secrets.result }}
         run: |
           echo "check: $CHECK"
+          echo "wasm: $WASM"
           echo "secrets: $SECRETS"
-          [ "$CHECK" = success ] && [ "$SECRETS" = success ]
+          [ "$CHECK" = success ] && [ "$WASM" = success ] && [ "$SECRETS" = success ]
