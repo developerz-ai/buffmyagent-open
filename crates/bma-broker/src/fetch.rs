@@ -15,28 +15,27 @@ use zeroize::Zeroizing;
 
 use crate::binding::Binding;
 use crate::body::Body;
-use crate::client::{Wire, handshake};
+use crate::client::Wire;
 use crate::decode::Decoder;
-use crate::dial::{Connect, Trust, dial};
+use crate::dial::{Connect, Trust};
 use crate::error::Refusal;
+use crate::exchange::{Pooling, exchange};
 pub use crate::fetched::Fetched;
 use crate::fetched::SESSION_HEADER;
 use crate::headers::{filter_request, filter_response};
 use crate::inject::{Injection, Outgoing};
 use crate::limits::Limits;
-use crate::pool::{Held, HttpPool, HttpScope};
+use crate::pool::{HttpPool, HttpScope};
 use crate::profile::Profile;
-use crate::redact::{Needles, Redactor};
+use crate::proxy::ProxyHop;
+use crate::redact::{Needles, Redactor, needles_for};
 use crate::redirect::{MAX_REDIRECTS, Next, next_hop};
-use crate::resolve::{Resolve, screen};
+use crate::resolve::Resolve;
 use crate::scope::Scope;
 use crate::secret::SecretBytes;
 use crate::taint::TaintFacts;
 use crate::url::BoundUrl;
 use crate::warning::Warning;
-
-/// A pool and the scope a call may share its connections in.
-type Pooling<'p> = Option<(&'p HttpPool, &'p HttpScope)>;
 
 /// What the broker sends as `user-agent`.
 pub const USER_AGENT_VALUE: &str = "buffmyagent-broker";
@@ -95,25 +94,43 @@ impl Broker {
     /// Runs `call` on connections of its own, one per hop. A refusal's cause and meta are
     /// scrubbed like the response.
     pub async fn fetch(&self, call: Call<'_>) -> Result<Fetched, Refusal> {
-        self.run(None, call).await
+        self.run(None, call, None).await
+    }
+
+    /// Runs `call`, every hop through `proxy` when there is one (104/20), on connections of its
+    /// own. The proxy's login is scrubbed like the target's credential.
+    pub async fn fetch_via(
+        &self,
+        call: Call<'_>,
+        proxy: Option<&ProxyHop<'_>>,
+    ) -> Result<Fetched, Refusal> {
+        self.run(None, call, proxy).await
     }
 
     /// Runs `call` on connections of `pool` keyed by `scope` (slice 19): a connection is reused
     /// only by a call with the same scope, host, port and pin. The credential is written into
-    /// each request, never kept on a connection.
+    /// each request, never kept on a connection. With `proxy`, the scope's proxy part is the
+    /// hop's [`ProxyHop::pool_key`], so a proxied connection is never shared with a direct call
+    /// or another proxy, and a fallback to direct runs on the scope's direct connections.
     pub async fn fetch_pooled(
         &self,
         pool: &HttpPool,
         scope: &HttpScope,
         call: Call<'_>,
+        proxy: Option<&ProxyHop<'_>>,
     ) -> Result<Fetched, Refusal> {
-        self.run(Some((pool, scope)), call).await
+        self.run(Some((pool, scope)), call, proxy).await
     }
 
-    async fn run(&self, pooling: Pooling<'_>, call: Call<'_>) -> Result<Fetched, Refusal> {
-        let (needles, mut warnings) = needles_for(call.credential)?;
+    async fn run(
+        &self,
+        pooling: Pooling<'_>,
+        call: Call<'_>,
+        proxy: Option<&ProxyHop<'_>>,
+    ) -> Result<Fetched, Refusal> {
+        let (needles, mut warnings) = needles_for(call.credential, proxy)?;
         let deadline = Instant::now() + call.limits.deadline;
-        let run = self.hops(pooling, &call, &needles, &mut warnings, deadline);
+        let run = self.hops(pooling, &call, proxy, &needles, &mut warnings, deadline);
         let outcome = match tokio::time::timeout_at(deadline, run).await {
             Ok(outcome) => outcome,
             Err(_) => Err(Refusal::from(Code::HostTimeout)),
@@ -125,6 +142,7 @@ impl Broker {
         &self,
         pooling: Pooling<'_>,
         call: &Call<'_>,
+        proxy: Option<&ProxyHop<'_>>,
         needles: &Needles,
         warnings: &mut Vec<Warning>,
         deadline: Instant,
@@ -146,7 +164,7 @@ impl Broker {
             || (call.gate_matched && call.method != Method::GET && call.method != Method::HEAD);
         let (mut url, mut method, mut body) =
             (call.url.clone(), call.method.clone(), call.body.clone());
-        let mut dialed_private = false;
+        let (mut dialed_private, mut direct, mut fallback) = (false, false, false);
         for hop in 0..=MAX_REDIRECTS {
             if !call.binding.admits(&url) {
                 let refusal = if hop == 0 {
@@ -181,10 +199,12 @@ impl Broker {
                 headers,
                 body: body.clone(),
             };
-            let (response, mut held, private) =
-                self.exchange(pooling, &url, call.binding, wire).await?;
-            dialed_private |= private;
-            tracing::debug!(host = %url.host(), port = url.port(), method = %method, hop, "dialed");
+            let (response, mut held, routed) =
+                exchange(self, pooling, &url, call.binding, wire, proxy).await?;
+            dialed_private |= routed.private;
+            (direct, fallback) = (direct | !routed.via_proxy, fallback | routed.fallback);
+            let via_proxy = routed.via_proxy;
+            tracing::debug!(host = %url.host(), port = url.port(), method = %method, hop, via_proxy, "dialed");
             let status = response.status().as_u16();
             tracing::debug!(host = %url.host(), status, "answered");
             let location = response
@@ -231,6 +251,8 @@ impl Broker {
                         bound: true,
                         redactions: header_hits + url_hits,
                         dialed_private,
+                        via_proxy: proxy.is_some() && !direct,
+                        proxy_fallback: fallback,
                     };
                     return Ok(Fetched {
                         status,
@@ -246,35 +268,6 @@ impl Broker {
         }
         Err(Code::HostRedirectLimit.into())
     }
-}
-
-impl Broker {
-    /// One hop: on a pooled connection, or on one of its own screened and dialed here.
-    async fn exchange(
-        &self,
-        pooling: Pooling<'_>,
-        url: &BoundUrl,
-        binding: &Binding,
-        wire: Wire<'_>,
-    ) -> Result<(http::Response<hyper::body::Incoming>, Option<Held>, bool), Refusal> {
-        if let Some((pool, scope)) = pooling {
-            let (response, held, private) = pool.exchange(self, scope, url, binding, wire).await?;
-            return Ok((response, Some(held), private));
-        }
-        let screened = screen(url, binding, &self.profile, self.resolver.as_ref()).await?;
-        let dialed = dial(url, &screened.addrs, &self.trust, self.connect.as_ref()).await?;
-        let response = handshake(dialed).await?.send(wire).await?;
-        Ok((response, None, screened.private))
-    }
-}
-
-fn needles_for(credential: Option<Credential<'_>>) -> Result<(Needles, Vec<Warning>), Refusal> {
-    let Some(credential) = credential else {
-        return Ok((Needles::none(), Vec::new()));
-    };
-    let derived = credential.injection.derived_forms(credential.secret)?;
-    let extra: Vec<&[u8]> = derived.iter().map(|form| form.as_slice()).collect();
-    Ok(Needles::build(&[credential.secret], &extra)?)
 }
 
 fn base_headers(caller: &HeaderMap) -> HeaderMap {

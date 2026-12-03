@@ -79,6 +79,12 @@ pub(crate) fn injection(inject: &Injection) -> bool {
         Injection::Basic { username } => all_bytes(username, 0..=256, |byte| {
             byte != b':' && !byte.is_ascii_control()
         }),
+        // A proxy login: 1 to 255 bytes, the most a SOCKS5 handshake carries.
+        Injection::ProxyBasic { username } | Injection::Socks5Userpass { username } => {
+            all_bytes(username, 1..=255, |byte| {
+                byte != b':' && !byte.is_ascii_control()
+            })
+        }
         Injection::Header { name, prefix } => {
             all_bytes(name, 1..=64, lower_alnum_dash)
                 && all_bytes(prefix, 0..=64, |byte| (0x20..0x7f).contains(&byte))

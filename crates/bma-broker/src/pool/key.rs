@@ -26,13 +26,14 @@ pub struct SecretVersion {
     pub version: u64,
 }
 
-/// The proxy a connection goes through (slice 20): its row and the version of its own secret.
-/// `None` in a key is a direct dial; a direct entry is never handed to a proxied caller.
+/// The proxy a connection goes through (slice 20): its row and the version of its own secret,
+/// from [`ProxyHop::pool_key`](crate::ProxyHop::pool_key). `None` in a key is a direct dial; a
+/// direct entry is never handed to a proxied caller.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProxyKey {
     /// The proxy row's id.
     pub id: String,
-    /// The version of the proxy's credential.
+    /// The version of the proxy's credential; 0 for a proxy without one.
     pub secret_version: u64,
 }
 

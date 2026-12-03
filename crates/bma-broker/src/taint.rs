@@ -15,6 +15,10 @@ pub enum Flag {
     Redacted,
     /// The dial used a private or loopback address.
     BindingPrivate,
+    /// Every hop went through the connection's own proxy (104/20).
+    ViaProxy,
+    /// The proxy failed and the person's `fallback_direct` sent a hop direct (104/20).
+    ProxyFallbackUsed,
 }
 
 /// What the flags are computed from.
@@ -30,6 +34,10 @@ pub struct TaintFacts {
     pub redactions: u64,
     /// Any hop dialed a private or loopback address.
     pub dialed_private: bool,
+    /// A proxy was set and no hop left it.
+    pub via_proxy: bool,
+    /// A hop went direct after the proxy failed, because the person allowed it.
+    pub proxy_fallback: bool,
 }
 
 /// The flags for a finished call, in a fixed order.
@@ -44,6 +52,12 @@ pub fn flags(facts: TaintFacts) -> Vec<Flag> {
     }
     if facts.dialed_private {
         flags.push(Flag::BindingPrivate);
+    }
+    if facts.via_proxy {
+        flags.push(Flag::ViaProxy);
+    }
+    if facts.proxy_fallback {
+        flags.push(Flag::ProxyFallbackUsed);
     }
     flags
 }
@@ -73,6 +87,19 @@ mod tests {
         assert_eq!(
             flags(bound),
             [Flag::UntrustedContent, Flag::Redacted, Flag::BindingPrivate]
+        );
+        let proxied = TaintFacts {
+            via_proxy: true,
+            proxy_fallback: true,
+            ..TaintFacts::default()
+        };
+        assert_eq!(
+            flags(proxied),
+            [
+                Flag::UntrustedContent,
+                Flag::ViaProxy,
+                Flag::ProxyFallbackUsed
+            ]
         );
         assert_eq!(
             serde_json::to_string(&Flag::TaintedUnboundHost).unwrap(),

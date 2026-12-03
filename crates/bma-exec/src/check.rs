@@ -69,10 +69,6 @@ pub(crate) fn validate(exec: &Executor, request: &ExecRequest) -> Result<(), Ref
     if request.exp <= now {
         return Err(Code::BrokerRequestExpired.into());
     }
-    // Owned by slice 20. A proxy request is never silently sent direct.
-    if request.egress.is_some() || request.proxy.is_some() {
-        return Err(Refusal::from(Code::HelperUnsupported).with_cause("egress or proxy"));
-    }
     if let Some(bulk) = &request.bulk {
         crate::bulk::check_shape(bulk)?;
     }
@@ -85,6 +81,7 @@ pub(crate) fn validate(exec: &Executor, request: &ExecRequest) -> Result<(), Ref
     {
         return Err(invalid("actor"));
     }
+    crate::egress::admit(exec, request)?;
     context(request)?;
     Ok(())
 }

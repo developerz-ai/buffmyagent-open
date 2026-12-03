@@ -10,6 +10,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::egress::{Egress, ProxyRequest};
 use crate::schema::{
     B64Url, LimitsSchema, ProjectRefSchema, RequestUlid, ScopeSchema, Uuid, b64, opaque,
 };
@@ -75,15 +76,13 @@ pub struct ExecRequest {
     /// Slice 19: this call is item `index` of a bulk call whose request hashes are `hashes`.
     #[serde(default)]
     pub bulk: Option<crate::bulk::Bulk>,
-    /// Slice 20. Refused with `X_HELPER_UNSUPPORTED` until it lands: a proxy request is never
-    /// silently sent direct.
+    /// Slice 20: the way out the person chose. Null: the executor's own address.
     #[serde(default)]
-    #[schemars(with = "Option<opaque::Object>")]
-    pub egress: Option<Value>,
-    /// Slice 20, as `egress`.
+    pub egress: Option<Egress>,
+    /// Slice 20: the connection's own proxy, with `egress.mode` `proxy` (or `helper`, where the
+    /// PC dials it). Never silently skipped: a proxy that fails is a refusal.
     #[serde(default)]
-    #[schemars(with = "Option<opaque::Object>")]
-    pub proxy: Option<Value>,
+    pub proxy: Option<ProxyRequest>,
     /// Slice 19, steps: an input of this call came from another call's output.
     #[serde(default)]
     pub tainted_input: bool,

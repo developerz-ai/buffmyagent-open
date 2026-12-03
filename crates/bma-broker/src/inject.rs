@@ -65,6 +65,16 @@ pub enum Injection {
         /// The variable's name.
         name: String,
     },
+    /// A proxy's login, `Proxy-Authorization: Basic` in the `CONNECT` request only (104/20).
+    ProxyBasic {
+        /// The account's user name: `{user}` of a preset's template.
+        username: String,
+    },
+    /// A SOCKS5 proxy's username and password, in its handshake only (104/20).
+    Socks5Userpass {
+        /// The account's user name: `{user}` of a preset's template.
+        username: String,
+    },
 }
 
 /// The request being built, as the injection sees it.
@@ -104,6 +114,11 @@ impl Injection {
             if !shape || denied {
                 return Err(Code::SecretFormatUnsupported);
             }
+        }
+        if let Injection::ProxyBasic { username } | Injection::Socks5Userpass { username } = self
+            && !crate::proxy::is_login_text(username)
+        {
+            return Err(Code::SecretFormatUnsupported);
         }
         Ok(())
     }
@@ -199,9 +214,12 @@ impl Injection {
                 Ok(())
             }
             Injection::AwsSigv4 { region, service } => sign_aws(secret, region, service, request),
-            Injection::SqlPassword | Injection::Xoauth2 | Injection::Env { .. } => {
-                Err(Code::SecretFormatUnsupported)
-            }
+            // Never written into a request: a proxy login goes to the proxy only.
+            Injection::SqlPassword
+            | Injection::Xoauth2
+            | Injection::Env { .. }
+            | Injection::ProxyBasic { .. }
+            | Injection::Socks5Userpass { .. } => Err(Code::SecretFormatUnsupported),
         }
     }
 }

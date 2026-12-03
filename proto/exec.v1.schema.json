@@ -442,6 +442,45 @@
         }
       ]
     },
+    "Egress": {
+      "additionalProperties": false,
+      "description": "`ExecRequest.egress`.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/EgressMode",
+          "description": "The mode the person chose for this connection, or the project's default."
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "EgressMode": {
+      "description": "`egress.mode`.",
+      "oneOf": [
+        {
+          "const": "cloud",
+          "description": "From the cloud sidecar's address.",
+          "type": "string"
+        },
+        {
+          "const": "relay",
+          "description": "Through the person's PC companion (slice 24). Refused until it lands.",
+          "type": "string"
+        },
+        {
+          "const": "helper",
+          "description": "The broker and keys on the person's own machine. The sidecar refuses it.",
+          "type": "string"
+        },
+        {
+          "const": "proxy",
+          "description": "Through `ExecRequest.proxy`, from whichever executor holds the secret.",
+          "type": "string"
+        }
+      ]
+    },
     "ExecBatch": {
       "additionalProperties": false,
       "description": "`exec.batch`.",
@@ -530,6 +569,16 @@
           "type": "string"
         },
         {
+          "const": "via_proxy",
+          "description": "Every hop went through the connection's own proxy (slice 20).",
+          "type": "string"
+        },
+        {
+          "const": "proxy_fallback_used",
+          "description": "The proxy failed and the person's `fallback_direct` sent a hop direct (slice 20).",
+          "type": "string"
+        },
+        {
           "const": "tainted_input",
           "description": "Slice 19: an input of this call was filled from another call's output.",
           "type": "string"
@@ -578,14 +627,13 @@
         "egress": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Object"
+              "$ref": "#/$defs/Egress"
             },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "description": "Slice 20. Refused with `X_HELPER_UNSUPPORTED` until it lands: a proxy request is never\nsilently sent direct."
+          "description": "Slice 20: the way out the person chose. Null: the executor's own address."
         },
         "exp": {
           "description": "Unix seconds after which the call and any approval of it are void.",
@@ -623,14 +671,13 @@
         "proxy": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Object"
+              "$ref": "#/$defs/ProxyRequest"
             },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "description": "Slice 20, as `egress`."
+          "description": "Slice 20: the connection's own proxy, with `egress.mode` `proxy` (or `helper`, where the\nPC dials it). Never silently skipped: a proxy that fails is a refusal."
         },
         "request": {
           "$ref": "#/$defs/KindRequest",
@@ -1186,6 +1233,45 @@
       ],
       "type": "object"
     },
+    "ParamsWire": {
+      "additionalProperties": false,
+      "description": "`proxy.params`: each at most 64 bytes, no `:` and no control character.",
+      "properties": {
+        "country": {
+          "default": null,
+          "description": "`{country}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "minutes": {
+          "default": null,
+          "description": "`{minutes}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "default": null,
+          "description": "`{session}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username_template": {
+          "default": null,
+          "description": "The preset's template, `{user}`, `{country}`, `{session}`, `{minutes}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "Policy": {
       "description": "How the app's policy relates to the filled values (106 computes it).",
       "oneOf": [
@@ -1223,6 +1309,112 @@
     "ProjectRefSchema": {
       "pattern": "^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$",
       "type": "string"
+    },
+    "ProxyKindWire": {
+      "description": "`proxy.kind`.",
+      "oneOf": [
+        {
+          "const": "http_connect",
+          "description": "HTTP `CONNECT`.",
+          "type": "string"
+        },
+        {
+          "const": "socks5",
+          "description": "SOCKS5.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProxyRequest": {
+      "additionalProperties": false,
+      "description": "`ExecRequest.proxy`: the proxy connection, as the app read it.",
+      "properties": {
+        "fallback_direct": {
+          "default": false,
+          "description": "True only when the person set it on the connection.",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "A DNS name or an IP literal, without brackets.",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The proxy connection's UUID: on the audit row, and in pool keys."
+        },
+        "kind": {
+          "$ref": "#/$defs/ProxyKindWire",
+          "description": "The protocol."
+        },
+        "params": {
+          "$ref": "#/$defs/ParamsWire",
+          "description": "Username parameters, from the provider preset."
+        },
+        "port": {
+          "description": "The proxy's port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxySecret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The login's sealed item (injection `proxy_basic` or `socks5_userpass`, bound to `host`\nand `port`), or null for a proxy without a login."
+        },
+        "tls_to_proxy": {
+          "description": "Verified TLS to the proxy. Required with a login.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "host",
+        "port",
+        "tls_to_proxy"
+      ],
+      "type": "object"
+    },
+    "ProxySecret": {
+      "additionalProperties": false,
+      "description": "`proxy.secret`.",
+      "properties": {
+        "expires_at": {
+          "default": null,
+          "description": "Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "item": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The sealed item behind it, carried in `ExecRequest.items`."
+        },
+        "reference": {
+          "description": "`bma://`, `op://` or `bw://` text.",
+          "type": "string"
+        },
+        "revoked": {
+          "default": false,
+          "description": "Revoked by a person.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reference",
+        "item"
+      ],
+      "type": "object"
     },
     "RequestUlid": {
       "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",

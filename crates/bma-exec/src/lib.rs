@@ -12,6 +12,7 @@
 //! | [`mcp_http`], [`oauth`] | Upstream MCP over HTTP, OAuth token custody | 11 |
 //! | [`pools`], [`mcp_session`], [`work`], [`bulk`] | Pools by security scope, drain, cancel, lanes, bulk item binding | 19 |
 //! | [`batch`], [`batch_message`], [`batch_record`], [`pointer`] | `exec.batch`: steps, fills, resume | 19 |
+//! | [`egress`] | `egress.mode` and the connection's own proxy | 20 |
 //!
 //! Nothing here has an HTTP client or a resolver of its own: every request goes through
 //! `bma_broker::Broker::fetch`, every secret through `bma_resolve::Resolver`.
@@ -23,7 +24,9 @@ pub mod batch_record;
 mod batch_run;
 pub mod bulk;
 pub mod check;
+pub mod egress;
 mod executor;
+mod flags;
 pub mod handle;
 pub mod hooks;
 pub mod http;

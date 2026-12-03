@@ -17,7 +17,7 @@ use crate::hooks::{GateInput, GateOutcome};
 use crate::message::{ExecRequest, HttpRequest};
 use crate::pools::breaker_open;
 use crate::result::ExecResult;
-use crate::{check, output, secret};
+use crate::{check, egress, output, secret};
 use bma_broker::pool::{HttpScope, SecretVersion};
 
 /// A call that passed steps 2 to 7b: everything step 8 needs, and the hash it was approved by.
@@ -231,6 +231,15 @@ pub async fn send(
         injection: &resolved.inject,
         secret: &resolved.secret,
     });
+    // Slice 20: the proxy's login is resolved after the target's binding admitted the URL,
+    // and goes to the proxy only.
+    let login = match &request.proxy {
+        Some(proxy) => egress::resolve(exec, request, proxy).await?,
+        None => None,
+    };
+    let hop = (request.proxy.as_ref())
+        .map(|proxy| egress::hop(proxy, login.as_ref()))
+        .transpose()?;
     let (org, connection) = (request.org, request.connection.id);
     let breakers = &exec.pools.breakers;
     breakers
@@ -243,8 +252,8 @@ pub async fn send(
             item: resolved.item_id,
             version: resolved.version,
         }),
-        // Slice 20 names the proxy here.
-        proxy: None,
+        // The broker keys a proxied connection by the hop's own `pool_key`.
+        proxy: hop.as_ref().map(bma_broker::ProxyHop::pool_key),
     };
     let fetched = exec
         .parts
@@ -266,6 +275,7 @@ pub async fn send(
                 session_tainted: request.session_tainted || request.tainted_input,
                 time: SystemTime::now(),
             },
+            hop.as_ref(),
         )
         .await;
     breakers.record(org, connection, crate::pools::http_failed(&fetched));

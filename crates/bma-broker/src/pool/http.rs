@@ -7,6 +7,7 @@
 //! the credential into each request and never into a connection.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -21,7 +22,9 @@ use crate::binding::Binding;
 use crate::client::{Sender, Wire, handshake};
 use crate::dial::dial;
 use crate::error::Refusal;
+use crate::exchange::HopFacts;
 use crate::fetch::Broker;
+use crate::proxy::{ProxyHop, screen_proxy, screen_target};
 use crate::resolve::{Screened, screen};
 use crate::url::{BoundUrl, Host};
 
@@ -107,20 +110,13 @@ impl HttpPool {
         self.pool.snapshot()
     }
 
-    /// The screened addresses of `url` for `scope`: the pin while it is fresh, else a new
-    /// resolve and screen.
-    async fn pin(
-        &self,
-        scope: &HttpScope,
-        url: &BoundUrl,
-        binding: &Binding,
-        broker: &Broker,
-    ) -> Result<Screened, Refusal> {
-        let key = PinKey {
-            scope: scope.clone(),
-            host: url.host().clone(),
-            port: url.port(),
-        };
+    /// The screened addresses for `scope` at `host` and `port`: the pin while it is fresh, else
+    /// `screen` runs again. A proxied scope pins the proxy's own address: the target's is the
+    /// proxy's to resolve.
+    async fn pin<F>(&self, key: PinKey, screen: F) -> Result<Screened, Code>
+    where
+        F: Future<Output = Result<Screened, Code>>,
+    {
         let now = Instant::now();
         let fresh = {
             let pins = self.pins.lock().unwrap_or_else(PoisonError::into_inner);
@@ -131,7 +127,7 @@ impl HttpPool {
         if let Some(screened) = fresh {
             return Ok(screened);
         }
-        let screened = screen(url, binding, &broker.profile, broker.resolver.as_ref()).await?;
+        let screened = screen.await?;
         let mut pins = self.pins.lock().unwrap_or_else(PoisonError::into_inner);
         if pins.len() >= MAX_PINS {
             pins.retain(|_, pin| now.duration_since(pin.at) < self.pin_for);
@@ -147,9 +143,12 @@ impl HttpPool {
         Ok(screened)
     }
 
-    /// One hop on a pooled connection: the pin, a ready connection of the key (reused or newly
-    /// dialed), then `wire`. Answers the response, the connection it holds, and whether the dial
-    /// used a private address.
+    /// One hop on a pooled connection: a ready connection of the key (reused or newly dialed),
+    /// then `wire`. Direct, the key's pin is the target's screened answer. Through `proxy`, the
+    /// scope's proxy part is the hop's own key and the pin is the proxy's address, so a tunnel
+    /// is reused only by a call through the same proxy and login version to the same target. A
+    /// proxy that fails sends the hop over the scope's direct connections only with the person's
+    /// `fallback_direct`.
     pub(crate) async fn exchange(
         &self,
         broker: &Broker,
@@ -157,20 +156,112 @@ impl HttpPool {
         url: &BoundUrl,
         binding: &Binding,
         wire: Wire<'_>,
-    ) -> Result<(Response<Incoming>, Held, bool), Refusal> {
-        let screened = self.pin(scope, url, binding, broker).await?;
+        proxy: Option<&ProxyHop<'_>>,
+    ) -> Result<(Response<Incoming>, Held, HopFacts), Refusal> {
+        let direct = HttpScope {
+            proxy: None,
+            ..scope.clone()
+        };
+        let (mut held, facts) = match proxy {
+            None => self.direct(broker, &direct, url, binding, false).await?,
+            Some(hop) => {
+                screen_target(url, binding, &broker.profile, broker.resolver.as_ref()).await?;
+                match self.proxied(broker, scope, url, hop).await {
+                    Ok(done) => done,
+                    Err(refusal)
+                        if hop.fallback_direct()
+                            && matches!(
+                                refusal.code,
+                                Code::HostProxyUnreachable | Code::HostProxyRefused
+                            ) =>
+                    {
+                        self.direct(broker, &direct, url, binding, true).await?
+                    }
+                    Err(refusal) => {
+                        // The code only: the proxy's answer may echo the login, and is never kept.
+                        tracing::debug!(proxy = %hop.pool_key().id, code = %refusal.code, "proxy hop refused");
+                        return Err(refusal.with_meta("hop", "proxy"));
+                    }
+                }
+            }
+        };
+        let response = held.sender.send(wire).await?;
+        Ok((response, held, facts))
+    }
+
+    async fn direct(
+        &self,
+        broker: &Broker,
+        scope: &HttpScope,
+        url: &BoundUrl,
+        binding: &Binding,
+        fallback: bool,
+    ) -> Result<(Held, HopFacts), Refusal> {
+        let key = PinKey {
+            scope: scope.clone(),
+            host: url.host().clone(),
+            port: url.port(),
+        };
+        let screen = screen(url, binding, &broker.profile, broker.resolver.as_ref());
+        let screened = self.pin(key, screen).await?;
+        let held = self.checkout(broker, scope, url, &screened, None).await?;
+        let facts = HopFacts {
+            private: screened.private,
+            via_proxy: false,
+            fallback,
+        };
+        Ok((held, facts))
+    }
+
+    async fn proxied(
+        &self,
+        broker: &Broker,
+        scope: &HttpScope,
+        url: &BoundUrl,
+        hop: &ProxyHop<'_>,
+    ) -> Result<(Held, HopFacts), Refusal> {
+        let scope = HttpScope {
+            proxy: Some(hop.pool_key()),
+            ..scope.clone()
+        };
+        let key = PinKey {
+            scope: scope.clone(),
+            host: hop.endpoint().host().clone(),
+            port: hop.endpoint().port(),
+        };
+        let screened = self.pin(key, screen_proxy(broker, hop)).await?;
+        let held = self
+            .checkout(broker, &scope, url, &screened, Some(hop))
+            .await?;
+        let facts = HopFacts {
+            private: screened.private,
+            via_proxy: true,
+            fallback: false,
+        };
+        Ok((held, facts))
+    }
+
+    /// A ready connection of `scope` to `url` dialed from `screened`: one kept, or a new one.
+    async fn checkout(
+        &self,
+        broker: &Broker,
+        scope: &HttpScope,
+        url: &BoundUrl,
+        screened: &Screened,
+        proxy: Option<&ProxyHop<'_>>,
+    ) -> Result<Held, Refusal> {
         let key = HttpKey {
             scope: scope.clone(),
             host: url.host().to_string(),
             port: url.port(),
             pin: screened.addrs.clone(),
         };
-        let mut held = None;
         // A reused connection that is not ready is closed and one more is taken.
         for _ in 0..2 {
             let addrs: &[IpAddr] = &screened.addrs;
             let open = || async {
-                let dialed = dial(url, addrs, &broker.trust, broker.connect.as_ref()).await?;
+                let dialed =
+                    dial(url, addrs, &broker.trust, broker.connect.as_ref(), proxy).await?;
                 handshake(dialed).await
             };
             let mut checkout = self
@@ -179,18 +270,13 @@ impl HttpPool {
                 .await
                 .map_err(full_or_open)?;
             if !checkout.reused || checkout.conn.ready().await {
-                held = Some(Held {
+                return Ok(Held {
                     lease: checkout.lease,
                     sender: checkout.conn,
                 });
-                break;
             }
         }
-        let Some(mut held) = held else {
-            return Err(Code::HostUnreachable.into());
-        };
-        let response = held.sender.send(wire).await?;
-        Ok((response, held, screened.private))
+        Err(Code::HostUnreachable.into())
     }
 }
 
