@@ -101,8 +101,9 @@ pub struct RunHandles {
 
 impl RunHandles {
     /// Handles for a daemon running as `owner` in session `daemon_session` (`getsid(0)`). A run
-    /// attached in the daemon's own session is refused: it was not started with `setsid()`, and
-    /// any sibling could join it. `None` only where the caller itself plays the run (tests).
+    /// that does not lead its own session is refused: it was not started with `setsid()`, and any
+    /// sibling could join it. `None` skips that check, only where the caller itself plays the run
+    /// (tests); two runs in one session are refused either way.
     pub fn new(owner: u32, daemon_session: Option<i32>, processes: Arc<dyn Processes>) -> Self {
         Self {
             runs: Mutex::new(HashMap::new()),
@@ -127,14 +128,23 @@ impl RunHandles {
         Ok(RunHandle(text))
     }
 
-    /// Records run `id`'s tree once `bma-proc` started it. Set once: a second call is refused, and
-    /// so is a tree in the daemon's own session.
+    /// Records run `id`'s tree once `bma-proc` started it. Set once: a second call is refused.
+    /// One run, one session: the run's leader called `setsid()` (its session id is its group id,
+    /// and it is not the daemon's session), and no other run holds that session.
     pub fn attach(&self, id: &str, tree: RunTree) -> Result<(), Code> {
-        if Some(tree.session) == self.daemon_session {
-            tracing::warn!("a run in the daemon's own session was not started with setsid");
+        let leads = tree.session == tree.group && Some(tree.session) != self.daemon_session;
+        if self.daemon_session.is_some() && !leads {
+            tracing::warn!("a run that does not lead its own session was not started with setsid");
             return Err(Code::HelperRunHandleRefused);
         }
         let mut runs = self.table()?;
+        if runs
+            .values()
+            .any(|run| run.tree.is_some_and(|held| held.session == tree.session))
+        {
+            tracing::warn!("two runs in one session");
+            return Err(Code::HelperRunHandleRefused);
+        }
         let run = runs
             .values_mut()
             .find(|run| run.id == id && run.tree.is_none())

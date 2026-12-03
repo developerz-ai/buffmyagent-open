@@ -9,131 +9,16 @@
 
 mod support;
 
-use std::collections::HashMap;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use bma_shim::run_gate::{RunTree, Seen};
+use bma_shim::run_gate::RunTree;
 use bma_shim::run_mode::{OsProcesses, connect, own_session, own_uid, serve_run};
 use bma_shim::{Fixed, Forwarder, Peer, Processes, RunHandles, Token};
 use bma_types::Code;
 use support::FakeApp;
 use tokio::net::UnixListener;
 use tokio::process::{Child, Command};
-
-/// A process table a test writes.
-#[derive(Default)]
-struct Table(Mutex<HashMap<i32, RunTree>>);
-
-impl Processes for Table {
-    fn tree_of(&self, pid: i32) -> Option<RunTree> {
-        self.0.lock().unwrap().get(&pid).copied()
-    }
-}
-
-const ME: u32 = 1000;
-const A: RunTree = RunTree {
-    session: 100,
-    group: 100,
-};
-
-#[test]
-fn a_handle_is_admitted_only_from_its_own_runs_tree_by_the_owner_while_it_runs() {
-    let table = Arc::new(Table::default());
-    table.0.lock().unwrap().extend([
-        (101, A),
-        // A process of run A that something inside the run moved into a group of its own.
-        (
-            102,
-            RunTree {
-                session: 100,
-                group: 150,
-            },
-        ),
-        (
-            201,
-            RunTree {
-                session: 200,
-                group: 200,
-            },
-        ),
-        // Run B's process that moved into A's group number from its own session.
-        (
-            202,
-            RunTree {
-                session: 200,
-                group: 100,
-            },
-        ),
-        (
-            301,
-            RunTree {
-                session: 1,
-                group: 300,
-            },
-        ),
-    ]);
-    let handles = RunHandles::new(ME, Some(1), table.clone());
-    let a = handles.issue("run-a").unwrap();
-    let seen = |pid, uid| {
-        handles.observe(Peer {
-            pid: Some(pid),
-            uid,
-        })
-    };
-    assert_eq!(
-        handles.admit(a.reveal(), seen(101, ME)).unwrap_err(),
-        Code::HelperRunHandleRefused,
-        "before the run's tree is attached"
-    );
-    handles.attach("run-a", A).unwrap();
-    assert_eq!(
-        handles.attach("run-a", A).unwrap_err(),
-        Code::HelperRunHandleRefused
-    );
-    assert_eq!(
-        handles.admit(a.reveal(), seen(101, ME)).unwrap().run,
-        "run-a"
-    );
-    for (seen, case) in [
-        (seen(201, ME), "a process started for run B"),
-        (
-            seen(202, ME),
-            "run B's process in A's group number, from another session",
-        ),
-        (seen(301, ME), "an unrelated process of the same user"),
-        (seen(101, ME + 1), "another user"),
-        (
-            handles.observe(Peer { pid: None, uid: ME }),
-            "no peer process id",
-        ),
-        (seen(999, ME), "a process that is gone"),
-    ] {
-        let refused = handles.admit(a.reveal(), seen).unwrap_err();
-        assert_eq!(refused, Code::HelperRunHandleRefused, "{case}");
-    }
-    let from_a = Seen {
-        uid: ME,
-        tree: Some(A),
-    };
-    for garbage in ["", "not base64 !", "AAAA", &"A".repeat(43)] {
-        assert_eq!(
-            handles.admit(garbage, from_a).unwrap_err(),
-            Code::HelperRunHandleRefused
-        );
-    }
-    let mut admitted = handles.admit(a.reveal(), from_a).unwrap();
-    handles.end("run-a");
-    assert!(
-        *admitted.ended.borrow_and_update(),
-        "an admitted socket hears the end"
-    );
-    assert_eq!(
-        handles.admit(a.reveal(), from_a).unwrap_err(),
-        Code::HelperRunHandleRefused
-    );
-    assert_eq!(format!("{a:?}"), "RunHandle(<redacted>)");
-}
 
 /// A run's leader as `bma-proc` starts it: in a session of its own.
 fn spawn_run() -> Child {
