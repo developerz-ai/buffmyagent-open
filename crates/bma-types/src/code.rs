@@ -79,6 +79,15 @@ codes! {
     SqlDialect => "X_SQL_DIALECT",
     SqlConnect => "X_SQL_CONNECT",
 
+    // Broker: the executor's own message and the sidecar's door (104/09, 104/12).
+    BrokerRequestInvalid => "X_BROKER_REQUEST_INVALID",
+    BrokerRequestExpired => "X_BROKER_REQUEST_EXPIRED",
+    BrokerRequestReplayed => "X_BROKER_REQUEST_REPLAYED",
+    BrokerHandleNotFound => "X_BROKER_HANDLE_NOT_FOUND",
+    BrokerUnauthorized => "X_BROKER_UNAUTHORIZED",
+    BrokerBodyTooLarge => "X_BROKER_BODY_TOO_LARGE",
+    BrokerDraining => "X_BROKER_DRAINING",
+
     // Helper: the desktop helper and its link to the control plane.
     HelperOffline => "X_HELPER_OFFLINE",
     HelperRequired => "X_HELPER_REQUIRED",
