@@ -6,8 +6,9 @@
 //!
 //! [`gate_input`] is the one place a [`GateInput`] is built. The gate reads the call's actor,
 //! project and connection off an [`ExecRequest`]; [`exec_request`] states `mcp.call` in that
-//! shape. A call has no request id of its own: its id is `mcp:<nonce>`, which an approval binds
-//! once, as the nonce itself.
+//! shape. A call has no request id of its own: its id is `mcp:<nonce>` ([`call_id`]), admitted
+//! once by [`Executor::admit_call`] (the replay record and, on a helper, the durable ledger and
+//! the `exp` ceiling) before the gate, and bound once by an approval, as the nonce itself.
 //!
 //! The gate's `body` is the `tools/call` message built around [`tool_params`], the very `params`
 //! text then written to the server (`Rpc::request` adds only the id), so the tool the gate reads
@@ -86,7 +87,7 @@ pub fn canonical(org: OrgId, call: &CallBody) -> Result<CanonicalRequest, Refusa
 pub fn exec_request(org: OrgId, call: &CallBody) -> ExecRequest {
     ExecRequest {
         v: 1,
-        id: format!("mcp:{}", call.nonce),
+        id: call_id(call),
         org,
         project: call.project.clone(),
         actor: call.actor.clone(),
@@ -134,6 +135,13 @@ pub fn wire_body(params: &str) -> String {
     format!("{{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{params}}}")
 }
 
+/// The id `call` is admitted and gated under: `mcp:<nonce>`. `mcp.call` carries no id of its own;
+/// its nonce (16 random bytes, checked before) is unique per call.
+#[must_use]
+pub fn call_id(call: &CallBody) -> String {
+    format!("mcp:{}", call.nonce)
+}
+
 /// The gate's view of a call. The only construction site of [`GateInput`] in this crate.
 #[must_use]
 pub fn gate_input<'a>(
@@ -166,6 +174,10 @@ pub fn admit(exec: &Executor, org: OrgId, call: &CallBody, params: &str) -> Resu
         return Err(Code::BrokerRequestExpired.into());
     }
     let canonical = canonical(org, call)?;
+    // The call is checked (actor, nonce, project, tool) before its id is taken, so a refused
+    // call can be corrected and sent again; once taken, the same call never runs twice, here or
+    // after a restart (the helper's ledger).
+    exec.admit_call(&call_id(call), call.exp)?;
     let parts = exec.parts();
     let request = exec_request(org, call);
     let body = wire_body(params);

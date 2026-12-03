@@ -147,6 +147,24 @@ impl Executor {
         self
     }
 
+    /// Admits a call a capability runs itself (a stdio `mcp.call`) as an `exec` is admitted:
+    /// refused once `exp` has passed, then recorded in the replay record and told to the host's
+    /// [`Admission`] (on a helper, the durable ledger and the `exp` ceiling). A refused
+    /// admission frees the id. `id` is the caller's own, in a namespace of its own (`mcp:…`), so
+    /// it never meets an `exec`'s ULID; its shape is the caller's to check.
+    ///
+    /// # Errors
+    ///
+    /// `X_BROKER_REQUEST_EXPIRED`, `X_BROKER_REQUEST_REPLAYED`, `X_HELPER_BUSY`, or the
+    /// admission's refusal (`X_BROKER_REQUEST_INVALID` cause `exp` past the ceiling).
+    pub fn admit_call(&self, id: &str, exp: u64) -> Result<(), Refusal> {
+        let now = self.now();
+        if exp <= now {
+            return Err(Code::BrokerRequestExpired.into());
+        }
+        check::record(self, id, exp, now)
+    }
+
     /// The parts it was built from.
     #[must_use]
     pub fn parts(&self) -> &Parts {

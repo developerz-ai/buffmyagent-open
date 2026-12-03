@@ -90,13 +90,16 @@ async fn a_bad_call_is_refused_before_the_gate() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_approval_nonce_is_spent_once() {
+async fn an_approved_call_runs_once() {
     let mut world = World::new();
     let mut body = call_body(CONNECTION, world.binary("normal"), "hello");
     body["approval"] = json!({ "kind": "test" });
     world.send("mcp.call", body.clone()).await.unwrap();
+    // Its id (`mcp:<nonce>`) is taken before the gate, so the replay never reaches the gate or
+    // the approval store (which also spent the nonce).
     let replay = world.send("mcp.call", body).await.unwrap_err();
-    assert_eq!(replay.code, Code::HelperApprovalRefused);
+    assert_eq!(replay.code, Code::BrokerRequestReplayed);
+    assert_eq!(world.gate.seen.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -142,4 +145,17 @@ async fn an_unconfigured_host_answers_unsupported_and_the_types_are_registered()
         ["mcp.resolve", "mcp.list", "mcp.call", "mcp.stop"]
     );
     assert_eq!(bma_mcphost::CAPABILITY, "bma-mcphost");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_call_sent_twice_runs_once() {
+    let mut world = World::new();
+    let body = call_body(CONNECTION, world.binary("normal"), "hello");
+    world.send("mcp.call", body.clone()).await.unwrap();
+    let replayed = world.send("mcp.call", body).await.unwrap_err();
+    assert_eq!(replayed.code, Code::BrokerRequestReplayed);
+    assert_eq!(world.gate.seen.load(Ordering::SeqCst), 1, "gated once");
+    let pid = world.mcp.servers()[0].pid();
+    let seen = std::fs::read_to_string(world.workdir_of(pid).join("seen.log")).unwrap();
+    assert_eq!(seen.matches("tools/call").count(), 1, "written once");
 }

@@ -29,6 +29,14 @@ pub const PERSON: &str = "0192f0c0-4444-7000-8000-000000000004";
 pub const NOW: u64 = 1_900_000_000;
 pub const NONCE: &str = "AAAAAAAAAAAAAAAAAAAAAA";
 
+static NEXT_NONCE: AtomicUsize = AtomicUsize::new(1);
+
+/// A nonce no other call of this process used: a call is admitted once by its nonce.
+pub fn fresh_nonce() -> String {
+    let n = NEXT_NONCE.fetch_add(1, Ordering::SeqCst) as u128;
+    URL_SAFE_NO_PAD.encode(n.to_be_bytes())
+}
+
 pub struct Counter(pub u8);
 
 impl Random for Counter {

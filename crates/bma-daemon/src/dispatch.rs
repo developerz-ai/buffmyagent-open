@@ -7,7 +7,7 @@
 //! | Paused: only `ping`, `kill`, `resume`, `update.check` and `handle.*` pass | `X_HELPER_PAUSED` |
 //! | At most 64 in flight on this enrolment, none while a kill holds the door; paused again after admission | `X_HELPER_BUSY`, `X_HELPER_PAUSED` |
 //! | A cancel (tunnel, kill, shutdown) drops an `exec` at once: its dial and connection close, a SQL statement is cancelled on the server as its future drops | `X_HELPER_OFFLINE` cause `outcome_unknown` |
-//! | `oauth.*` runs to completion within its own deadline; a capability gets [`CANCEL_GRACE`] to answer its `Cancel`, then is dropped | `X_HELPER_PAUSED` when paused, else `X_HELPER_TIMEOUT` cause `stopped` |
+//! | `oauth.*` runs to completion within its own deadline. A capability is told through its `Cancel` and gets [`CANCEL_GRACE`] to answer; one that has not answered by then is dropped, so a kill is never held by a capability that ignores its `Cancel` | `X_HELPER_PAUSED` when paused, else `X_HELPER_TIMEOUT` cause `stopped` |
 //! | The daemon's own types, else the capability that registered `t` | `X_HELPER_UNSUPPORTED` for nobody's |
 //! | The reply fits one frame | `X_HELPER_FRAME_TOO_LARGE` |
 //!
@@ -161,7 +161,8 @@ pub const OUTCOME_UNKNOWN: &str = "outcome_unknown";
 /// The daemon's own calls whose future is dropped on a tunnel cancel, a kill or a shutdown (its
 /// dial and its upstream connection with it): `exec` only. `oauth.*` runs to completion within
 /// its own deadline, so a rotated refresh token is never lost mid-flight. A capability is told
-/// through its `Cancel` and has [`CANCEL_GRACE`] to answer itself.
+/// through its `Cancel` and has [`CANCEL_GRACE`] to answer; after that its work is dropped, so a
+/// kill is never held by a capability that ignores its `Cancel`.
 #[must_use]
 pub fn drops_on_cancel(t: &str) -> bool {
     t == "exec"
