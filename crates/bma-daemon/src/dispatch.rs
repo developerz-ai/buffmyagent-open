@@ -159,7 +159,7 @@ async fn route(
             let _ = ctx.stop(&Shutdown::Evict(items)).await;
             Ok(Json::new())
         }
-        "exec.cancel" => exec::cancel(&ctx.executors, ctx.org, body),
+        "exec.cancel" => crate::exec_stop::cancel(&ctx.executors, ctx.org, body),
         "oauth.exchange" | "oauth.refresh" | "oauth.forget" => {
             exec::oauth(&ctx.executors, ctx.org, t, body).await
         }

@@ -146,7 +146,11 @@ fn the_byte_caps_hold_while_a_record_grows() {
     assert!(kept < 4 * 1024 + 20 * 1024, "{kept} bytes kept");
     records.finish(&key, &[]);
     let resumed = records.begin(&key, [0; 32], None, NOW + 60, NOW).unwrap();
-    assert_eq!(resumed.len(), 20, "every step is still recorded as finished");
+    assert_eq!(
+        resumed.len(),
+        20,
+        "every step is still recorded as finished"
+    );
     let without_body = resumed
         .values()
         .filter(|step| step.result.as_ref().unwrap().body.is_none())
