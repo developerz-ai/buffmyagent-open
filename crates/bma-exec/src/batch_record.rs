@@ -1,5 +1,5 @@
-//! The batch record (slice 19): a batch id runs once, and a `resume` of it runs only the steps
-//! that did not finish. A finished step answers its recorded result and is never run again.
+//! The batch record (slice 19): a batch id is its idempotency key. Sent again (with its `resume`
+//! token or without), it runs only the steps that did not finish. A finished step answers its recorded result and is never run again.
 //! Kept in this executor's memory until the latest `exp` of the batch's steps.
 
 use std::collections::HashMap;
@@ -59,13 +59,14 @@ pub fn finished(step: &StepResult) -> bool {
 }
 
 impl BatchRecords {
-    /// Starts batch `id`. A new id answers nothing recorded; a resume answers what finished.
+    /// Starts batch `id`. A new id answers nothing recorded. A known one (sent again with the
+    /// same idempotency key, with or without its `resume` token) answers what finished: only the
+    /// rest runs.
     ///
     /// # Errors
     ///
-    /// `X_BROKER_REQUEST_REPLAYED` for a known id without `resume`, `X_BROKER_REQUEST_INVALID`
-    /// for a token that is not this batch's or a batch not known, `X_HELPER_BUSY` while the same
-    /// batch runs or when the record is full.
+    /// `X_BROKER_REQUEST_INVALID` for a token that is not this batch's or names a batch not known,
+    /// `X_HELPER_BUSY` while the same batch runs or when the record is full.
     pub fn begin(
         &self,
         id: &str,
@@ -74,20 +75,16 @@ impl BatchRecords {
         now: u64,
     ) -> Result<HashMap<String, StepResult>, Refusal> {
         let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(text) = resume {
-            let token = token_of(text).filter(|token| token.b == id);
-            let record = records.get_mut(id).filter(|_| token.is_some());
-            let Some(record) = record else {
-                return Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("resume"));
-            };
+        let token_ok = resume.is_none_or(|text| token_of(text).is_some_and(|token| token.b == id));
+        if !token_ok || (resume.is_some() && !records.contains_key(id)) {
+            return Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("resume"));
+        }
+        if let Some(record) = records.get_mut(id) {
             if record.running {
                 return Err(Refusal::from(Code::HelperBusy).with_cause("batch running"));
             }
             record.running = true;
             return Ok(record.done.clone());
-        }
-        if records.contains_key(id) {
-            return Err(Code::BrokerRequestReplayed.into());
         }
         if records.len() >= MAX_BATCHES {
             records.retain(|_, record| record.running || record.exp >= now);
@@ -102,6 +99,27 @@ impl BatchRecords {
         };
         records.insert(id.to_owned(), record);
         Ok(HashMap::new())
+    }
+
+    /// Records one finished step of batch `id` as soon as it finished, so a run that is dropped
+    /// halfway never runs it again.
+    pub fn record(&self, id: &str, step: &StepResult) {
+        if !finished(step) {
+            return;
+        }
+        let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(record) = records.get_mut(id) {
+            record.done.insert(step.id.clone(), step.clone());
+        }
+    }
+
+    /// Ends a run that stopped before [`BatchRecords::finish`] (its caller went away): what it
+    /// had not recorded runs on the next `resume`.
+    pub fn abandon(&self, id: &str) {
+        let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(record) = records.get_mut(id) {
+            record.running = false;
+        }
     }
 
     /// Records the finished steps of batch `id` and ends its run.

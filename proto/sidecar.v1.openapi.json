@@ -186,7 +186,7 @@
     },
     "/v1/exec/batch": {
       "post": {
-        "summary": "Runs up to 20 steps for this executor (slice 19): after, fills, static or resolved policy, stop_on_error, one deadline, resume. A v other than 1 is a BatchResult with X_HELPER_UNSUPPORTED; a batch refused before any step ran (graph, fills, replayed id) has status refused and no steps.",
+        "summary": "Runs up to 20 steps for this executor (slice 19): after, fills, static or resolved policy, stop_on_error, one deadline, resume. A v other than 1 is a BatchResult with X_HELPER_UNSUPPORTED; a batch refused before any step ran (graph, fills, a resume token of another batch) has status refused and no steps. The same id sent again runs only the steps that did not finish.",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecBatch" } } } },
         "responses": {

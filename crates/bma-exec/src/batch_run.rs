@@ -37,6 +37,11 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
         Ok(recorded) => recorded,
         Err(refusal) => return crate::batch::refused(&batch.id, &refusal),
     };
+    let mut running_guard = Running {
+        records,
+        id: &batch.id,
+        done: false,
+    };
     let deadline = Instant::now() + Duration::from_millis(plan.deadline_ms);
     let mut slots: Vec<Option<StepResult>> = vec![None; plan.steps.len()];
     let mut started = vec![false; plan.steps.len()];
@@ -96,6 +101,7 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
             if let Some(outcome) = outcome {
                 started[index] = true;
                 stop |= batch.stop_on_error && !ok(&outcome) && outcome.outcome == Outcome::Done;
+                records.record(&batch.id, &outcome);
                 slots[index] = Some(outcome);
             }
         }
@@ -103,6 +109,7 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
             break;
         };
         stop |= batch.stop_on_error && !ok(&outcome);
+        records.record(&batch.id, &outcome);
         slots[index] = Some(outcome);
     }
     let steps: Vec<StepResult> = slots
@@ -111,6 +118,7 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
         .map(|(slot, step)| slot.unwrap_or_else(|| skipped(&step.id, "dependency", false)))
         .collect();
     records.finish(&batch.id, &steps);
+    running_guard.done = true;
     let pending: Vec<String> = steps
         .iter()
         .filter(|step| !finished(step))
@@ -129,6 +137,21 @@ pub(crate) async fn run(exec: &Executor, batch: &ExecBatch, plan: &Plan) -> Batc
         cause: None,
         steps,
         resume,
+    }
+}
+
+/// Ends the record's run if the batch's future is dropped before it finished.
+struct Running<'a> {
+    records: &'a crate::batch_record::BatchRecords,
+    id: &'a str,
+    done: bool,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            self.records.abandon(self.id);
+        }
     }
 }
 

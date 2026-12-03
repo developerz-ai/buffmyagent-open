@@ -458,7 +458,7 @@
         },
         "id": {
           "$ref": "#/$defs/RequestUlid",
-          "description": "A ULID: the batch's idempotency key. A batch id is run once; `resume` runs what is left."
+          "description": "A ULID: the batch's idempotency key. Sent again, the batch runs only the steps that did\nnot finish; finished ones answer their recorded result."
         },
         "org": {
           "$ref": "#/$defs/Uuid",
@@ -470,7 +470,7 @@
         },
         "resume": {
           "default": null,
-          "description": "The `resume` token of an earlier answer for this `id`: only its unfinished steps run.",
+          "description": "The `resume` token of an earlier answer for this `id`, checked to name this batch.",
           "type": [
             "string",
             "null"

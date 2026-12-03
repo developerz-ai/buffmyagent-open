@@ -29,7 +29,8 @@ pub const MAX_DEADLINE_MS: u64 = 120_000;
 pub struct ExecBatch {
     /// Always `1`.
     pub v: u64,
-    /// A ULID: the batch's idempotency key. A batch id is run once; `resume` runs what is left.
+    /// A ULID: the batch's idempotency key. Sent again, the batch runs only the steps that did
+    /// not finish; finished ones answer their recorded result.
     #[schemars(with = "RequestUlid")]
     pub id: String,
     /// The org; every step's `exec.org` equals it.
@@ -48,7 +49,7 @@ pub struct ExecBatch {
     /// `meta.reason = "deadline"`. Default 25 s, at most 120 s.
     #[serde(default)]
     pub deadline_ms: Option<u64>,
-    /// The `resume` token of an earlier answer for this `id`: only its unfinished steps run.
+    /// The `resume` token of an earlier answer for this `id`, checked to name this batch.
     #[serde(default)]
     pub resume: Option<String>,
 }

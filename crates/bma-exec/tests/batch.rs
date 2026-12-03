@@ -232,7 +232,7 @@ async fn dependents_of_a_failed_step_are_skipped_and_independents_finish() {
 }
 
 #[tokio::test]
-async fn past_the_deadline_steps_skip_and_resume_never_runs_a_finished_step_twice() {
+async fn past_the_deadline_steps_skip_and_a_resend_never_runs_a_finished_step_twice() {
     let (exec, server) = world(Duration::from_millis(600)).await;
     let mut first = batch(vec![
         step("a", &[], call("/v1/a")),
@@ -256,8 +256,17 @@ async fn past_the_deadline_steps_skip_and_resume_never_runs_a_finished_step_twic
     assert!(ok(named(&resumed, "b")));
     assert!(resumed.resume.is_none());
     assert_eq!(server.requests(), 2, "a ran once, b once");
-    // The same id without the token is a replay.
+    // The same id again, token or not, runs nothing that finished.
     let replay = run(&exec, &first).await;
-    assert_eq!(replay.code, Some(Code::BrokerRequestReplayed));
+    assert!(
+        replay
+            .steps
+            .iter()
+            .all(|step| step.meta.reason.as_deref() == Some("recorded"))
+    );
     assert_eq!(server.requests(), 2);
+    // A token of another batch is refused.
+    let mut foreign = batch(vec![step("a", &[], call("/v1/a"))]);
+    foreign["resume"] = json!(token);
+    assert_eq!(run(&exec, &foreign).await.cause.as_deref(), Some("resume"));
 }
