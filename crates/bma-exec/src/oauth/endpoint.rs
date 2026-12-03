@@ -6,7 +6,7 @@
 use std::time::SystemTime;
 
 use bma_broker::{
-    BoundUrl, Call, Credential, Injection, Limits, LimitsInput, ProxyHop, Refusal, Scope,
+    BoundUrl, Call, Credential, Flag, Injection, Limits, LimitsInput, ProxyHop, Refusal, Scope,
     SecretBytes,
 };
 use bma_types::Code;
@@ -41,6 +41,8 @@ const KNOWN_ERRORS: &[&str] = &[
 pub(crate) struct Answer {
     pub status: u16,
     pub body: Bytes,
+    /// The proxy failed and the person's `fallback_direct` sent the post direct.
+    pub fallback: bool,
 }
 
 /// Posts `form` to `url`, bound to exactly its host. `client` authenticates a
@@ -101,11 +103,16 @@ pub(crate) async fn post(
         )
         .await?;
     let status = fetched.status;
+    let fallback = fetched.flags().contains(&Flag::ProxyFallbackUsed);
     if (300..400).contains(&status) {
         return Err(Refusal::from(Code::HostRedirectUnbound).with_cause("token endpoint redirect"));
     }
     let body = fetched.body.collect().await?;
-    Ok(Answer { status, body })
+    Ok(Answer {
+        status,
+        body,
+        fallback,
+    })
 }
 
 /// A successful token answer.

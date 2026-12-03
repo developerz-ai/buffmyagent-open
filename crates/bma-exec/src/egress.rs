@@ -1,20 +1,21 @@
-//! `ExecRequest.egress` and `ExecRequest.proxy` (slice 20): which way out a call takes, and the
-//! connection's own proxy. The app (slice 13) routes by mode; the executor enforces it and never
-//! changes it: no fallback to another mode is tried here, and a proxy that fails is a refusal
-//! unless the person set `fallback_direct`.
+//! `egress` and `proxy` (slice 20): which way out a call takes, and the connection's own proxy.
+//! `ExecRequest` and the OAuth custody messages carry the same fields, read through one [`Way`].
+//! The app (slice 13) routes by mode; the executor enforces it and never changes it: no fallback
+//! to another mode is tried here, and a proxy that fails is a refusal unless the person set
+//! `fallback_direct`.
 
 use bma_broker::{
     Fetched, Profile, ProxyHop, ProxyKind, ProxyLogin, ProxyParams, ProxySpec, Refusal,
 };
 use bma_resolve::{Resolved, SecretControl};
-use bma_types::{Code, ItemId};
+use bma_types::{Code, ConnectionId, ItemId, OrgId};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::check::is_uuid;
 use crate::executor::Executor;
 use crate::http;
-use crate::message::{ExecRequest, Kind};
+use crate::message::{ExecRequest, Kind, WireItem};
 use crate::schema::Uuid;
 use crate::secret::{WireRef, resolve_wire};
 
@@ -116,37 +117,137 @@ fn invalid(cause: &'static str) -> Refusal {
     Refusal::from(Code::BrokerRequestInvalid).with_cause(cause)
 }
 
-/// Admits `egress` and `proxy` before anything is resolved: the sidecar refuses `helper`,
-/// `relay` is not served yet, a proxy needs mode `proxy` (or `helper`, where the PC dials the
-/// proxy), SQL takes `socks5` only.
-pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusal> {
-    let mode = request.egress.map(|egress| egress.mode);
-    let sidecar = matches!(exec.parts.broker.profile, Profile::Cloud { .. });
-    match mode {
-        Some(EgressMode::Relay) => {
-            return Err(Refusal::from(Code::HelperUnsupported).with_cause("egress relay"));
+/// The way out one message asks for: an `ExecRequest`'s, or an OAuth custody message's, which
+/// carry the same `egress`, `proxy` and `items` (the proxy login's sealed items).
+#[derive(Clone, Copy)]
+pub(crate) struct Way<'r> {
+    pub org: OrgId,
+    pub connection: ConnectionId,
+    pub egress: Option<Egress>,
+    pub proxy: Option<&'r ProxyRequest>,
+    pub items: &'r [WireItem],
+}
+
+impl<'r> Way<'r> {
+    /// `request`'s way out.
+    pub(crate) fn of(request: &'r ExecRequest) -> Self {
+        Self {
+            org: request.org,
+            connection: request.connection.id,
+            egress: request.egress,
+            proxy: request.proxy.as_ref(),
+            items: &request.items,
         }
-        Some(EgressMode::Helper) if sidecar => {
-            return Err(Refusal::from(Code::HelperUnsupported).with_cause("egress helper"));
-        }
-        _ => {}
     }
-    let Some(proxy) = &request.proxy else {
-        return match mode {
-            Some(EgressMode::Proxy) => Err(invalid("proxy")),
-            _ => Ok(()),
+
+    /// The rules every message obeys, before anything is resolved: the sidecar refuses
+    /// `helper`, `relay` is not served yet, a proxy needs mode `proxy` (or `helper`, where the
+    /// PC dials the proxy), its id is a UUID, and a login goes only over TLS. Answers the proxy
+    /// when there is one.
+    pub(crate) fn admit(&self, exec: &Executor) -> Result<Option<&'r ProxyRequest>, Refusal> {
+        let mode = self.egress.map(|egress| egress.mode);
+        let sidecar = matches!(exec.parts.broker.profile, Profile::Cloud { .. });
+        match mode {
+            Some(EgressMode::Relay) => {
+                return Err(Refusal::from(Code::HelperUnsupported).with_cause("egress relay"));
+            }
+            Some(EgressMode::Helper) if sidecar => {
+                return Err(Refusal::from(Code::HelperUnsupported).with_cause("egress helper"));
+            }
+            _ => {}
+        }
+        let Some(proxy) = self.proxy else {
+            return match mode {
+                Some(EgressMode::Proxy) => Err(invalid("proxy")),
+                _ => Ok(None),
+            };
         };
+        if !matches!(mode, Some(EgressMode::Proxy | EgressMode::Helper)) {
+            return Err(invalid("egress"));
+        }
+        // Part of every proxied pool key and of the audit row: a UUID, as the schema says.
+        if !is_uuid(&proxy.id) {
+            return Err(invalid("proxy.id"));
+        }
+        if proxy.secret.is_some() && !proxy.tls_to_proxy {
+            return Err(Code::HostScheme.into());
+        }
+        Ok(Some(proxy))
+    }
+
+    /// The proxy's login, resolved from the message's sealed items like any other secret;
+    /// `None` for a direct call or a proxy without a login.
+    ///
+    /// # Errors
+    ///
+    /// The resolver's refusals.
+    pub(crate) async fn login(&self, exec: &Executor) -> Result<Option<Resolved>, Refusal> {
+        let Some(secret) = self.proxy.and_then(|proxy| proxy.secret.as_ref()) else {
+            return Ok(None);
+        };
+        let wire = WireRef {
+            reference: &secret.reference,
+            item: secret.item,
+            control: SecretControl {
+                revoked: secret.revoked,
+                expires_at: secret.expires_at,
+            },
+            items: self.items,
+        };
+        Ok(Some(
+            resolve_wire(exec, self.org, self.connection, &wire).await?,
+        ))
+    }
+
+    /// The broker's hop for the proxy and its resolved [`Way::login`]; `None` for a direct call.
+    ///
+    /// # Errors
+    ///
+    /// [`ProxyHop::new`]'s refusals.
+    pub(crate) fn hop<'a>(
+        &self,
+        login: Option<&'a Resolved>,
+    ) -> Result<Option<ProxyHop<'a>>, Refusal> {
+        let Some(proxy) = self.proxy else {
+            return Ok(None);
+        };
+        let params = &proxy.params;
+        let spec = ProxySpec {
+            id: proxy.id.clone(),
+            kind: match proxy.kind {
+                ProxyKindWire::HttpConnect => ProxyKind::HttpConnect,
+                ProxyKindWire::Socks5 => ProxyKind::Socks5,
+            },
+            host: proxy.host.clone(),
+            port: proxy.port,
+            tls_to_proxy: proxy.tls_to_proxy,
+            login: login.map(|resolved| ProxyLogin {
+                injection: &resolved.inject,
+                secret: &resolved.secret,
+                binding: &resolved.binding,
+                item: resolved.item_id,
+                version: resolved.version,
+            }),
+            params: ProxyParams {
+                username_template: params.username_template.clone(),
+                country: params.country.clone(),
+                session: params.session.clone(),
+                minutes: params.minutes.clone(),
+            },
+            fallback_direct: proxy.fallback_direct,
+        };
+        ProxyHop::new(spec)
+            .map(Some)
+            .map_err(|code| Refusal::from(code).with_meta("hop", "proxy"))
+    }
+}
+
+/// Admits `request`'s `egress` and `proxy` before anything is resolved ([`Way::admit`]); SQL
+/// takes `socks5` only.
+pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusal> {
+    let Some(proxy) = Way::of(request).admit(exec)? else {
+        return Ok(());
     };
-    if !matches!(mode, Some(EgressMode::Proxy | EgressMode::Helper)) {
-        return Err(invalid("egress"));
-    }
-    // Part of every proxied pool key and of the audit row: a UUID, as the schema says.
-    if !is_uuid(&proxy.id) {
-        return Err(invalid("proxy.id"));
-    }
-    if proxy.secret.is_some() && !proxy.tls_to_proxy {
-        return Err(Code::HostScheme.into());
-    }
     match request.connection.kind {
         Kind::Http | Kind::McpHttp => Ok(()),
         Kind::Sql if proxy.kind != ProxyKindWire::Socks5 => Err(invalid("proxy.kind")),
@@ -157,8 +258,7 @@ pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusa
     }
 }
 
-/// The login of `request`'s proxy, resolved from the request's sealed items like any other
-/// secret; `None` for a direct call or a proxy without a login.
+/// The login of `request`'s proxy ([`Way::login`]).
 ///
 /// # Errors
 ///
@@ -167,30 +267,11 @@ pub(crate) async fn login(
     exec: &Executor,
     request: &ExecRequest,
 ) -> Result<Option<Resolved>, Refusal> {
-    let Some(secret) = request
-        .proxy
-        .as_ref()
-        .and_then(|proxy| proxy.secret.as_ref())
-    else {
-        return Ok(None);
-    };
-    let wire = WireRef {
-        reference: &secret.reference,
-        item: secret.item,
-        control: SecretControl {
-            revoked: secret.revoked,
-            expires_at: secret.expires_at,
-        },
-        items: &request.items,
-    };
-    Ok(Some(
-        resolve_wire(exec, request.org, request.connection.id, &wire).await?,
-    ))
+    Way::of(request).login(exec).await
 }
 
-/// The broker's hop for `request`'s proxy and its resolved [`login`]; `None` for a direct
-/// call. Every exchange of the call goes through it: the call's own, an MCP handshake, and an
-/// OAuth refresh at the token endpoint.
+/// The broker's hop for `request`'s proxy ([`Way::hop`]). Every exchange of the call goes
+/// through it: the call's own, an MCP handshake, and an OAuth refresh at the token endpoint.
 ///
 /// # Errors
 ///
@@ -199,37 +280,7 @@ pub(crate) fn hop<'a>(
     request: &ExecRequest,
     login: Option<&'a Resolved>,
 ) -> Result<Option<ProxyHop<'a>>, Refusal> {
-    let Some(proxy) = &request.proxy else {
-        return Ok(None);
-    };
-    let params = &proxy.params;
-    let spec = ProxySpec {
-        id: proxy.id.clone(),
-        kind: match proxy.kind {
-            ProxyKindWire::HttpConnect => ProxyKind::HttpConnect,
-            ProxyKindWire::Socks5 => ProxyKind::Socks5,
-        },
-        host: proxy.host.clone(),
-        port: proxy.port,
-        tls_to_proxy: proxy.tls_to_proxy,
-        login: login.map(|resolved| ProxyLogin {
-            injection: &resolved.inject,
-            secret: &resolved.secret,
-            binding: &resolved.binding,
-            item: resolved.item_id,
-            version: resolved.version,
-        }),
-        params: ProxyParams {
-            username_template: params.username_template.clone(),
-            country: params.country.clone(),
-            session: params.session.clone(),
-            minutes: params.minutes.clone(),
-        },
-        fallback_direct: proxy.fallback_direct,
-    };
-    ProxyHop::new(spec)
-        .map(Some)
-        .map_err(|code| Refusal::from(code).with_meta("hop", "proxy"))
+    Way::of(request).hop(login)
 }
 
 /// [`http::send`] through `request`'s own proxy, or direct. The login is resolved here, after

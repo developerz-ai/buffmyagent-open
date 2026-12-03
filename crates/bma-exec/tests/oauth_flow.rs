@@ -73,14 +73,20 @@ async fn the_full_flow_answers_references_only() {
     // Forget: revoked at the token endpoint's host, then destroyed.
     let forget = by_ref(&reference, json!({ "revocation_endpoint": REVOKE_URL }));
     let answer = bma_exec::oauth::forget(&world.exec, &forget).await.unwrap();
-    assert_eq!(answer, json!({ "forgotten": true, "revoked": true }));
+    assert_eq!(
+        answer,
+        json!({ "forgotten": true, "revoked": true, "proxy_fallback": false })
+    );
     let revoke = world.auth.requests().last().unwrap().clone();
     assert_eq!(revoke.target, "/revoke");
     assert!(String::from_utf8_lossy(&revoke.body).contains(&format!("token={REFRESH_1}")));
     let result = run(&world.exec, &call(&reference)).await;
     assert_eq!(result.code, Some(Code::SecretNotFound));
     let again = bma_exec::oauth::forget(&world.exec, &forget).await.unwrap();
-    assert_eq!(again, json!({ "forgotten": false, "revoked": false }));
+    assert_eq!(
+        again,
+        json!({ "forgotten": false, "revoked": false, "proxy_fallback": false })
+    );
     // Each token only ever went to its own host.
     assert!(!format!("{:?}", world.mcp.requests()).contains("rtok"));
     let auth = world.auth.requests();
@@ -241,7 +247,10 @@ async fn a_revocation_endpoint_off_the_token_host_is_refused_and_nothing_is_forg
     }))
     .unwrap();
     let answer = bma_exec::oauth::forget(&world.exec, &body).await.unwrap();
-    assert_eq!(answer, json!({ "forgotten": true, "revoked": false }));
+    assert_eq!(
+        answer,
+        json!({ "forgotten": true, "revoked": false, "proxy_fallback": false })
+    );
 }
 
 #[tokio::test]

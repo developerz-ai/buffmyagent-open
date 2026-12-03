@@ -139,7 +139,10 @@ async fn a_dead_refresh_token_is_posted_once() {
     let forgotten = bma_exec::oauth::forget(&world.exec, &by_ref(&reference, json!({})))
         .await
         .unwrap();
-    assert_eq!(forgotten, json!({ "forgotten": true, "revoked": false }));
+    assert_eq!(
+        forgotten,
+        json!({ "forgotten": true, "revoked": false, "proxy_fallback": false })
+    );
 }
 
 #[test]

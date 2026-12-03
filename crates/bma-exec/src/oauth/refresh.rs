@@ -4,9 +4,9 @@
 //! that expired; the others wait (at most 10 s) and then use the version the holder wrote. The
 //! write is compare-and-set, so a second writer can never replace a newer set.
 //!
-//! A refresh for a call goes to the token endpoint through that call's proxy (slice 20), never
-//! direct unless the person set `fallback_direct`. The app's own `refresh`, `exchange` and
-//! `forget` messages carry no egress: they dial direct.
+//! A refresh goes to the token endpoint through the connector's proxy (slice 20): a call's own,
+//! or the one the app's `refresh` message names. Never direct unless the person set
+//! `fallback_direct`.
 
 use std::time::Duration;
 
@@ -39,7 +39,8 @@ async fn current(custody: &OAuthCustody, key: &TokenKey) -> Result<Current, Refu
 
 /// Replaces version `stale` with a refreshed set, unless another holder already did. `client`
 /// replaces the set's client secret (a rotated one); `None` keeps the sealed one. The token
-/// endpoint is posted to through `proxy` when there is one.
+/// endpoint is posted to through `proxy` when there is one. Answers the set and whether the
+/// proxy failed and `fallback_direct` sent the post direct.
 ///
 /// # Errors
 ///
@@ -53,7 +54,7 @@ pub(crate) async fn renew(
     stale: u64,
     client: Option<ClientCredential>,
     proxy: Option<&ProxyHop<'_>>,
-) -> Result<Current, Refusal> {
+) -> Result<(Current, bool), Refusal> {
     let guard = match custody.lease.acquire(key, LEASE_WAIT).await {
         Ok(guard) => guard,
         Err(refusal) => {
@@ -61,13 +62,13 @@ pub(crate) async fn renew(
             return if now.version == stale {
                 Err(refusal)
             } else {
-                Ok(now)
+                Ok((now, false))
             };
         }
     };
     let held = current(custody, key).await?;
     if held.version != stale {
-        return Ok(held);
+        return Ok((held, false));
     }
     if held.set.revoked {
         return Err(Code::SecretRevoked.into());
@@ -102,7 +103,7 @@ pub(crate) async fn renew(
     custody.vault.put(key, Some(stale), renewed).await?;
     let written = current(custody, key).await;
     drop(guard);
-    written
+    Ok((written?, answer.fallback))
 }
 
 /// The token set a call uses: refreshed first, through the call's proxy, when it is about to
@@ -128,7 +129,8 @@ async fn for_call(
     // The proxy's login is resolved only when a refresh goes out.
     let login = egress::login(exec, request).await?;
     let hop = egress::hop(request, login.as_ref())?;
-    renew(exec, custody, key, held.version, None, hop.as_ref()).await
+    let (renewed, _) = renew(exec, custody, key, held.version, None, hop.as_ref()).await?;
+    Ok(renewed)
 }
 
 /// Which custodied token a call used.
@@ -231,7 +233,7 @@ pub(crate) async fn after_unauthorized(
     if held.version == token.version && held.set.refresh_token.is_none() {
         return Ok(None);
     }
-    let fresh = renew(exec, custody, &token.key, token.version, None, proxy).await?;
+    let (fresh, _) = renew(exec, custody, &token.key, token.version, None, proxy).await?;
     Ok(Some(resolved(&fresh, token.item, token.tags.clone())?))
 }
 

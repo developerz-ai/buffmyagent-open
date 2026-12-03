@@ -70,14 +70,31 @@ fn each_message_validates_and_unknown_fields_do_not() {
             "v": 1, "org": "0192f0c0-1111-7000-8000-000000000001",
             "connection": "0192f0c0-3333-7000-8000-000000000003",
             "secret_ref": "bma://oauth-0123456789abcdef0123456789abcdef01234567",
+            "egress": { "mode": "proxy" },
+            "proxy": {
+                "id": "0192f0c0-5555-7000-8000-000000000005", "kind": "http_connect",
+                "host": "proxy.example.com", "port": 443, "tls_to_proxy": true,
+                "secret": {
+                    "reference": "bma://proxy-login",
+                    "item": "0192f0c0-7777-7000-8000-000000000002",
+                },
+                "params": {}, "fallback_direct": false,
+            },
+            "items": [{
+                "item_id": "0192f0c0-7777-7000-8000-000000000002", "version": 1,
+                "vault": "private", "ciphertext": "AA", "signer": "AA", "signature": "AA",
+            }],
         }),
         json!({
             "v": 1, "org": "0192f0c0-1111-7000-8000-000000000001",
             "connection": "0192f0c0-3333-7000-8000-000000000003", "attempt": "attempt-1",
             "revocation_endpoint": "https://auth.example.com/revoke",
         }),
-        json!({ "secret_ref": "bma://oauth-0", "expires_at": 1_900_000_000, "scope": null }),
-        json!({ "forgotten": true, "revoked": false }),
+        json!({
+            "secret_ref": "bma://oauth-0", "expires_at": 1_900_000_000, "scope": null,
+            "proxy_fallback": false,
+        }),
+        json!({ "forgotten": true, "revoked": false, "proxy_fallback": false }),
     ];
     let messages = document["x-messages"].as_array().unwrap();
     assert_eq!(messages.len(), samples.len());

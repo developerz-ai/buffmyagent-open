@@ -66,6 +66,45 @@
       ],
       "type": "object"
     },
+    "Egress": {
+      "additionalProperties": false,
+      "description": "`ExecRequest.egress`.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/EgressMode",
+          "description": "The mode the person chose for this connection, or the project's default."
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "EgressMode": {
+      "description": "`egress.mode`.",
+      "oneOf": [
+        {
+          "const": "cloud",
+          "description": "From the cloud sidecar's address.",
+          "type": "string"
+        },
+        {
+          "const": "relay",
+          "description": "Through the person's PC companion (slice 24). Refused until it lands.",
+          "type": "string"
+        },
+        {
+          "const": "helper",
+          "description": "The broker and keys on the person's own machine. The sidecar refuses it.",
+          "type": "string"
+        },
+        {
+          "const": "proxy",
+          "description": "Through `ExecRequest.proxy`, from whichever executor holds the secret.",
+          "type": "string"
+        }
+      ]
+    },
     "ExchangeRequest": {
       "additionalProperties": false,
       "description": "`oauth.exchange`: one authorization code to trade at the token endpoint. No `Debug`: it\ncarries the code and the PKCE verifier.",
@@ -101,9 +140,38 @@
           "$ref": "#/$defs/Uuid",
           "description": "The connector the tokens are granted for and bound to."
         },
+        "egress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Egress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Slice 20: the connector's way out, as on `ExecRequest`. Null: the executor's own address."
+        },
+        "items": {
+          "description": "The sealed items the proxy's login needs, each at the version the app holds current.",
+          "items": {
+            "$ref": "#/$defs/WireItem"
+          },
+          "type": "array"
+        },
         "org": {
           "$ref": "#/$defs/Uuid",
           "description": "The org row's UUID."
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Slice 20: the connector's own proxy, with `egress.mode` `proxy`: the token endpoint is\ndialed through it. A proxy that fails refuses the exchange; direct only with\n`fallback_direct`, and then the answer says `proxy_fallback`."
         },
         "redirect_uri": {
           "description": "The redirect URI the code was issued to.",
@@ -159,9 +227,38 @@
           "$ref": "#/$defs/Uuid",
           "description": "The connector."
         },
+        "egress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Egress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Slice 20: the connector's way out, as on `ExecRequest`. Null: the executor's own address."
+        },
+        "items": {
+          "description": "The sealed items the proxy's login needs, each at the version the app holds current.",
+          "items": {
+            "$ref": "#/$defs/WireItem"
+          },
+          "type": "array"
+        },
         "org": {
           "$ref": "#/$defs/Uuid",
           "description": "The org row's UUID."
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Slice 20: the connector's own proxy, with `egress.mode` `proxy`: the revocation endpoint\nis dialed through it. A proxy that fails means no revocation (the set is still\nforgotten, `revoked` false); direct only with `fallback_direct`, and then the answer\nsays `proxy_fallback`."
         },
         "revocation_endpoint": {
           "default": null,
@@ -201,6 +298,11 @@
           "description": "A sealed set was there and is destroyed.",
           "type": "boolean"
         },
+        "proxy_fallback": {
+          "default": false,
+          "description": "The proxy failed and the person's `fallback_direct` sent the revocation direct.",
+          "type": "boolean"
+        },
         "revoked": {
           "description": "The revocation endpoint accepted the revocation.",
           "type": "boolean"
@@ -209,6 +311,151 @@
       "required": [
         "forgotten",
         "revoked"
+      ],
+      "type": "object"
+    },
+    "ParamsWire": {
+      "additionalProperties": false,
+      "description": "`proxy.params`: each at most 64 bytes, no `:` and no control character.",
+      "properties": {
+        "country": {
+          "default": null,
+          "description": "`{country}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "minutes": {
+          "default": null,
+          "description": "`{minutes}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "default": null,
+          "description": "`{session}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username_template": {
+          "default": null,
+          "description": "The preset's template, `{user}`, `{country}`, `{session}`, `{minutes}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ProxyKindWire": {
+      "description": "`proxy.kind`.",
+      "oneOf": [
+        {
+          "const": "http_connect",
+          "description": "HTTP `CONNECT`.",
+          "type": "string"
+        },
+        {
+          "const": "socks5",
+          "description": "SOCKS5.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProxyRequest": {
+      "additionalProperties": false,
+      "description": "`ExecRequest.proxy`: the proxy connection, as the app read it.",
+      "properties": {
+        "fallback_direct": {
+          "default": false,
+          "description": "True only when the person set it on the connection.",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "A DNS name or an IP literal, without brackets.",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The proxy connection's UUID: on the audit row, and in pool keys."
+        },
+        "kind": {
+          "$ref": "#/$defs/ProxyKindWire",
+          "description": "The protocol."
+        },
+        "params": {
+          "$ref": "#/$defs/ParamsWire",
+          "description": "Username parameters, from the provider preset."
+        },
+        "port": {
+          "description": "The proxy's port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxySecret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The login's sealed item (injection `proxy_basic` or `socks5_userpass`, bound to `host`\nand `port`), or null for a proxy without a login."
+        },
+        "tls_to_proxy": {
+          "description": "Verified TLS to the proxy. Required with a login.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "host",
+        "port",
+        "tls_to_proxy"
+      ],
+      "type": "object"
+    },
+    "ProxySecret": {
+      "additionalProperties": false,
+      "description": "`proxy.secret`.",
+      "properties": {
+        "expires_at": {
+          "default": null,
+          "description": "Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "item": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The sealed item behind it, carried in `ExecRequest.items`."
+        },
+        "reference": {
+          "description": "`bma://`, `op://` or `bw://` text.",
+          "type": "string"
+        },
+        "revoked": {
+          "default": false,
+          "description": "Revoked by a person.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reference",
+        "item"
       ],
       "type": "object"
     },
@@ -231,9 +478,38 @@
           "$ref": "#/$defs/Uuid",
           "description": "The connector."
         },
+        "egress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Egress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Slice 20: the connector's way out, as on `ExecRequest`. Null: the executor's own address."
+        },
+        "items": {
+          "description": "The sealed items the proxy's login needs, each at the version the app holds current.",
+          "items": {
+            "$ref": "#/$defs/WireItem"
+          },
+          "type": "array"
+        },
         "org": {
           "$ref": "#/$defs/Uuid",
           "description": "The org row's UUID."
+        },
+        "proxy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxyRequest"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Slice 20: the connector's own proxy, with `egress.mode` `proxy`: the token endpoint is\ndialed through it. A proxy that fails refuses the refresh; direct only with\n`fallback_direct`, and then the answer says `proxy_fallback`."
         },
         "secret_ref": {
           "description": "What `exchange` answered.",
@@ -308,6 +584,11 @@
             "integer",
             "null"
           ]
+        },
+        "proxy_fallback": {
+          "default": false,
+          "description": "The proxy failed and the person's `fallback_direct` sent the token endpoint call direct.",
+          "type": "boolean"
         },
         "scope": {
           "description": "The scope the upstream granted, as it wrote it.",
