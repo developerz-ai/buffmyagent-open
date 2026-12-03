@@ -8,6 +8,8 @@
 //! - Secret memory, injection, redaction, limits, taint (104/05): [`SecretBytes`],
 //!   [`Injection`], [`Needles`] and [`Redactor`], the header rules, [`Limits`], [`Flag`], and
 //!   [`SafeFields`] for the binaries' logs.
+//! - Bring your own proxy (104/20): [`ProxyHop`], dialed by [`Broker::fetch_via`]; the
+//!   [`proxy`] module holds the `CONNECT` and SOCKS5 tunnels and the target screen.
 
 mod addr;
 mod binding;
@@ -24,6 +26,7 @@ mod lock;
 mod log;
 pub mod method;
 mod profile;
+pub mod proxy;
 mod redact;
 mod redirect;
 mod resolve;
@@ -47,6 +50,7 @@ pub use inject::{Injection, Outgoing};
 pub use limits::{Limits, LimitsInput};
 pub use log::{SafeFields, is_dropped};
 pub use profile::{Cidr, Profile};
+pub use proxy::{ProxyHop, ProxyKey, ProxyKind, ProxyLogin, ProxyParams, ProxySpec};
 pub use redact::{MIN_SECRET, Needles, REDACTED, Redactor, SHORT_SECRET};
 pub use redirect::{MAX_REDIRECTS, Next, next_hop};
 pub use resolve::{DNS_DEADLINE, HickoryResolve, Lookup, Resolve, Screened, screen};

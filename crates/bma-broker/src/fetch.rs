@@ -17,15 +17,16 @@ use crate::binding::Binding;
 use crate::body::Body;
 use crate::client::{Wire, send};
 use crate::decode::Decoder;
-use crate::dial::{Connect, Trust, dial};
+use crate::dial::{Connect, Trust};
 use crate::error::Refusal;
 use crate::headers::{filter_request, filter_response};
 use crate::inject::{Injection, Outgoing};
 use crate::limits::Limits;
 use crate::profile::Profile;
-use crate::redact::{Needles, Redactor};
+use crate::proxy::{ProxyHop, route};
+use crate::redact::{Needles, Redactor, needles_for};
 use crate::redirect::{MAX_REDIRECTS, Next, next_hop};
-use crate::resolve::{Resolve, screen};
+use crate::resolve::Resolve;
 use crate::scope::Scope;
 use crate::secret::SecretBytes;
 use crate::taint::{Flag, TaintFacts, flags};
@@ -120,9 +121,19 @@ impl Fetched {
 impl Broker {
     /// Runs `call`. A refusal's cause and meta are scrubbed like the response.
     pub async fn fetch(&self, call: Call<'_>) -> Result<Fetched, Refusal> {
-        let (needles, mut warnings) = needles_for(call.credential)?;
+        self.fetch_via(call, None).await
+    }
+
+    /// Runs `call`, every hop through `proxy` when there is one (104/20). The proxy's login is
+    /// scrubbed like the target's credential.
+    pub async fn fetch_via(
+        &self,
+        call: Call<'_>,
+        proxy: Option<&ProxyHop<'_>>,
+    ) -> Result<Fetched, Refusal> {
+        let (needles, mut warnings) = needles_for(call.credential, proxy)?;
         let deadline = Instant::now() + call.limits.deadline;
-        let run = self.hops(&call, &needles, &mut warnings, deadline);
+        let run = self.hops(&call, proxy, &needles, &mut warnings, deadline);
         let outcome = match tokio::time::timeout_at(deadline, run).await {
             Ok(outcome) => outcome,
             Err(_) => Err(Refusal::from(Code::HostTimeout)),
@@ -133,6 +144,7 @@ impl Broker {
     async fn hops(
         &self,
         call: &Call<'_>,
+        proxy: Option<&ProxyHop<'_>>,
         needles: &Needles,
         warnings: &mut Vec<Warning>,
         deadline: Instant,
@@ -154,7 +166,7 @@ impl Broker {
             || (call.gate_matched && call.method != Method::GET && call.method != Method::HEAD);
         let (mut url, mut method, mut body) =
             (call.url.clone(), call.method.clone(), call.body.clone());
-        let mut dialed_private = false;
+        let (mut dialed_private, mut direct, mut fallback) = (false, false, false);
         for hop in 0..=MAX_REDIRECTS {
             if !call.binding.admits(&url) {
                 let refusal = if hop == 0 {
@@ -182,11 +194,12 @@ impl Broker {
             let Outgoing {
                 target, headers, ..
             } = outgoing;
-            let screened =
-                screen(&url, call.binding, &self.profile, self.resolver.as_ref()).await?;
-            dialed_private |= screened.private;
-            let dialed = dial(&url, &screened.addrs, &self.trust, self.connect.as_ref()).await?;
-            tracing::debug!(host = %url.host(), port = url.port(), method = %method, hop, "dialed");
+            let routed = route(self, &url, call.binding, proxy).await?;
+            dialed_private |= routed.private;
+            (direct, fallback) = (direct | !routed.via_proxy, fallback | routed.fallback);
+            let via_proxy = routed.via_proxy;
+            let dialed = routed.dialed;
+            tracing::debug!(host = %url.host(), port = url.port(), method = %method, hop, via_proxy, "dialed");
             let wire = Wire {
                 method: method.clone(),
                 url: &url,
@@ -235,6 +248,8 @@ impl Broker {
                         bound: true,
                         redactions: header_hits + url_hits,
                         dialed_private,
+                        via_proxy: proxy.is_some() && !direct,
+                        proxy_fallback: fallback,
                     };
                     return Ok(Fetched {
                         status,
@@ -249,15 +264,6 @@ impl Broker {
         }
         Err(Code::HostRedirectLimit.into())
     }
-}
-
-fn needles_for(credential: Option<Credential<'_>>) -> Result<(Needles, Vec<Warning>), Refusal> {
-    let Some(credential) = credential else {
-        return Ok((Needles::none(), Vec::new()));
-    };
-    let derived = credential.injection.derived_forms(credential.secret)?;
-    let extra: Vec<&[u8]> = derived.iter().map(|form| form.as_slice()).collect();
-    Ok(Needles::build(&[credential.secret], &extra)?)
 }
 
 fn base_headers(caller: &HeaderMap) -> HeaderMap {

@@ -269,6 +269,9 @@ const DISALLOWED_ALLOWED: &[&str] = &[
     "crates/bma-broker/src/url.rs",
     "crates/bma-broker/src/inject.rs",
     "crates/bma-broker/src/redact.rs",
+    // A proxy's login: the `Proxy-Authorization` line and the SOCKS5 password message, written
+    // only to the proxy, over verified TLS (slice 104/20).
+    "crates/bma-broker/src/proxy/login.rs",
     // The helper's control-plane origin, parsed once there. It never carries a credential for
     // an upstream: that goes through bma-broker.
     "crates/bma-tunnel/src/dial.rs",

@@ -1,5 +1,6 @@
 //! The dial: TCP to a screened address, then TLS with the server name from the [`BoundUrl`].
-//! No proxy is ever read from the environment: the broker connects to the address it screened.
+//! No proxy is ever read from the environment: the broker connects to the address it screened,
+//! or through the connection's own [`ProxyHop`] (104/20), whose address it screened instead.
 
 use std::future::Future;
 use std::io;
@@ -11,10 +12,12 @@ use std::time::Duration;
 use bma_types::Code;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
+use crate::proxy::{ProxyHop, tunnel};
 use crate::url::{BoundUrl, Host};
 
 /// How long TCP and the TLS handshake may take together.
@@ -28,6 +31,14 @@ pub const ADDRESS_DEADLINE: Duration = Duration::from_secs(3);
 pub const TLS_RESERVE: Duration = Duration::from_secs(3);
 /// The least time an address gets, however many there are.
 pub const MIN_ADDRESS_SHARE: Duration = Duration::from_millis(250);
+/// How long the proxy hop (TCP, TLS to the proxy, the handshake) may take: past it the proxy is
+/// unreachable, and the target's TLS keeps [`TLS_RESERVE`].
+pub const PROXY_DEADLINE: Duration = CONNECT_DEADLINE.saturating_sub(TLS_RESERVE);
+
+/// A byte stream the target's TLS runs over: TCP, or a proxy tunnel.
+pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 
 /// The future a [`Connect`] returns.
 pub type Connecting = Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send>>;
@@ -77,12 +88,19 @@ impl Trust {
             config: Arc::new(config),
         })
     }
+
+    /// The same roots with no ALPN: for TLS to a proxy, which speaks no HTTP/2 tunnel.
+    pub(crate) fn without_alpn(&self) -> Arc<ClientConfig> {
+        let mut config = (*self.config).clone();
+        config.alpn_protocols.clear();
+        Arc::new(config)
+    }
 }
 
 /// A TLS connection, and whether the server chose HTTP/2.
 pub struct Dialed {
     /// The stream.
-    pub stream: TlsStream<TcpStream>,
+    pub stream: TlsStream<Box<dyn Io>>,
     /// ALPN chose `h2`.
     pub http2: bool,
 }
@@ -90,20 +108,29 @@ pub struct Dialed {
 /// Connects to the first of `addrs` that answers, then runs TLS with the server name taken
 /// from `url`. [`Code::HostUnreachable`] when no address answers, [`Code::HostTls`] when the
 /// handshake or the certificate fails, [`Code::HostTimeout`] past [`CONNECT_DEADLINE`].
+///
+/// With `proxy`, `addrs` are the proxy's screened addresses: the target's TLS runs inside the
+/// tunnel, with the target's name and the same roots. A proxy that cannot be reached within
+/// [`PROXY_DEADLINE`] is [`Code::HostProxyUnreachable`]; one that refuses
+/// [`Code::HostProxyRefused`].
 pub async fn dial(
     url: &BoundUrl,
     addrs: &[IpAddr],
     trust: &Trust,
     connect: &dyn Connect,
+    proxy: Option<&ProxyHop<'_>>,
 ) -> Result<Dialed, Code> {
     let attempt = async {
-        let tcp = first_answering(addrs, url.port(), connect).await?;
-        let name = match url.host() {
-            Host::Name(name) => ServerName::try_from(name.clone()).map_err(|_| Code::HostTls)?,
-            Host::Ip(ip) => ServerName::IpAddress((*ip).into()),
+        let stream: Box<dyn Io> = match proxy {
+            None => Box::new(first_answering(addrs, url.port(), connect).await?),
+            Some(hop) => {
+                tokio::time::timeout(PROXY_DEADLINE, tunnel(hop, url, addrs, trust, connect))
+                    .await
+                    .map_err(|_| Code::HostProxyUnreachable)??
+            }
         };
         let stream = TlsConnector::from(trust.config.clone())
-            .connect(name, tcp)
+            .connect(server_name(url)?, stream)
             .await
             .map_err(|_| Code::HostTls)?;
         let http2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
@@ -114,7 +141,15 @@ pub async fn dial(
         .map_err(|_| Code::HostTimeout)?
 }
 
-async fn first_answering(
+/// The TLS server name of `url`: its DNS name or its IP literal.
+pub(crate) fn server_name(url: &BoundUrl) -> Result<ServerName<'static>, Code> {
+    match url.host() {
+        Host::Name(name) => ServerName::try_from(name.clone()).map_err(|_| Code::HostTls),
+        Host::Ip(ip) => Ok(ServerName::IpAddress((*ip).into())),
+    }
+}
+
+pub(crate) async fn first_answering(
     addrs: &[IpAddr],
     port: u16,
     connect: &dyn Connect,
