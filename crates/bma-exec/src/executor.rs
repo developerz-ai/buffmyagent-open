@@ -9,8 +9,8 @@ use bma_resolve::{Cache, Clock, Keyring, Source};
 use bma_types::Code;
 use serde::Deserialize;
 
-use bma_broker::pool::{DrainScope, Site};
-use bma_broker::{Limits, Profile};
+use bma_broker::Limits;
+use bma_broker::pool::DrainScope;
 use tokio::time::Instant;
 
 use crate::handle::HandleSink;
@@ -58,7 +58,7 @@ impl Executor {
     /// An executor over `parts`, with an empty replay record and value cache.
     #[must_use]
     pub fn new(parts: Parts) -> Self {
-        let site = site_of(&parts.broker.profile);
+        let site = crate::pools::site_of(&parts.broker.profile);
         Self {
             parts,
             seen: Arc::new(SeenIds::default()),
@@ -112,7 +112,7 @@ impl Executor {
     #[must_use]
     pub fn with_profile(&self, profile: bma_broker::Profile) -> Self {
         let parts = &self.parts;
-        let site = site_of(&profile);
+        let site = crate::pools::site_of(&profile);
         Self {
             parts: Parts {
                 broker: Broker {
@@ -195,16 +195,26 @@ impl Executor {
             entered.unwrap_or_else(|| self.pools.works.enter(crate::work::facts(&request)));
         let (id, tainted_input) = (request.id.clone(), request.tainted_input);
         let stopped = entered.stop.stopped();
+        // A stopped call may have written: only a call that ran to its answer can tell.
+        let mut sent = true;
         let mut result = tokio::select! {
-            result = self.dispatch(&mut request) => result,
+            // Boxed: the kind's future is large, and the watch must not double it on the stack.
+            (result, wrote) = bma_broker::sent::watch(Box::pin(self.dispatch(&mut request))) => {
+                sent = wrote;
+                result
+            }
             code = stopped => {
                 let cause = if code == Code::BrokerDraining { "drained" } else { "cancelled" };
                 ExecResult::refusal(&id, &Refusal::from(code).with_cause(cause))
             }
         };
-        // A full pool or lane, or an open breaker, sent nothing: the id may be sent again.
-        if result.meta.pool || result.meta.breaker {
+        // A full pool or lane, or an open breaker, before anything was written upstream: the id
+        // is released, in memory and in the admission's ledger, so it may be sent again.
+        if (result.meta.pool || result.meta.breaker) && !sent {
             self.seen.forget(&id);
+            if let Some(admission) = &self.admission {
+                admission.release(&id);
+            }
         }
         // An input filled from another call's output (a step, or the app's own graph): its
         // result says so, whatever kind ran it.
@@ -247,14 +257,6 @@ impl Executor {
                 ExecResult::refusal(&request.id, &Refusal::from(Code::HelperUnsupported))
             }
         }
-    }
-}
-
-/// The pools' site of a broker profile.
-fn site_of(profile: &Profile) -> Site {
-    match profile {
-        Profile::Cloud { .. } => Site::Sidecar,
-        Profile::Helper { .. } => Site::Helper,
     }
 }
 

@@ -163,6 +163,8 @@ pub(super) async fn run(
         budget,
         ..
     } = statement;
+    // From here the statement may reach the server: its id is never released again.
+    bma_broker::sent::mark();
     let outcome = match &mut conn {
         SqlConn::Pg(pg) => pg::run(pg, session, sql, params, budget).await,
         SqlConn::My(my) => mysql::run(my, session, sql, params, budget).await,

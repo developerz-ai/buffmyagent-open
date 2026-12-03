@@ -88,6 +88,14 @@ impl PoolsConfig {
     }
 }
 
+/// The pools' site of a broker profile.
+pub(crate) fn site_of(profile: &bma_broker::Profile) -> Site {
+    match profile {
+        bma_broker::Profile::Cloud { .. } => Site::Sidecar,
+        bma_broker::Profile::Helper { .. } => Site::Helper,
+    }
+}
+
 /// `105/09`'s local stdio server, keyed by connection and pinned version: one process per key,
 /// 30 s to start, 10 min idle ([`Bounds::stdio`]). A type only until that slice runs servers.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

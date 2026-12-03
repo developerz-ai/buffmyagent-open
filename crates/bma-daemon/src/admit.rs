@@ -7,6 +7,10 @@
 //! | the ledger cannot be written | `X_HELPER_BUSY`; nothing runs |
 //! | else | the id is recorded until `exp` plus the clock skew, then the call runs |
 //!
+//! A call the executor refused before it wrote anything upstream (a full pool or lane, an open
+//! breaker) is released: its id leaves the ledger, so the retry the refusal asks for runs. Once
+//! anything of a call was sent its id is never released.
+//!
 //! It runs after the executor's own checks (id, nonce, project, expiry) and its in-memory replay
 //! record, so a request refused there is never recorded and can be corrected and sent again
 //! under its id. Both executors of an enrolment, and every capability that runs a call through
@@ -80,6 +84,12 @@ impl Admission for ExecIds {
             Err(_) if ledger.seen(&key).unwrap_or(false) => Err(Code::BrokerRequestReplayed.into()),
             Err(_) => Err(busy()),
         }
+    }
+
+    fn release(&self, id: &str) {
+        // A ledger that cannot be written keeps the id: the retry is then refused as a replay,
+        // never run twice.
+        let _ = self.trust.ledger().release(&id_key(id));
     }
 }
 

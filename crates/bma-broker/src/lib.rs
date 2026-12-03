@@ -38,6 +38,7 @@ mod redirect;
 mod resolve;
 mod scope;
 mod secret;
+pub mod sent;
 pub mod sigv4;
 mod taint;
 mod url;

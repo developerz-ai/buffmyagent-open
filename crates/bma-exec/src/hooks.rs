@@ -92,6 +92,13 @@ pub trait Admission: Send + Sync {
     ///
     /// The refusal the request is answered with; nothing of it runs.
     fn admitted(&self, id: &str, exp: u64) -> Result<(), Refusal>;
+
+    /// Request `id`, admitted, was refused before it wrote anything upstream (a full pool or
+    /// lane, an open breaker): it may be sent again under its id. Never called once anything of
+    /// it was sent ([`bma_broker::sent`]). The default keeps the record.
+    fn release(&self, id: &str) {
+        let _ = id;
+    }
 }
 
 /// Approval nonces in this process's memory.

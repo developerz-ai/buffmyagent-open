@@ -185,6 +185,7 @@ impl HttpPool {
                 }
             }
         };
+        crate::sent::mark();
         let response = held.sender.send(wire).await?;
         Ok((response, held, facts))
     }

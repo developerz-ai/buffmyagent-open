@@ -48,6 +48,8 @@ pub(crate) async fn exchange(
         via_proxy: routed.via_proxy,
         fallback: routed.fallback,
     };
-    let response = handshake(routed.dialed).await?.send(wire).await?;
+    let mut sender = handshake(routed.dialed).await?;
+    crate::sent::mark();
+    let response = sender.send(wire).await?;
     Ok((response, None, facts))
 }

@@ -106,6 +106,22 @@ impl Consumed {
         txn.commit().map_err(unreadable)
     }
 
+    /// Removes one single-use `key`: only for a request id admitted and then refused before
+    /// anything of it was sent (`bma_exec::Admission::release`). Never for a nonce or a
+    /// statement, which a proof has spent.
+    ///
+    /// # Errors
+    ///
+    /// The ledger cannot be written; the key stays, so the id stays a replay.
+    pub fn release(&self, key: &str) -> Result<(), Refusal> {
+        let txn = self.db.begin_write().map_err(unreadable)?;
+        txn.open_table(ONCE)
+            .map_err(unreadable)?
+            .remove(key)
+            .map_err(unreadable)?;
+        txn.commit().map_err(unreadable)
+    }
+
     /// Drops every record past its `until`.
     ///
     /// # Errors
