@@ -1,0 +1,18 @@
+[package]
+name = "bma-redteam"
+version = "0.1.0"
+description = "Hostile servers, proxies and cases the executor must survive"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Test support only: hostile peers a red-team case stands up, and the cases under tests/. Slice 17
+# owns the suite; 19 (pools) and 20 (proxies) add their cases here first.
+[dependencies]
+
+[dev-dependencies]
+
+[lints]
+workspace = true
