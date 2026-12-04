@@ -14,7 +14,7 @@ use p256::ecdsa::SigningKey;
 use p256::pkcs8::EncodePublicKey;
 
 use super::World;
-use super::exec::writers;
+use super::exec::{PERSON, writers};
 
 /// One seeded enrolment.
 pub struct Seeded {
@@ -25,12 +25,13 @@ pub struct Seeded {
     pub identity_spki: Vec<u8>,
 }
 
-/// An approver device pinned at `tier`.
+/// An approver device of the person in [`PERSON`], pinned at `tier` by pairing: the first such
+/// pin names the helper's owner (`bma_egress::Owner`).
 pub fn pin(key: &SigningKey, device: &str, tier: Tier) -> Pin {
     let spki = key.verifying_key().to_public_key_der().unwrap().into_vec();
     Pin {
         device: device.to_owned(),
-        user: "person-1".to_owned(),
+        user: PERSON.to_owned(),
         name: "a phone".to_owned(),
         keys: vec![PinKey {
             tier,
@@ -83,6 +84,8 @@ pub fn enrol(world: &World, slug: &str, org: &str, pins: Vec<Pin>) -> Seeded {
         identity_key: keys.identity.id(),
         pairing_digest: "0".repeat(64),
         phrase_confirmed: true,
+        // As `enroll` writes it; with no pin, the person the calls come from.
+        owner: Some(EnrolmentRecord::owner_of(&checked).unwrap_or_else(|| PERSON.to_owned())),
     };
     let writers = writers();
     let new = NewEnrolment {
@@ -104,12 +107,21 @@ pub fn enrol(world: &World, slug: &str, org: &str, pins: Vec<Pin>) -> Seeded {
     }
 }
 
-/// Marks `connection` local at this machine for `seeded`.
+/// Opens `seeded`'s trust files with its own key (from `keys.bin`) and registers them, so the
+/// test writes `local.json` and `grants.json` sealed, as the commands at the machine do. Only
+/// while the daemon is stopped: it holds the ledger. Keep the value alive while writing.
+pub fn sealed(world: &World, seeded: &Seeded) -> std::sync::Arc<dyn bma_egress::seal::Seal> {
+    let store = bma_daemon::keystore::FileKeys::open(&world.config()).unwrap();
+    let layout = Layout::new(world.config(), world.state());
+    let (dirs, keys) = bma_daemon::install::open_keys(&layout, &seeded.slug, &store).unwrap();
+    bma_egress::seal::open_in(&dirs.enrolment, keys.filemac).unwrap()
+}
+
+/// Marks `connection` local at this machine for `seeded`, with the one host the tests' servers
+/// listen on (`127.0.0.1`), sealed. Before the daemon starts.
 pub fn mark_local(world: &World, seeded: &Seeded, connection: &str) {
-    let path = world
-        .config()
-        .join("enrolments")
-        .join(&seeded.slug)
-        .join("local.json");
-    std::fs::write(path, format!(r#"{{"connections":["{connection}"]}}"#)).unwrap();
+    let _seal = sealed(world, seeded);
+    let dir = world.config().join("enrolments").join(&seeded.slug);
+    let id = connection.parse().unwrap();
+    bma_egress::local::add(&dir, id, &["127.0.0.1".to_owned()]).unwrap();
 }

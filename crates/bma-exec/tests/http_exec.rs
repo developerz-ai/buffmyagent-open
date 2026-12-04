@@ -139,6 +139,7 @@ async fn a_large_body_becomes_a_handle_that_pages_back() {
     let owner = HandleOwner {
         org: OrgId::from_str(ORG).unwrap(),
         project: PROJECT.into(),
+        session: None,
     };
     let mut read = Vec::new();
     loop {

@@ -20,7 +20,7 @@ pub async fn healthz() -> Response {
     json(StatusCode::OK, &serde_json::json!({ "status": "ok" }))
 }
 
-/// `GET /readyz`: 503 while draining. The key service check arrives with slice 25.
+/// `GET /readyz`: 503 while draining, and while a configured key service does not answer.
 pub async fn readyz(State(state): State<Arc<AppState>>) -> Response {
     if state.is_draining() {
         return ApiError::new(
@@ -30,6 +30,9 @@ pub async fn readyz(State(state): State<Arc<AppState>>) -> Response {
         )
         .into_response();
     }
+    if let Err(code) = state.key_service_ready().await {
+        return ApiError::new(StatusCode::SERVICE_UNAVAILABLE, code, "key service").into_response();
+    }
     json(StatusCode::OK, &serde_json::json!({ "status": "ready" }))
 }
 
@@ -37,6 +40,9 @@ pub async fn readyz(State(state): State<Arc<AppState>>) -> Response {
 pub async fn metrics(State(state): State<Arc<AppState>>) -> Response {
     let mut text = state.metrics.render(state.is_draining());
     text.push_str(&crate::steps::pool_metrics(&state.exec.pools().snapshot()));
+    if let Some(vault) = &state.vault {
+        text.push_str(&crate::vault::metrics_text(vault));
+    }
     let mut response = text.into_response();
     response.headers_mut().insert(
         header::CONTENT_TYPE,
@@ -126,9 +132,11 @@ pub async fn handles_read(State(state): State<Arc<AppState>>, body: Body) -> Res
         Ok(read) => read,
         Err(error) => return counted(&state, "handles_read", NO_KIND, started, error),
     };
+    // The read carries no run or session (`104/12`): the memory store matches org and project.
     let owner = HandleOwner {
         org: read.org,
         project: read.project,
+        session: None,
     };
     let now = state.exec.now();
     let handles = &state.exec.parts().handles;
@@ -187,7 +195,8 @@ struct EvictBody {
     item_ids: Vec<ItemId>,
 }
 
-/// `POST /v1/evict`: drops the items' cached values and every handle of the org, and drains the
+/// `POST /v1/evict`: drops the items' cached values, what the vault remembers of them (their
+/// pointers and data keys; security never rests on it) and every handle of the org, and drains the
 /// pooled connections opened with those items (slice 19): idle ones at once, busy ones on
 /// release, a call still running after 5 s stopped. 204 once done.
 pub async fn evict(State(state): State<Arc<AppState>>, body: Body) -> Response {
@@ -195,6 +204,10 @@ pub async fn evict(State(state): State<Arc<AppState>>, body: Body) -> Response {
     match parse::<EvictBody>(&state, body).await {
         Ok(input) => {
             state.exec.evict(&input.item_ids);
+            if let Some(vault) = &state.vault {
+                // Memory only: a cache that cannot be locked is read again from the key store.
+                let _ = vault.evict(input.org, &input.item_ids);
+            }
             state.exec.parts().handles.drop_org(input.org);
             if !input.item_ids.is_empty() {
                 let scope = bma_broker::pool::DrainScope {

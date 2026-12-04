@@ -76,6 +76,7 @@ pub async fn prepare(
     // 7b. The pool is checked out inside the broker's send, after this: a full one answers
     // `approval_spent` ([`crate::hooks::after_spend`]).
     crate::hooks::spend_approval(exec, request, Code::HostTimeout)
+        .await
         .map_err(|refusal| (refusal, Some(prepared.request_hash.clone())))?;
     Ok(prepared)
 }
@@ -126,6 +127,7 @@ where
             sql_class: None,
             list_hash: list_hash.as_deref(),
             body: Some(&body),
+            signed_gates: resolved.as_ref().and_then(|r| r.signed_gates.as_ref()),
         })
         .map_err(with_hash)?;
     Ok(Prepared {

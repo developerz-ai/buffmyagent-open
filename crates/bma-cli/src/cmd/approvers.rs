@@ -10,9 +10,9 @@ use bma_daemon::exec::SystemClock;
 use bma_resolve::Clock;
 use bma_types::Code;
 
-use crate::cmd::local::{org_flag, out, pick_org, refused, trust};
-use crate::cmd::printable::{printable, say};
-use crate::cmd::prompt::yes;
+use crate::cmd::common::{org_flag, out, pick_org, refused, trust};
+use crate::cmd::confirm::{Confirm, Terminal};
+use crate::cmd::printable::printable;
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -27,8 +27,13 @@ inventory::submit! {
     }
 }
 
-/// Runs `approvers`.
+/// Runs `approvers`, asking the controlling terminal before `repair` seals anything.
 pub async fn run(args: &[&str], env: &Env) -> i32 {
+    run_with(args, env, &Terminal::of(env)).await
+}
+
+/// Runs `approvers` with `confirm` asked before `repair` seals (`cmd::confirm`).
+pub async fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
     let (org, rest) = org_flag(args);
     let slug = match pick_org(env, org) {
         Ok(slug) => slug,
@@ -81,11 +86,10 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
                 Ok(pins) => pins,
                 Err(error) => return refused(&error.to_string(), Code::HelperGateSignature),
             };
-            for line in repair_lines(&preview) {
-                say(&line);
-            }
-            if !yes("Trust exactly these approvers? [y/N] ").await {
-                return refused("nothing changed", Code::HelperApprovalRefused);
+            let mut what = vec![format!("{slug}: trust exactly these approvers")];
+            what.extend(repair_lines(&preview));
+            if let Err(code) = confirm.confirm(&what) {
+                return refused("nothing changed", code);
             }
             match approvers_repair_confirm(dir, trust.key(), trust.ledger(), &preview) {
                 Ok(()) => exit::OK,

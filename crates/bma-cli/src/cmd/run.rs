@@ -4,7 +4,7 @@
 use bma_daemon::daemon::{Config, run as daemon};
 use bma_types::Code;
 
-use crate::cmd::local::{layout, refused};
+use crate::cmd::common::{layout, refused};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {

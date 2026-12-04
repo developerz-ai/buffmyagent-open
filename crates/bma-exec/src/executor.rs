@@ -4,7 +4,6 @@
 
 use std::sync::Arc;
 
-use bma_broker::pool::DrainScope;
 use bma_broker::{Broker, Limits, Refusal};
 use bma_resolve::{Cache, Clock, Keyring, Source};
 use bma_types::Code;
@@ -15,9 +14,9 @@ use crate::handle::HandleSink;
 use crate::hooks::{Admission, ApprovalStore, GateCheck, SeenIds};
 use crate::message::{ExecRequest, Kind};
 use crate::oauth::OAuthCustody;
-use crate::pools::{DrainReport, Pools, PoolsConfig, full};
+use crate::pools::{Pools, PoolsConfig, full};
 use crate::result::{ExecFlag, ExecResult};
-use crate::work::{Cancel, Entered, stop_refusal};
+use crate::work::{Entered, stop_refusal};
 use crate::{check, http, mcp_http, sql};
 
 /// What an executor is built from. The sidecar and the helper differ only here.
@@ -50,6 +49,7 @@ pub struct Executor {
     pub(crate) oauth: Option<Arc<OAuthCustody>>,
     pub(crate) pools: Pools,
     pub(crate) admission: Option<Arc<dyn Admission>>,
+    pub(crate) cancels: sql::guard::Cancels,
 }
 
 impl Executor {
@@ -64,6 +64,7 @@ impl Executor {
             oauth: None,
             pools: Pools::new(PoolsConfig::new(site)),
             admission: None,
+            cancels: sql::guard::Cancels::default(),
         }
     }
 
@@ -78,21 +79,6 @@ impl Executor {
     #[must_use]
     pub fn pools(&self) -> &Pools {
         &self.pools
-    }
-
-    /// Closes the pooled entries in `scope`: idle ones at once, busy ones on release, and stops
-    /// what still runs after the hard stop.
-    pub async fn drain(&self, scope: &DrainScope) -> DrainReport {
-        self.pools.drain(scope).await
-    }
-
-    /// Stops the queued and running calls of one actor or grant.
-    ///
-    /// # Errors
-    ///
-    /// `X_BROKER_REQUEST_INVALID` for a malformed cancel.
-    pub fn cancel(&self, cancel: &Cancel) -> Result<usize, Refusal> {
-        self.pools.cancel(cancel)
     }
 
     /// This executor with upstream OAuth token custody (slice 11): where token sets are kept and
@@ -133,6 +119,7 @@ impl Executor {
             // other. Its calls are its own work, so a cancel or drain is sent to each sibling.
             pools: Pools::new(PoolsConfig::new(site)),
             admission: self.admission.clone(),
+            cancels: self.cancels.clone(),
         }
     }
 
@@ -142,6 +129,24 @@ impl Executor {
     pub fn with_admission(mut self, admission: Arc<dyn Admission>) -> Self {
         self.admission = Some(admission);
         self
+    }
+
+    /// Admits a call a capability runs itself (a stdio `mcp.call`) as an `exec` is admitted:
+    /// refused once `exp` has passed, then recorded in the replay record and told to the host's
+    /// [`Admission`] (on a helper, the durable ledger and the `exp` ceiling). A refused
+    /// admission frees the id. `id` is the caller's own, in a namespace of its own (`mcp:…`), so
+    /// it never meets an `exec`'s ULID; its shape is the caller's to check.
+    ///
+    /// # Errors
+    ///
+    /// `X_BROKER_REQUEST_EXPIRED`, `X_BROKER_REQUEST_REPLAYED`, `X_HELPER_BUSY`, or the
+    /// admission's refusal (`X_BROKER_REQUEST_INVALID` cause `exp` past the ceiling).
+    pub fn admit_call(&self, id: &str, exp: u64) -> Result<(), Refusal> {
+        let now = self.now();
+        if exp <= now {
+            return Err(Code::BrokerRequestExpired.into());
+        }
+        check::record(self, id, exp, now)
     }
 
     /// The parts it was built from.
@@ -154,13 +159,6 @@ impl Executor {
     #[must_use]
     pub fn now(&self) -> u64 {
         self.parts.clock.now()
-    }
-
-    /// Drops every cached value of `items` (`secret.evict`).
-    pub fn evict(&self, items: &[bma_types::ItemId]) {
-        for item in items {
-            self.cache.evict(*item);
-        }
     }
 
     /// Parses `bytes` strictly, then runs it. A `v` other than 1 is `X_HELPER_UNSUPPORTED`

@@ -154,7 +154,7 @@ pub async fn run(
         Err(Acquire::Open(refusal)) => return output::refused(request, &refusal, hash),
     };
     // 7b, with the session held: a full session pool above kept the approval (R3-3).
-    if let Err(refusal) = crate::hooks::spend_approval(exec, request, Code::HostTimeout) {
+    if let Err(refusal) = crate::hooks::spend_approval(exec, request, Code::HostTimeout).await {
         lease.release(session);
         return output::refused(request, &refusal, hash);
     }

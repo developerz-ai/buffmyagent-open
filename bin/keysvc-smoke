@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# bin/keysvc-smoke: the managed vault's key service answers as the vault needs it (plan 104/25).
+#
+#   bin/keysvc-smoke --fake                      # the file-backed fake, in a temporary directory
+#   bin/keysvc-smoke --project <staging>         # Google Cloud KMS and Cloud Storage, for real
+#
+# Checks, under a fresh prefix smoke/<random>/ that it deletes after: the service is ready; the
+# current root key version; wrap and unwrap with additional data; unwrap with other additional
+# data refused; create-only twice (the second refused); compare-and-swap with a stale generation
+# (refused) and the current one; conditional reads (unchanged, changed, missing); a listing;
+# delete twice. See docs/key-service.md.
+#
+# The real run reads its settings from the environment (the same names the broker pod gets):
+#   BROKER_KEYS_LOCATION, BROKER_KEYS_KEY_RING, BROKER_KEYS_KEY, BROKER_KEYS_BUCKET,
+#   BROKER_KEYS_AUDIENCE, BROKER_KEYS_TOKEN_FILE (a projected service account token),
+#   optional BROKER_KEYS_IMPERSONATE and BROKER_KEYS_OBJECT_PREFIX.
+# --project overrides BROKER_KEYS_PROJECT.
+#
+# Exit 0 when every check passed, 1 when one failed, 2 on bad usage (a setting missing or invalid),
+# 75 when cargo, the real adapter's settings, or this machine's DNS resolver or trust store is
+# missing.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+
+usage() {
+  echo 'usage: bin/keysvc-smoke (--fake | --project <id>)' >&2
+  exit 2
+}
+
+mode=
+project="${BROKER_KEYS_PROJECT:-}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --fake) mode=fake; shift ;;
+    --project) [ "$#" -ge 2 ] || usage; mode=gcp; project="$2"; shift 2 ;;
+    *) usage ;;
+  esac
+done
+[ -n "$mode" ] || usage
+
+use_pinned_tools
+need cargo od
+
+prefix="smoke/$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')/"
+run=(cargo run --quiet --locked -p bma-keysvc --example keysvc_smoke --)
+
+if [ "$mode" = fake ]; then
+  dir="$(mktemp -d)"
+  trap 'rm -rf "$dir"' EXIT
+  exec_args=(--fake "$dir" --prefix "$prefix")
+else
+  missing=()
+  [ -n "$project" ] || missing+=(--project)
+  for name in BROKER_KEYS_LOCATION BROKER_KEYS_KEY_RING BROKER_KEYS_KEY BROKER_KEYS_BUCKET \
+    BROKER_KEYS_AUDIENCE BROKER_KEYS_TOKEN_FILE; do
+    [ -n "${!name:-}" ] || missing+=("$name")
+  done
+  if [ "${#missing[@]}" -gt 0 ]; then
+    unavailable "the real key service needs ${missing[*]} (owner-blocked: plan 112 slice 27 provisions them)"
+  fi
+  [ -r "$BROKER_KEYS_TOKEN_FILE" ] || unavailable "BROKER_KEYS_TOKEN_FILE is not a readable file"
+  exec_args=(--gcp --project "$project" --location "$BROKER_KEYS_LOCATION"
+    --key-ring "$BROKER_KEYS_KEY_RING" --key "$BROKER_KEYS_KEY" --bucket "$BROKER_KEYS_BUCKET"
+    --audience "$BROKER_KEYS_AUDIENCE" --token-file "$BROKER_KEYS_TOKEN_FILE"
+    --object-prefix "${BROKER_KEYS_OBJECT_PREFIX:-}" --prefix "$prefix")
+  if [ -n "${BROKER_KEYS_IMPERSONATE:-}" ]; then
+    exec_args+=(--impersonate "$BROKER_KEYS_IMPERSONATE")
+  fi
+fi
+
+set +e
+"${run[@]}" "${exec_args[@]}"
+code=$?
+set -e
+case "$code" in
+  0) echo "keysvc-smoke: passed ($mode)" ;;
+  1) echo "keysvc-smoke: FAILED ($mode)" >&2 ;;
+  2) echo "keysvc-smoke: the runner refused its settings ($mode)" >&2 ;;
+  75) echo "keysvc-smoke: this machine cannot run the check ($mode), see above" >&2 ;;
+  *) echo "keysvc-smoke: the runner exited $code ($mode)" >&2 ;;
+esac
+exit "$code"

@@ -1,7 +1,7 @@
 //! The resolver: a reference in, the secret and its sealed binding out.
 //!
 //! Order, for each reference tried: the request's control fields (revoked, expiry) before any
-//! decryption; the sealed item; its key from the [`Keyring`]; the item opened; the sealed binding
+//! decryption; the sealed item, opened by the [`Keyring`]; the sealed binding
 //! compared with the connection row's hosts; then the value, or the vendor [`Source`] with the
 //! adapter token resolved by this same flow (depth 2). The binding returned is the sealed one,
 //! the only binding the executors enforce.
@@ -12,12 +12,12 @@ use std::collections::BTreeSet;
 use bma_broker::BoundUrl;
 use bma_broker::SecretBytes;
 use bma_types::{Code, ItemId};
-use bma_vault::{Content, ExternalRef, ExternalSource, ItemBinding, ItemPlain, open_item};
+use bma_vault::{Content, ExternalRef, ExternalSource, ItemBinding};
 
 use crate::cache::{Cache, CacheKey, Clock};
 use crate::convert;
 use crate::input::{ResolveInput, Resolved, SecretRef, Source};
-use crate::keyring::{Keyring, SealedItem};
+use crate::keyring::{Keyring, Opened, SealedItem};
 use crate::reference::Reference;
 
 /// How far an executor's clock may be behind: a secret this close to its expiry is expired.
@@ -98,11 +98,9 @@ impl Resolver<'_> {
         Ok(sealed)
     }
 
-    fn open(&self, input: &ResolveInput<'_>, item: ItemId) -> Result<(ItemPlain, CacheKey), Code> {
+    fn open(&self, input: &ResolveInput<'_>, item: ItemId) -> Result<(Opened, CacheKey), Code> {
         let sealed = Self::sealed(input, item)?;
-        let key = self.keyring.item_key(sealed)?;
-        let plain = open_item(&sealed.address, &sealed.ciphertext, &key)?;
-        Ok((plain, CacheKey::of(sealed)))
+        Ok((self.keyring.open(sealed)?, CacheKey::of(sealed)))
     }
 
     fn one(
@@ -113,7 +111,8 @@ impl Resolver<'_> {
         now: u64,
         depth: usize,
     ) -> Result<Resolved, Code> {
-        let (plain, key) = self.open(input, reference.item)?;
+        let (opened, key) = self.open(input, reference.item)?;
+        let plain = opened.plain;
         if depth == 0 && !row_agrees(input.row_hosts, &plain.binding) {
             return Err(Code::SecretBindingMismatch);
         }
@@ -146,6 +145,8 @@ impl Resolver<'_> {
             ports: plain.binding.ports,
             item_id: key.address.item,
             version: key.address.version,
+            signed_gates: opened.signed_gates,
+            extension_keys_sha256: opened.extension_keys_sha256,
             answered_by: 0,
         })
     }

@@ -32,6 +32,20 @@ pub struct EnrolmentRecord {
     pub pairing_digest: String,
     /// A person compared the words (see [`Checked::phrase_confirmed`]).
     pub phrase_confirmed: bool,
+    /// The person who approved the enrolment (their user UUID): the helper's owner
+    /// (`bma-egress`). Absent for a `--code-file` enrolment, which pins nobody, and in a record
+    /// written before it was kept: those files still read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+}
+
+impl EnrolmentRecord {
+    /// The owner of a checked answer: the one person its pins name (pairing refuses an answer
+    /// whose keys name more than one), or `None` when it pins nobody.
+    #[must_use]
+    pub fn owner_of(checked: &Checked) -> Option<String> {
+        checked.pins.pins.first().map(|pin| pin.user.clone())
+    }
 }
 
 const RECORD: &str = "enrolment.json";

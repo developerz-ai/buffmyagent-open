@@ -3,7 +3,7 @@
   "info": {
     "title": "BuffMyAgent cloud sidecar",
     "version": "1.0.0",
-    "description": "The contract between the app and the cloud sidecar (plan 104, slice 12). Port $PORT (default 8443). Prometheus text at GET /metrics on $METRICS_PORT (default 9090), outside this document. Every /v1 route needs a bearer token (BROKER_APP_TOKEN or BROKER_APP_TOKEN_NEXT). Transport errors are HTTP statuses with the body {code, cause}: 400 malformed, 401 bearer, 404 unknown route or handle, 405 method, 408 a body not read within 30 s, 413 over 40 MiB, 503 draining or busy (X_HELPER_BUSY, retry later: more than $BROKER_MAX_IN_FLIGHT /v1 calls at once, default 256, or a body that would take the bodies in flight past $BROKER_MAX_BODY_BYTES_IN_FLIGHT bytes, default 512 MiB; a body reserves its Content-Length, or 40 MiB without one). The sidecar enforces no gate: until slice 25's signed gates the app's policy decides, and every call the app sends is run. An execution outcome is HTTP 200 with ExecResult.status. Until slice 25's approval store shared by every replica, an ExecRequest carrying an approval is refused with X_HELPER_UNSUPPORTED and nothing is dialed. Pools (slice 19): connections are reused only inside one security scope; a full pool or an open breaker answers status error with meta.pool or meta.breaker and meta.retry_after_ms. Not served yet: the vault and key routes (25, 27), /v1/watch/tick (21), /v1/egress/* (22), /v1/proxyprov/* (26)."
+    "description": "The contract between the app and the cloud sidecar (plan 104, slice 12). Port $PORT (default 8443). Prometheus text at GET /metrics on $METRICS_PORT (default 9090), outside this document. Every /v1 route needs a bearer token (BROKER_APP_TOKEN or BROKER_APP_TOKEN_NEXT). Transport errors are HTTP statuses with the body {code, cause}: 400 malformed, 401 bearer, 404 unknown route or handle, 405 method, 408 a body not read within 30 s, 413 over 40 MiB, 503 draining or busy (X_HELPER_BUSY, retry later: more than $BROKER_MAX_IN_FLIGHT /v1 calls at once, default 256, or a body that would take the bodies in flight past $BROKER_MAX_BODY_BYTES_IN_FLIGHT bytes, default 512 MiB; a body reserves its Content-Length, or 40 MiB without one). Gates: the app's policy decides, and every call the app sends is run, unless the call's managed secret was sealed with signed_gates (slice 25). Then a call that matches a built-in human-required rule of a sealed class needs ExecRequest.approval: an ApprovalProof (request kind, P-256 signatures) with one more member, keys, the approvers' public keys as SPKI DER in base64url; a key counts only if its SHA-256 is sealed in the envelope, relayed consent is never enough, and the refusal is X_HELPER_APPROVAL_REFUSED with meta.reason. An execution outcome is HTTP 200 with ExecResult.status. An approval's nonce is spent once in the key store every replica shares, so a proof used on one replica is refused on the others; without a key service an ExecRequest carrying an approval is refused with X_HELPER_UNSUPPORTED and nothing is dialed. Managed vault (slice 25): with KEY_SERVICE set the sidecar opens managed envelopes (items[].vault managed: ciphertext is the envelope; wrap, signer and signature are not read), keeps upstream OAuth token sets, and serves GET /v1/key and /v1/vault/*; those routes answer HTTP 200 with an Outcome, read at most 1 MiB, and never answer a value. Without a key service they answer X_SECRET_SOURCE_UNAVAILABLE, a managed item is refused and the OAuth routes answer X_HELPER_UNSUPPORTED. Pools (slice 19): connections are reused only inside one security scope; a full pool or an open breaker answers status error with meta.pool or meta.breaker and meta.retry_after_ms. Not served yet: /v1/vault/display and /v1/vault/test (27), /v1/watch/tick (21), /v1/egress/* (22), /v1/proxyprov/* (26)."
   },
   "components": {
     "securitySchemes": {
@@ -20,7 +20,7 @@
         }
       },
       "ExecRequest": {
-        "description": "ExecRequest v1, proto/exec.v1.schema.json (bma-exec).",
+        "description": "ExecRequest v1, proto/exec.v1.schema.json (bma-exec). On this sidecar approval may carry one member beside the proof, keys: the approvers' P-256 public keys, each SPKI DER in base64url without padding, at most one per signature a proof may hold. A managed secret with signed gates lists its approvers by the SHA-256 of that DER; a signature counts only when its key is in keys and hashes to a listed fingerprint.",
         "type": "object"
       },
       "ExecResult": {
@@ -143,6 +143,104 @@
           "org": { "type": "string", "format": "uuid" },
           "item_ids": { "type": "array", "items": { "type": "string", "format": "uuid" } }
         }
+      },
+      "VaultSeal": {
+        "description": "An entry sealed in the person's browser or phone to the entry key of GET /v1/key. result: { version, envelope, dk_id, aad_sha256 }, a candidate that opens nothing until activate. carry is slice 27's: a seal that names it is refused with X_HELPER_UNSUPPORTED. X_SECRET_VALUE_INVALID with a cause when the entry's signed gates list a class that could never match the secret (payment needs the tag payments, production_deploy the tag production); without a cause for an entry that has both signed gates and extension keys.",
+        "type": "object",
+        "required": ["org", "secret", "version", "key_id", "entry"],
+        "additionalProperties": false,
+        "properties": {
+          "org": { "type": "string", "format": "uuid" },
+          "secret": { "type": "string", "format": "uuid" },
+          "version": { "type": "integer", "minimum": 1},
+          "key_id": { "type": "string" },
+          "entry": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" },
+          "carry": {}
+        }
+      },
+      "VaultActivate": {
+        "description": "Makes a sealed candidate the active version. result: { active: true, pointer } when the pointer names it now (also on a repeat), { active: false } when it lost: another candidate won, the version or expected is not the next one, or it was abandoned.",
+        "type": "object",
+        "required": ["org", "secret", "version", "dk_id", "envelope", "expected"],
+        "additionalProperties": false,
+        "properties": {
+          "org": { "type": "string", "format": "uuid" },
+          "secret": { "type": "string", "format": "uuid" },
+          "version": { "type": "integer", "minimum": 1},
+          "dk_id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+          "envelope": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" },
+          "expected": { "type": ["integer", "null"], "minimum": 1}
+        }
+      },
+      "VaultAbandon": {
+        "description": "Retires a candidate for good, atomically against activate on any replica. result: { result: active } when the pointer already names it, else { result: abandoned } and no activate naming it succeeds from now on. X_SECRET_VERSION_CONFLICT when dk_id is a candidate of another version.",
+        "type": "object",
+        "required": ["org", "secret", "version", "dk_id"],
+        "additionalProperties": false,
+        "properties": {
+          "org": { "type": "string", "format": "uuid" },
+          "secret": { "type": "string", "format": "uuid" },
+          "version": { "type": "integer", "minimum": 1},
+          "dk_id": { "type": "string", "pattern": "^[0-9a-f]{32}$" }
+        }
+      },
+      "VaultDestroy": {
+        "description": "Exactly one of secrets (at most 1000) or org_deleted true (every secret, then the org key). The call works for at most 20 seconds and answers what it did. result: { destroyed, processed, complete, next }: processed secrets were gone through (for a list, the first that many), destroyed of them had an active version. complete false: time ran out, or a secret after the first failed; send the rest again. For an org, send next back as after; the org key is deleted only by the call that answers complete true. after is refused with secrets.",
+        "type": "object",
+        "required": ["org"],
+        "additionalProperties": false,
+        "properties": {
+          "org": { "type": "string", "format": "uuid" },
+          "secrets": { "type": ["array", "null"], "items": { "type": "string", "format": "uuid" }, "maxItems": 1000},
+          "org_deleted": { "type": "boolean" },
+          "after": { "type": ["string", "null"] }
+        }
+      },
+      "VaultOrg": {
+        "description": "One org. rotate-org result: { rewrapped, unreadable }.",
+        "type": "object",
+        "required": ["org"],
+        "additionalProperties": false,
+        "properties": {
+          "org": { "type": "string", "format": "uuid" }
+        }
+      },
+      "VaultSweep": {
+        "description": "One org. org is required: every org at once is swept by the replicas themselves, one at a time under a lease, about once a minute. result: { data_keys, token_envelopes, markers }.",
+        "type": "object",
+        "required": ["org"],
+        "additionalProperties": false,
+        "properties": {
+          "org": { "type": "string", "format": "uuid" }
+        }
+      },
+      "VaultRegate": {
+        "description": "Seals the active envelope again with the gates of a bma.managed-gate-change.v1 statement, as a candidate of version + 1. signature is required when the secret has signed gates now, by a key of that set. result as seal's. X_SECRET_VALUE_INVALID as seal's: a class that could never match the secret (with a cause), or gates for a secret that has extension keys.",
+        "type": "object",
+        "required": ["org", "secret", "version", "envelope", "statement"],
+        "additionalProperties": false,
+        "properties": {
+          "org": { "type": "string", "format": "uuid" },
+          "secret": { "type": "string", "format": "uuid" },
+          "version": { "type": "integer", "minimum": 1},
+          "envelope": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" },
+          "statement": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" },
+          "signature": { "type": ["object", "null"], "required": ["signer_spki", "signature"], "additionalProperties": false, "properties": { "signer_spki": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" }, "signature": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" } }}
+        }
+      },
+      "VaultRelease": {
+        "description": "Wraps the active value with HPKE to an extension device key the person listed at entry, once per call_id. result: { ciphertext }. X_SECRET_NOT_GRANTED for a secret without the switch, a key not listed, a secret with signed gates, or a prod, production, payments or deploy tag.",
+        "type": "object",
+        "required": ["org", "secret", "version", "envelope", "device_public_key", "call_id"],
+        "additionalProperties": false,
+        "properties": {
+          "org": { "type": "string", "format": "uuid" },
+          "secret": { "type": "string", "format": "uuid" },
+          "version": { "type": "integer", "minimum": 1},
+          "envelope": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" },
+          "device_public_key": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" },
+          "call_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" }
+        }
       }
     },
     "responses": {
@@ -162,7 +260,7 @@
     },
     "/readyz": {
       "get": {
-        "summary": "Ready for calls. 503 while draining. The key service check arrives with slice 25.",
+        "summary": "Ready for calls. 503 while draining (X_BROKER_DRAINING), and while a configured key service does not answer (X_SECRET_SOURCE_UNAVAILABLE, cause key service; one answer is reused for 5 s).",
         "responses": {
           "200": { "description": "{\"status\":\"ready\"}" },
           "503": { "$ref": "#/components/responses/Draining" }
@@ -171,7 +269,7 @@
     },
     "/v1/exec": {
       "post": {
-        "summary": "Runs one call. A v other than 1, or an approval (until slice 25), is an ExecResult with X_HELPER_UNSUPPORTED.",
+        "summary": "Runs one call. A v other than 1, or an approval without a key service, is an ExecResult with X_HELPER_UNSUPPORTED.",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecRequest" } } } },
         "responses": {
@@ -327,6 +425,151 @@
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Evict" } } } },
         "responses": {
           "204": { "description": "Dropped" },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/key": {
+      "get": {
+        "summary": "The entry key's certificate signed by the offline root, for clients to seal to. result: { certificate: { ctx, key_id, not_after, not_before, public_key }, signature }.",
+        "security": [{ "app": [] }],
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/vault/seal": {
+      "post": {
+        "summary": "Seals an entry: an envelope and a candidate key.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VaultSeal" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/vault/activate": {
+      "post": {
+        "summary": "Makes a candidate the active version; every replica refuses the older envelope from that write.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VaultActivate" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/vault/active": {
+      "get": {
+        "summary": "The pointer of a secret, for the app's reconcile. result: { pointer: null | { version, dk_id, aad_sha256, state } }. A query that is not exactly org and secret is 400 with cause query.",
+        "security": [{ "app": [] }],
+        "parameters": [{"name": "org", "in": "query", "required": true, "schema": {"type": "string", "format": "uuid"}}, {"name": "secret", "in": "query", "required": true, "schema": {"type": "string", "format": "uuid"}}],
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/vault/abandon": {
+      "post": {
+        "summary": "Retires a candidate that will never be activated, or says it is the active one.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VaultAbandon" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/vault/destroy": {
+      "post": {
+        "summary": "Destroys secrets, or a whole org and its key, within 20 seconds per call. Idempotent.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VaultDestroy" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/vault/rotate-org": {
+      "post": {
+        "summary": "A new org key; every data key of the org re-wrapped.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VaultOrg" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/vault/regate": {
+      "post": {
+        "summary": "A signed change of a secret's signed gates, as a candidate of the next version.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VaultRegate" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/vault/release": {
+      "post": {
+        "summary": "The value as HPKE ciphertext to a listed browser extension key.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VaultRelease" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/vault/sweep": {
+      "post": {
+        "summary": "Deletes what no pointer names any more in one org. Every org is swept by the replicas themselves, one at a time, about once a minute.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VaultSweep" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
           "400": { "$ref": "#/components/responses/Malformed" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "408": { "$ref": "#/components/responses/Timeout" },

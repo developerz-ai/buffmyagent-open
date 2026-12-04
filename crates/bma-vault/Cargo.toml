@@ -27,6 +27,9 @@ bma-canon = { path = "../bma-canon" }
 bma-types = { workspace = true }
 aes-gcm = { workspace = true, features = ["zeroize"] }
 argon2 = { workspace = true, features = ["zeroize"] }
+# The offline root's signature on the managed vault's entry-key certificate (104/25). Pure Rust,
+# no rand: the root signs in a ceremony, every client only verifies.
+ed25519-dalek = { version = "~2.2", default-features = false, features = ["fast", "zeroize"] }
 getrandom = "~0.4"
 hkdf = { workspace = true }
 p256 = { workspace = true, features = ["ecdh"] }

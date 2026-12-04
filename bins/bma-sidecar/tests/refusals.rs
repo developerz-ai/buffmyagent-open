@@ -1,7 +1,7 @@
-//! What this build refuses because its piece is not built yet: a private-vault item is
-//! `X_HELPER_REQUIRED` before any key is asked, OAuth is `X_HELPER_UNSUPPORTED` while no token
-//! vault is attached, and, on the production wiring, an approval is `X_HELPER_UNSUPPORTED` with
-//! nothing dialed until slice 25's shared approval store exists.
+//! What a replica refuses: a private-vault item is `X_HELPER_REQUIRED` before any key is asked,
+//! and, without a key service, OAuth is `X_HELPER_UNSUPPORTED` (no token vault), an approval is
+//! `X_HELPER_UNSUPPORTED` with nothing dialed (no store every replica shares), and `/readyz`
+//! has no key service to wait for.
 
 // Test helpers outside `#[test]` functions panic on a broken fixture, as the tests do.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -69,7 +69,12 @@ async fn the_production_wiring_refuses_an_approval_and_dials_nothing() {
     net.answer("api.example.com", &[&[BOUND_IP]])
         .route(BOUND_IP, upstream.addr);
     // The constructor main.rs serves with.
-    let parts = wiring::parts(support::broker(&net, &pki), None, "replica-a".to_owned());
+    let parts = wiring::parts(
+        support::broker(&net, &pki),
+        None,
+        "replica-a".to_owned(),
+        None,
+    );
     let (_, router) = app(parts);
     let mut body = exec_request(6, "https://api.example.com/x");
     body["approval"] = json!({ "proof": "opaque" });

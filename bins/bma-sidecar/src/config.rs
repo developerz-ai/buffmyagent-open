@@ -16,8 +16,8 @@
 //! | `BROKER_MAX_BODY_BYTES_IN_FLIGHT` | Bytes the bodies in flight may reserve together, 40 MiB to 64 GiB; past it 503 `X_HELPER_BUSY` | `536870912` (512 MiB) |
 //! | `BROKER_SCRATCH_DIR` | An absolute, writable directory for each `op` call's `HOME`. With a read-only root the pod mounts an `emptyDir` here (plan 112) | `/tmp` |
 //!
-//! `BROKER_EGRESS_ADDRS` (slice 22) and the key service settings (slice 25) are read by those
-//! slices; this build ignores them.
+//! The managed vault's settings (`KEY_SERVICE` and what it needs) are [`crate::key_config`]'s.
+//! `BROKER_EGRESS_ADDRS` (slice 22) is read by that slice; this build ignores it.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -27,6 +27,7 @@ use bma_broker::Cidr;
 use zeroize::Zeroizing;
 
 use crate::http::BODY_MAX;
+use crate::key_config::VaultConfig;
 use crate::limits::{Limits, MAX_BODY_BUDGET, MAX_IN_FLIGHT};
 use crate::tokens::{AppTokens, MIN_TOKEN_BYTES};
 
@@ -50,6 +51,8 @@ pub struct Config {
     pub limits: Limits,
     /// Where each `op` call's `HOME` is made. Checked writable at start when `op` is installed.
     pub scratch: PathBuf,
+    /// The managed vault's key service and entry keys; `None`: no managed vault.
+    pub vault: Option<VaultConfig>,
 }
 
 /// What `probe-egress` needs.
@@ -95,6 +98,22 @@ pub enum ConfigError {
     /// A scratch directory that is not an absolute path.
     #[error("BROKER_SCRATCH_DIR must be an absolute path")]
     BadScratch,
+    /// `KEY_SERVICE=fake` without `BROKER_ENV=development` or `test`.
+    #[error(
+        "KEY_SERVICE=fake keeps its root key on this disk: it starts only with BROKER_ENV=development or BROKER_ENV=test"
+    )]
+    FakeKeyService,
+    /// `KEY_SERVICE=fake` on a binary built without the `fake-keys` feature: the release image.
+    #[error(
+        "KEY_SERVICE=fake is not in this build: the fake key service is compiled only with the `fake-keys` feature, never into the release image"
+    )]
+    FakeKeyServiceNotBuilt,
+    /// A setting the chosen key service needs.
+    #[error("{0} is required when KEY_SERVICE is set")]
+    MissingKeySetting(&'static str),
+    /// A key service setting that does not parse.
+    #[error("{0} is malformed (see docs/key-service.md)")]
+    BadKeySetting(&'static str),
     /// A probe target without a port, or no targets.
     #[error("{0} must be comma-separated host:port")]
     BadTarget(&'static str),
@@ -143,7 +162,9 @@ impl Config {
             limits.max_body_bytes_in_flight =
                 within(text, BODY_MAX, MAX_BODY_BUDGET).ok_or(ConfigError::BadBodyBudget)?;
         }
+        let vault = VaultConfig::from_vars(vars)?;
         Ok(Self {
+            vault,
             port: port(vars, "PORT", 8443)?,
             metrics_port: port(vars, "METRICS_PORT", 9090)?,
             tokens,

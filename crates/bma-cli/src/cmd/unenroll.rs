@@ -6,7 +6,7 @@ use bma_daemon::install::remove;
 use bma_pairing::is_org_slug;
 use bma_types::Code;
 
-use crate::cmd::local::{daemon_running, keystore, layout, refused};
+use crate::cmd::common::{daemon_running, keystore, layout, refused};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {

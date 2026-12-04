@@ -13,6 +13,7 @@ use std::time::Duration;
 use bma_broker::{Injection, ProxyHop, Refusal};
 use bma_resolve::{Resolved, SecretControl};
 use bma_types::{Code, ItemId};
+use bma_vault::managed::SignedGates;
 
 use crate::egress;
 use crate::executor::Executor;
@@ -142,6 +143,8 @@ pub(crate) struct CallToken {
     pub item: ItemId,
     /// Its current sealed tags, for the gate.
     pub tags: Vec<String>,
+    /// The gates sealed with the binding item, for the gate (104/25 step 14).
+    pub gates: Option<SignedGates>,
     /// The refresh before the call went direct by the person's `fallback_direct`.
     pub fallback: bool,
 }
@@ -206,14 +209,15 @@ pub(crate) async fn call_token(
         return Err(Code::SecretBindingMismatch.into());
     }
     let (held, fallback) = for_call(exec, request, custody, &key, held).await?;
-    let resolved = resolved(&held, spec.item, sealed.tags.clone())?;
     let token = CallToken {
         key,
         version: held.version,
         item: spec.item,
         tags: sealed.tags,
+        gates: sealed.signed_gates,
         fallback,
     };
+    let resolved = resolved(&held, &token)?;
     Ok(Some((token, resolved)))
 }
 
@@ -236,23 +240,24 @@ pub(crate) async fn after_unauthorized(
         return Ok(None);
     }
     let (fresh, fallback) = renew(exec, custody, &token.key, token.version, None, proxy).await?;
-    Ok(Some((
-        resolved(&fresh, token.item, token.tags.clone())?,
-        fallback,
-    )))
+    Ok(Some((resolved(&fresh, token)?, fallback)))
 }
 
-fn resolved(held: &Current, item: ItemId, tags: Vec<String>) -> Result<Resolved, Refusal> {
+/// The access token as the call's secret. Tags and gates are the binding item's: the token set
+/// is sealed by the executor, the binding item by the person.
+fn resolved(held: &Current, token: &CallToken) -> Result<Resolved, Refusal> {
     Ok(Resolved {
         secret: held.set.access_secret(),
         binding: held.set.access_binding()?,
         database: None,
         inject: Injection::OauthAccessToken,
-        tags,
+        tags: token.tags.clone(),
         hosts: vec![held.set.resource.host().to_string()],
         ports: vec![held.set.resource.port()],
-        item_id: item,
+        item_id: token.item,
         version: held.version,
+        signed_gates: token.gates.clone(),
+        extension_keys_sha256: Vec::new(),
         answered_by: 0,
     })
 }

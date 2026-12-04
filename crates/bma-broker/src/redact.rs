@@ -1,7 +1,8 @@
 //! The redactor: nothing of a secret leaves in a body, a header, a URL or an error.
 //!
 //! [`Needles`] holds every form a secret may come back in: raw bytes, base64, base64url with and
-//! without padding, percent-encoded, lower and upper hex. Matching is Aho-Corasick, leftmost
+//! without padding, percent-encoded (the reserved bytes, or every byte), every byte as a JSON
+//! `\u00XX` escape, lower and upper hex. Matching is Aho-Corasick, leftmost
 //! longest. [`Redactor`] runs it over a stream, holding back `longest needle - 1` bytes at each
 //! chunk boundary so a secret split across two chunks is still found.
 
@@ -30,6 +31,7 @@ pub const SHORT_SECRET: usize = 8;
 pub struct Needles {
     matcher: Option<AhoCorasick>,
     longest: usize,
+    multiline: bool,
 }
 
 impl Needles {
@@ -39,6 +41,7 @@ impl Needles {
         Self {
             matcher: None,
             longest: 0,
+            multiline: false,
         }
     }
 
@@ -68,6 +71,7 @@ impl Needles {
             return Ok((Self::none(), warnings));
         }
         let longest = forms.iter().map(Vec::len).max().unwrap_or(0);
+        let multiline = forms.iter().any(|form| form.contains(&b'\n'));
         let matcher = AhoCorasick::builder()
             .match_kind(MatchKind::LeftmostLongest)
             .build(&forms)
@@ -76,9 +80,17 @@ impl Needles {
             Self {
                 matcher: Some(matcher),
                 longest,
+                multiline,
             },
             warnings,
         ))
+    }
+
+    /// True when a form contains a newline (a multi-line secret, such as a PEM key): a line
+    /// stream may then not be scrubbed one line at a time.
+    #[must_use]
+    pub fn spans_lines(&self) -> bool {
+        self.multiline
     }
 
     /// `input` with every match replaced, and the number of replacements.
@@ -136,6 +148,41 @@ fn encodings(value: &[u8]) -> Vec<Vec<u8>> {
     ];
     for engine in [&STANDARD_NO_PAD, &URL_SAFE_NO_PAD] {
         forms.extend(embedded_base64(value, engine));
+    }
+    forms.extend(escaped_whole(value));
+    forms
+}
+
+/// The forms a host makes by escaping EVERY byte of what it echoes, not only the bytes an
+/// encoding has to: `%XX` for each byte, and JSON `\u00XX` for each byte or, for text outside
+/// ASCII, `\uXXXX` for each UTF-16 unit. Lower and upper case hex each. A form with every byte
+/// escaped is a fixed string, so it is a needle like any other.
+///
+/// Not covered, because the set is unbounded: a value with only some of its bytes escaped beyond
+/// the reserved ones, hex digits of mixed case inside one value, and an encoding of an encoding.
+fn escaped_whole(value: &[u8]) -> Vec<Vec<u8>> {
+    let each = |unit: fn(u16, bool) -> String, units: &[u16]| {
+        [false, true].map(|upper| {
+            let text: String = units.iter().map(|one| unit(*one, upper)).collect();
+            text.into_bytes()
+        })
+    };
+    let percent = |byte: u16, upper: bool| match upper {
+        true => format!("%{byte:02X}"),
+        false => format!("%{byte:02x}"),
+    };
+    let json = |one: u16, upper: bool| match upper {
+        true => format!("\\u{one:04X}"),
+        false => format!("\\u{one:04x}"),
+    };
+    let bytes: Vec<u16> = value.iter().map(|byte| u16::from(*byte)).collect();
+    let mut forms = Vec::from(each(percent, &bytes));
+    forms.extend(each(json, &bytes));
+    if let Some(text) = std::str::from_utf8(value)
+        .ok()
+        .filter(|text| !text.is_ascii())
+    {
+        forms.extend(each(json, &text.encode_utf16().collect::<Vec<u16>>()));
     }
     forms
 }

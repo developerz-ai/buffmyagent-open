@@ -35,6 +35,12 @@ pub struct Env {
     pub state_dir: PathBuf,
     /// The daemon's local socket.
     pub daemon_socket: PathBuf,
+    /// The person's home directory (`HOME`), when known: never bound as a workspace, wherever
+    /// the config and state directories are.
+    pub home: Option<PathBuf>,
+    /// This command runs inside a helper run (`BMA_RUN_HANDLE` is set): a command that widens
+    /// what the helper may do refuses (`cmd::confirm`).
+    pub in_run: bool,
 }
 
 /// Exit statuses.

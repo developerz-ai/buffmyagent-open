@@ -69,7 +69,9 @@ pub struct ExecRequest {
     /// The consent the client relayed. Read by the gate hook.
     #[serde(default)]
     pub consent: Consent,
-    /// An approval proof (type owned by `106/01`, verified by `105/05`). Opaque here.
+    /// An approval proof (type owned by `106/01`, verified by `105/05`). Opaque here. The cloud
+    /// sidecar reads one more member, `keys`: up to 10 P-256 public keys (SPKI DER, base64url). A
+    /// signature on a managed secret's signed gate counts only if its key is there and listed.
     #[serde(default)]
     #[schemars(with = "Option<opaque::Object>")]
     pub approval: Option<Value>,
@@ -211,7 +213,9 @@ pub enum Vault {
     Managed,
 }
 
-/// One sealed item version. Binary fields are base64url without padding.
+/// One sealed item version. Binary fields are base64url without padding. A `managed` item is its
+/// envelope alone: `wrap`, `signer` and `signature` are not read for it (its key is read from
+/// the key store at the path the active pointer names). A `private` item needs all three.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WireItem {
@@ -222,20 +226,20 @@ pub struct WireItem {
     pub version: u64,
     /// Which vault sealed it.
     pub vault: Vault,
-    /// The item ciphertext.
+    /// The item ciphertext (private), or the managed envelope.
     #[serde(with = "b64")]
     #[schemars(with = "B64Url")]
     pub ciphertext: Vec<u8>,
-    /// The key wrap for this executor (private), or the managed envelope's wrapped data key.
+    /// Private: the key wrap for this executor.
     #[serde(with = "b64", default)]
     #[schemars(with = "B64Url")]
     pub wrap: Vec<u8>,
-    /// The writer's signing public key.
-    #[serde(with = "b64")]
+    /// Private: the writer's signing public key, 65 bytes.
+    #[serde(with = "b64", default)]
     #[schemars(with = "B64Url")]
     pub signer: Vec<u8>,
-    /// The writer's signature over this version.
-    #[serde(with = "b64")]
+    /// Private: the writer's signature over this version.
+    #[serde(with = "b64", default)]
     #[schemars(with = "B64Url")]
     pub signature: Vec<u8>,
 }

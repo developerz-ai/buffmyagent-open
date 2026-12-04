@@ -1,8 +1,8 @@
 //! The seams an executor's host fills: the gate ([`GateCheck`]), the durable record of spent
 //! approval nonces ([`ApprovalStore`]) and the replay record of request ids ([`SeenIds`]).
 //!
-//! The sidecar's gate allows (the app already decided) until slice 25's signed gates; the
-//! helper's is `105/05`. The helper's approval store is `consumed.redb` (`105/05`), the
+//! The sidecar's gate allows (the app already decided) unless the secret was sealed with signed
+//! gates (slice 25, [`GateInput::signed_gates`]); the helper's is `105/05`. The helper's approval store is `consumed.redb` (`105/05`), the
 //! sidecar's a create-only object in the key store bucket every replica shares (slice 25).
 //! [`MemoryApprovals`] is the in-process one, for tests and a single replica.
 
@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use bma_broker::Refusal;
 use bma_canon::CanonicalRequest;
 use bma_types::{Code, OrgId};
+use bma_vault::managed::SignedGates;
 use serde_json::Value;
 
 use crate::message::{Consent, ExecRequest};
@@ -41,6 +42,11 @@ pub struct GateInput<'a> {
     /// The body about to be sent, decoded: the very buffer the executor sends (`http`,
     /// `mcp_http`; empty when there is none). `None` for SQL.
     pub body: Option<&'a [u8]>,
+    /// The gates sealed with the call's managed secret (104/25 step 14), from the opened
+    /// envelope only: nothing in the request sets or clears them. `None` without a secret, for
+    /// a private item, and for a managed one sealed without them. The sidecar's gate enforces
+    /// them; a helper's gate reads its own trust files instead.
+    pub signed_gates: Option<&'a SignedGates>,
 }
 
 /// What the gate decided when it lets a call pass.
@@ -110,7 +116,10 @@ pub trait Admission: Send + Sync {
 /// # Errors
 ///
 /// The breaker's refusal, or the approval store's.
-pub(crate) fn spend_approval(
+///
+/// The store is asked on the blocking pool: the helper's is a file, the sidecar's the key store
+/// every replica shares.
+pub(crate) async fn spend_approval(
     exec: &crate::Executor,
     request: &ExecRequest,
     timeout: Code,
@@ -122,9 +131,12 @@ pub(crate) fn spend_approval(
     if let Some(retry) = breakers.blocked(request.org, request.connection.id) {
         return Err(crate::pools::breaker_open(timeout, retry));
     }
-    exec.parts
-        .approvals
-        .consume(request.org, &request.nonce, request.exp)?;
+    let approvals = exec.parts.approvals.clone();
+    let (org, nonce, exp) = (request.org, request.nonce.clone(), request.exp);
+    // A store that did not answer proves nothing unused: refused, and nothing is sent.
+    tokio::task::spawn_blocking(move || approvals.consume(org, &nonce, exp))
+        .await
+        .map_err(|_| Refusal::from(Code::HelperApprovalRefused))??;
     bma_broker::sent::mark();
     Ok(())
 }

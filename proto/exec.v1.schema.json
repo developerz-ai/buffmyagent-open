@@ -604,7 +604,7 @@
             }
           ],
           "default": null,
-          "description": "An approval proof (type owned by `106/01`, verified by `105/05`). Opaque here."
+          "description": "An approval proof (type owned by `106/01`, verified by `105/05`). Opaque here. The cloud\nsidecar reads one more member, `keys`: up to 10 P-256 public keys (SPKI DER, base64url). A\nsignature on a managed secret's signed gate counts only if its key is there and listed."
         },
         "bulk": {
           "anyOf": [
@@ -1832,11 +1832,11 @@
     },
     "WireItem": {
       "additionalProperties": false,
-      "description": "One sealed item version. Binary fields are base64url without padding.",
+      "description": "One sealed item version. Binary fields are base64url without padding. A `managed` item is its\nenvelope alone: `wrap`, `signer` and `signature` are not read for it (its key is read from\nthe key store at the path the active pointer names). A `private` item needs all three.",
       "properties": {
         "ciphertext": {
           "$ref": "#/$defs/B64Url",
-          "description": "The item ciphertext."
+          "description": "The item ciphertext (private), or the managed envelope."
         },
         "item_id": {
           "$ref": "#/$defs/Uuid",
@@ -1844,11 +1844,13 @@
         },
         "signature": {
           "$ref": "#/$defs/B64Url",
-          "description": "The writer's signature over this version."
+          "default": "",
+          "description": "Private: the writer's signature over this version."
         },
         "signer": {
           "$ref": "#/$defs/B64Url",
-          "description": "The writer's signing public key."
+          "default": "",
+          "description": "Private: the writer's signing public key, 65 bytes."
         },
         "vault": {
           "$ref": "#/$defs/Vault",
@@ -1863,16 +1865,14 @@
         "wrap": {
           "$ref": "#/$defs/B64Url",
           "default": "",
-          "description": "The key wrap for this executor (private), or the managed envelope's wrapped data key."
+          "description": "Private: the key wrap for this executor."
         }
       },
       "required": [
         "item_id",
         "version",
         "vault",
-        "ciphertext",
-        "signer",
-        "signature"
+        "ciphertext"
       ],
       "type": "object"
     }

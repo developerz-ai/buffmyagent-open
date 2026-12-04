@@ -54,6 +54,8 @@ mod egress_route;
 #[cfg(not(target_arch = "wasm32"))]
 mod executor;
 #[cfg(not(target_arch = "wasm32"))]
+mod executor_stop;
+#[cfg(not(target_arch = "wasm32"))]
 mod fair;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod handle;
@@ -73,6 +75,8 @@ pub mod mcp_session;
 pub mod oauth;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod output;
+#[cfg(not(target_arch = "wasm32"))]
+mod owner;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod placeholder_ref;
 #[cfg(not(target_arch = "wasm32"))]
@@ -108,7 +112,7 @@ pub use check::parse;
 #[cfg(not(target_arch = "wasm32"))]
 pub use executor::{Executor, Parts};
 #[cfg(not(target_arch = "wasm32"))]
-pub use handle::{HandleOwner, HandleSink, MemoryHandles, Stored};
+pub use handle::{HandleOwner, HandleSession, HandleSink, MemoryHandles, Stored};
 #[cfg(not(target_arch = "wasm32"))]
 pub use hooks::{
     Admission, AllowAll, ApprovalStore, GateCheck, GateInput, GateOutcome, MemoryApprovals,

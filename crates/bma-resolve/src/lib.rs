@@ -4,7 +4,7 @@
 //! | Module | Holds |
 //! |---|---|
 //! | [`reference`] | The `bma://`, `op://` and `bw://` grammar |
-//! | [`keyring`] | How an executor gets an item key: helper (private vault) or sidecar (managed) |
+//! | [`keyring`] | How an executor opens an item: helper (private vault) or sidecar (managed) |
 //! | [`resolver`] | The flow, the refusals and the fallback order |
 //! | [`cache`] | External values, 60 seconds, 256 entries, zeroized on eviction |
 //! | [`convert`] | The sealed binding and injection as `bma_broker`'s `Binding` and `Injection` |
@@ -37,7 +37,9 @@ pub mod subprocess;
 pub use bw::{BwRegion, BwSource};
 pub use cache::{Cache, Clock};
 pub use input::{ResolveInput, Resolved, SecretControl, SecretRef, Source};
-pub use keyring::{HelperKeyring, Keyring, ManagedKeys, SealedItem, SidecarKeyring, VaultKind};
+pub use keyring::{
+    HelperKeyring, Keyring, ManagedKeys, Opened, SealedItem, SidecarKeyring, VaultKind,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use op::{OpRegion, OpSource};
 pub use reference::{BwField, Reference};

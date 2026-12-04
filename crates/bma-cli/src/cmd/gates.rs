@@ -1,13 +1,15 @@
 //! `buffmyagent gates show|set <file>|strict on|off [--org <slug>]`: thin wrappers over
 //! `bma_approval::local`. Every change is compare-and-swap on the stored set
-//! (`TrustDir::replace_gates`) with `rev` one above it. Runs with the daemon stopped.
+//! (`TrustDir::replace_gates`) with `rev` one above it. Runs with the daemon stopped. `set` and
+//! `strict off` are shown and confirmed on the controlling terminal first (`cmd::confirm`).
 
 use bma_approval::GateSet;
 use bma_approval::local::{gates_set, gates_strict};
 use bma_approval::sealed::Opened;
 use bma_types::Code;
 
-use crate::cmd::local::{org_flag, out, pick_org, refused, trust};
+use crate::cmd::common::{org_flag, out, pick_org, refused, trust};
+use crate::cmd::confirm::{Confirm, Terminal};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -22,8 +24,13 @@ inventory::submit! {
     }
 }
 
-/// Runs `gates`.
+/// Runs `gates`, asking the controlling terminal before a change that relaxes a gate.
 pub async fn run(args: &[&str], env: &Env) -> i32 {
+    run_with(args, env, &Terminal::of(env)).await
+}
+
+/// Runs `gates` with `confirm` asked before `set` or `strict off` is written (`cmd::confirm`).
+pub async fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
     let (org, rest) = org_flag(args);
     if !matches!(
         rest.as_slice(),
@@ -75,6 +82,30 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
     };
     if next == current {
         return exit::OK;
+    }
+    let what = match rest.as_slice() {
+        ["set", file] => {
+            let mut lines = vec![format!(
+                "{slug}: the local gate set becomes {} rules from {file}",
+                next.rules.len()
+            )];
+            lines.extend(next.rules.iter().map(|rule| {
+                format!(
+                    "  {} ({}): {:?} {:?}",
+                    rule.id, rule.class, rule.level, rule.tier
+                )
+            }));
+            Some(lines)
+        }
+        ["strict", "off"] => Some(vec![format!(
+            "{slug}: consent the cloud relays from a client is honoured again"
+        )]),
+        _ => None,
+    };
+    if let Some(what) = what
+        && let Err(code) = confirm.confirm(&what)
+    {
+        return refused("nothing was written", code);
     }
     match dir.replace_gates(trust.key(), trust.ledger(), &current, &next) {
         Ok(()) => {

@@ -1,6 +1,6 @@
 //! `buffmyagent`, the desktop helper. The only place that reads the environment: it builds
-//! [`bma_cli::Env`], sends every log line to stderr (stdout belongs to the MCP protocol), and runs
-//! the command.
+//! [`bma_cli::Env`], sends every log line to stderr (stdout belongs to the MCP protocol) and, for
+//! the daemon, to its local log files, and runs the command.
 //!
 //! | Variable | Default |
 //! |---|---|
@@ -9,7 +9,9 @@
 //! | `BMA_STATE_DIR` | `$XDG_STATE_HOME/buffmyagent`, `~/.local/state/buffmyagent`; `<config dir>/state` on macOS; `%LOCALAPPDATA%\buffmyagent` on Windows |
 //! | `BMA_DAEMON_SOCKET` | `$XDG_RUNTIME_DIR/buffmyagent/daemon.sock`, else `daemon.sock` in the state directory |
 //! | `BMA_LOG` | `warn`; one of `error`, `warn`, `info`, `debug`, `trace` |
-//! | `PATH` | where `op` and `bws` are looked for |
+//! | `PATH` | where `op` and `bws` are looked for, and the runners of a stdio MCP server (`node`, `npm`, `uv`, `docker`); also the `PATH` such a server starts with |
+//! | `LANG` | handed to a stdio MCP server when set |
+//! | `BMA_RUN_HANDLE` | set inside a helper run: a command that widens what the helper may do refuses |
 //!
 //! A debug build also reads `BMA_TEST_CA_PEM` (a PEM file of test roots: the control plane may
 //! then be on loopback), `BMA_TEST_LINK` (a `ws://` loopback tunnel URL) and
@@ -115,6 +117,23 @@ fn cli_dirs() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// The stdio MCP host's machine facts (`105/09`). The trampoline is this executable (it routes
+/// `bma_proc::trampoline::COMMAND`); `PATH` is where runner programs are looked for. What may run
+/// is each enrolment's own `stdio.json` (runners on, `binary` directories, approved pins), written
+/// by `buffmyagent stdio` and read by the host on every message: every runner is off until a
+/// person turns it on there. Without our own path the host stays unconfigured and refuses every
+/// server.
+fn configure_mcphost() {
+    let Ok(trampoline) = std::env::current_exe() else {
+        tracing::warn!("own executable unknown: stdio MCP servers are off");
+        return;
+    };
+    let child_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut config = bma_mcphost::Config::new(trampoline, cli_dirs(), child_path);
+    config.lang = std::env::var_os("LANG").filter(|lang| !lang.is_empty());
+    bma_mcphost::configure(config);
+}
+
 #[cfg(debug_assertions)]
 fn net() -> bma_daemon::Net {
     let Some(pem) = var("BMA_TEST_CA_PEM") else {
@@ -132,42 +151,108 @@ fn net() -> bma_daemon::Net {
     bma_daemon::Net::production()
 }
 
+/// The result handle store's local bounds (`105/10`), each optional: `BMA_HANDLE_TTL_SECONDS`
+/// (60 to 604800), `BMA_HANDLE_ENROLMENT_MIB` (64 to 16384), `BMA_HANDLE_MAX_MIB` (1 to 256, at
+/// most the enrolment's). `None` for a value that is not a number or out of range.
+fn handle_settings() -> Option<bma_handles::Settings> {
+    const MIB: u64 = bma_handles::settings::MIB;
+    let default = bma_handles::Settings::default();
+    let number = |name: &str, fallback: u64| -> Option<u64> {
+        var(name).map_or(Some(fallback), |value| value.parse().ok())
+    };
+    let ttl = number("BMA_HANDLE_TTL_SECONDS", default.ttl_seconds())?;
+    let enrolment = number("BMA_HANDLE_ENROLMENT_MIB", default.enrolment_bytes() / MIB)?;
+    let handle = number("BMA_HANDLE_MAX_MIB", default.handle_bytes() / MIB)?;
+    bma_handles::Settings::new(ttl, enrolment.checked_mul(MIB)?, handle.checked_mul(MIB)?).ok()
+}
+
 #[cfg(debug_assertions)]
-fn options() -> bma_daemon::Options {
-    bma_daemon::Options {
+fn options() -> Option<bma_daemon::Options> {
+    Some(bma_daemon::Options {
         net: net(),
         cli_dirs: cli_dirs(),
+        handles: handle_settings()?,
         keep_dumpable: var("BMA_TEST_KEEP_DUMPABLE").is_some(),
-    }
+    })
 }
 
 #[cfg(not(debug_assertions))]
-fn options() -> bma_daemon::Options {
-    bma_daemon::Options {
+fn options() -> Option<bma_daemon::Options> {
+    Some(bma_daemon::Options {
         net: net(),
         cli_dirs: cli_dirs(),
-    }
+        handles: handle_settings()?,
+    })
 }
 
-#[tokio::main]
-async fn main() {
-    tracing_subscriber::fmt()
-        .with_max_level(level())
+fn main() {
+    // A run's trampoline (`105/11`): a new session, then the program. It starts no runtime and
+    // no logging, and reads nothing from the environment.
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if raw
+        .first()
+        .is_some_and(|first| first == bma_proc::trampoline::COMMAND)
+    {
+        std::process::exit(bma_proc::trampoline::run(&raw));
+    }
+    serve();
+}
+
+/// Log lines go to stderr through `SafeFields`; the daemon (`run`) also writes them to its local
+/// log files through `bma_control::FileLogs` (`105/14`), at `info` or finer when `BMA_LOG` is.
+/// The file layer writes on a thread of its own; the answer flushes it before the process exits.
+fn install_logging(state_dir: &std::path::Path, daemon: bool) -> Option<bma_control::LogFlush> {
+    use tracing_subscriber::Layer;
+    use tracing_subscriber::filter::LevelFilter;
+    use tracing_subscriber::layer::SubscriberExt;
+    let stderr = tracing_subscriber::fmt::layer()
         .with_writer(std::io::stderr)
         .with_ansi(false)
         .fmt_fields(bma_broker::SafeFields)
-        .init();
-    tracing::trace!(capabilities = CAPABILITIES.len(), "linked");
-    bma_daemon::settings::install(options());
+        .with_filter(LevelFilter::from_level(level()));
+    let files = daemon.then(|| bma_control::FileLogs::new(state_dir));
+    let flush = files.as_ref().map(bma_control::FileLogs::flusher);
+    let files = files.map(|files| {
+        let file_level = LevelFilter::from_level(level()).max(LevelFilter::INFO);
+        files.with_filter(file_level)
+    });
+    let subscriber = tracing_subscriber::registry().with(stderr).with(files);
+    let _ = tracing::subscriber::set_global_default(subscriber);
+    flush
+}
+
+/// How long the exit waits for the log lines still queued.
+const LOG_FLUSH: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[tokio::main]
+async fn serve() {
     let state_dir = state_dir();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let logs = install_logging(&state_dir, args.first().is_some_and(|first| first == "run"));
+    tracing::trace!(capabilities = CAPABILITIES.len(), "linked");
+    let Some(options) = options() else {
+        tracing::error!(
+            "a BMA_HANDLE_* setting is not a number or is out of range (X_HELPER_ENROLMENT_INVALID)"
+        );
+        if let Some(logs) = logs {
+            let _ = logs.flush(LOG_FLUSH);
+        }
+        std::process::exit(bma_cli::exit::REFUSED);
+    };
+    bma_daemon::settings::install(options);
+    configure_mcphost();
     let env = Env {
         origin: var("BMA_ORIGIN").unwrap_or_else(|| DEFAULT_ORIGIN.to_owned()),
         config_dir: config_dir(),
         daemon_socket: daemon_socket(&state_dir),
         state_dir,
+        home: var("HOME").map(PathBuf::from),
+        in_run: var("BMA_RUN_HANDLE").is_some(),
     };
     tracing::debug!(origin = %env.origin, "starting");
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let status = bma_cli::run(&args, &env).await;
+    if let Some(logs) = logs {
+        let _ = logs.flush(LOG_FLUSH);
+    }
     std::process::exit(status);
 }
