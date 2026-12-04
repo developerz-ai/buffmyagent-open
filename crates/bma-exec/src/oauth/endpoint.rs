@@ -116,22 +116,30 @@ pub(crate) async fn post(
     })
 }
 
-/// Revokes `set` at `url` (RFC 7009), once, through `way`'s proxy, and answers whether the
-/// provider accepted it and whether `fallback_direct` sent it direct. Anything that keeps the
-/// revocation from going (a URL off the token endpoint's host and port, a proxy login that cannot
-/// be resolved, a bad hop, a proxy that fails, the provider's refusal) answers `(false, _)`: the
-/// caller forgets the set whatever happens. Never direct unless `fallback_direct`.
-pub(crate) async fn revoke(
-    exec: &Executor,
-    set: &TokenSet,
-    url: &BoundUrl,
-    way: &Way<'_>,
-) -> (bool, bool) {
-    // The refresh token goes only to the token endpoint's host: metadata that points the
-    // revocation elsewhere is never followed.
-    let on_host =
-        endpoint_binding(&set.token_endpoint).is_ok_and(|binding| binding.check(url).is_ok());
-    if !on_host {
+/// The revocation endpoint an exchange records: `text` when it parses and is on
+/// `token_endpoint`'s host and port, else none. The refresh token goes only to the token
+/// endpoint's host, so metadata that points the revocation elsewhere is never followed.
+pub(crate) fn recorded_revocation(
+    text: Option<&str>,
+    token_endpoint: &BoundUrl,
+) -> Option<BoundUrl> {
+    let url = BoundUrl::parse(text?).ok()?;
+    let on_host = endpoint_binding(token_endpoint).is_ok_and(|binding| binding.check(&url).is_ok());
+    on_host.then_some(url)
+}
+
+/// Revokes `set` at the endpoint its exchange recorded (RFC 7009), once, through `way`'s proxy,
+/// and answers whether the provider accepted it and whether `fallback_direct` sent it direct.
+/// Anything that keeps the revocation from going (no recorded endpoint, a proxy login that
+/// cannot be resolved, a bad hop, a proxy that fails, the provider's refusal) answers
+/// `(false, _)`: the caller forgets the set whatever happens. Never direct unless
+/// `fallback_direct`. The caller has checked the set's binding item first: this posts tokens.
+pub(crate) async fn revoke(exec: &Executor, set: &TokenSet, way: &Way<'_>) -> (bool, bool) {
+    let Some(url) = &set.revocation_endpoint else {
+        return (false, false);
+    };
+    // Read back from the sealed set: checked again, as at the exchange.
+    if recorded_revocation(Some(url.as_str()), &set.token_endpoint).is_none() {
         return (false, false);
     }
     let auth = set.client.as_ref().map(|c| (c, set.client_id.as_str()));
@@ -228,6 +236,7 @@ pub(crate) struct Origin {
     pub client_id: String,
     pub resource: BoundUrl,
     pub binding: BindingItem,
+    pub revocation_endpoint: Option<BoundUrl>,
 }
 
 impl Granted {
@@ -259,6 +268,7 @@ impl Granted {
             client,
             binding: origin.binding,
             revoked: false,
+            revocation_endpoint: origin.revocation_endpoint,
         }
     }
 }

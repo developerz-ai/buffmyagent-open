@@ -78,7 +78,9 @@ fn token_kind(kind: TokenKind) -> &'static str {
 ///
 /// `connection.kind` is the app's text. It says which path of the executor runs, and each path
 /// states its own effect here: an `mcp_http` message is always a write, an `http` call what its
-/// method says, a `sql` call what the executor's classifier read. No kind is a read by itself.
+/// method says (a safe method about to send a body is a write: the executor refuses such a call
+/// before this gate, and the gate does not rely on that), a `sql` call what the executor's
+/// classifier read. No kind is a read by itself.
 #[must_use]
 pub fn facts_of(input: &GateInput<'_>, now: u64) -> Facts {
     let (canonical, request) = (input.canonical, input.request);
@@ -86,7 +88,10 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Facts {
     let (kind, effect) = match request.connection.kind {
         Kind::Sql => ("sql", Facts::effect_of_sql_class(class)),
         Kind::McpHttp => ("mcp", "write"),
-        _ => ("http", Facts::effect_of_method(&canonical.method)),
+        _ => {
+            let body = input.body.unwrap_or_default();
+            ("http", Facts::effect_of_http(&canonical.method, body))
+        }
     };
     let http = (kind != "sql").then(|| {
         let path = canonical

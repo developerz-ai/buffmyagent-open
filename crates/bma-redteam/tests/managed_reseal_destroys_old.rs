@@ -255,8 +255,11 @@ mod managed_reseal_destroys_old {
             assert_eq!(replica.exec(&call(n)).await["status"], "ok");
         }
         let old_objects = names(&two.a, "oauth/");
-        let refresh =
-            json!({ "v": 1, "org": at.org, "connection": CONNECTION, "secret_ref": secret_ref });
+        let refresh = json!({
+            "v": 1, "org": at.org, "connection": CONNECTION, "secret_ref": secret_ref,
+            "binding": { "reference": "bma://oauth-binding", "item": at.secret,
+                         "items": [managed_item(at, &envelope)] },
+        });
         two.b.outcome("/v1/oauth/refresh", &refresh).await.unwrap();
         for (n, replica) in [(3, &two.a), (4, &two.b)] {
             let result = replica.exec(&call(n)).await;

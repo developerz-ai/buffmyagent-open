@@ -4,7 +4,7 @@
 //! | Fact | Source on a helper |
 //! |---|---|
 //! | kind | the connection's kind: `http`, `sql`, `mcp` (`mcp_http`) |
-//! | effect | the method, the SQL class; every `mcp` call writes |
+//! | effect | the method (a `GET`, `HEAD` or `OPTIONS` about to send a body is a write), the SQL class; every `mcp` call writes |
 //! | method, host, path | the canonical request (also the transport of `mcp`) |
 //! | SQL class | the executor's own classifier |
 //! | MCP tool | `params.name` of a `tools/call` body the executor will send, for any kind (a stdio server's line too: its canonical method is `MCP`); else none. An `mcp` body the helper cannot read exactly is refused ([`crate::mcp_body`]); a rule on kind `mcp` also matches such a call relayed as `http` |
@@ -43,14 +43,14 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Result<Facts, Refusal> {
     let canonical = input.canonical;
     let request = input.request;
     let class = input.sql_class.unwrap_or("unknown");
+    let body = input.body.unwrap_or_default();
     let (kind, effect) = match request.connection.kind {
         Kind::Sql => ("sql", Facts::effect_of_sql_class(class)),
         Kind::McpHttp => ("mcp", "write"),
-        _ => ("http", Facts::effect_of_method(&canonical.method)),
+        _ => ("http", Facts::effect_of_http(&canonical.method, body)),
     };
     // The tool is read from the bytes about to be sent, whatever kind was relayed: a call relayed
     // as `http` with a `tools/call` body is gated on its tool too.
-    let body = input.body.unwrap_or_default();
     // A stdio server's call (`bma-mcphost`) is canonical method `MCP`; its body is the JSON-RPC
     // message written to the server, read as an HTTP `POST` body is.
     let method = if canonical.method == "MCP" {

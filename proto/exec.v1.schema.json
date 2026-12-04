@@ -1000,7 +1000,7 @@
       "properties": {
         "body_b64": {
           "default": null,
-          "description": "The body, base64url, or null.",
+          "description": "The body, base64url, or null. Refused (`body_shape`) on a `GET`, `HEAD` or `OPTIONS`.",
           "type": [
             "string",
             "null"

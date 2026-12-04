@@ -30,6 +30,11 @@ fn gated_by(
     gated_with(set, kind, method, url, class, &[])
 }
 
+/// [`gated_by`] for an `http` call about to send `body`.
+fn gated_sending(set: &GateSet, method: &str, body: &'static [u8]) -> Option<Vec<String>> {
+    gated_on(set, "http", method, API, None, &[], Some(body))
+}
+
 /// [`gated_by`] for a call that carries the headers `header_names`.
 fn gated_with(
     set: &GateSet,
@@ -38,6 +43,18 @@ fn gated_with(
     url: &str,
     class: Option<&str>,
     header_names: &[String],
+) -> Option<Vec<String>> {
+    gated_on(set, kind, method, url, class, header_names, None)
+}
+
+fn gated_on(
+    set: &GateSet,
+    kind: &str,
+    method: &str,
+    url: &str,
+    class: Option<&str>,
+    header_names: &[String],
+    body: Option<&[u8]>,
 ) -> Option<Vec<String>> {
     let call = json!({
         "v": 1, "id": "01000000000000000000000001", "org": ORG,
@@ -65,7 +82,7 @@ fn gated_with(
         approval: None,
         sql_class: class,
         list_hash: None,
-        body: None,
+        body,
         signed_gates: None,
         header_names,
     };
@@ -162,6 +179,23 @@ fn a_call_that_carries_a_method_override_header_is_no_read_under_any_class() {
         }
         let plain = ["accept".to_owned(), "x-request-id".to_owned()];
         assert_eq!(gated_with(&set, "http", "GET", API, None, &plain), None);
+    }
+}
+
+/// Review round 4 (2): a safe method about to send a body is no provable read. The executor
+/// refuses such a call before the gate; the gate does not rely on that.
+#[test]
+fn a_safe_method_that_sends_a_body_is_a_write() {
+    for class in CLASSES {
+        let set = sealed(&[class]);
+        for method in ["GET", "HEAD", "OPTIONS"] {
+            assert_eq!(
+                gated_sending(&set, method, b"DELETE /x HTTP/1.1\r\nX: "),
+                Some(vec![not_read_rule(class)]),
+                "{class}: {method}"
+            );
+            assert_eq!(gated_sending(&set, method, b""), None, "{class}: {method}");
+        }
     }
 }
 

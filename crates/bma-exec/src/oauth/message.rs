@@ -11,12 +11,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use bma_resolve::SecretControl;
-
-use crate::egress::{Egress, ProxyRequest, Way};
+use crate::egress::{Egress, ProxyRequest};
 use crate::message::WireItem;
 use crate::schema::Uuid;
-use crate::secret::WireRef;
 
 /// `oauth.exchange`: one authorization code to trade at the token endpoint. No `Debug`: it
 /// carries the code and the PKCE verifier.
@@ -65,6 +62,12 @@ pub struct ExchangeRequest {
     /// every later refresh and revocation authenticates with it too.
     #[serde(default)]
     pub client_secret: Option<ClientSecret>,
+    /// RFC 7009, from the authorization server's metadata: where a later `forget` revokes the
+    /// set. Recorded with the sealed set, and only here: a `forget` names no endpoint. It must
+    /// be on the token endpoint's host and port; one that is not, or that does not parse, is
+    /// not recorded, and the set is then destroyed without a revocation. Absent: the same.
+    #[serde(default)]
+    pub revocation_endpoint: Option<String>,
     /// Slice 20: the connector's way out, as on `ExecRequest`. Null: the executor's own address.
     #[serde(default)]
     pub egress: Option<Egress>,
@@ -95,34 +98,6 @@ pub struct SealedRef {
     pub expires_at: Option<u64>,
     /// The sealed items, each at the version the app holds current.
     pub items: Vec<WireItem>,
-}
-
-impl SealedRef {
-    pub(crate) fn wire(&self) -> WireRef<'_> {
-        WireRef {
-            reference: &self.reference,
-            item: self.item,
-            control: SecretControl {
-                revoked: self.revoked,
-                expires_at: self.expires_at,
-            },
-            items: &self.items,
-        }
-    }
-}
-
-impl ClientSecret {
-    pub(crate) fn wire(&self) -> WireRef<'_> {
-        WireRef {
-            reference: &self.reference,
-            item: self.item,
-            control: SecretControl {
-                revoked: self.revoked,
-                expires_at: self.expires_at,
-            },
-            items: &self.items,
-        }
-    }
 }
 
 /// How a confidential client authenticates at the token endpoint (RFC 6749 section 2.3.1, the
@@ -167,7 +142,9 @@ pub struct ClientSecret {
     pub method: ClientAuth,
 }
 
-/// `oauth.refresh`: refresh the set a reference names, now.
+/// `oauth.refresh`: refresh the set a reference names, now. A set whose binding item carries
+/// signed gates is refused (`X_HELPER_APPROVAL_REFUSED`, `missing`): this message has no proof,
+/// and the next approved call on the connector refreshes it after its gate.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RefreshRequest {
@@ -181,6 +158,11 @@ pub struct RefreshRequest {
     pub connection: ConnectionId,
     /// What `exchange` answered.
     pub secret_ref: String,
+    /// The connector's binding item, as every call on the connector carries it: the item the
+    /// set was exchanged under, at that version or a later one whose binding is still exact
+    /// (`X_SECRET_VERSION_CONFLICT`, `X_SECRET_BINDING_MISMATCH`). Its signed gates decide:
+    /// with any, nothing is posted.
+    pub binding: SealedRef,
     /// A new client secret (the client's was rotated): used for this refresh and kept with the
     /// set from then on. Absent: the one sealed with the set, if any.
     #[serde(default)]
@@ -199,7 +181,11 @@ pub struct RefreshRequest {
 }
 
 /// `oauth.forget`: destroy the set one reference or one attempt names, and only it. Exactly one
-/// of `secret_ref` and `attempt`. Forgetting none is no error.
+/// of `secret_ref` and `attempt`. Forgetting none is no error. The set is first revoked at the
+/// revocation endpoint its `exchange` recorded, once; this message names none. The revocation
+/// posts a token, so it needs `binding`. Without it, without a recorded endpoint, or when the
+/// binding item carries signed gates (this message has no proof), the set is destroyed without
+/// a revocation (`revoked: false`).
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ForgetRequest {
@@ -217,11 +203,10 @@ pub struct ForgetRequest {
     /// The sign-in attempt `exchange` was given.
     #[serde(default)]
     pub attempt: Option<String>,
-    /// RFC 7009, from the authorization server's metadata. It must be on the token endpoint's
-    /// host and port; one that is not, or that does not parse, is never dialed: the revocation is
-    /// skipped (`revoked: false`) and the set is still forgotten.
+    /// The connector's binding item, as on `oauth.refresh`. Absent, or not the set's item, or
+    /// one that cannot be opened: no revocation, and the set is still destroyed.
     #[serde(default)]
-    pub revocation_endpoint: Option<String>,
+    pub binding: Option<SealedRef>,
     /// Slice 20: the connector's way out, as on `ExecRequest`. Null: the executor's own address.
     #[serde(default)]
     pub egress: Option<Egress>,
@@ -263,22 +248,3 @@ pub struct Forgotten {
     #[serde(default)]
     pub proxy_fallback: bool,
 }
-
-/// The way out a message names: the same `egress`, `proxy` and `items` as `ExecRequest`.
-macro_rules! way_of {
-    ($($message:ty),+) => {$(
-        impl $message {
-            pub(crate) fn way(&self) -> Way<'_> {
-                Way {
-                    org: self.org,
-                    connection: self.connection,
-                    egress: self.egress,
-                    proxy: self.proxy.as_ref(),
-                    items: &self.items,
-                }
-            }
-        }
-    )+};
-}
-
-way_of!(ExchangeRequest, RefreshRequest, ForgetRequest);

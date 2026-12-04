@@ -36,6 +36,7 @@ pub mod hooks;
 pub mod http;
 mod http_build;
 mod lanes;
+mod mcp_answer;
 pub mod mcp_http;
 pub mod mcp_session;
 pub mod message;

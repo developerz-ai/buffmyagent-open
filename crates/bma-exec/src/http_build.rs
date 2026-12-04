@@ -54,6 +54,14 @@ where
         Some(body) => body,
         None => take_body(&mut http).map_err(fail)?,
     };
+    // A body on a safe method has no defined meaning: an upstream may act on it, or read it as
+    // the start of the next request on a pooled connection. Refused before the secret, for
+    // every profile (review round 4, 2).
+    if method.is_safe() && !body.is_empty() {
+        return Err(fail(
+            Refusal::from(Code::BrokerRequestInvalid).with_cause("body_shape"),
+        ));
+    }
     // 4. The secret and its sealed binding.
     let started = Instant::now();
     let resolved = resolve().await.map_err(fail)?;

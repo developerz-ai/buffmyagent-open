@@ -134,7 +134,8 @@ mod managed_no_read_route {
                     "binding": binding,
                 }),
                 "/v1/oauth/refresh" | "/v1/oauth/forget" => json!({
-                    "v": 1, "org": org, "connection": CONNECTION, "secret_ref": "bma://key"
+                    "v": 1, "org": org, "connection": CONNECTION, "secret_ref": "bma://key",
+                    "binding": binding,
                 }),
                 "/v1/vault/seal" => self
                     .two

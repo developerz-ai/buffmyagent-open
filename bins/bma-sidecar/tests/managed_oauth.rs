@@ -97,7 +97,13 @@ impl Connector {
     }
 
     fn by_ref(&self, secret_ref: &str) -> Value {
-        json!({ "v": 1, "org": self.at.org, "connection": CONNECTION, "secret_ref": secret_ref })
+        json!({
+            "v": 1, "org": self.at.org, "connection": CONNECTION, "secret_ref": secret_ref,
+            "binding": {
+                "reference": "bma://oauth-binding", "item": self.at.secret,
+                "items": [managed_item(self.at, &self.envelope)],
+            },
+        })
     }
 
     /// An MCP call on the connection whose secret is the token set `secret_ref`.

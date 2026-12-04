@@ -151,6 +151,16 @@ pub(crate) async fn spend_approval(
 /// person for a new approval instead of offering a retry (review round 3, R3-3).
 pub const APPROVAL_SPENT: &str = "approval_spent";
 
+/// The refusal of an approved exchange the upstream turned away for its session or its token:
+/// `X_HELPER_APPROVAL_REFUSED`, cause and `meta.reason` [`APPROVAL_SPENT`]. The approval covered
+/// one transmission and that one went out, so the same bytes are not sent again under it
+/// (review round 4, 3).
+pub(crate) fn spent() -> Refusal {
+    Refusal::from(Code::HelperApprovalRefused)
+        .with_cause(APPROVAL_SPENT)
+        .with_meta("reason", APPROVAL_SPENT)
+}
+
 /// `result`, marked [`APPROVAL_SPENT`] when it is a refusal of an approved call whose approval
 /// was spent.
 pub(crate) fn after_spend(request: &ExecRequest, mut result: ExecResult) -> ExecResult {

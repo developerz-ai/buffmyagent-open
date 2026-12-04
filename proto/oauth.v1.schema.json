@@ -181,6 +181,14 @@
           "description": "RFC 8707 `resource`: the upstream MCP server's URL. Its host is the access token's only\nhost.",
           "type": "string"
         },
+        "revocation_endpoint": {
+          "default": null,
+          "description": "RFC 7009, from the authorization server's metadata: where a later `forget` revokes the\nset. Recorded with the sealed set, and only here: a `forget` names no endpoint. It must\nbe on the token endpoint's host and port; one that is not, or that does not parse, is\nnot recorded, and the set is then destroyed without a revocation. Absent: the same.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "token_endpoint": {
           "description": "The token endpoint, `https`. Dialed with a binding of exactly its host.",
           "type": "string"
@@ -213,7 +221,7 @@
     },
     "ForgetRequest": {
       "additionalProperties": false,
-      "description": "`oauth.forget`: destroy the set one reference or one attempt names, and only it. Exactly one\nof `secret_ref` and `attempt`. Forgetting none is no error.",
+      "description": "`oauth.forget`: destroy the set one reference or one attempt names, and only it. Exactly one\nof `secret_ref` and `attempt`. Forgetting none is no error. The set is first revoked at the\nrevocation endpoint its `exchange` recorded, once; this message names none. The revocation\nposts a token, so it needs `binding`. Without it, without a recorded endpoint, or when the\nbinding item carries signed gates (this message has no proof), the set is destroyed without\na revocation (`revoked: false`).",
       "properties": {
         "attempt": {
           "default": null,
@@ -222,6 +230,17 @@
             "string",
             "null"
           ]
+        },
+        "binding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SealedRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The connector's binding item, as on `oauth.refresh`. Absent, or not the set's item, or\none that cannot be opened: no revocation, and the set is still destroyed."
         },
         "connection": {
           "$ref": "#/$defs/Uuid",
@@ -259,14 +278,6 @@
             }
           ],
           "description": "Slice 20: the connector's own proxy, with `egress.mode` `proxy`: the revocation endpoint\nis dialed through it. A proxy that fails means no revocation (the set is still\nforgotten, `revoked` false); direct only with `fallback_direct`, and then the answer\nsays `proxy_fallback`."
-        },
-        "revocation_endpoint": {
-          "default": null,
-          "description": "RFC 7009, from the authorization server's metadata. It must be on the token endpoint's\nhost and port; one that is not, or that does not parse, is never dialed: the revocation is\nskipped (`revoked: false`) and the set is still forgotten.",
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "secret_ref": {
           "default": null,
@@ -461,8 +472,12 @@
     },
     "RefreshRequest": {
       "additionalProperties": false,
-      "description": "`oauth.refresh`: refresh the set a reference names, now.",
+      "description": "`oauth.refresh`: refresh the set a reference names, now. A set whose binding item carries\nsigned gates is refused (`X_HELPER_APPROVAL_REFUSED`, `missing`): this message has no proof,\nand the next approved call on the connector refreshes it after its gate.",
       "properties": {
+        "binding": {
+          "$ref": "#/$defs/SealedRef",
+          "description": "The connector's binding item, as every call on the connector carries it: the item the\nset was exchanged under, at that version or a later one whose binding is still exact\n(`X_SECRET_VERSION_CONFLICT`, `X_SECRET_BINDING_MISMATCH`). Its signed gates decide:\nwith any, nothing is posted."
+        },
         "client_secret": {
           "anyOf": [
             {
@@ -526,7 +541,8 @@
         "v",
         "org",
         "connection",
-        "secret_ref"
+        "secret_ref",
+        "binding"
       ],
       "type": "object"
     },

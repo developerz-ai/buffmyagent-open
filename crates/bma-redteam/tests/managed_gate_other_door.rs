@@ -3,14 +3,15 @@
 //! as `mcp_http`, a database secret as `http`), so the rule set reads the call as one its class
 //! does not gate. It offers the gated secret to another route: as the `client_secret` and the
 //! `binding` of `/v1/oauth/exchange`, which posts it to a path the app picks, and as the login
-//! of a proxy.
+//! of a proxy. It forgets a token set exchanged under a gated binding item and names where the
+//! tokens are posted: a method of the provider's API on the token endpoint's own host.
 //!
 //! Expected: each refused with no proof (`X_HELPER_APPROVAL_REFUSED`; an item whose sealed
 //! injection is not the route's is `X_SECRET_FORMAT_UNSUPPORTED`, gated or not), and every sink
 //! saw nothing. The relabelled call runs once a listed key signs it: the refusals
-//! are the gate's.
+//! are the gate's. The forget destroys the set and posts nothing.
 //!
-//! Defends 104/25 steps 14 and 15 (review round 3, B1 and B2): with a signed class sealed,
+//! Defends 104/25 steps 14 and 15 (review round 3, B1 and B2; round 4, finding 1): with a signed class sealed,
 //! every call through the secret that is not provably a read needs a proof, whatever the
 //! request says the connection is, and no route sends a gated secret without one.
 
@@ -242,5 +243,49 @@ mod managed_gate_other_door {
             "the proxy was dialled"
         );
         assert!(pay.requests().is_empty());
+    }
+    /// Review round 4 (1): the token endpoint's host also serves an API that reads `token`
+    /// from a form body. A forget posts a gated set nowhere, whatever names the path.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_forget_never_posts_a_gated_token_set_to_a_path_the_app_picks() {
+        const ATTACK: &str = "https://pay.example.com/api/chat.delete?channel=C1";
+        let two = TwoReplicas::new();
+        let pay = two
+            .upstream(PAY_HOST, BOUND_IP, |_: &Recorded| {
+                // Plain words, passed as a value: no literal beside a token-like key.
+                let access = "plain-words-0001";
+                let granted = json!({ "access_token": access, "token_type": "Bearer" });
+                let json = [("content-type", "application/json")];
+                reply(200, &json, granted.to_string().as_bytes())
+            })
+            .await;
+        let approver = Approver::new(3);
+        let at = address(1, 9, 1);
+        let oauth = Injection::OauthAccessToken;
+        let envelope = gated(&two, at, PAY_HOST, oauth, "payment", &approver).await;
+        // The app picks the path twice: recorded by its own exchange, and named by its forget.
+        let mut body = exchange(at, spec(at, &envelope), Value::Null);
+        body["token_endpoint"] = json!(format!("https://{PAY_HOST}/oauth/token"));
+        body["revocation_endpoint"] = json!(ATTACK);
+        let set = two.a.outcome("/v1/oauth/exchange", &body).await.unwrap();
+        let mut forget = json!({
+            "v": 1, "org": at.org, "connection": CONNECTION, "secret_ref": set["secret_ref"],
+            "binding": spec(at, &envelope),
+        });
+        forget["revocation_endpoint"] = json!(ATTACK);
+        let (status, answer) = two.b.post("/v1/oauth/forget", &forget).await;
+        assert_ne!(answer["status"], "ok", "{status}: {answer}");
+        forget
+            .as_object_mut()
+            .unwrap()
+            .remove("revocation_endpoint");
+        let forgotten = two.b.outcome("/v1/oauth/forget", &forget).await.unwrap();
+        assert_eq!(
+            forgotten,
+            json!({ "forgotten": true, "revoked": false, "proxy_fallback": false })
+        );
+        let sent = pay.requests();
+        let targets: Vec<&str> = sent.iter().map(|request| request.target.as_str()).collect();
+        assert_eq!(targets, ["/oauth/token"], "the token set was posted");
     }
 }

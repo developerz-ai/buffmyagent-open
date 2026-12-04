@@ -267,7 +267,7 @@ pub struct HttpRequest {
     /// `[[name, value]]`, in order.
     #[serde(default)]
     pub headers: Vec<(String, String)>,
-    /// The body, base64url, or null.
+    /// The body, base64url, or null. Refused (`body_shape`) on a `GET`, `HEAD` or `OPTIONS`.
     #[serde(default)]
     pub body_b64: Option<String>,
 }

@@ -269,7 +269,7 @@
     },
     "/v1/exec": {
       "post": {
-        "summary": "Runs one call. A v other than 1, or an approval without a key service, is an ExecResult with X_HELPER_UNSUPPORTED.",
+        "summary": "Runs one call. A v other than 1, or an approval without a key service, is an ExecResult with X_HELPER_UNSUPPORTED. A body on a GET, HEAD or OPTIONS of the http kind is X_BROKER_REQUEST_INVALID (body_shape). An approved mcp_http message is sent at most once: turned away for its session or its token, it is X_HELPER_APPROVAL_REFUSED with meta.reason approval_spent.",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecRequest" } } } },
         "responses": {
@@ -375,7 +375,7 @@
     },
     "/v1/oauth/exchange": {
       "post": {
-        "summary": "Exchanges an authorization code and seals the token set (proto/oauth.v1.schema.json). Answers references only. Until slice 25 gives the sidecar a token vault, every OAuth route answers status refused, X_HELPER_UNSUPPORTED.",
+        "summary": "Exchanges an authorization code and seals the token set (proto/oauth.v1.schema.json). Answers references only. Records the revocation endpoint a later forget uses, when it is on the token endpoint's host and port. Without a key service every OAuth route answers status refused, X_HELPER_UNSUPPORTED.",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
         "responses": {
@@ -390,7 +390,7 @@
     },
     "/v1/oauth/refresh": {
       "post": {
-        "summary": "Refreshes a sealed token set. Answers references only.",
+        "summary": "Refreshes a sealed token set. Answers references only. The message carries the connector's binding item; when that item has signed gates the refresh is refused, X_HELPER_APPROVAL_REFUSED (missing): the next approved call refreshes the set after its gate.",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
         "responses": {
@@ -405,7 +405,7 @@
     },
     "/v1/oauth/forget": {
       "post": {
-        "summary": "Revokes and destroys a sealed token set.",
+        "summary": "Revokes and destroys a sealed token set. The revocation goes to the endpoint the exchange recorded, never to one this message names, and only when the message carries the set's binding item and that item has no signed gates; otherwise the set is destroyed without a revocation (revoked false).",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object" } } } },
         "responses": {

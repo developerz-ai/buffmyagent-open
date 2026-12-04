@@ -15,7 +15,7 @@ use base64::engine::general_purpose::STANDARD;
 use bma_types::Code;
 use bma_vault::Injection;
 use mcp_support::{item_id, leaks, run, seal, wire};
-use oauth_provider::{AUTH_HOST, Provider, REVOKE_URL, World, by_ref, call, echo, exchange_body};
+use oauth_provider::{AUTH_HOST, Provider, World, by_ref, call, echo, exchange_body};
 use serde_json::{Value, json};
 
 const CLIENT_SECRET: &str = "csec-otter-lantern-0001";
@@ -87,7 +87,7 @@ async fn basic_by_default_kept_for_refresh_and_revocation_and_never_answered() {
     let rotated = client_secret(21, ROTATED, AUTH_HOST, json!({}));
     let body = by_ref(&reference, json!({ "client_secret": rotated }));
     let again = bma_exec::oauth::refresh(&world.exec, &body).await.unwrap();
-    let forget = by_ref(&reference, json!({ "revocation_endpoint": REVOKE_URL }));
+    let forget = by_ref(&reference, json!({}));
     let forgotten = bma_exec::oauth::forget(&world.exec, &forget).await.unwrap();
     assert_eq!(
         forgotten,

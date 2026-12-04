@@ -229,8 +229,14 @@ pub fn binding(hosts: &[&str]) -> Value {
     })
 }
 
+/// An exchange that records the provider's revocation endpoint with the set.
 pub fn exchange_body(attempt: &str) -> Vec<u8> {
-    serde_json::to_vec(&json!({
+    exchange_with(attempt, json!({ "revocation_endpoint": REVOKE_URL }))
+}
+
+/// An exchange with `extra` fields and no revocation endpoint of its own.
+pub fn exchange_with(attempt: &str, extra: Value) -> Vec<u8> {
+    let mut body = json!({
         "v": 1,
         "org": ORG,
         "connection": CONNECTION,
@@ -242,8 +248,11 @@ pub fn exchange_body(attempt: &str) -> Vec<u8> {
         "redirect_uri": "https://app.example.com/connectors/oauth/callback",
         "client_id": "https://app.example.com/oauth/client-metadata.json",
         "binding": binding(&[MCP_HOST, AUTH_HOST]),
-    }))
-    .unwrap()
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    serde_json::to_vec(&body).unwrap()
 }
 
 /// An MCP call on the connection whose secret is `secret_ref`, with the `fetchFor` placeholder.
@@ -254,10 +263,12 @@ pub fn call(secret_ref: &str) -> Value {
     with_secret(request, secret_ref, item_id(BINDING_ITEM), &items)
 }
 
-/// A refresh or forget body for `secret_ref`.
+/// A refresh or forget body for `secret_ref`, carrying the connector's binding item.
 pub fn by_ref(secret_ref: &str, extra: Value) -> Vec<u8> {
-    let mut body =
-        json!({ "v": 1, "org": ORG, "connection": CONNECTION, "secret_ref": secret_ref });
+    let mut body = json!({
+        "v": 1, "org": ORG, "connection": CONNECTION, "secret_ref": secret_ref,
+        "binding": binding(&[MCP_HOST, AUTH_HOST]),
+    });
     for (key, value) in extra.as_object().unwrap() {
         body[key] = value.clone();
     }

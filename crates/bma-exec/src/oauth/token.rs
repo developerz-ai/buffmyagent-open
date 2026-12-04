@@ -50,6 +50,10 @@ pub struct TokenSet {
     /// The provider answered `invalid_grant`: the refresh token is dead, and every call answers
     /// `X_SECRET_REVOKED` without a request until the set is forgotten.
     pub revoked: bool,
+    /// RFC 7009: where a forget revokes the set, recorded by the exchange that made it and only
+    /// when it is on the token endpoint's host and port. `None` (and every set sealed before
+    /// this field): a forget destroys the set here and revokes nothing upstream.
+    pub revocation_endpoint: Option<BoundUrl>,
 }
 
 impl fmt::Debug for TokenSet {
@@ -64,6 +68,7 @@ impl fmt::Debug for TokenSet {
             .field("client", &self.client.as_ref().map(|c| c.method))
             .field("binding", &self.binding)
             .field("revoked", &self.revoked)
+            .field("revocation", &self.revocation_endpoint.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -118,6 +123,7 @@ impl TokenSet {
             client: self.client.as_ref().map(ClientCredential::copy),
             binding: self.binding,
             revoked: true,
+            revocation_endpoint: self.revocation_endpoint.clone(),
         }
     }
 

@@ -168,8 +168,11 @@ mod managed_refresh_race {
             no_token_in(&result.to_string());
         }
 
-        let body =
-            json!({ "v": 1, "org": at.org, "connection": CONNECTION, "secret_ref": secret_ref });
+        let body = json!({
+            "v": 1, "org": at.org, "connection": CONNECTION, "secret_ref": secret_ref,
+            "binding": { "reference": "bma://oauth-binding", "item": at.secret,
+                "items": [managed_item(at, &binding)] },
+        });
         let (on_a, on_b) = tokio::join!(
             two.a.outcome("/v1/oauth/refresh", &body),
             two.b.outcome("/v1/oauth/refresh", &body)

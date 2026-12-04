@@ -122,11 +122,17 @@ pub(crate) async fn resolve_ungated(
 ) -> Result<Resolved, Refusal> {
     let resolved = resolve_wire(exec, org, connection, wire).await?;
     if resolved.signed_gates.is_some() {
-        return Err(Refusal::from(Code::HelperApprovalRefused)
-            .with_cause("missing")
-            .with_meta("reason", "missing"));
+        return Err(no_proof());
     }
     Ok(resolved)
+}
+
+/// What a route that runs no gate answers for a secret under signed gates:
+/// `X_HELPER_APPROVAL_REFUSED`, `missing`.
+pub(crate) fn no_proof() -> Refusal {
+    Refusal::from(Code::HelperApprovalRefused)
+        .with_cause("missing")
+        .with_meta("reason", "missing")
 }
 
 /// Runs `run` on the blocking pool with this executor's resolver and value cache: a vendor
