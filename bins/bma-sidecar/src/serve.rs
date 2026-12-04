@@ -129,14 +129,15 @@ fn connect(
 /// discards what the client still sends, at most [`LINGER_BYTES`] and [`LINGER`], and only then
 /// lets the socket close. Nothing read here is kept or looked at.
 async fn linger(tcp: &mut TcpStream) {
-    if tcp.shutdown().await.is_err() {
-        return;
-    }
+    // hyper already ended our side when the connection finished; a second end can be refused
+    // on some systems, and the discard below runs either way (a gone peer reads as the end).
+    let _ = tcp.shutdown().await;
     let discard = async {
         let mut left = LINGER_BYTES;
         let mut chunk = [0u8; 4096];
         while left > 0 {
-            match tcp.read(&mut chunk).await {
+            let room = left.min(chunk.len());
+            match tcp.read(&mut chunk[..room]).await {
                 Ok(0) | Err(_) => break,
                 Ok(read) => left = left.saturating_sub(read),
             }
@@ -192,5 +193,64 @@ mod tests {
             tokio::task::yield_now().await;
         }
         assert!(connections.len() <= 2, "{} kept", connections.len());
+    }
+
+    /// A connected pair: the server's end and the client's.
+    async fn pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        (listener.accept().await.unwrap().0, client)
+    }
+
+    #[tokio::test]
+    async fn a_client_that_trickles_is_cut_at_the_linger_time_in_total() {
+        let (mut server, mut client) = pair().await;
+        let trickle = tokio::spawn(async move {
+            // A byte well inside every second, for longer than any per-read timeout would allow.
+            for _ in 0..40 {
+                if client.write_all(b"x").await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        let started = std::time::Instant::now();
+        linger(&mut server).await;
+        let took = started.elapsed();
+        assert!(took >= LINGER, "cut early: {took:?}");
+        assert!(took < LINGER * 2, "not cut at the bound: {took:?}");
+        trickle.abort();
+    }
+
+    #[tokio::test]
+    async fn a_client_that_floods_is_cut_at_the_linger_bytes() {
+        let (mut server, mut client) = pair().await;
+        // Writes for as long as the socket takes it, and counts what it sent: only the cap ends
+        // the discard, since the client never closes.
+        let flood = tokio::spawn(async move {
+            let block = [0u8; 8192];
+            let mut sent = 0usize;
+            while sent < LINGER_BYTES * 64 && client.write_all(&block).await.is_ok() {
+                sent += block.len();
+            }
+        });
+        let started = std::time::Instant::now();
+        linger(&mut server).await;
+        assert!(
+            started.elapsed() < LINGER,
+            "the byte cap did not end the discard"
+        );
+        flood.abort();
+    }
+
+    #[tokio::test]
+    async fn a_client_that_closes_ends_the_linger_at_once() {
+        let (mut server, client) = pair().await;
+        drop(client);
+        let started = std::time::Instant::now();
+        linger(&mut server).await;
+        assert!(started.elapsed() < Duration::from_millis(500));
     }
 }
