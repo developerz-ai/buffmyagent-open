@@ -107,6 +107,17 @@ impl Facts {
         }
     }
 
+    /// The effect of an HTTP call about to send `body`: [`Self::effect_of_method`], except that a
+    /// read with a body is a `write`. A body on `GET`, `HEAD` or `OPTIONS` has no defined
+    /// meaning: an upstream may act on it, or read it as the start of the next request.
+    #[must_use]
+    pub fn effect_of_http(method: &str, body: &[u8]) -> &'static str {
+        match Self::effect_of_method(method) {
+            "read" if !body.is_empty() => "write",
+            effect => effect,
+        }
+    }
+
     /// The effect of a SQL class: `read` reads, `destructive` and `unknown` delete, the rest
     /// writes. `unknown` counts as the worst, since an unparsed statement could be a `DROP`.
     #[must_use]

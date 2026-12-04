@@ -12,13 +12,14 @@ The file is generated elsewhere and copied here unchanged. `canonical-request.sh
 
 ## Vault vectors
 
-`vault-v1.json` is this repository's own: the known answers of the private vault format, version 1 (`crates/bma-vault`). It is written by `cargo test -p bma-vault --test vectors -- --ignored`, pinned by `vault-v1.sha256` with `bin/vectors --pin-vault`, and copied by hash into the application repository, where the browser and the server run it.
+`vault-v1.json` is this repository's own: the known answers of the private vault format, version 1 (`crates/bma-vault`). It is written by `cargo test -p bma-vault --test vectors -- --ignored`, pinned by `vault-v1.sha256` with `bin/vectors --pin-vault vault-v1`, and copied by hash into the application repository, where the browser and the server run it.
 
 | Rule | Why |
 |---|---|
 | A vector changes only with a new format or suite byte | A reader of format 1 must open every format 1 value ever written |
 | Every value in it is made up | The file is public |
 | Each output is also checked against the AAD, `info` or statement written out as text | The bytes are checked against the format's words, not only against this implementation |
+| `managed-vault-v1.json` follows the same rules | The managed vault (slice 104/25, format byte `0x02`): entry, envelope, data key wrap, pointer, entry-key certificate, gate change and the reject cases. Written by `cargo test -p bma-vault --test managed_vectors -- --ignored` |
 
 ## Pairing vectors
 

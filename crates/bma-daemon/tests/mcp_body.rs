@@ -93,6 +93,8 @@ fn run_gate_as(gate: &LocalGate, kind: &str, method: &str, body: &[u8]) -> Resul
         sql_class: None,
         list_hash: None,
         body: Some(body),
+        signed_gates: None,
+        header_names: &[],
     };
     gate.check(&input).map(|_| ())
 }

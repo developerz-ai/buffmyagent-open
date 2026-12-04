@@ -12,6 +12,10 @@
 //! - No file under `crates/` is longer than 300 lines.
 //! - Every action a workflow uses is pinned by a full commit id. A tag or a branch can be moved to
 //!   new code after it was reviewed.
+//! - The release image builds the sidecar alone (`-p bma-sidecar`) with no cargo feature, the
+//!   sidecar has no default feature, and the fake key service is a module `bma-keysvc` compiles
+//!   only with its `fake` feature, which only the sidecar's `fake-keys` turns on: the fake is
+//!   never in the binary that ships.
 //! - No crate but `bma-paths` both names a `.claude` path and calls a file-creating API
 //!   (105/13): the helper writes only `.claude/skills/` and `.claude/agents/`, through that one
 //!   crate. A text check: it finds a `.claude` literal, `claude` in any string literal (a path
@@ -516,6 +520,110 @@ fn secret_bytes_and_url_parsing_stay_in_their_files() {
             "clippy.toml no longer names {method}"
         );
     }
+}
+
+/// The cargo commands of a Dockerfile that turn a feature on. A command continued over several
+/// lines is read as one.
+fn feature_builds(dockerfile: &str) -> Vec<String> {
+    dockerfile
+        .replace("\\\n", " ")
+        .lines()
+        .filter(|line| line.contains("cargo "))
+        .filter(|line| {
+            line.split_whitespace().any(|word| {
+                word == "-F" || word.starts_with("--features") || word == "--all-features"
+            })
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The `cargo build` commands of a Dockerfile that do not build exactly the sidecar's package.
+/// Cargo unifies features over everything one command builds: a build of the whole workspace
+/// (no `-p`, `--workspace`, `--all`) or of a second package beside it builds the sidecar with
+/// what `bma-redteam` asks of it, `testing`, and with that the fake key service.
+fn unscoped_builds(dockerfile: &str) -> Vec<String> {
+    dockerfile
+        .replace("\\\n", " ")
+        .lines()
+        .filter(|line| line.contains("cargo build"))
+        .filter(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let packages: Vec<&str> = words
+                .windows(2)
+                .filter(|pair| pair[0] == "-p" || pair[0] == "--package")
+                .map(|pair| pair[1])
+                .collect();
+            let whole = words
+                .iter()
+                .any(|word| *word == "--workspace" || *word == "--all");
+            whole || packages != ["bma-sidecar"]
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// True when a manifest's `[features]` table has a `default` list with something in it.
+fn has_default_features(manifest: &str) -> bool {
+    let features = manifest.split("[features]").nth(1).unwrap_or_default();
+    let table = features.split("\n[").next().unwrap_or_default();
+    table
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or_default().replace(' ', ""))
+        .any(|line| line.starts_with("default=") && line != "default=[]")
+}
+
+#[test]
+fn a_planted_feature_flag_or_default_feature_is_found() {
+    let planted = "FROM rust AS build\nRUN cargo build --release --locked -p bma-sidecar \\\n --features fake-keys \\\n && cp a b\nRUN cargo build -p x --all-features\nRUN cargo test -F testing\nRUN cargo build --release --locked -p bma-sidecar\n";
+    assert_eq!(feature_builds(planted).len(), 3);
+    // Review round 2 (B12): a build that is not of the sidecar alone unifies `fake-keys` in.
+    let unscoped = "RUN cargo build --release --locked\nRUN cargo build --release --workspace -p bma-sidecar\nRUN cargo build --release -p bma-sidecar -p bma-redteam\nRUN cargo build --release --locked -p bma-sidecar \\\n && cp a b\nRUN cargo build --release --package bma-sidecar\n";
+    assert_eq!(unscoped_builds(unscoped).len(), 3);
+    assert!(has_default_features(
+        "[features]\ndefault = [\"fake-keys\"]\nfake-keys = []\n"
+    ));
+    assert!(!has_default_features(
+        "[features]\ndefault = []\nfake-keys = []\n"
+    ));
+    assert!(!has_default_features(
+        "[features]\n# default = [\"x\"]\nfake-keys = []\n[lints]\n"
+    ));
+}
+
+#[test]
+fn the_release_image_has_no_fake_key_service() {
+    let dockerfile = fs::read_to_string(root().join("Dockerfile.sidecar")).unwrap();
+    // The read is not empty: this is the build of the binary that ships.
+    assert!(dockerfile.contains("cargo build --release --locked -p bma-sidecar"));
+    assert_eq!(
+        feature_builds(&dockerfile),
+        [""; 0],
+        "the image is built with a cargo feature"
+    );
+    assert_eq!(
+        unscoped_builds(&dockerfile),
+        [""; 0],
+        "the image builds more than the sidecar's package: features unify across what one \
+         command builds, and the red-team crate turns the sidecar's fake key service on"
+    );
+    let manifest = fs::read_to_string(root().join("bins/bma-sidecar/Cargo.toml")).unwrap();
+    assert!(manifest.contains("fake-keys = [\"bma-keysvc/fake\"]"));
+    // The fake is not in `bma-keysvc` at all without its feature, which is off by default and
+    // which no dependency line of the sidecar turns on (review round 2, A11).
+    let keysvc = fs::read_to_string(root().join("crates/bma-keysvc/Cargo.toml")).unwrap();
+    assert!(keysvc.contains("fake = [\"dep:aes-gcm\"]") && !has_default_features(&keysvc));
+    let lib = fs::read_to_string(root().join("crates/bma-keysvc/src/lib.rs")).unwrap();
+    assert!(lib.contains("#[cfg(feature = \"fake\")]\npub mod fake;"));
+    let dependency = manifest
+        .lines()
+        .find(|line| line.starts_with("bma-keysvc ="))
+        .unwrap();
+    assert!(!dependency.contains("features"), "{dependency}");
+    assert!(
+        !has_default_features(&manifest),
+        "a default feature of bma-sidecar reaches the image"
+    );
 }
 
 /// The crates that may create files under a `.claude` directory: the containment library alone

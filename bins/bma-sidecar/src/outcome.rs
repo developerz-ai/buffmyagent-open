@@ -33,7 +33,7 @@ pub struct Outcome {
     pub result: Option<Value>,
 }
 
-fn outcome(
+pub(crate) fn outcome(
     state: &AppState,
     route: &'static str,
     kind: &'static str,

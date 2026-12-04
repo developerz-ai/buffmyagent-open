@@ -9,7 +9,14 @@
 //! | [`client`] | A confidential client's secret: a reference resolved here, sent only to the token endpoint host |
 //! | `form` | Form-encoded bodies, zeroed on drop |
 //! | `endpoint` | The token and revocation endpoints, through `Broker::fetch_via`, redirects refused |
-//! | `refresh` | Refresh before expiry, on a 401 and on request, one at a time per set |
+//! | `refresh` | One refresh at a time per set |
+//! | `call` | The token a call uses: its binding item, refreshed before expiry and on a 401 |
+//! | `name`, `carry` | How a set is named; what a message hands the executor |
+//!
+//! Under signed gates (slice 25): `refresh` and `forget` carry no proof, so they post nothing
+//! of a set unless the message carries the connector's binding item, it is the set's
+//! (`call::binding_item`) and it has no signed gates. A gated set is not refreshed by the
+//! route (a call refreshes it after its gate) and is forgotten without a revocation upstream.
 //!
 //! A message's `egress`, `proxy` and `items` obey `ExecRequest`'s rules (slice 20): both endpoints
 //! go through that proxy, direct only with `fallback_direct`, answered as `proxy_fallback`.
@@ -23,22 +30,24 @@
 //! connection and attempt: the same attempt always names the same set, so `forget` by attempt
 //! needs no index and a second exchange for one attempt is `X_SECRET_VERSION_CONFLICT`.
 
+pub(crate) mod call;
+mod carry;
 pub mod client;
 pub mod custody;
 mod endpoint;
 mod form;
 pub mod message;
+mod name;
 pub(crate) mod refresh;
 pub mod schema;
 mod sealed;
 pub mod token;
 
 use bma_broker::{BoundUrl, Refusal};
-use bma_types::{Code, ConnectionId, OrgId};
+use bma_types::Code;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 pub use client::ClientCredential;
 pub use custody::{
@@ -55,10 +64,9 @@ use crate::executor::Executor;
 use crate::message::VERSION;
 use crate::oauth::endpoint::Origin;
 use crate::oauth::form::{CodeGrant, exchange_form};
-use crate::secret::resolve_wire;
-
-/// The prefix of every custodied set's name.
-const NAME_PREFIX: &str = "oauth-";
+pub(crate) use crate::oauth::name::name_of;
+use crate::oauth::name::{check_attempt, key, named};
+use crate::secret::{no_proof, resolve_wire};
 
 /// Exchanges an authorization code for a token set and seals it.
 ///
@@ -87,6 +95,8 @@ pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
     }
     let token_endpoint = BoundUrl::parse(&request.token_endpoint)?;
     let resource = BoundUrl::parse(&request.resource)?;
+    let revocation_endpoint =
+        endpoint::recorded_revocation(request.revocation_endpoint.as_deref(), &token_endpoint);
     let key = key(request.org, request.connection, &request.attempt);
     let grant = CodeGrant {
         code: &request.code,
@@ -105,6 +115,7 @@ pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         &request.binding.wire(),
     )
     .await?;
+    client::oauth_item(&sealed)?;
     client::sealed_exactly(&sealed, &[&resource, &token_endpoint])?;
     let client = match &request.client_secret {
         Some(spec) => Some(
@@ -125,6 +136,7 @@ pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
             item: sealed.item_id,
             version: sealed.version,
         },
+        revocation_endpoint,
     };
     let set = endpoint::granted(&answer)?.into_set(exec.now(), origin, None, client);
     let answer = TokenRef {
@@ -142,7 +154,9 @@ pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
 /// # Errors
 ///
 /// As [`exchange`], and `X_SECRET_NOT_FOUND`, `X_SECRET_EXPIRED` without a refresh token,
-/// `X_SECRET_REVOKED` for `invalid_grant`, `X_SECRET_LOCKED`.
+/// `X_SECRET_REVOKED` for `invalid_grant`, `X_SECRET_LOCKED`, the binding item's refusals
+/// (`call::binding_item`), `X_HELPER_APPROVAL_REFUSED` (`missing`) when it carries signed
+/// gates: nothing is posted, and the next approved call refreshes the set after its gate.
 pub async fn refresh(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
     let custody = custody(exec)?;
     let request: RefreshRequest = parse(body)?;
@@ -154,6 +168,10 @@ pub async fn refresh(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         .current(&key)
         .await?
         .ok_or(Code::SecretNotFound)?;
+    let sealed = call::binding_item(exec, &key, &request.binding.wire(), &held.set).await?;
+    if sealed.signed_gates.is_some() {
+        return Err(no_proof());
+    }
     let client = match &request.client_secret {
         Some(spec) => {
             let endpoint = &held.set.token_endpoint;
@@ -173,14 +191,16 @@ pub async fn refresh(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
     })
 }
 
-/// Revokes and destroys a sealed token set. The revocation is tried once; the set is destroyed
-/// whether the provider accepted it or not, and the answer says which.
+/// Revokes and destroys a sealed token set. The revocation goes to the endpoint the set's
+/// exchange recorded, never to one this message names, and is tried once; the set is destroyed
+/// whether the provider accepted it or not, and the answer says which. The revocation posts a
+/// token, so it goes only when the message carries the set's binding item and that item has no
+/// signed gates; else, and without a recorded endpoint, the set is destroyed without a
+/// revocation (`revoked: false`).
 ///
 /// # Errors
 ///
-/// As [`exchange`]. A revocation endpoint that does not parse, or is off the token endpoint's
-/// host, is never dialed: the revocation is skipped (`revoked: false`) and the set is still
-/// forgotten.
+/// As [`exchange`].
 pub async fn forget(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
     let custody = custody(exec)?;
     let request: ForgetRequest = parse(body)?;
@@ -194,11 +214,6 @@ pub async fn forget(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         }
         _ => return Err(invalid("secret_ref or attempt")),
     };
-    // Only the revocation needs it: a URL that does not parse skips it, never the forget.
-    let revocation = request
-        .revocation_endpoint
-        .as_deref()
-        .and_then(|text| BoundUrl::parse(text).ok());
     let Some(held) = custody.vault.current(&key).await? else {
         return to_value(&Forgotten {
             forgotten: false,
@@ -206,9 +221,15 @@ pub async fn forget(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
             proxy_fallback: false,
         });
     };
+    let ungated = match &request.binding {
+        Some(binding) => call::binding_item(exec, &key, &binding.wire(), &held.set)
+            .await
+            .is_ok_and(|sealed| sealed.signed_gates.is_none()),
+        None => false,
+    };
     let (mut revoked, mut proxy_fallback) = (false, false);
-    if let Some(url) = revocation {
-        (revoked, proxy_fallback) = endpoint::revoke(exec, &held.set, &url, &way).await;
+    if ungated {
+        (revoked, proxy_fallback) = endpoint::revoke(exec, &held.set, &way).await;
     }
     let forgotten = custody.vault.forget(&key).await?;
     to_value(&Forgotten {
@@ -216,44 +237,6 @@ pub async fn forget(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         revoked,
         proxy_fallback,
     })
-}
-
-/// The `bma://` name a custodied set is filed under, when `reference` is one.
-pub(crate) fn name_of(reference: &str) -> Option<String> {
-    let name = reference.strip_prefix("bma://")?;
-    let hex = name.strip_prefix(NAME_PREFIX)?;
-    let ok = hex.len() == 40
-        && hex
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    ok.then(|| name.to_owned())
-}
-
-fn key(org: OrgId, connection: ConnectionId, attempt: &str) -> TokenKey {
-    let digest = Sha256::digest(format!("{org}\n{connection}\n{attempt}").as_bytes());
-    let hex = hex::encode(digest);
-    TokenKey {
-        org,
-        connection,
-        name: format!("{NAME_PREFIX}{}", &hex[..40]),
-    }
-}
-
-fn named(org: OrgId, connection: ConnectionId, secret_ref: &str) -> Result<TokenKey, Refusal> {
-    let name = name_of(secret_ref).ok_or(Code::SecretReferenceInvalid)?;
-    Ok(TokenKey {
-        org,
-        connection,
-        name,
-    })
-}
-
-fn check_attempt(attempt: &str) -> Result<(), Refusal> {
-    let ok = (1..=128).contains(&attempt.len())
-        && attempt
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-    if ok { Ok(()) } else { Err(invalid("attempt")) }
 }
 
 fn custody(exec: &Executor) -> Result<&OAuthCustody, Refusal> {

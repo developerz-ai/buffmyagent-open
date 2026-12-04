@@ -1,29 +1,29 @@
 //! The managed keyring and the clock.
 //!
-//! The key service that unwraps managed data keys is slice 25 and is not built. Until it lands,
-//! [`NoKeyService`] refuses every managed item with `X_SECRET_DECRYPT_FAILED`, so the sidecar
-//! serves secretless calls only. A private-vault item never reaches it: `SidecarKeyring` answers
+//! With a key service configured the keyring is the managed vault (`bma-managed`): an envelope
+//! opens only when the key store's pointer names exactly it. Without one, [`NoKeyService`]
+//! refuses every managed item with `X_SECRET_DECRYPT_FAILED`, so the sidecar serves secretless
+//! calls only. A private-vault item never reaches either: `SidecarKeyring` answers
 //! `X_HELPER_REQUIRED` first.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bma_resolve::{Clock, Keyring, ManagedKeys, SealedItem, SidecarKeyring};
+use bma_resolve::{Clock, Keyring, ManagedKeys, Opened, SealedItem, SidecarKeyring};
 use bma_types::Code;
-use bma_vault::ItemKey;
 
 /// No key service is configured: every managed item is refused.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoKeyService;
 
 impl ManagedKeys for NoKeyService {
-    fn data_key(&self, _item: &SealedItem) -> Result<ItemKey, Code> {
+    fn open_managed(&self, _item: &SealedItem) -> Result<Opened, Code> {
         Err(Code::SecretDecryptFailed)
     }
 }
 
-/// The sidecar's [`Keyring`] over an owned key service. `SidecarKeyring` borrows its service,
-/// so this holds the service and builds one per call: the executor needs `'static + Send + Sync`.
+/// The sidecar's [`Keyring`] over an owned managed vault. `SidecarKeyring` borrows its vault, so
+/// this holds it and builds one per call: the executor needs `'static + Send + Sync`.
 pub struct ManagedKeyring {
     keys: Arc<dyn ManagedKeys + Send + Sync>,
 }
@@ -37,8 +37,8 @@ impl ManagedKeyring {
 }
 
 impl Keyring for ManagedKeyring {
-    fn item_key(&self, item: &SealedItem) -> Result<ItemKey, Code> {
-        SidecarKeyring::new(self.keys.as_ref()).item_key(item)
+    fn open(&self, item: &SealedItem) -> Result<Opened, Code> {
+        SidecarKeyring::new(self.keys.as_ref()).open(item)
     }
 }
 

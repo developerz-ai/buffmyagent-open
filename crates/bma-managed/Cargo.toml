@@ -1,0 +1,40 @@
+[package]
+name = "bma-managed"
+version = "0.1.0"
+description = "The managed vault's service logic: seal, activate, open, destroy, rotate and regate over the key service"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No HTTP, no async, no database: every operation is a blocking call on the key service
+# (bma-keysvc), made from the sidecar's blocking pool. No dependency on bma-exec: the sidecar adapts
+# the token store, the lease and the once-store to the executor's traits.
+[features]
+# Test support other crates reuse (the red-team suite): two replicas over one fake key store, a
+# clock to move by hand, and an entry sealed the way a browser seals one.
+testing = ["dep:p256", "bma-keysvc/fake"]
+
+[dependencies]
+# The gate change statement's signature: the same key id (SHA-256 of the SPKI) and ECDSA P-256
+# rule as an approval proof.
+bma-approval = { path = "../bma-approval" }
+bma-canon = { path = "../bma-canon" }
+bma-keysvc = { path = "../bma-keysvc" }
+# The sealed binding and injection checked by the broker's own rules (convert), and the seam the
+# vault implements (ManagedKeys).
+bma-resolve = { path = "../bma-resolve" }
+bma-types = { workspace = true }
+bma-vault = { path = "../bma-vault" }
+# Feature `testing` only: an approver key that signs gate change statements.
+p256 = { workspace = true, features = ["ecdsa", "pkcs8"], optional = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+bma-managed = { path = ".", features = ["testing"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

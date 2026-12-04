@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use bma_broker::{Binding, Injection, SecretBytes};
 use bma_types::{Code, ConnectionId, ItemId, OrgId};
+use bma_vault::managed::SignedGates;
 
 use crate::keyring::SealedItem;
 use crate::reference::Reference;
@@ -97,6 +98,12 @@ pub struct Resolved {
     pub item_id: ItemId,
     /// Its version.
     pub version: u64,
+    /// The gates sealed with a managed secret (104/25 step 14): the executor refuses a matching
+    /// call without a proof signed by one of these keys, whatever consent the app sends. `None`
+    /// for a private item and for a managed one without them.
+    pub signed_gates: Option<SignedGates>,
+    /// SHA-256 of each browser extension key a managed value may be released to. Empty: off.
+    pub extension_keys_sha256: Vec<String>,
     /// Which reference answered: 0 the connection's, 1 and up its fallbacks in order.
     pub answered_by: usize,
 }
@@ -109,6 +116,7 @@ impl fmt::Debug for Resolved {
             .field("inject", &self.inject)
             .field("item_id", &self.item_id)
             .field("version", &self.version)
+            .field("signed_gates", &self.signed_gates)
             .field("answered_by", &self.answered_by)
             .finish_non_exhaustive()
     }

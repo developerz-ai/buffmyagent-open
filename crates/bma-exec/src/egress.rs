@@ -17,7 +17,7 @@ use crate::executor::Executor;
 use crate::http;
 use crate::message::{ExecRequest, Kind, WireItem};
 use crate::schema::Uuid;
-use crate::secret::{WireRef, resolve_wire};
+use crate::secret::{WireRef, resolve_ungated};
 
 /// `egress.mode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -67,7 +67,7 @@ pub struct ProxyRequest {
     /// Verified TLS to the proxy. Required with a login.
     pub tls_to_proxy: bool,
     /// The login's sealed item (injection `proxy_basic` or `socks5_userpass`, bound to `host`
-    /// and `port`), or null for a proxy without a login.
+    /// and `port`, without signed gates), or null for a proxy without a login.
     #[serde(default)]
     pub secret: Option<ProxySecret>,
     /// Username parameters, from the provider preset.
@@ -180,7 +180,7 @@ impl<'r> Way<'r> {
     ///
     /// # Errors
     ///
-    /// The resolver's refusals.
+    /// The resolver's refusals; `X_HELPER_APPROVAL_REFUSED` for a login under signed gates.
     pub(crate) async fn login(&self, exec: &Executor) -> Result<Option<Resolved>, Refusal> {
         let Some(secret) = self.proxy.and_then(|proxy| proxy.secret.as_ref()) else {
             return Ok(None);
@@ -195,7 +195,7 @@ impl<'r> Way<'r> {
             items: self.items,
         };
         Ok(Some(
-            resolve_wire(exec, self.org, self.connection, &wire).await?,
+            resolve_ungated(exec, self.org, self.connection, &wire).await?,
         ))
     }
 

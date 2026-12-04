@@ -247,3 +247,29 @@ async fn an_oauth_token_item_is_never_sent_by_the_http_kind() {
     assert_eq!(result.code, Some(Code::SecretFormatUnsupported));
     assert_eq!(server.connections(), 0);
 }
+
+/// Review round 4 (2): a body on a safe method has no defined meaning. An upstream may act on
+/// it, or read it as the start of the next request on a pooled connection. Refused at once: the
+/// revoked secret is never resolved.
+#[tokio::test]
+async fn a_body_on_a_get_head_or_options_is_refused_before_the_secret() {
+    let (net, pki, server) = single(echo_auth()).await;
+    let exec = executor(broker(&net, &pki), "replica-a");
+    for method in ["GET", "HEAD", "OPTIONS"] {
+        let mut request = secret_request("https://api.example.com/v1", &["api.example.com"], &[]);
+        request["request"]["method"] = json!(method);
+        request["request"]["body_b64"] = json!("REVMRVRFIC94IEhUVFAvMS4xDQpYOiA");
+        request["connection"]["secret"]["revoked"] = json!(true);
+        let result = exec.run_json(&bytes(&request)).await;
+        assert_eq!(result.code, Some(Code::BrokerRequestInvalid), "{method}");
+        assert_eq!(result.cause.as_deref(), Some("body_shape"), "{method}");
+    }
+    // A write may carry one: it gets as far as the secret.
+    let mut request = secret_request("https://api.example.com/v1", &["api.example.com"], &[]);
+    request["request"]["method"] = json!("POST");
+    request["request"]["body_b64"] = json!("e30");
+    request["connection"]["secret"]["revoked"] = json!(true);
+    let result = exec.run_json(&bytes(&request)).await;
+    assert_eq!(result.code, Some(Code::SecretRevoked));
+    assert_eq!(server.connections(), 0);
+}

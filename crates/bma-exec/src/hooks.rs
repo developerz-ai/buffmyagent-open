@@ -1,8 +1,8 @@
 //! The seams an executor's host fills: the gate ([`GateCheck`]), the durable record of spent
 //! approval nonces ([`ApprovalStore`]) and the replay record of request ids ([`SeenIds`]).
 //!
-//! The sidecar's gate allows (the app already decided) until slice 25's signed gates; the
-//! helper's is `105/05`. The helper's approval store is `consumed.redb` (`105/05`), the
+//! The sidecar's gate allows (the app already decided) unless the secret was sealed with signed
+//! gates (slice 25, [`GateInput::signed_gates`]); the helper's is `105/05`. The helper's approval store is `consumed.redb` (`105/05`), the
 //! sidecar's a create-only object in the key store bucket every replica shares (slice 25).
 //! [`MemoryApprovals`] is the in-process one, for tests and a single replica.
 
@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use bma_broker::Refusal;
 use bma_canon::CanonicalRequest;
 use bma_types::{Code, OrgId};
+use bma_vault::managed::SignedGates;
 use serde_json::Value;
 
 use crate::message::{Consent, ExecRequest};
@@ -34,6 +35,8 @@ pub struct GateInput<'a> {
     /// The approval proof, opaque here.
     pub approval: Option<&'a Value>,
     /// The SQL class (`read`, `write`, `ddl`, `destructive`, `admin`, `unknown`), for SQL only.
+    /// For a secret under signed gates it is the class by the rules of a write connection,
+    /// whatever mode the row gives (`sql/facts.rs`, `gate_class`).
     pub sql_class: Option<&'a str>,
     /// The item list hash of a bulk call (`bma_canon::list_hash`, hex), when the call is one
     /// item of one (slice 19). A proof that claims to cover a list is refused before the gate.
@@ -41,6 +44,15 @@ pub struct GateInput<'a> {
     /// The body about to be sent, decoded: the very buffer the executor sends (`http`,
     /// `mcp_http`; empty when there is none). `None` for SQL.
     pub body: Option<&'a [u8]>,
+    /// The gates sealed with the call's managed secret (104/25 step 14), from the opened
+    /// envelope only: nothing in the request sets or clears them. `None` without a secret, for
+    /// a private item, and for a managed one sealed without them. The sidecar's gate enforces
+    /// them; a helper's gate reads its own trust files instead.
+    pub signed_gates: Option<&'a SignedGates>,
+    /// The names of the caller's headers about to be sent, lowercase, never a value (`http`,
+    /// `mcp_http`; empty for SQL). A gate reads them for what a header can change about a call:
+    /// `x-http-method-override` turns a `POST` into a `DELETE` on many servers.
+    pub header_names: &'a [String],
 }
 
 /// What the gate decided when it lets a call pass.
@@ -110,7 +122,10 @@ pub trait Admission: Send + Sync {
 /// # Errors
 ///
 /// The breaker's refusal, or the approval store's.
-pub(crate) fn spend_approval(
+///
+/// The store is asked on the blocking pool: the helper's is a file, the sidecar's the key store
+/// every replica shares.
+pub(crate) async fn spend_approval(
     exec: &crate::Executor,
     request: &ExecRequest,
     timeout: Code,
@@ -122,9 +137,12 @@ pub(crate) fn spend_approval(
     if let Some(retry) = breakers.blocked(request.org, request.connection.id) {
         return Err(crate::pools::breaker_open(timeout, retry));
     }
-    exec.parts
-        .approvals
-        .consume(request.org, &request.nonce, request.exp)?;
+    let approvals = exec.parts.approvals.clone();
+    let (org, nonce, exp) = (request.org, request.nonce.clone(), request.exp);
+    // A store that did not answer proves nothing unused: refused, and nothing is sent.
+    tokio::task::spawn_blocking(move || approvals.consume(org, &nonce, exp))
+        .await
+        .map_err(|_| Refusal::from(Code::HelperApprovalRefused))??;
     bma_broker::sent::mark();
     Ok(())
 }
@@ -132,6 +150,16 @@ pub(crate) fn spend_approval(
 /// `meta.reason` of a refusal that came after the call's approval was spent: the app asks the
 /// person for a new approval instead of offering a retry (review round 3, R3-3).
 pub const APPROVAL_SPENT: &str = "approval_spent";
+
+/// The refusal of an approved exchange the upstream turned away for its session or its token:
+/// `X_HELPER_APPROVAL_REFUSED`, cause and `meta.reason` [`APPROVAL_SPENT`]. The approval covered
+/// one transmission and that one went out, so the same bytes are not sent again under it
+/// (review round 4, 3).
+pub(crate) fn spent() -> Refusal {
+    Refusal::from(Code::HelperApprovalRefused)
+        .with_cause(APPROVAL_SPENT)
+        .with_meta("reason", APPROVAL_SPENT)
+}
 
 /// `result`, marked [`APPROVAL_SPENT`] when it is a refusal of an approved call whose approval
 /// was spent.

@@ -1,6 +1,7 @@
 //! A [`TokenSet`]'s sealed value: the JCS object the vault seals (plan step 4), and reading it
 //! back. The resource and the binding item are the sealed binding's, not the value's. A revoked set adds
-//! `"revoked":true`; any other set's value has no such key.
+//! `"revoked":true`, a set with a recorded revocation endpoint `"revocation_endpoint"`; any other
+//! set's value has no such key, so a set sealed before a key existed reads back without it.
 //!
 //! This file reads token bytes to write them into the sealed value, so it is listed in
 //! `tests/workspace_policy.rs`.
@@ -48,6 +49,9 @@ impl TokenSet {
             ("expires_at", Value::Number(self.expires_at)),
             ("refresh_token", Value::Text(refresh)),
         ]);
+        if let Some(url) = &self.revocation_endpoint {
+            fields.push(("revocation_endpoint", Value::Text(Some(url.as_str()))));
+        }
         if self.revoked {
             fields.push(("revoked", Value::True));
         }
@@ -103,6 +107,8 @@ impl TokenSet {
             client_secret: Option<Zeroizing<String>>,
             #[serde(default)]
             revoked: bool,
+            #[serde(default)]
+            revocation_endpoint: Option<String>,
         }
         let sealed: Sealed = serde_json::from_slice(bytes)
             .map_err(|_| Refusal::from(Code::SecretFormatUnsupported))?;
@@ -114,6 +120,11 @@ impl TokenSet {
             (None, None) => None,
             _ => return Err(Code::SecretFormatUnsupported.into()),
         };
+        let revocation_endpoint = sealed
+            .revocation_endpoint
+            .as_deref()
+            .map(BoundUrl::parse)
+            .transpose()?;
         Ok(Self {
             access_token: secret(&sealed.access_token)?,
             refresh_token: sealed
@@ -130,6 +141,7 @@ impl TokenSet {
             client,
             binding,
             revoked: sealed.revoked,
+            revocation_endpoint,
         })
     }
 }

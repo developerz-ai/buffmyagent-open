@@ -53,6 +53,8 @@ fn facts_for(request: &bma_exec::ExecRequest, method: &str) -> bma_approval::Fac
         sql_class: None,
         list_hash: None,
         body: Some(body),
+        signed_gates: None,
+        header_names: &[],
     };
     facts_of(&input, 1).unwrap()
 }
@@ -87,4 +89,15 @@ fn an_http_call_is_kind_http_and_unseen_facts_stay_empty() {
     let connection = facts.connection.unwrap();
     assert!(connection.tags.is_empty());
     assert_eq!(connection.environment, "unknown");
+}
+
+/// Review round 4 (2): a safe method about to send a body is no provable read.
+#[test]
+fn a_safe_method_that_sends_a_body_is_a_write() {
+    for method in ["GET", "HEAD", "OPTIONS"] {
+        let request = exec_request("http", method, Some(json!({ "delete": "everything" })));
+        assert_eq!(facts_for(&request, method).effect, "write", "{method}");
+        let bare = exec_request("http", method, None);
+        assert_eq!(facts_for(&bare, method).effect, "read", "{method}");
+    }
 }

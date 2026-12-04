@@ -55,6 +55,7 @@ fn each_message_validates_and_unknown_fields_do_not() {
             "v": 1, "org": "0192f0c0-1111-7000-8000-000000000001",
             "connection": "0192f0c0-3333-7000-8000-000000000003", "attempt": "attempt-1",
             "token_endpoint": "https://auth.example.com/token",
+            "revocation_endpoint": "https://auth.example.com/revoke",
             "resource": "https://mcp.example.com/mcp", "code": "code", "verifier": "verifier",
             "redirect_uri": "https://app.example.com/cb", "client_id": "client",
             "binding": {
@@ -70,6 +71,11 @@ fn each_message_validates_and_unknown_fields_do_not() {
             "v": 1, "org": "0192f0c0-1111-7000-8000-000000000001",
             "connection": "0192f0c0-3333-7000-8000-000000000003",
             "secret_ref": "bma://oauth-0123456789abcdef0123456789abcdef01234567",
+            "binding": {
+                "reference": "bma://oauth-binding",
+                "item": "0192f0c0-7777-7000-8000-000000000030",
+                "items": [],
+            },
             "egress": { "mode": "proxy" },
             "proxy": {
                 "id": "0192f0c0-5555-7000-8000-000000000005", "kind": "http_connect",
@@ -88,7 +94,6 @@ fn each_message_validates_and_unknown_fields_do_not() {
         json!({
             "v": 1, "org": "0192f0c0-1111-7000-8000-000000000001",
             "connection": "0192f0c0-3333-7000-8000-000000000003", "attempt": "attempt-1",
-            "revocation_endpoint": "https://auth.example.com/revoke",
         }),
         json!({
             "secret_ref": "bma://oauth-0", "expires_at": 1_900_000_000, "scope": null,

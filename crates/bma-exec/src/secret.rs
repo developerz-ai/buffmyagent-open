@@ -107,6 +107,34 @@ pub(crate) async fn resolve_wire(
     .await
 }
 
+/// [`resolve_wire`] for a route that runs no gate (a client secret, a proxy's login): a secret
+/// under signed gates is refused there, since every call through it that is not provably a read
+/// needs a proof and such a route has none to check.
+///
+/// # Errors
+///
+/// As [`resolve_wire`], and `X_HELPER_APPROVAL_REFUSED` (`missing`) for a gated secret.
+pub(crate) async fn resolve_ungated(
+    exec: &Executor,
+    org: OrgId,
+    connection: bma_types::ConnectionId,
+    wire: &WireRef<'_>,
+) -> Result<Resolved, Refusal> {
+    let resolved = resolve_wire(exec, org, connection, wire).await?;
+    if resolved.signed_gates.is_some() {
+        return Err(no_proof());
+    }
+    Ok(resolved)
+}
+
+/// What a route that runs no gate answers for a secret under signed gates:
+/// `X_HELPER_APPROVAL_REFUSED`, `missing`.
+pub(crate) fn no_proof() -> Refusal {
+    Refusal::from(Code::HelperApprovalRefused)
+        .with_cause("missing")
+        .with_meta("reason", "missing")
+}
+
 /// Runs `run` on the blocking pool with this executor's resolver and value cache: a vendor
 /// source is a child process with a deadline. The cache locks itself only to look up and store,
 /// so concurrent calls never wait on each other's vendor fetch.
@@ -163,32 +191,46 @@ pub(crate) fn current_of(items: &[WireItem]) -> Vec<(bma_types::ItemId, u64)> {
 ///
 /// # Errors
 ///
-/// `X_BROKER_REQUEST_INVALID` for a signer key of the wrong length.
+/// `X_BROKER_REQUEST_INVALID` for a private item whose signer key is missing or of the wrong
+/// length.
 pub(crate) fn sealed_items(org: OrgId, items: &[WireItem]) -> Result<Vec<SealedItem>, Refusal> {
     items.iter().map(|item| sealed(org, item)).collect()
 }
 
 fn sealed(org: OrgId, item: &WireItem) -> Result<SealedItem, Refusal> {
-    let signer: PublicKeyBytes = item
-        .signer
-        .as_slice()
-        .try_into()
-        .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("items"))?;
-    Ok(SealedItem {
-        address: ItemAddress {
-            org,
-            item: item.item_id,
-            version: item.version,
-        },
-        vault: match item.vault {
-            Vault::Private => VaultKind::Private,
-            Vault::Managed => VaultKind::Managed,
-        },
-        ciphertext: item.ciphertext.clone(),
-        wrap: item.wrap.clone(),
-        signer,
-        signature: item.signature.clone(),
-    })
+    let address = ItemAddress {
+        org,
+        item: item.item_id,
+        version: item.version,
+    };
+    let ciphertext = item.ciphertext.clone();
+    match item.vault {
+        // The envelope alone: whatever wrap, signer or signature came with it is dropped here,
+        // so nothing downstream can read them.
+        Vault::Managed => Ok(SealedItem {
+            address,
+            vault: VaultKind::Managed,
+            ciphertext,
+            wrap: Vec::new(),
+            signer: [0; bma_vault::format::PUBLIC_KEY_LEN],
+            signature: Vec::new(),
+        }),
+        Vault::Private => {
+            let signer: PublicKeyBytes = item
+                .signer
+                .as_slice()
+                .try_into()
+                .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("items"))?;
+            Ok(SealedItem {
+                address,
+                vault: VaultKind::Private,
+                ciphertext,
+                wrap: item.wrap.clone(),
+                signer,
+                signature: item.signature.clone(),
+            })
+        }
+    }
 }
 
 /// The binding of a connection without a secret: the row's hosts and ports, never a private

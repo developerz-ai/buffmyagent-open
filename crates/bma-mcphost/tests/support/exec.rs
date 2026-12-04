@@ -11,12 +11,12 @@ use bma_broker::{Broker, Direct, Lookup, Profile, Refusal, Resolve, Trust};
 use bma_exec::{
     Executor, GateCheck, GateInput, GateOutcome, MemoryApprovals, MemoryHandles, Parts,
 };
-use bma_resolve::{Clock, HelperKeyring, Keyring, SealedItem, VaultKind};
+use bma_resolve::{Clock, HelperKeyring, Keyring, Opened, SealedItem, VaultKind};
 use bma_types::{Code, ItemId, OrgId};
 use bma_vault::hpke::{Decapsulator, KeyPair};
 use bma_vault::{
-    Content, Injection, ItemAddress, ItemBinding, ItemKey, ItemPlain, Random, SecretValue,
-    TrustedSigners, UserVaultKey, write_version,
+    Content, Injection, ItemAddress, ItemBinding, ItemPlain, Random, SecretValue, TrustedSigners,
+    UserVaultKey, write_version,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -79,8 +79,8 @@ impl Clock for FixedClock {
 struct TestKeyring;
 
 impl Keyring for TestKeyring {
-    fn item_key(&self, item: &SealedItem) -> Result<ItemKey, Code> {
-        HelperKeyring::new(&*HELPER as &dyn Decapsulator, &WRITERS).item_key(item)
+    fn open(&self, item: &SealedItem) -> Result<Opened, Code> {
+        HelperKeyring::new(&*HELPER as &dyn Decapsulator, &WRITERS).open(item)
     }
 }
 

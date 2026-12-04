@@ -27,29 +27,55 @@ fn forms(secret: &[u8]) -> Vec<Vec<u8>> {
         hex::encode_upper(secret).into_bytes(),
         b"canary-stream-secret%2F%2B%3F".to_vec(),
         b"canary-stream-secret%2f%2b%3f".to_vec(),
+        every_byte(secret, |byte| format!("%{byte:02x}")),
+        every_byte(secret, |byte| format!("%{byte:02X}")),
+        every_byte(secret, |byte| format!("\\u{byte:04x}")),
+        every_byte(secret, |byte| format!("\\u{byte:04X}")),
     ]
 }
 
+/// A host that escapes every byte of what it echoes, not only the ones it has to.
+fn every_byte(secret: &[u8], escape: fn(u8) -> String) -> Vec<u8> {
+    let text: String = secret.iter().map(|byte| escape(*byte)).collect();
+    text.into_bytes()
+}
+
+/// The two leaks the red-team suite found: every byte percent-encoded, and every byte as a JSON
+/// `\u00XX` escape, which a JSON parser turns back into the value. Inside the echo of a whole
+/// header, where the secret's escapes sit between those of `Bearer ` and of what follows.
 #[test]
-fn every_form_split_at_every_offset_is_scrubbed() {
+fn a_secret_with_every_byte_escaped_is_scrubbed_inside_a_longer_escaped_text() {
     let secret = SecretBytes::new(SECRET.to_vec());
-    let (needles, warnings) = Needles::build(&[&secret], &[]).unwrap();
-    assert!(warnings.is_empty());
-    for form in forms(SECRET) {
-        let body = [b"before ".as_slice(), &form, b" after"].concat();
-        for split in 0..=body.len() {
-            let mut redactor = Redactor::new(needles.clone());
-            let mut out = redactor.push(&body[..split]).to_vec();
-            out.extend_from_slice(&redactor.push(&body[split..]));
-            out.extend_from_slice(&redactor.finish());
-            assert_eq!(
-                out,
-                b"before [redacted] after",
-                "split {split} of {}",
-                String::from_utf8_lossy(&form)
-            );
-            assert_eq!(redactor.count(), 1);
-        }
+    let (needles, _) = Needles::build(&[&secret], &[]).unwrap();
+    let header = [b"Bearer ".as_slice(), SECRET, b"; tail"].concat();
+    let escapes: [fn(u8) -> String; 4] = [
+        |byte| format!("%{byte:02x}"),
+        |byte| format!("%{byte:02X}"),
+        |byte| format!("\\u{byte:04x}"),
+        |byte| format!("\\u{byte:04X}"),
+    ];
+    for escape in escapes {
+        let (out, count) = needles.scrub(&every_byte(&header, escape));
+        let (before, after) = (
+            every_byte(b"Bearer ", escape),
+            every_byte(b"; tail", escape),
+        );
+        assert_eq!(out, [&before[..], b"[redacted]", &after[..]].concat());
+        assert_eq!(count, 1);
+    }
+    // Text outside ASCII: JSON escapes its UTF-16 units, a byte-wise host its UTF-8 bytes.
+    let text = "clé-secrète-0001";
+    let secret = SecretBytes::new(text.as_bytes().to_vec());
+    let (needles, _) = Needles::build(&[&secret], &[]).unwrap();
+    let units: Vec<u8> = text
+        .encode_utf16()
+        .flat_map(|u| format!("\\u{u:04x}").into_bytes())
+        .collect();
+    for echoed in [
+        units,
+        every_byte(text.as_bytes(), |byte| format!("\\u{byte:04x}")),
+    ] {
+        assert_eq!(needles.scrub(&echoed), (b"[redacted]".to_vec(), 1));
     }
 }
 

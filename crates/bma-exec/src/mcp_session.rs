@@ -11,9 +11,18 @@
 //!    stateless (another replica's or a drained entry). The executor runs `initialize` and
 //!    `notifications/initialized` itself, then sends the exchange once more.
 //! 3. A `DELETE` ends the session: the entry forgets its id.
+//! 4. An exchange whose approval was spent is written at most once (review round 4, 3). After a
+//!    session error the executor still runs its handshake, so the entry has a session for the
+//!    next call, but it does not send the exchange again: the call is refused
+//!    `X_HELPER_APPROVAL_REFUSED`, `approval_spent`, and the app asks the person again. An
+//!    approved exchange that lands on an entry without a session at a stateful upstream costs
+//!    that one approval.
 //!
-//! The handshake is the executor's own protocol traffic to the bound host, with the same
-//! credential; the call's gate and approval bind the caller's exchange, which is sent as built.
+//! The handshake is the executor's own protocol traffic: two messages it writes itself
+//! (`initialize`, `notifications/initialized`), to the call's URL, with the call's credential.
+//! It carries no proof of its own and is bound by none. It runs only after an exchange that
+//! passed its gate (for an approved one, after its approval was spent) met a session error.
+//! What the gate and the approval bind is the caller's exchange, which is sent as built.
 
 use ::http::Method;
 use bma_broker::pool::{Pooled, ProxyKey, Scoped, SecretVersion};
@@ -94,7 +103,9 @@ pub fn method_of(body: &[u8]) -> Option<String> {
 }
 
 /// Sends `prepared` in `session` with its id, and on a session error one new handshake and one
-/// resend; every exchange through `hop`, the proxy the session's key names.
+/// resend; every exchange through `hop`, the proxy the session's key names. A call whose
+/// approval was spent sends its exchange once: after a session error the handshake still runs,
+/// for the next call, and this one is the refusal `approval_spent`.
 ///
 /// # Errors
 ///
@@ -128,7 +139,12 @@ pub async fn send(
     }
     drop(fetched);
     session.id = None;
-    handshake(&via, prepared, session).await?;
+    let opened = handshake(&via, prepared, session).await;
+    // Step 7b ran: with an approval, it is spent, and it covered the exchange just refused.
+    if request.approval.is_some() {
+        return Err(crate::hooks::spent());
+    }
+    opened?;
     let fetched = via.with_id(prepared, session.id.clone()).await?;
     remember(session, &fetched, false);
     Ok(fetched)

@@ -1,16 +1,22 @@
 [package]
 name = "bma-redteam"
 version = "0.1.0"
-description = "Hostile servers, proxies and cases the executor and the real helper binary must survive"
+description = "Hostile servers, proxies and cases the executor and the real helper binary must survive, and a hostile control plane against two sidecar replicas over one key store"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# Test support only: hostile peers a red-team case stands up, and the cases under tests/. Slice 17
+# owns the suite; 19 (pools) and 20 (proxies) add their cases here first, 25 the managed vault's
+# (`managed_`, a hostile control plane against two sidecar replicas over one key store) and 105/18
+# the helper's. Run one family by its prefix: `cargo test -p bma-redteam managed_` (each managed
+# case sits in a module named after its file).
+#
 # The real helper, built from `bins/helper/src/main.rs` under a name of its own, so the 105/18
 # cases get `CARGO_BIN_EXE_buffmyagent-redteam` (cargo sets `CARGO_BIN_EXE_*` only for a
-# package's own binaries). Its dependencies are `bins/helper`'s by name, plus the two the
+# package's own binaries). Its dependencies are `bins/helper`'s by name, plus the ones the
 # library adds (below): `tests/bin_deps.rs` holds the lists to that.
 [[bin]]
 name = "buffmyagent-redteam"
@@ -35,10 +41,21 @@ bma-update = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-# The library's own (slice 17): hostile peers a red-team case stands up. Slice 17 owns the suite;
-# 19 (pools) and 20 (proxies) add their cases here first.
+# The library's own. Slice 17: hostile peers a red-team case stands up (rustls, tokio-rustls).
+# Slice 25: the managed vault's harness (`bma_sidecar::testing`, two replicas over one fake key
+# store) and the attacker's helpers over it.
 rustls = { workspace = true }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+bma-sidecar = { path = "../../bins/bma-sidecar", features = ["testing"] }
+bma-managed = { path = "../bma-managed", features = ["testing"] }
+bma-keysvc = { path = "../bma-keysvc", features = ["fake"] }
+bma-types = { workspace = true }
+bma-vault = { workspace = true }
+axum = { workspace = true }
+base64 = { workspace = true }
+hex = { workspace = true }
+http = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 # The executor and the shared test supports of bma-broker and bma-exec, included by path (a
@@ -62,8 +79,6 @@ hyper = { workspace = true, features = ["server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 p256 = { workspace = true }
 rcgen = { workspace = true }
-rustls = { workspace = true }
-serde_json = { workspace = true }
 sqlx = { workspace = true, features = ["postgres", "mysql", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
@@ -71,6 +86,14 @@ tokio-tungstenite = { workspace = true, features = ["handshake"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 zeroize = { workspace = true }
+# managed_signed_gate signs SQL proofs; managed_signed_gate_parity runs the helper's own gate
+# (bma-daemon's LocalGate over a trust directory in a temporary folder; bma-daemon is a
+# [dependencies] entry above, as the helper's).
+bma-canon = { workspace = true }
+tempfile = { workspace = true }
+# managed_no_read_route scrapes the sidecar's metrics router as a tower Service. Not in the
+# workspace list, so pinned here as bins/bma-sidecar pins it.
+tower = { version = "~0.5", default-features = false, features = ["util"] }
 
 [lints]
 workspace = true

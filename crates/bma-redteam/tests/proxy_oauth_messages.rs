@@ -26,7 +26,7 @@ use bma_redteam::proxies::{Behaviour, HostileProxy, Protocol, ProxyConfig};
 use bma_types::Code;
 use bma_vault::Injection;
 use mcp_support::{item_id, seal, wire};
-use oauth_provider::{AUTH_HOST, Provider, REVOKE_URL, World, by_ref, echo, exchange_body};
+use oauth_provider::{AUTH_HOST, Provider, World, by_ref, echo, exchange_body};
 use serde_json::{Value, json};
 use support::OTHER_IP;
 
@@ -89,8 +89,7 @@ fn refresh_message(reference: &str, fallback_direct: bool) -> Value {
 }
 
 fn forget_message(reference: &str, fallback_direct: bool) -> Value {
-    let extra = json!({ "revocation_endpoint": REVOKE_URL });
-    let body: Value = serde_json::from_slice(&by_ref(reference, extra)).unwrap();
+    let body: Value = serde_json::from_slice(&by_ref(reference, json!({}))).unwrap();
     via_proxy(body, fallback_direct)
 }
 

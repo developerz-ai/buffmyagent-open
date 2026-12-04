@@ -1,11 +1,27 @@
 //! The binary these tests drive is `bins/helper/src/main.rs` built under another name: its
 //! dependencies must stay `bins/helper`'s, or it is not the binary that ships. The library's
-//! hostile peers (slice 17) add exactly [`LIBRARY_ONLY`], which the binary never names.
+//! hostile peers (slice 17) and the managed vault's harness (slice 25) add exactly
+//! [`LIBRARY_ONLY`], which the binary never names.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 /// What the library adds to the binary's list.
-const LIBRARY_ONLY: [&str; 2] = ["rustls", "tokio-rustls"];
+const LIBRARY_ONLY: [&str; 12] = [
+    // Slice 17: hostile TLS peers.
+    "rustls",
+    "tokio-rustls",
+    // Slice 25: `bma_sidecar::testing` and the managed vault's attacker helpers.
+    "axum",
+    "base64",
+    "bma-keysvc",
+    "bma-managed",
+    "bma-sidecar",
+    "bma-types",
+    "bma-vault",
+    "hex",
+    "http",
+    "serde_json",
+];
 
 fn dependencies(manifest: &str) -> Vec<String> {
     let mut names: Vec<String> = manifest

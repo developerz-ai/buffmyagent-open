@@ -38,9 +38,8 @@ use bma_egress::LocalMarks;
 use bma_exec::oauth::OAuthCustody;
 use bma_exec::{ExecRequest, Executor, HandleSink, Parts};
 use bma_resolve::{BwRegion, BwSource, Clock, HelperKeyring, Keyring, OpRegion, OpSource};
-use bma_resolve::{SealedItem, Source};
+use bma_resolve::{Opened, SealedItem, Source};
 use bma_types::{Code, ConnectionId, OrgId};
-use bma_vault::ItemKey;
 use bma_vault::hpke::KeyPair;
 
 pub use crate::exec_messages::{evict, exec, exec_bytes, oauth};
@@ -73,9 +72,9 @@ pub struct VaultKeyring {
 }
 
 impl Keyring for VaultKeyring {
-    fn item_key(&self, item: &SealedItem) -> Result<ItemKey, Code> {
+    fn open(&self, item: &SealedItem) -> Result<Opened, Code> {
         let writers = self.trust.writers();
-        HelperKeyring::new(&*self.vault, &writers).item_key(item)
+        HelperKeyring::new(&*self.vault, &writers).open(item)
     }
 }
 

@@ -58,6 +58,23 @@ fn admit_class(classified: &Classified, mode: Mode) -> Result<Class, Refusal> {
     }
 }
 
+/// The class the gate is told for `sql`, which ran as `class`. Under signed gates the statement
+/// is classed again by the rules of a write connection, whatever mode the row gives: the row is
+/// the app's, and under `read` a `SELECT` that calls a function stays `read`, while the
+/// function may do anything the database's read-only transaction does not stop. An unparsed
+/// statement could be a `DROP`: the gate sees it as destructive.
+pub(crate) fn gate_class(sql: &SqlRequest, class: Class, resolved: &Resolved) -> Class {
+    let class = if resolved.signed_gates.is_some() {
+        Class::from_name(&classify_for(sql.dialect, &sql.sql, Mode::Write).class)
+    } else {
+        class
+    };
+    match class {
+        Class::Unknown => Class::Destructive,
+        other => other,
+    }
+}
+
 /// Steps 2 to 6. The refusal, and once the canonical request was built, its hash.
 pub(crate) async fn build(
     exec: &Executor,

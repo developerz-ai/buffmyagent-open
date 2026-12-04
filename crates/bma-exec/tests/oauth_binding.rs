@@ -135,13 +135,13 @@ async fn a_dead_refresh_token_is_posted_once() {
     assert_eq!(refused.code, Code::SecretRevoked);
     assert_eq!(world.provider.refreshes.load(Ordering::SeqCst), 1);
     assert!(world.mcp.requests().is_empty());
-    // Forget still destroys it.
+    // Forget still destroys it, and tells the provider where the exchange recorded.
     let forgotten = bma_exec::oauth::forget(&world.exec, &by_ref(&reference, json!({})))
         .await
         .unwrap();
     assert_eq!(
         forgotten,
-        json!({ "forgotten": true, "revoked": false, "proxy_fallback": false })
+        json!({ "forgotten": true, "revoked": true, "proxy_fallback": false })
     );
 }
 
@@ -163,6 +163,7 @@ fn the_sealed_value_is_the_jcs_token_set_and_debug_prints_no_token() {
             version: 1,
         },
         revoked: false,
+        revocation_endpoint: None,
     };
     let sealed = set.sealed_value().unwrap();
     let expected = format!(
@@ -182,6 +183,22 @@ fn the_sealed_value_is_the_jcs_token_set_and_debug_prints_no_token() {
     )));
     let back = TokenSet::from_sealed_value(&revoked, set.resource.clone(), set.binding).unwrap();
     assert!(back.revoked);
+    // A recorded revocation endpoint is in its JCS place and reads back; `expected` above, the
+    // form of every set sealed before the field, reads back without one.
+    assert!(back.revocation_endpoint.is_none());
+    let recorded = TokenSet {
+        revocation_endpoint: Some(BoundUrl::parse(oauth_provider::REVOKE_URL).unwrap()),
+        ..set.revoked_copy()
+    };
+    let text = String::from_utf8(recorded.sealed_value().unwrap().to_vec()).unwrap();
+    assert!(text.contains(
+        r#"","revocation_endpoint":"https://auth.example.com/revoke","revoked":true,"scope""#
+    ));
+    let back = TokenSet::from_sealed_value(text.as_bytes(), set.resource.clone(), set.binding);
+    assert_eq!(
+        back.unwrap().revocation_endpoint.unwrap().as_str(),
+        oauth_provider::REVOKE_URL
+    );
     let wrong = br#"{"access_token":"a","extra":1}"#;
     let refused = TokenSet::from_sealed_value(wrong, set.resource.clone(), set.binding);
     assert_eq!(refused.unwrap_err().code, Code::SecretFormatUnsupported);

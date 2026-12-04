@@ -5,9 +5,9 @@
 //!   replica the result names, as the app does through the headless Service) while the
 //!   balancer points at B; sent to B it is not found.
 //! - An approval proof spent on A is refused as replayed on B, given a store both replicas share.
-//!   That store does not exist in production yet: the one `MemoryApprovals` here models slice
-//!   25's shared bucket, and this test is the model that slice wires in. Until then production
-//!   (`wiring::parts`) refuses every approval with nothing dialed (`tests/refusals.rs`).
+//!   The one `MemoryApprovals` here models it; the real one, the key store, is
+//!   `tests/signed_gate.rs`. Without a key service production (`wiring::parts`) refuses every
+//!   approval with nothing dialed (`tests/refusals.rs`).
 
 // Test helpers outside `#[test]` functions panic on a broken fixture, as the tests do.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -57,7 +57,7 @@ fn big_body() -> Vec<u8> {
     (0..BIG).map(|i| b'a' + (i % 26) as u8).collect()
 }
 
-/// Two replicas sharing one approval store (slice 25's model, not production's), behind a balancer on loopback, and the upstream.
+/// Two replicas sharing one approval store (a model of the key store), behind a balancer on loopback, and the upstream.
 async fn cluster() -> (std::net::SocketAddr, Server) {
     let pki = Pki::new();
     let upstream = Server::start(

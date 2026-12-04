@@ -9,10 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use axum::Router;
 use axum::body::Body;
 use bma_exec::{AllowAll, ApprovalStore, Executor, MemoryApprovals, MemoryHandles, Parts};
-use bma_resolve::{ManagedKeys, SealedItem};
+use bma_resolve::{ManagedKeys, Opened, SealedItem};
 use bma_sidecar::{AppState, AppTokens, ManagedKeyring, SystemClock, router};
 use bma_types::Code;
-use bma_vault::ItemKey;
 use http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -37,7 +36,7 @@ pub const ITEM: &str = "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f60";
 pub struct CountingKeys(pub AtomicUsize);
 
 impl ManagedKeys for CountingKeys {
-    fn data_key(&self, _item: &SealedItem) -> Result<ItemKey, Code> {
+    fn open_managed(&self, _item: &SealedItem) -> Result<Opened, Code> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Err(Code::SecretDecryptFailed)
     }

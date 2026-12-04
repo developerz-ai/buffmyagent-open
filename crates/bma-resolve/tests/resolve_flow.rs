@@ -7,13 +7,12 @@
 mod common;
 
 use bma_resolve::{
-    HelperKeyring, ManagedKeys, SealedItem, SecretControl, SidecarKeyring, VaultKind,
+    HelperKeyring, ManagedKeys, Opened, SealedItem, SecretControl, SidecarKeyring, VaultKind,
 };
 use std::cell::Cell;
 
 use bma_resolve::Keyring;
 use bma_types::Code;
-use bma_vault::ItemKey;
 use bma_vault::hpke::KeyPair;
 use common::flow::*;
 use common::*;
@@ -62,8 +61,8 @@ fn the_sealed_binding_wins_over_the_connection_row() {
 struct NoKeyService;
 
 impl ManagedKeys for NoKeyService {
-    fn data_key(&self, _item: &SealedItem) -> Result<ItemKey, Code> {
-        Ok(ItemKey::from_bytes(&[0; 32]).unwrap())
+    fn open_managed(&self, _item: &SealedItem) -> Result<Opened, Code> {
+        Err(Code::SecretRevoked)
     }
 }
 
@@ -107,9 +106,9 @@ fn each_executor_opens_only_its_own_vault() {
 struct Counting<'a>(&'a dyn Keyring, Cell<usize>);
 
 impl Keyring for Counting<'_> {
-    fn item_key(&self, item: &SealedItem) -> Result<ItemKey, Code> {
+    fn open(&self, item: &SealedItem) -> Result<Opened, Code> {
         self.1.set(self.1.get() + 1);
-        self.0.item_key(item)
+        self.0.open(item)
     }
 }
 

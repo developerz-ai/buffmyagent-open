@@ -17,8 +17,7 @@ use bma_exec::{ExecResult, Status};
 use bma_types::Code;
 use mcp_support::{body_of, executor, leaks, run};
 use oauth_provider::{
-    ACCESS_1, ACCESS_2, Provider, REFRESH_1, REFRESH_2, REVOKE_URL, World, by_ref, call, echo,
-    exchange_body,
+    ACCESS_1, ACCESS_2, Provider, REFRESH_1, REFRESH_2, World, by_ref, call, echo, exchange_body,
 };
 use serde_json::{Value, json};
 use support::{Net, Pki, Recorded, broker, reply};
@@ -70,8 +69,8 @@ async fn the_full_flow_answers_references_only() {
         resource[0].header("authorization"),
         Some(format!("Bearer {ACCESS_1}").as_str())
     );
-    // Forget: revoked at the token endpoint's host, then destroyed.
-    let forget = by_ref(&reference, json!({ "revocation_endpoint": REVOKE_URL }));
+    // Forget: revoked at the endpoint the exchange recorded, then destroyed.
+    let forget = by_ref(&reference, json!({}));
     let answer = bma_exec::oauth::forget(&world.exec, &forget).await.unwrap();
     assert_eq!(
         answer,
@@ -226,35 +225,6 @@ async fn google_shaped_answers_keep_the_refresh_token_and_map_invalid_grant() {
     assert_eq!(refused.cause, None);
 }
 
-/// Off the token endpoint's host, or not a URL at all.
-#[tokio::test]
-async fn a_bad_revocation_endpoint_is_never_dialed_and_the_set_is_forgotten() {
-    for endpoint in ["https://attacker.example.com/revoke", "not a url"] {
-        let world = World::new(Provider::new(3600, true), echo()).await;
-        let reference = secret_ref(&world.exchange().await);
-        let forget = by_ref(&reference, json!({ "revocation_endpoint": endpoint }));
-        let answer = bma_exec::oauth::forget(&world.exec, &forget).await.unwrap();
-        assert_eq!(
-            answer,
-            json!({ "forgotten": true, "revoked": false, "proxy_fallback": false }),
-            "{endpoint}"
-        );
-        assert_eq!(world.attacker.connections(), 0, "{endpoint}: never dialed");
-        assert_eq!(
-            world.auth.requests().len(),
-            1,
-            "{endpoint}: only the exchange, no revocation"
-        );
-        // The set is gone: a refresh of it finds nothing.
-        let refreshed = bma_exec::oauth::refresh(&world.exec, &by_ref(&reference, json!({}))).await;
-        assert_eq!(
-            refreshed.err().map(|refusal| refusal.code),
-            Some(Code::SecretNotFound),
-            "{endpoint}"
-        );
-    }
-}
-
 #[tokio::test]
 async fn forgetting_by_attempt_needs_no_reference() {
     let world = World::new(Provider::new(3600, true), echo()).await;
@@ -264,11 +234,13 @@ async fn forgetting_by_attempt_needs_no_reference() {
         "attempt": "attempt-0001",
     }))
     .unwrap();
+    // No binding item with the message: destroyed here, nothing posted to the provider.
     let answer = bma_exec::oauth::forget(&world.exec, &body).await.unwrap();
     assert_eq!(
         answer,
         json!({ "forgotten": true, "revoked": false, "proxy_fallback": false })
     );
+    assert_eq!(world.auth.requests().len(), 1);
 }
 
 #[tokio::test]

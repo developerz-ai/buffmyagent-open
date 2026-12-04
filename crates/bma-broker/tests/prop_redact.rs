@@ -2,9 +2,12 @@
 //! any chunking, no encoding of the secret comes out; a body without the secret comes out as is.
 //!
 //! The encodings are listed here from slice 05, step 5 (raw, base64, base64url with and without
-//! padding, percent-encoded, lower and upper hex), not taken from `redact.rs`.
+//! padding, percent-encoded, lower and upper hex) and from `spellings/` (every byte escaped, and
+//! the JSON strings a serializer writes), not taken from `redact.rs`.
 
 #![cfg(test)]
+
+mod spellings;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -24,7 +27,7 @@ fn percent(value: &[u8], upper: bool) -> Vec<u8> {
 }
 
 fn encodings(secret: &[u8]) -> Vec<Vec<u8>> {
-    vec![
+    let mut forms = vec![
         secret.to_vec(),
         STANDARD.encode(secret).into_bytes(),
         STANDARD_NO_PAD.encode(secret).into_bytes(),
@@ -34,7 +37,9 @@ fn encodings(secret: &[u8]) -> Vec<Vec<u8>> {
         percent(secret, true),
         hex::encode(secret).into_bytes(),
         hex::encode_upper(secret).into_bytes(),
-    ]
+    ];
+    forms.extend(spellings::escaped(secret));
+    forms
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -65,6 +70,8 @@ fn secret() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![
         prop::collection::vec(any::<u8>(), 8..=64),
         "[A-Za-z0-9_-]{8,48}".prop_map(String::into_bytes),
+        // Text a JSON serializer has something to escape in.
+        "[A-Za-z0-9<>&='\"/\\\\ é\u{2028}\n+-]{8,32}".prop_map(String::into_bytes),
     ]
     .prop_filter("no brackets", |s| !s.contains(&b'[') && !s.contains(&b']'))
 }
