@@ -10,7 +10,7 @@
 //! | `POST /v1/vault/activate`, `GET /v1/vault/active` | The pointer's swap, and reading it |
 //! | `POST /v1/vault/abandon` | Retires a candidate for good, or says it is the active one |
 //! | `POST /v1/vault/destroy` | Tombstones secrets, or a whole org and its key, inside a time budget (`vault/destroy.rs`) |
-//! | `POST /v1/vault/rotate-org` | A new org key, every data key re-wrapped |
+//! | `POST /v1/vault/rotate-org` | A new org key, every data key re-wrapped, inside a time budget, one per org per 5 minutes (`vault/rotate.rs`) |
 //! | `POST /v1/vault/regate` | A signed gate change, as a candidate of the next version |
 //! | `POST /v1/vault/release` | The value as HPKE ciphertext to a listed extension key |
 //! | `POST /v1/vault/sweep` | Deletes what no pointer names any more in one org (the keeper job) |
@@ -20,6 +20,7 @@
 
 pub mod destroy;
 mod metrics;
+pub mod rotate;
 pub mod sweep;
 pub mod wire;
 
@@ -37,19 +38,18 @@ use bma_managed::{
     ReleaseRequest, SealRequest,
 };
 use bma_types::{Code, ItemId, OrgId};
-use http::StatusCode;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::http::{ApiError, AppState, read_body};
+use crate::http::{ApiError, AppState, read_body_within};
 use crate::metrics::NO_KIND;
 use crate::outcome::outcome;
 use crate::routes::counted;
 pub use metrics::metrics_text;
 use wire::{
-    AbandonBody, ActivateBody, OrgBody, PointerAnswer, RegateBody, ReleaseBody, SealBody,
-    SealedAnswer, dk_id,
+    AbandonBody, ActivateBody, PointerAnswer, RegateBody, ReleaseBody, SealBody, SealedAnswer,
+    dk_id,
 };
 
 /// The largest body a vault route reads: an entry or an envelope is at most 192 KiB of plaintext.
@@ -64,7 +64,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/v1/vault/active", get(active))
         .route("/v1/vault/abandon", post(abandon))
         .route("/v1/vault/destroy", post(destroy::route))
-        .route("/v1/vault/rotate-org", post(rotate_org))
+        .route("/v1/vault/rotate-org", post(rotate::route))
         .route("/v1/vault/regate", post(regate))
         .route("/v1/vault/release", post(release))
         .route("/v1/vault/sweep", post(sweep::route))
@@ -146,16 +146,10 @@ where
     outcome(state, route, NO_KIND, started, answered)
 }
 
-/// A body of at most [`BODY_MAX`] as `T`, strictly. Only the category of a failure goes out.
+/// A body of at most [`BODY_MAX`] as `T`, strictly: the limit is counted as the body arrives,
+/// so nothing past 1 MiB is buffered. Only the category of a failure goes out.
 async fn parse<T: DeserializeOwned>(state: &AppState, body: Body) -> Result<T, ApiError> {
-    let bytes = read_body(body, state.body_timeout).await?;
-    if bytes.len() > BODY_MAX {
-        return Err(ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            Code::BrokerBodyTooLarge,
-            "over 1 MiB",
-        ));
-    }
+    let bytes = read_body_within(body, state.body_timeout, BODY_MAX, "over 1 MiB").await?;
     serde_json::from_slice(&bytes)
         .map_err(|error| ApiError::invalid(if error.is_data() { "shape" } else { "syntax" }))
 }
@@ -190,8 +184,11 @@ async fn seal(State(state): State<Arc<AppState>>, body: Body) -> Response {
 }
 
 /// `POST /v1/vault/activate`: `{ active: true, pointer }` when the pointer names this candidate
-/// now (also on a repeat), `{ active: false }` when it lost: another candidate won, the version
-/// or `expected` is not the next one, or the candidate was abandoned. Anything else is a refusal.
+/// now (also on a repeat while it is the active version), `{ active: false }` when the pointer
+/// says it lost: another candidate won or a later version is active, the version or `expected`
+/// is not the next one, or the candidate was abandoned. Anything else is a refusal, among them
+/// `X_SECRET_SOURCE_UNAVAILABLE` when the swap kept losing to writes that changed nothing: the
+/// candidate did not lose, and the same call again decides.
 async fn activate(State(state): State<Arc<AppState>>, body: Body) -> Response {
     let work = |vault: &ManagedVault, input: ActivateBody| {
         let activated = vault.activate(&ActivateRequest {
@@ -249,15 +246,6 @@ async fn active(State(state): State<Arc<AppState>>, RawQuery(query): RawQuery) -
         Ok(json!({ "pointer": pointer }))
     })
     .await
-}
-
-/// `POST /v1/vault/rotate-org`: `{ rewrapped, unreadable }`.
-async fn rotate_org(State(state): State<Arc<AppState>>, body: Body) -> Response {
-    let work = |vault: &ManagedVault, input: OrgBody| {
-        let report = vault.rotate_org(input.org)?;
-        Ok(json!({ "rewrapped": report.rewrapped, "unreadable": report.unreadable }))
-    };
-    run(&state, "vault_rotate_org", body, work).await
 }
 
 /// `POST /v1/vault/regate`: a candidate of the next version, which `activate` makes take effect.

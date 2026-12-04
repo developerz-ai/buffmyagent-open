@@ -228,10 +228,10 @@ mod managed_refresh_race {
     /// write under `prefix` while A stores its own version 2 to the end.
     async fn raced(prefix: &'static str) {
         let two = Arc::new(TwoReplicas::new());
-        let slot = TokenSlot {
-            org: OrgId::from_u128(1),
-            secret: ItemId::from_u128(40),
-        };
+        let slot = TokenSlot::from_digest(
+            OrgId::from_u128(1),
+            ItemId::from_u128(40).as_u128().to_be_bytes(),
+        );
         let [a1, _, a2, r2] = tokens();
         assert_eq!(two.world.a.vault.put_tokens(slot, None, seal(&a1)), Ok(1));
         let stalled = Interposed::over(two.world.b.keys.clone());
@@ -258,7 +258,7 @@ mod managed_refresh_race {
                 "{prefix}"
             );
         }
-        let read = pointer(&two.a, slot.org, slot.secret).await.unwrap();
+        let read = pointer(&two.a, slot.org(), slot.secret()).await.unwrap();
         assert_eq!(read["version"], 2, "{prefix}: {read}");
         assert_eq!(
             names(&two.a, "oauth/").len(),

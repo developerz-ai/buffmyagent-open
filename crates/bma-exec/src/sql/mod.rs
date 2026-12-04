@@ -212,6 +212,7 @@ async fn prepare(
             list_hash: list_hash.as_deref(),
             body: None,
             signed_gates: resolved.signed_gates.as_ref(),
+            header_names: &[],
         })
         .map_err(with_hash)?;
     crate::hooks::spend_approval(exec, request, Code::SqlTimeout)

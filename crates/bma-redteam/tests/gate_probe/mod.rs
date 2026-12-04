@@ -233,6 +233,7 @@ impl Gates {
             list_hash: None,
             body,
             signed_gates: signed,
+            header_names: &[],
         };
         let on_helper = decision(self.helper.check(&input(theirs.as_ref(), None)));
         let on_sidecar = decision(

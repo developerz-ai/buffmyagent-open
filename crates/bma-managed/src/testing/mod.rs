@@ -7,7 +7,7 @@
 mod approver;
 mod interpose;
 
-pub use approver::{Approver, gate_change};
+pub use approver::{Approver, gate_change, gate_change_until};
 pub use interpose::Interposed;
 
 use std::path::{Path, PathBuf};
@@ -52,6 +52,11 @@ impl TestClock {
     #[must_use]
     pub fn now(&self) -> u64 {
         self.0.load(Ordering::SeqCst)
+    }
+
+    /// Sets the clock: back, for a replica whose clock is behind the others'.
+    pub fn set(&self, now: u64) {
+        self.0.store(now, Ordering::SeqCst);
     }
 
     /// Moves the clock forward.

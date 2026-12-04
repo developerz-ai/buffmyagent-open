@@ -63,12 +63,7 @@ pub fn slot(key: &TokenKey, generation: u32) -> Result<TokenSlot, Code> {
     let digest = Sha256::digest(text.as_bytes());
     let mut id = [0u8; 16];
     id.copy_from_slice(&digest[..16]);
-    id[6] = (id[6] & 0x0f) | 0x80;
-    id[8] = (id[8] & 0x3f) | 0x80;
-    Ok(TokenSlot {
-        org: key.org,
-        secret: ItemId::from_u128(u128::from_be_bytes(id)),
-    })
+    Ok(TokenSlot::from_digest(key.org, id))
 }
 
 /// The executor's token vault on the managed vault. See the module comment.
@@ -137,7 +132,7 @@ impl Slots<'_> {
             let slot = slot(self.key, generation)?;
             let destroyed = self
                 .vault
-                .active(slot.org, slot.secret)?
+                .active(slot.org(), slot.secret())?
                 .is_some_and(|pointer| pointer.state == PointerState::Destroyed);
             if !destroyed {
                 if generation != from {

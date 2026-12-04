@@ -13,11 +13,12 @@ use bma_vault::managed::{
     open_entry, peek_envelope, seal_envelope, wrap_data_key,
 };
 
-use crate::ManagedVault;
 use crate::gate_classes::{Refused, check_classes};
 use crate::metrics::bump;
+use crate::names::not_custody;
 use crate::orgkey_object::OrgKeys;
 use crate::store::{Put, root_version_of};
+use crate::{ManagedVault, dk_object};
 
 /// How often a candidate is wrapped again when the org key keeps moving under the seal.
 const FOLLOW_ATTEMPTS: usize = 3;
@@ -50,6 +51,7 @@ impl ManagedVault {
     ///
     /// # Errors
     ///
+    /// `X_SECRET_REFERENCE_INVALID` for an id of OAuth custody ([`crate::names::is_custody_id`]);
     /// `X_SECRET_ENTRY_KEY_STALE` for an entry key this sidecar does not hold;
     /// `X_SECRET_DECRYPT_FAILED` when the entry does not open for this org, secret, version and
     /// key id; `X_SECRET_EXPIRED` for an entry typed too long ago; `X_SECRET_VALUE_INVALID`
@@ -57,6 +59,7 @@ impl ManagedVault {
     /// ([`crate::UNREACHABLE_CLASS`]); `X_BROKER_REQUEST_REPLAYED` for an entry sealed before;
     /// and as [`Self::seal_internal`].
     pub fn seal(&self, request: &SealRequest<'_>) -> Result<Sealed, Refused> {
+        not_custody(request.address.secret)?;
         let key = self.entry_key(request.key_id)?;
         let info = EntryInfo {
             address: request.address,
@@ -139,9 +142,13 @@ impl ManagedVault {
         })?;
         let aad_sha256 = peek_envelope(&envelope)?.aad_sha256;
         let name = data_key_object(address, &dk_id)?;
-        match self.store.put(&name, &wrapped, Precondition::CreateOnly)? {
+        // The candidate's age counts from here, whatever re-wraps it later (`dk_object.rs`).
+        let sealed_at = self.now();
+        let stored = dk_object::encode(sealed_at, &wrapped);
+        match self.store.put(&name, &stored, Precondition::CreateOnly)? {
             Put::Done(written) => {
-                self.follow_rotation(address, &name, &data_key, &keys, written)?;
+                let candidate = (name.as_str(), &data_key, sealed_at);
+                self.follow_rotation(address, candidate, &keys, written)?;
                 bump(&self.metrics.seals);
                 Ok(Sealed {
                     envelope,
@@ -162,8 +169,7 @@ impl ManagedVault {
     fn follow_rotation(
         &self,
         address: &ManagedAddress,
-        name: &str,
-        data_key: &DataKey,
+        (name, data_key, sealed_at): (&str, &DataKey, u64),
         sealed_under: &OrgKeys,
         mut written: Generation,
     ) -> Result<(), Code> {
@@ -173,9 +179,10 @@ impl ManagedVault {
         for _ in 0..FOLLOW_ATTEMPTS {
             let wrapped =
                 self.random(|random| wrap_data_key(&keys.current, address, data_key, random))?;
+            let stored = dk_object::encode(sealed_at, &wrapped);
             match self
                 .store
-                .put(name, &wrapped, Precondition::Matches(written))?
+                .put(name, &stored, Precondition::Matches(written))?
             {
                 Put::Done(generation) => written = generation,
                 // The rotation's own pass wrapped it first.

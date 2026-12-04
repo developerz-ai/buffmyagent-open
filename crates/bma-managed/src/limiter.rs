@@ -7,9 +7,10 @@
 //! - A load that failed. The org's 10 s start when its key was unwrapped ([`UnwrapLimiter::loaded`]),
 //!   so one key service timeout does not lock an org out with no key in memory.
 //! - A reload because `orgkeys/<org>` moved in the store (a rotation or a root re-wrap on another
-//!   replica). Only a sidecar writes that object, so the app cannot ask for these one by one,
-//!   and a writer that has to wrap under the key of the moment cannot wait 10 s for it. They
-//!   still count toward the 20 a second.
+//!   replica). Only a sidecar writes that object, and the one write the app can ask for, an org
+//!   key rotation, is held to one per org per `rotate_interval_secs` by its lease (`rotate.rs`):
+//!   the app cannot ask for these one by one. A writer that has to wrap under the key of the
+//!   moment cannot wait 10 s for it. They still count toward the 20 a second.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

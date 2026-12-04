@@ -23,13 +23,17 @@ pub enum KeyError {
 }
 
 impl KeyError {
-    /// The refusal code a caller reports: [`Code::SecretSourceUnavailable`] when the service is
-    /// unavailable, [`Code::SecretDecryptFailed`] otherwise.
+    /// The refusal code a caller reports: [`Code::SecretSourceUnavailable`] when the service
+    /// is unavailable or refuses this identity, [`Code::SecretDecryptFailed`] otherwise.
+    ///
+    /// A refused identity (HTTP 403) is an outage of the source, not a statement about a key:
+    /// callers read `X_SECRET_DECRYPT_FAILED` as "this key is gone or does not open", and an
+    /// access policy that broke must never look like that.
     #[must_use]
     pub fn code(&self) -> Code {
         match self {
-            KeyError::Unavailable => Code::SecretSourceUnavailable,
-            KeyError::Conflict | KeyError::Denied | KeyError::Invalid => Code::SecretDecryptFailed,
+            KeyError::Unavailable | KeyError::Denied => Code::SecretSourceUnavailable,
+            KeyError::Conflict | KeyError::Invalid => Code::SecretDecryptFailed,
         }
     }
 }
@@ -40,8 +44,11 @@ mod tests {
 
     #[test]
     fn each_error_has_its_code() {
-        assert_eq!(KeyError::Unavailable.code(), Code::SecretSourceUnavailable);
-        for error in [KeyError::Conflict, KeyError::Denied, KeyError::Invalid] {
+        // A refused identity is never "the key is gone".
+        for error in [KeyError::Unavailable, KeyError::Denied] {
+            assert_eq!(error.code(), Code::SecretSourceUnavailable);
+        }
+        for error in [KeyError::Conflict, KeyError::Invalid] {
             assert_eq!(error.code(), Code::SecretDecryptFailed);
         }
     }

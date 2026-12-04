@@ -6,7 +6,7 @@
 //!
 //! | Helper | Here |
 //! |---|---|
-//! | `gates.json` | The built-in human-required rules whose class the envelope lists, without their connection preconditions, plus an HTTP `DELETE` rule for `destroy_data` ([`gate_set`]). A listed class no built-in rule has gates every call: a set this build cannot read never passes silently |
+//! | `gates.json` | The built-in human-required rules whose class the envelope lists, read for one secret: `payment` and `production_deploy` gate every call that is not a read, `destroy_data` destructive SQL, an HTTP `DELETE`, a method-override header and every MCP message ([`gate_set`]). A listed class no built-in rule has gates every call: a set this build cannot read never passes silently |
 //! | `pins.json` | The envelope's key fingerprints. A public key arrives with the proof (`approval.keys`, SPKI DER in base64url) and counts only if its SHA-256 is listed |
 //! | relayed consent | Never enough: every matching call needs a valid proof |
 //! | `consumed.redb` | The key store every replica shares, written by the executor's approval store right after this gate ([`crate::approvals`]) |
@@ -37,7 +37,10 @@ use bma_types::Code;
 use bma_vault::managed::SignedGates;
 use serde_json::Value;
 
-pub use crate::gate_rules::{DESTROY_CLASS, HTTP_DELETE, UNKNOWN_CLASS, gate_set};
+pub use crate::gate_rules::{
+    DEPLOY_CLASS, DESTROY_CLASS, HTTP_DELETE, HTTP_OVERRIDE, MCP_ANY, METHOD_OVERRIDE_HEADERS,
+    UNKNOWN_CLASS, gate_set,
+};
 
 /// The most public keys one approval may carry: one per signature a proof may hold.
 pub const MAX_KEYS: usize = bma_approval::approvers::MAX_SIGNATURES;
@@ -92,7 +95,7 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Facts {
                 .unwrap_or_default()
                 .to_ascii_lowercase(),
             path: path.split(['?', '#']).next().unwrap_or("/").to_owned(),
-            header_names: Vec::new(),
+            header_names: input.header_names.to_vec(),
         }
     });
     let sql = (kind == "sql").then(|| SqlFacts {

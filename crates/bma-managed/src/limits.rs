@@ -46,6 +46,11 @@ pub struct Limits {
     /// (`bma_approval::ledger::CLOCK_SKEW`) plus 3 minutes. Two replicas whose clocks differ by
     /// less than this never disagree on whether a spent nonce may be forgotten.
     pub clock_margin_secs: u64,
+    /// The least time between two rotations of one org's key, in seconds (5 minutes): how long
+    /// the lease `locks/<org>/rotate` is kept after a rotation finished. A rotation makes every
+    /// other replica load the org's key again outside the per-org unwrap rule, so the app may
+    /// not ask for them one after the other.
+    pub rotate_interval_secs: u64,
     /// Objects per listing page the sweep reads (1 to `bma_keysvc::MAX_PAGE`: 1000).
     pub sweep_page_size: usize,
     /// Pages the sweep reads per prefix in one run (10). The next run goes on from where this
@@ -66,6 +71,7 @@ impl Default for Limits {
             entry_future_skew_secs: 86_400,
             once_max_ttl_secs: 86_400,
             clock_margin_secs: 300,
+            rotate_interval_secs: 300,
             sweep_page_size: 1000,
             sweep_pages: 10,
         }

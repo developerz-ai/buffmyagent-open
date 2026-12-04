@@ -227,6 +227,7 @@ pub fn vectors() -> Value {
         address: here(),
         signed_gates: Some(gates()),
         nonce: "gate-change-0001".into(),
+        exp: 1_900_000_600,
     };
     let signed = root().sign(certificate()).unwrap();
     let entry_plain = envelope_text(&envelope);

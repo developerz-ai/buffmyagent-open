@@ -21,7 +21,10 @@ fn the_exchange_sends_the_projected_token_and_the_api_gets_the_bearer() {
     let (keys, _) = service(dir.path(), local.clone());
     keys.ready().unwrap();
     let seen = local.google.seen();
-    assert_eq!(seen.len(), 2);
+    // The exchange, the root key probe, the bucket read.
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[2].host, "storage.googleapis.com");
+    assert_eq!(seen[2].bearer.as_deref(), Some("access-1"));
     let exchange = &seen[0];
     assert_eq!(
         (
@@ -116,12 +119,14 @@ fn a_401_refreshes_the_token_once() {
         [
             "sts.googleapis.com",
             "cloudkms.googleapis.com",
+            "storage.googleapis.com",
             "cloudkms.googleapis.com",
             "sts.googleapis.com",
-            "cloudkms.googleapis.com"
+            "cloudkms.googleapis.com",
+            "storage.googleapis.com"
         ]
     );
-    assert_eq!(seen[4].bearer.as_deref(), Some("access-2"));
+    assert_eq!(seen[5].bearer.as_deref(), Some("access-2"));
     local.script("cloudkms.googleapis.com", 401, "{}");
     local.script("cloudkms.googleapis.com", 401, "{}");
     assert_eq!(keys.ready(), Err(KeyError::Denied));

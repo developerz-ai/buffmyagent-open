@@ -48,7 +48,7 @@ rustls = { workspace = true }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 bma-sidecar = { path = "../../bins/bma-sidecar", features = ["testing"] }
 bma-managed = { path = "../bma-managed", features = ["testing"] }
-bma-keysvc = { path = "../bma-keysvc" }
+bma-keysvc = { path = "../bma-keysvc", features = ["fake"] }
 bma-types = { workspace = true }
 bma-vault = { workspace = true }
 axum = { workspace = true }

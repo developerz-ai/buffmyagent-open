@@ -1,7 +1,7 @@
 //! Single use across replicas: a create-only object per nonce. The first writer wins on any
 //! replica; every later one is refused. This is the shared approval store of the sidecar's
-//! replicas (an approval replayed on a second replica is refused there), and the once-per-call-id
-//! rule of `release`.
+//! replicas (an approval replayed on a second replica is refused there), the once-per-call-id
+//! rule of `release`, and the once-per-statement rule of `regate`.
 
 use bma_keysvc::Precondition;
 use bma_types::{Code, OrgId};

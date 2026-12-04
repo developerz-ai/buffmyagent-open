@@ -142,6 +142,10 @@ where
     // 7. The gate. 7b, spending an approval's nonce, is the caller's: `mcp_http` holds its
     // session first, so a full session pool keeps the approval (review round 3, R3-3).
     let tags = resolved.as_ref().map(|r| r.tags.as_slice()).unwrap_or(&[]);
+    let header_names: Vec<String> = headers
+        .iter()
+        .map(|(name, _)| name.to_ascii_lowercase())
+        .collect();
     let gate = exec
         .parts
         .gate
@@ -155,6 +159,7 @@ where
             list_hash: list_hash.as_deref(),
             body: Some(&body),
             signed_gates: resolved.as_ref().and_then(|r| r.signed_gates.as_ref()),
+            header_names: &header_names,
         })
         .map_err(with_hash)?;
     Ok(Prepared {

@@ -9,7 +9,9 @@
 use bma_approval::GateSet;
 use bma_canon::{RequestContext, http_request};
 use bma_exec::GateInput;
-use bma_sidecar::gate::{HTTP_DELETE, UNKNOWN_CLASS, facts_of, gate_set};
+use bma_sidecar::gate::{
+    HTTP_DELETE, HTTP_OVERRIDE, MCP_ANY, METHOD_OVERRIDE_HEADERS, UNKNOWN_CLASS, facts_of, gate_set,
+};
 use bma_sidecar::testing::{AGENT, CONNECTION, PROJECT, b64};
 use bma_vault::managed::SignedGates;
 use serde_json::json;
@@ -24,6 +26,18 @@ fn gated_by(
     method: &str,
     url: &str,
     class: Option<&str>,
+) -> Option<Vec<String>> {
+    gated_with(set, kind, method, url, class, &[])
+}
+
+/// [`gated_by`] for a call that carries the headers `header_names`.
+fn gated_with(
+    set: &GateSet,
+    kind: &str,
+    method: &str,
+    url: &str,
+    class: Option<&str>,
+    header_names: &[String],
 ) -> Option<Vec<String>> {
     let call = json!({
         "v": 1, "id": "01000000000000000000000001", "org": ORG,
@@ -53,6 +67,7 @@ fn gated_by(
         list_hash: None,
         body: None,
         signed_gates: None,
+        header_names,
     };
     set.requirement(&facts_of(&input, 42))
         .map(|needed| needed.rules)
@@ -64,7 +79,6 @@ fn sealed(classes: &[&str]) -> GateSet {
 }
 
 const API: &str = "https://api.example.com/v1/charges";
-const DEPLOY: &str = "https://api.example.com/v1/deploys/7";
 const DB: &str = "https://db.example.com/";
 
 #[test]
@@ -88,12 +102,34 @@ fn payment_gates_every_write_of_the_secret_whatever_its_tags() {
     assert_eq!(gated_by(&set, "sql", "POST", DB, Some("read")), None);
 }
 
+/// Review round 2 (B1): the deploy rule used to ask for a path segment named `deploys`, and the
+/// path is the caller's text: `%64eploys`, `deploys.json` and `deploys;v=1` reach the same
+/// handler upstream and matched nothing here. Now the class gates every call that is not a
+/// read, as `payment` does, so no spelling of a path decides.
 #[test]
-fn production_deploy_gates_a_write_to_a_deploy_path_with_no_environment_told() {
+fn production_deploy_gates_every_write_of_the_secret_whatever_the_path_spells() {
     let set = sealed(&["production_deploy"]);
-    assert!(gated_by(&set, "http", "POST", DEPLOY, None).is_some());
-    assert_eq!(gated_by(&set, "http", "GET", DEPLOY, None), None);
-    assert_eq!(gated_by(&set, "http", "POST", API, None), None);
+    for path in [
+        "/v1/deploys/7",
+        "/v1/%64eploys",
+        "/v1/deploys.json",
+        "/v1/deploys;v=1",
+        "/v1/de%70loys/7",
+        "/v1/charges",
+        "/",
+    ] {
+        let url = format!("https://api.example.com{path}");
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            assert!(
+                gated_by(&set, "http", method, &url, None).is_some(),
+                "{method} {path}"
+            );
+        }
+        assert_eq!(gated_by(&set, "http", "GET", &url, None), None, "{path}");
+    }
+    assert!(gated_by(&set, "mcp_http", "POST", API, None).is_some());
+    assert!(gated_by(&set, "sql", "POST", DB, Some("write")).is_some());
+    assert_eq!(gated_by(&set, "sql", "POST", DB, Some("read")), None);
 }
 
 #[test]
@@ -109,12 +145,46 @@ fn destroy_data_gates_destructive_sql_and_an_http_delete() {
             "{class}"
         );
     }
-    // Not gated by this class: a write that deletes nothing, a read, and an MCP call, whose
-    // effect the sidecar cannot read (seal `payment` to gate every MCP call of a secret).
+    // Not gated by this class: a write that deletes nothing, and a read.
     assert_eq!(gated_by(&set, "http", "POST", API, None), None);
     assert_eq!(gated_by(&set, "sql", "POST", DB, Some("write")), None);
     assert_eq!(gated_by(&set, "sql", "POST", DB, Some("read")), None);
-    assert_eq!(gated_by(&set, "mcp_http", "POST", API, None), None);
+}
+
+/// Review round 2 (B2): `POST` with `X-HTTP-Method-Override: DELETE` is a delete on many
+/// servers, and the gate saw a write.
+#[test]
+fn destroy_data_gates_a_call_that_carries_a_method_override_header() {
+    let set = sealed(&["destroy_data"]);
+    for name in METHOD_OVERRIDE_HEADERS {
+        for method in ["POST", "GET", "PUT"] {
+            let names = ["accept".to_owned(), name.to_owned()];
+            assert_eq!(
+                gated_with(&set, "http", method, API, None, &names),
+                Some(vec![HTTP_OVERRIDE.to_owned()]),
+                "{method} {name}"
+            );
+        }
+    }
+    let plain = ["accept".to_owned(), "x-request-id".to_owned()];
+    assert_eq!(gated_with(&set, "http", "POST", API, None, &plain), None);
+}
+
+/// Review round 2 (B4): a class sealed on an MCP connector used to match nothing, a switch that
+/// looked on and gated nothing. Every MCP message through the secret now needs a proof.
+#[test]
+fn destroy_data_gates_every_mcp_message_of_the_secret() {
+    let set = sealed(&["destroy_data"]);
+    assert_eq!(
+        gated_by(&set, "mcp_http", "POST", API, None),
+        Some(vec![MCP_ANY.to_owned()])
+    );
+    for class in ["payment", "production_deploy"] {
+        assert!(
+            gated_by(&sealed(&[class]), "mcp_http", "POST", API, None).is_some(),
+            "{class}"
+        );
+    }
 }
 
 #[test]

@@ -17,9 +17,10 @@ fn count(world: &World, prefix: &str) -> usize {
     world.a.keys.list(prefix).unwrap().len()
 }
 
-/// The race: the sweep finds an old candidate C that the pointer does not name; a rotation on
-/// another replica re-wraps C (young again) and an activation names it, all before the sweep
-/// gets to its first write. The sweep's fence is a compare-and-swap on the pointer it read, so it
+/// The race: the sweep finds an old candidate C that the pointer does not name; a replica whose
+/// clock is behind still takes C as inside its window and an activation there names it, all
+/// before the sweep gets to its first write. (A rotation no longer makes a candidate young: its
+/// age is the seal time it carries.) The sweep's fence is a compare-and-swap on the pointer it read, so it
 /// loses, and C is spared: the pointer must not end up naming a deleted key.
 #[test]
 fn the_sweep_spares_a_candidate_rewrapped_and_activated_after_its_listing() {
@@ -33,9 +34,12 @@ fn the_sweep_spares_a_candidate_rewrapped_and_activated_after_its_listing() {
     let sweeper = world.vault_over(stalled.clone());
     let (other, winner) = (world.clone(), candidate.clone());
     stalled.before_put("abandoned/", move || {
-        let rotated = other.b.vault.rotate_org(at.org).unwrap();
-        assert_eq!(rotated.rewrapped, 1);
+        let late = other.clock.now();
+        other
+            .clock
+            .set(late - Limits::default().candidate_ttl_secs + 60);
         other.b.vault.activate(&activation(at, &winner)).unwrap();
+        other.clock.set(late);
     });
     let report = sweeper.sweep(None).unwrap();
 
@@ -68,15 +72,13 @@ fn a_candidate_the_sweep_fenced_can_never_activate() {
     let candidate = world.seal(&world.a, v2, &plain(VALUE, world.clock.now()));
     world.clock.advance(Limits::default().candidate_ttl_secs);
 
-    // The slow activation: it read the pointer and checked the candidate's age long ago (here:
-    // a rotation made the candidate young again), and gets to its swap only while the sweep is
-    // between its fence and its delete.
+    // The slow activation gets to the candidate only while the sweep is between its fence and
+    // its delete: it finds the tombstone before it looks at the candidate's age.
     let stalled = Interposed::over(world.a.keys.clone());
     let sweeper = world.vault_over(stalled.clone());
     let (other, late) = (world.clone(), candidate.clone());
     let (send, activated) = mpsc::channel();
     stalled.before_delete("dk/", move || {
-        other.b.vault.rotate_org(v2.org).unwrap();
         send.send(other.b.vault.activate(&activation(v2, &late)))
             .unwrap();
     });

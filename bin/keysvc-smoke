@@ -8,7 +8,8 @@
 # current root key version; wrap and unwrap with additional data; unwrap with other additional
 # data refused; create-only twice (the second refused); compare-and-swap with a stale generation
 # (refused) and the current one; conditional reads (unchanged, changed, missing); a listing;
-# delete twice. See docs/key-service.md.
+# delete twice. The real run then reads the bucket's configuration with the operator's gcloud and
+# fails when object versioning or soft delete is on. See docs/key-service.md.
 #
 # The real run reads its settings from the environment (the same names the broker pod gets):
 #   BROKER_KEYS_LOCATION, BROKER_KEYS_KEY_RING, BROKER_KEYS_KEY, BROKER_KEYS_BUCKET,
@@ -43,7 +44,8 @@ use_pinned_tools
 need cargo od
 
 prefix="smoke/$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')/"
-run=(cargo run --quiet --locked -p bma-keysvc --example keysvc_smoke --)
+# The example holds both services, so it is built with the fake: a development tool, never shipped.
+run=(cargo run --quiet --locked -p bma-keysvc --features fake --example keysvc_smoke --)
 
 if [ "$mode" = fake ]; then
   dir="$(mktemp -d)"
@@ -69,9 +71,43 @@ else
   fi
 fi
 
+# The real bucket must keep nothing of a deleted object: deleting is how the vault destroys a key
+# (docs/key-service.md, "The bucket must forget what is deleted"). The adapter's identity cannot
+# read the bucket's configuration, so the operator's own gcloud does, when it is there. Prints
+# what it found; exit 1 when versioning or soft delete is on.
+bucket_forgets() {
+  if ! command -v gcloud >/dev/null 2>&1; then
+    echo 'keysvc-smoke: NOT CHECKED: gcloud is missing. Confirm by hand that the bucket has object versioning off and soft delete off (softDeletePolicy.retentionDurationSeconds 0).' >&2
+    return 0
+  fi
+  local found
+  if ! found="$(gcloud storage buckets describe "gs://$BROKER_KEYS_BUCKET" --project "$project" \
+    --format='value(versioning.enabled,soft_delete_policy.retentionDurationSeconds)' 2>/dev/null)"; then
+    echo 'keysvc-smoke: NOT CHECKED: gcloud could not describe the bucket with your identity. Confirm versioning and soft delete are off by hand.' >&2
+    return 0
+  fi
+  local versioning retention
+  versioning="$(printf '%s' "$found" | cut -f1)"
+  retention="$(printf '%s' "$found" | cut -f2)"
+  if [ "$versioning" = True ] || [ "$versioning" = true ]; then
+    echo 'keysvc-smoke: FAILED: the bucket has object versioning on: a deleted key stays as a noncurrent version' >&2
+    return 1
+  fi
+  case "$retention" in
+    ''|0|0s) echo 'keysvc-smoke: the bucket keeps nothing of a deleted object (versioning off, soft delete off)' ;;
+    *)
+      echo "keysvc-smoke: FAILED: the bucket has soft delete on ($retention s): a deleted key can be restored" >&2
+      return 1
+      ;;
+  esac
+}
+
 set +e
 "${run[@]}" "${exec_args[@]}"
 code=$?
+if [ "$code" -eq 0 ] && [ "$mode" = gcp ]; then
+  bucket_forgets || code=1
+fi
 set -e
 case "$code" in
   0) echo "keysvc-smoke: passed ($mode)" ;;

@@ -29,7 +29,7 @@
     "plain": "{\"binding\":{\"allow_private\":false,\"hosts\":[\"api.example.com\"],\"ports\":[443]},\"entered_at\":1893456000,\"entered_by\":\"0192f0c0-4444-7000-8000-000000000004\",\"entry_nonce\":\"AAECAwQFBgcICQoLDA0ODw\",\"extension_keys_sha256\":[\"8c42b3e0810ee3aaeaaa5f18a33767c2fb179bd5c6b4ac1eb869bcaab92cf59f\"],\"inject\":{\"kind\":\"header\",\"name\":\"x-api-key\",\"prefix\":\"\"},\"signed_gates\":null,\"tags\":[\"billing-api\"],\"value\":\"bm90LWEtcmVhbC10b2tlbi0wMDAx\"}"
   },
   "format": 2,
-  "gate_change": "{\"ctx\":\"bma.managed-gate-change.v1\",\"nonce\":\"gate-change-0001\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"secret\":\"0192f0c0-7777-7000-8000-000000000007\",\"signed_gates\":{\"approver_keys_sha256\":[\"d434736bf7eeaf42e991f4ffa1b1c2f5cc520592351356442773741addf020cd\"],\"classes\":[\"destroy_data\",\"payment\"]},\"version\":3}",
+  "gate_change": "{\"ctx\":\"bma.managed-gate-change.v1\",\"exp\":1900000600,\"nonce\":\"gate-change-0001\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"secret\":\"0192f0c0-7777-7000-8000-000000000007\",\"signed_gates\":{\"approver_keys_sha256\":[\"d434736bf7eeaf42e991f4ffa1b1c2f5cc520592351356442773741addf020cd\"],\"classes\":[\"destroy_data\",\"payment\"]},\"version\":3}",
   "inputs": {
     "data_key": "3232323232323232323232323232323232323232323232323232323232323232",
     "dk_id": "33333333333333333333333333333333",

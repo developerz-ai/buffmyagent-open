@@ -159,3 +159,35 @@ fn keys_leave_memory_after_five_minutes_whichever_org_is_used_next() {
     world.b.vault.open_managed(&second).unwrap();
     assert_eq!(world.b.vault.metrics().data_key_cache_hits, 1);
 }
+
+/// Review round 2 (A7): a thread that read `orgkeys/<org>` before a rotation moved it, and gets
+/// to load it after another thread loaded the newer object, takes the keys in memory. It used to
+/// be refused `X_HELPER_BUSY` by the per-org rule while current keys sat in memory.
+#[test]
+fn a_reader_with_a_stale_read_takes_the_newer_keys_another_thread_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = Arc::new(World::open(dir.path()));
+    let now = world.clock.now();
+    let (first, second) = (address(1, 7, 1), address(1, 8, 1));
+    let one = world.seal_active(&world.a, first, &plain(VALUE, now));
+    let two = world.seal_active(&world.a, second, &plain(VALUE, now));
+    world.clock.advance(60);
+
+    let stalled = Interposed::over(world.b.keys.clone());
+    let reader = Arc::new(world.vault_over(stalled.clone()));
+    let (other, inner, used) = (world.clone(), reader.clone(), item(second, &two.envelope));
+    // Right after the reader's own read of the org key object: a rotation starts on another
+    // replica (the object moves), and a second call on this replica loads the moved object.
+    stalled.after_get("orgkeys/", move || {
+        let started = other
+            .a
+            .vault
+            .rotate_org_while(second.org, &|| false)
+            .unwrap();
+        assert!(!started.complete);
+        assert!(inner.open_managed(&used).is_ok());
+    });
+    let opened = reader.open_managed(&item(first, &one.envelope));
+    assert!(opened.is_ok(), "{:?}", opened.err());
+    assert_eq!(reader.metrics().rate_limited, 0);
+}

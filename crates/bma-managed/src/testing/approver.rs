@@ -45,13 +45,25 @@ impl Approver {
     }
 }
 
-/// The statement that changes the gates of the secret at `address` (its current version).
+/// The statement that changes the gates of the secret at `address` (its current version), good
+/// for the first hour of a test world.
 #[must_use]
 pub fn gate_change(address: ManagedAddress, signed_gates: Option<SignedGates>) -> Vec<u8> {
+    gate_change_until(address, signed_gates, super::START + 3600)
+}
+
+/// [`gate_change`] that expires at `exp` (Unix seconds).
+#[must_use]
+pub fn gate_change_until(
+    address: ManagedAddress,
+    signed_gates: Option<SignedGates>,
+    exp: u64,
+) -> Vec<u8> {
     GateChange {
         address,
         signed_gates,
         nonce: new_entry_nonce(&mut OsRandom).unwrap(),
+        exp,
     }
     .to_bytes()
     .unwrap()

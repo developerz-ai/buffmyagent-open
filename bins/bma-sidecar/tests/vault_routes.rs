@@ -144,7 +144,13 @@ async fn destroy_rotate_and_sweep() {
         .await;
     let org = json!({ "org": first.org });
     let rotated = two.b.outcome("/v1/vault/rotate-org", &org).await.unwrap();
-    assert_eq!(rotated, json!({ "rewrapped": 2, "unreadable": 0 }));
+    assert_eq!(
+        rotated,
+        json!({ "rewrapped": 2, "unreadable": 0, "complete": true })
+    );
+    // One rotation per org per 5 minutes, whichever replica is asked (review round 2, A8).
+    let again = two.a.outcome("/v1/vault/rotate-org", &org).await;
+    assert_eq!(code(again), "X_HELPER_BUSY");
     let unknown = json!({ "org": address(9, 1, 1).org });
     let refused = two.b.outcome("/v1/vault/rotate-org", &unknown).await;
     assert_eq!(code(refused), "X_SECRET_NOT_FOUND");
@@ -240,4 +246,49 @@ async fn readyz_follows_the_key_service_and_metrics_count_the_vault() {
     );
     let org = address(1, 7, 1).org.to_string();
     assert!(!text.contains(&org), "an org id in metrics");
+}
+
+/// Review round 2 (B10): `/readyz` needs no bearer. Probes that arrive together while the answer
+/// is old ask the key service once, not once each.
+#[tokio::test(flavor = "multi_thread")]
+async fn probes_that_arrive_together_ask_the_key_service_once() {
+    let two = TwoReplicas::new();
+    two.a.keys.reset_counts();
+    let probes: Vec<_> = (0..16)
+        .map(|_| {
+            let state = two.a.state.clone();
+            tokio::spawn(async move { state.key_service_ready().await })
+        })
+        .collect();
+    for probe in probes {
+        assert_eq!(probe.await.unwrap(), Ok(()));
+    }
+    assert_eq!(two.a.keys.count(bma_keysvc::fake::Op::Ready, ""), 1);
+}
+
+/// Review round 2 (B8): the app can compute the id of an OAuth custody slot. The vault's routes
+/// refuse it, so the app cannot seal over a token set, activate its own candidate there (which
+/// would retire the custody's keys) or destroy it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_vault_routes_refuse_the_id_of_a_custody_slot() {
+    let two = TwoReplicas::new();
+    let org = address(1, 0, 1).org;
+    let slot = bma_managed::TokenSlot::from_digest(org, [9; 16]);
+    let at = bma_vault::managed::ManagedAddress {
+        org,
+        secret: slot.secret(),
+        version: 1,
+    };
+    let seal = two.seal_body(at, &plain(VALUE, two.now()));
+    let refused = two.a.outcome("/v1/vault/seal", &seal).await;
+    assert_eq!(code(refused), "X_SECRET_REFERENCE_INVALID");
+    let destroy = json!({ "org": org, "secrets": [slot.secret()] });
+    let refused = two.a.outcome("/v1/vault/destroy", &destroy).await;
+    assert_eq!(code(refused), "X_SECRET_REFERENCE_INVALID");
+    let dk = "0".repeat(32);
+    let abandon = json!({ "org": org, "secret": slot.secret(), "version": 1, "dk_id": dk });
+    let refused = two.a.outcome("/v1/vault/abandon", &abandon).await;
+    assert_eq!(code(refused), "X_SECRET_REFERENCE_INVALID");
+    let path = format!("/v1/vault/active?org={org}&secret={}", slot.secret());
+    assert_eq!(two.b.get(&path).await.1["result"]["pointer"], Value::Null);
 }

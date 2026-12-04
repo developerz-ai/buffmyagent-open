@@ -6,6 +6,8 @@
 //! | `entrycert/<key id>` | The signed certificate of the entry key `entry/<key id>`, as JSON | 112's ceremony, [`crate::provision_entry_key`] |
 //! | `approvals/<org>/<nonce>` | Created once per approval nonce; content: its expiry | [`crate::ManagedVault::consume_once`] |
 //! | `released/<org>/<call id>` | Created once per released call id; content: its expiry | [`crate::ManagedVault::release`] |
+//! | `gatechanges/<org>/<nonce>` | Created once per gate change statement; content: its expiry | [`crate::ManagedVault::regate`] |
+//! | `locks/<org>/rotate` | The lease of an org key rotation, kept for the least time between two | [`crate::ManagedVault::rotate_org`] |
 //! | `locks/<org>/<name>` | A lease: holder and expiry | [`crate::ManagedVault::acquire_lease`] |
 //! | `locks/sweep` | The lease of the replica whose turn it is to sweep | [`crate::ManagedVault::sweep_in_turn`] |
 //! | `oauth/<org>/<secret>/<version>/<dk id>` | The envelope (ciphertext) of one sealed token set | [`crate::ManagedVault::put_tokens`] |
@@ -22,28 +24,54 @@ pub enum OnceKind {
     Approval,
     /// A released call id: a second release is `X_BROKER_REQUEST_REPLAYED`.
     Release,
+    /// The nonce of a gate change statement: a second regate with it is
+    /// `X_BROKER_REQUEST_REPLAYED`.
+    GateChange,
 }
 
 impl OnceKind {
-    pub(crate) const ALL: [Self; 2] = [Self::Approval, Self::Release];
+    pub(crate) const ALL: [Self; 3] = [Self::Approval, Self::Release, Self::GateChange];
 
     pub(crate) const fn prefix(self) -> &'static str {
         match self {
             Self::Approval => "approvals",
             Self::Release => "released",
+            Self::GateChange => "gatechanges",
         }
     }
 
     pub(crate) const fn refusal(self) -> Code {
         match self {
             Self::Approval => Code::HelperApprovalRefused,
-            Self::Release => Code::BrokerRequestReplayed,
+            Self::Release | Self::GateChange => Code::BrokerRequestReplayed,
         }
     }
 }
 
 /// `locks/sweep`: the timer sweep's lease. Two segments, so it is no org's lock.
 pub const SWEEP_LOCK: &str = "locks/sweep";
+
+/// The lease name of an org key rotation, `locks/<org>/rotate`. A refresh lease is named
+/// `oauth-…` (the sidecar's `lease.rs`), so the two never meet.
+pub const ROTATE_LOCK: &str = "rotate";
+
+/// Whether `secret` is in the id space of OAuth custody: a version 8 UUID, which
+/// [`crate::TokenSlot::from_digest`] makes and nothing else here does. The app's own secret ids
+/// are of another version, so a vault route can tell a custody slot from a secret the app may
+/// seal, activate, abandon, destroy, regate or release, and refuse it
+/// (`X_SECRET_REFERENCE_INVALID`): only the sidecar's own token store writes a slot.
+#[must_use]
+pub fn is_custody_id(secret: ItemId) -> bool {
+    (secret.as_u128() >> 76) & 0xf == 8
+}
+
+/// Refuses a custody slot on a route the app calls.
+pub(crate) fn not_custody(secret: ItemId) -> Result<(), Code> {
+    if is_custody_id(secret) {
+        return Err(Code::SecretReferenceInvalid);
+    }
+    Ok(())
+}
 
 /// `entrycert/<key id>`.
 ///

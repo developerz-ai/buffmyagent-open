@@ -27,6 +27,29 @@ fn expected<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u64>, D::Error>
     }
 }
 
+/// `secrets` of a destroy: null or at most [`DESTROY_MAX`](super::destroy::DESTROY_MAX) ids, as
+/// the contract's `maxItems` says. A longer list is a body that does not parse (HTTP 400).
+fn secrets<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Vec<ItemId>>, D::Error> {
+    match Option::<Vec<ItemId>>::deserialize(from)? {
+        Some(list) if list.len() > super::destroy::DESTROY_MAX => {
+            Err(D::Error::custom("at most 1000 secrets"))
+        }
+        list => Ok(list),
+    }
+}
+
+/// A call id: `[A-Za-z0-9_-]{1,128}`, the contract's pattern. Anything else is a body that does
+/// not parse (HTTP 400).
+fn call_id<'de, D: Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    let id = String::deserialize(from)?;
+    let ok = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
+    if (1..=128).contains(&id.len()) && id.bytes().all(ok) {
+        Ok(id)
+    } else {
+        Err(D::Error::custom("a call id is 1 to 128 of A-Z a-z 0-9 _ -"))
+    }
+}
+
 /// Which version of which secret.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -102,8 +125,8 @@ pub struct ActivateBody {
 pub struct DestroyBody {
     /// The org.
     pub org: OrgId,
-    /// The secrets to destroy.
-    #[serde(default)]
+    /// The secrets to destroy, at most 1000.
+    #[serde(default, deserialize_with = "secrets")]
     pub secrets: Option<Vec<ItemId>>,
     /// True: every secret of the org, then the org's key.
     #[serde(default)]
@@ -173,6 +196,7 @@ pub struct ReleaseBody {
     #[serde(with = "b64")]
     pub device_public_key: Vec<u8>,
     /// The one call the release is for.
+    #[serde(deserialize_with = "call_id")]
     pub call_id: String,
 }
 

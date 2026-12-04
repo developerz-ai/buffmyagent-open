@@ -69,6 +69,7 @@ impl ManagedVault {
     /// the active version; `X_SECRET_VALUE_INVALID` for a key off the curve or a call id that is
     /// not a segment; `X_BROKER_REQUEST_REPLAYED` for a call id released before.
     pub fn release(&self, request: &ReleaseRequest<'_>) -> Result<Vec<u8>, Code> {
+        crate::names::not_custody(request.address.secret)?;
         let device = check_public_key(request.device_public_key)?;
         let info = release_info(&request.address, request.call_id)?;
         let plain = self.open_plain(&request.address, request.envelope, true)?;

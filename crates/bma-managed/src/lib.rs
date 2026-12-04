@@ -35,6 +35,7 @@
 mod abandon;
 mod activate;
 mod destroy;
+mod dk_object;
 mod entry_keys;
 mod gate_classes;
 mod lease;
@@ -67,7 +68,7 @@ use bma_vault::Random;
 
 pub use abandon::Abandoned;
 pub use activate::{ActivateRequest, ActivePointer};
-pub use destroy::OrgDestroyed;
+pub use destroy::{OrgBudget, OrgDestroyed};
 pub use entry_keys::{EntryKeys, provision_entry_key};
 pub use gate_classes::{Refused, UNREACHABLE_CLASS, class_can_match};
 pub use lease::Lease;
@@ -154,7 +155,8 @@ impl ManagedVault {
     ///
     /// # Errors
     ///
-    /// `X_SECRET_SOURCE_UNAVAILABLE`, or `X_SECRET_DECRYPT_FAILED` when it refuses this identity.
+    /// `X_SECRET_SOURCE_UNAVAILABLE` when the root key or the bucket does not answer, or refuses
+    /// this identity.
     pub fn ready(&self) -> Result<(), Code> {
         self.store.0.ready().map_err(|error| error.code())
     }

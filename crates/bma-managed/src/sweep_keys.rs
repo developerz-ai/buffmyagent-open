@@ -4,7 +4,11 @@
 //!
 //! # What may be deleted
 //!
-//! An object 10 minutes old that the pointer does not name. Three cases:
+//! An object 10 minutes old that the pointer does not name. A token envelope and a tombstone are
+//! written once, so the store's date is their age. A data key is written again by every re-wrap
+//! (an org key rotation re-wraps all of an org's), so its age is the seal time it carries
+//! (`dk_object.rs`): one the store dates young is read for it, unless the pointer names it, which
+//! keeps it whatever its age. That read is paid only for candidates and leftovers. Three cases:
 //!
 //! - The pointer is destroyed, or at or past the object's version: the pointer only moves
 //!   forward, so it can never name the object. Deleted.
@@ -12,7 +16,7 @@
 //! - The pointer is behind the object's version (or there is none): the object is a candidate an
 //!   `activate` could still name. `activate` takes no candidate older than 8 minutes, but that
 //!   is a wall-clock fence: a slow key service, a paused replica or a clock a few minutes behind
-//!   crosses it, and an org key rotation makes a candidate young again. So the sweep fences the
+//!   crosses it. So the sweep fences the
 //!   candidate exactly as `abandon` does (abandon.rs) before it deletes: the tombstone
 //!   `abandoned/…`, create-only, then a compare-and-swap of the pointer on the generation it
 //!   knows, writing the same bytes. An activation that read the pointer before the swap loses
@@ -40,7 +44,7 @@ use bma_vault::managed::{DkId, ManagedAddress, Pointer, PointerState};
 use crate::metrics::bump;
 use crate::names::abandoned_object;
 use crate::store::Put;
-use crate::{ManagedVault, locked};
+use crate::{ManagedVault, dk_object, locked};
 
 /// The most pointers a replica remembers for its sweep (about 30 MB). Past it the memory is
 /// emptied and fills again: it saves reads, and nothing rests on it.
@@ -127,11 +131,42 @@ impl ManagedVault {
             let Some((address, dk_id)) = keyed(prefix, listed) else {
                 return Ok(false);
             };
-            if now < listed.created_at.saturating_add(ttl) {
+            let young = now < listed.created_at.saturating_add(ttl);
+            if young
+                && !(prefix == "dk" && self.sealed_long_ago(listed, &address, &dk_id, pointers)?)
+            {
                 return Ok(false);
             }
             self.delete_unless_named(listed, &address, &dk_id, pointers)
         })
+    }
+
+    /// Whether a data key object the store dates young was sealed `candidate_ttl_secs` ago or
+    /// more: it was written again since (re-wrapped), and its age is the seal time it carries.
+    /// One the pointer names is not read: it stays whatever its age. Content this crate did not
+    /// write says nothing, and waits for the store's own date.
+    fn sealed_long_ago(
+        &self,
+        listed: &Listed,
+        address: &ManagedAddress,
+        dk_id: &DkId,
+        pointers: &Listing,
+    ) -> Result<bool, Code> {
+        let pointer = self.swept_pointer(pointers, (address.org, address.secret))?;
+        let named = pointer.is_some_and(|(pointer, _)| {
+            pointer.state == PointerState::Active
+                && pointer.version == address.version
+                && pointer.dk_id == *dk_id
+        });
+        if named {
+            return Ok(false);
+        }
+        let Some(object) = self.store.get(listed.name.as_str())? else {
+            return Ok(false);
+        };
+        let ttl = self.limits.candidate_ttl_secs;
+        Ok(dk_object::decode(&object.bytes)
+            .is_ok_and(|stored| self.now() >= stored.sealed_at.saturating_add(ttl)))
     }
 
     /// Deletes one old object unless the pointer names it or may still come to name it: see the

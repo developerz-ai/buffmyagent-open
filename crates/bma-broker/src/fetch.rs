@@ -28,10 +28,11 @@ use crate::limits::Limits;
 use crate::pool::{HttpPool, HttpScope};
 use crate::profile::Profile;
 use crate::proxy::ProxyHop;
-use crate::redact::{Needles, Redactor, needles_for};
+use crate::redact::{Needles, Redactor};
 use crate::redirect::{MAX_REDIRECTS, Next, next_hop};
 use crate::resolve::Resolve;
 use crate::scope::Scope;
+use crate::scrub::{PreparedScrub, needles_of_call, scrub_refusal};
 use crate::secret::SecretBytes;
 use crate::taint::TaintFacts;
 use crate::url::BoundUrl;
@@ -94,7 +95,16 @@ impl Broker {
     /// Runs `call` on connections of its own, one per hop. A refusal's cause and meta are
     /// scrubbed like the response.
     pub async fn fetch(&self, call: Call<'_>) -> Result<Fetched, Refusal> {
-        self.run(None, call, None).await
+        self.run(None, call, None, None).await
+    }
+
+    /// [`Self::fetch`] with needles built once for the call's credential (else not used).
+    pub async fn fetch_prepared(
+        &self,
+        call: Call<'_>,
+        scrub: &PreparedScrub,
+    ) -> Result<Fetched, Refusal> {
+        self.run(None, call, None, Some(scrub)).await
     }
 
     /// Runs `call`, every hop through `proxy` when there is one (104/20), on connections of its
@@ -104,7 +114,7 @@ impl Broker {
         call: Call<'_>,
         proxy: Option<&ProxyHop<'_>>,
     ) -> Result<Fetched, Refusal> {
-        self.run(None, call, proxy).await
+        self.run(None, call, proxy, None).await
     }
 
     /// Runs `call` on connections of `pool` keyed by `scope` (slice 19): a connection is reused
@@ -119,7 +129,7 @@ impl Broker {
         call: Call<'_>,
         proxy: Option<&ProxyHop<'_>>,
     ) -> Result<Fetched, Refusal> {
-        self.run(Some((pool, scope)), call, proxy).await
+        self.run(Some((pool, scope)), call, proxy, None).await
     }
 
     async fn run(
@@ -127,8 +137,9 @@ impl Broker {
         pooling: Pooling<'_>,
         call: Call<'_>,
         proxy: Option<&ProxyHop<'_>>,
+        prepared: Option<&PreparedScrub>,
     ) -> Result<Fetched, Refusal> {
-        let (needles, mut warnings) = needles_for(call.credential, proxy)?;
+        let (needles, mut warnings) = needles_of_call(call.credential, proxy, prepared).await?;
         let deadline = Instant::now() + call.limits.deadline;
         let run = self.hops(pooling, &call, proxy, &needles, &mut warnings, deadline);
         let outcome = match tokio::time::timeout_at(deadline, run).await {
@@ -277,14 +288,6 @@ fn base_headers(caller: &HeaderMap) -> HeaderMap {
     headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("gzip, br"));
     headers.insert(USER_AGENT, HeaderValue::from_static(USER_AGENT_VALUE));
     headers
-}
-
-fn scrub_refusal(mut refusal: Refusal, needles: &Needles) -> Refusal {
-    refusal.cause = refusal.cause.map(|cause| needles.scrub_str(&cause).0);
-    for (_, value) in &mut refusal.meta {
-        *value = needles.scrub_str(value).0;
-    }
-    refusal
 }
 
 /// `meta.pool` says nothing was sent. After a redirect the first hop was, so a full pool on a

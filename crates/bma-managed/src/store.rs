@@ -19,6 +19,9 @@ pub(crate) enum Put {
     Conflict,
 }
 
+/// Objects per page of a budgeted delete: what is listed and then not deleted when it stops.
+const DELETE_PAGE: usize = 100;
+
 /// The key service behind the vault. Every call blocks.
 #[derive(Clone)]
 pub(crate) struct Store(pub(crate) Arc<dyn KeyService>);
@@ -109,6 +112,29 @@ impl Store {
             Ok(())
         })?;
         Ok(deleted)
+    }
+
+    /// [`Self::delete_under`] of everything, for as long as `go_on` says, asked before each
+    /// delete. `false`: it stopped early, and what is left is deleted by the same call again.
+    pub(crate) fn delete_all_while(
+        &self,
+        prefix: &str,
+        go_on: &dyn Fn() -> bool,
+    ) -> Result<bool, Code> {
+        let mut token: Option<String> = None;
+        loop {
+            let page = self.list_page(prefix, token.as_deref(), DELETE_PAGE)?;
+            for listed in &page.items {
+                if !go_on() {
+                    return Ok(false);
+                }
+                self.delete_if(listed.name.as_str(), listed.generation)?;
+            }
+            match page.next {
+                Some(next) => token = Some(next),
+                None => return Ok(true),
+            }
+        }
     }
 
     /// Wraps under the current root. The stored form is [`encode_wrapped`]'s.

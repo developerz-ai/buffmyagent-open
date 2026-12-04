@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use bma_broker::{
     Binding, BoundUrl, Broker, Call, Credential, HostPattern, Injection, Limits, LimitsInput, Mode,
-    Scope, SecretBytes,
+    PreparedScrub, Scope, SecretBytes,
 };
 use bma_types::Code;
 use bytes::Bytes;
@@ -33,25 +33,40 @@ pub const GOOGLE_HOSTS: [&str; 4] = [
 pub const REQUEST_DEADLINE: Duration = Duration::from_secs(20);
 
 /// A Google access token. `Debug` prints a placeholder, the bytes are zeroed on drop, and only
-/// the broker writes it into a request.
+/// the broker writes it into a request. It carries what the broker needs to scrub it from an
+/// answer, built once when the token is made: every request of the token's hour reuses it.
 #[derive(Clone)]
-pub struct AccessToken(Zeroizing<String>);
+pub struct AccessToken {
+    value: Zeroizing<String>,
+    scrub: Option<PreparedScrub>,
+}
 
 impl AccessToken {
+    /// Blocking work in proportion to the token (about 2 ms for 2 KiB): tokens are made on the
+    /// blocking pool, where [`Http::send`] runs.
     pub(crate) fn new(value: Zeroizing<String>) -> Self {
-        Self(value)
+        let secret = SecretBytes::new(value.as_bytes().to_vec());
+        let scrub = PreparedScrub::new(Credential {
+            injection: &Injection::Bearer,
+            secret: &secret,
+        });
+        Self {
+            value,
+            // A token the broker would refuse is refused by the call that carries it.
+            scrub: scrub.ok(),
+        }
     }
 
     /// A copy the broker injects as `authorization: Bearer` and scrubs from the answer.
     #[must_use]
     pub fn secret(&self) -> SecretBytes {
-        SecretBytes::new(self.0.as_bytes().to_vec())
+        SecretBytes::new(self.value.as_bytes().to_vec())
     }
 
     /// Whether this is `value`, in constant time. For tests.
     #[must_use]
     pub fn is(&self, value: &str) -> bool {
-        self.0.as_bytes().ct_eq(value.as_bytes()).into()
+        self.value.as_bytes().ct_eq(value.as_bytes()).into()
     }
 }
 
@@ -164,6 +179,10 @@ impl Http for BrokerHttp {
             return Err(KeyError::Invalid);
         }
         let secret = request.bearer.as_ref().map(AccessToken::secret);
+        let scrub = request
+            .bearer
+            .as_ref()
+            .and_then(|token| token.scrub.clone());
         let injection = Injection::Bearer;
         let headers = request
             .content_type
@@ -191,7 +210,11 @@ impl Http for BrokerHttp {
             time: SystemTime::now(),
         };
         self.handle.block_on(async {
-            let fetched = self.broker.fetch(call).await.map_err(|r| refused(r.code))?;
+            let fetched = match &scrub {
+                Some(scrub) => self.broker.fetch_prepared(call, scrub).await,
+                None => self.broker.fetch(call).await,
+            };
+            let fetched = fetched.map_err(|r| refused(r.code))?;
             let status = fetched.status;
             let collected = fetched
                 .body

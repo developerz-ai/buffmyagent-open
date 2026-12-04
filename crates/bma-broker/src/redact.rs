@@ -2,18 +2,20 @@
 //!
 //! [`Needles`] holds every form a secret may come back in: raw bytes, base64, base64url with and
 //! without padding, percent-encoded (the reserved bytes, or every byte), every byte as a JSON
-//! `\u00XX` escape, lower and upper hex. Matching is Aho-Corasick, leftmost
-//! longest. [`Redactor`] runs it over a stream, holding back `longest needle - 1` bytes at each
+//! `\u00XX` escape, the JSON string a serializer writes (`escape_forms`), lower and upper hex.
+//! Matching is Aho-Corasick, leftmost longest, on the compact automaton: its memory is a small
+//! multiple of the pattern bytes, where the dense one takes a gigabyte for a 64 KiB secret. [`Redactor`] runs it over a stream, holding back `longest needle - 1` bytes at each
 //! chunk boundary so a secret split across two chunks is still found.
 
 #![allow(clippy::disallowed_methods)]
 
-use aho_corasick::{AhoCorasick, MatchKind};
+use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use bma_types::Code;
 use bytes::Bytes;
 
+use crate::escape_forms::{escaped_whole, json_minimal};
 use crate::secret::SecretBytes;
 use crate::warning::Warning;
 
@@ -71,10 +73,12 @@ impl Needles {
         }
         let longest = forms.iter().map(Vec::len).max().unwrap_or(0);
         let multiline = forms.iter().any(|form| form.contains(&b'\n'));
-        let matcher = AhoCorasick::builder()
+        let built = AhoCorasick::builder()
             .match_kind(MatchKind::LeftmostLongest)
-            .build(&forms)
-            .map_err(|_| Code::SecretFormatUnsupported)?;
+            .kind(Some(AhoCorasickKind::ContiguousNFA))
+            .build(&forms);
+        zeroize::Zeroize::zeroize(&mut forms);
+        let matcher = built.map_err(|_| Code::SecretFormatUnsupported)?;
         Ok((
             Self {
                 matcher: Some(matcher),
@@ -83,6 +87,18 @@ impl Needles {
             },
             warnings,
         ))
+    }
+
+    /// The heap bytes the matcher holds. It holds every form of the secret: it lives as long as
+    /// the call, or as long as the credential a caller built it for.
+    #[must_use]
+    pub fn memory_usage(&self) -> usize {
+        self.matcher.as_ref().map_or(0, AhoCorasick::memory_usage)
+    }
+
+    /// Whether these needles replace the whole of `secret`: they were built for it.
+    pub(crate) fn covers(&self, secret: &SecretBytes) -> bool {
+        self.scrub(secret.expose()) == (REDACTED.to_vec(), 1)
     }
 
     /// True when a form contains a newline (a multi-line secret, such as a PEM key): a line
@@ -149,40 +165,7 @@ fn encodings(value: &[u8]) -> Vec<Vec<u8>> {
         forms.extend(embedded_base64(value, engine));
     }
     forms.extend(escaped_whole(value));
-    forms
-}
-
-/// The forms a host makes by escaping EVERY byte of what it echoes, not only the bytes an
-/// encoding has to: `%XX` for each byte, and JSON `\u00XX` for each byte or, for text outside
-/// ASCII, `\uXXXX` for each UTF-16 unit. Lower and upper case hex each. A form with every byte
-/// escaped is a fixed string, so it is a needle like any other.
-///
-/// Not covered, because the set is unbounded: a value with only some of its bytes escaped beyond
-/// the reserved ones, hex digits of mixed case inside one value, and an encoding of an encoding.
-fn escaped_whole(value: &[u8]) -> Vec<Vec<u8>> {
-    let each = |unit: fn(u16, bool) -> String, units: &[u16]| {
-        [false, true].map(|upper| {
-            let text: String = units.iter().map(|one| unit(*one, upper)).collect();
-            text.into_bytes()
-        })
-    };
-    let percent = |byte: u16, upper: bool| match upper {
-        true => format!("%{byte:02X}"),
-        false => format!("%{byte:02x}"),
-    };
-    let json = |one: u16, upper: bool| match upper {
-        true => format!("\\u{one:04X}"),
-        false => format!("\\u{one:04x}"),
-    };
-    let bytes: Vec<u16> = value.iter().map(|byte| u16::from(*byte)).collect();
-    let mut forms = Vec::from(each(percent, &bytes));
-    forms.extend(each(json, &bytes));
-    if let Some(text) = std::str::from_utf8(value)
-        .ok()
-        .filter(|text| !text.is_ascii())
-    {
-        forms.extend(each(json, &text.encode_utf16().collect::<Vec<u16>>()));
-    }
+    forms.extend(json_minimal(value));
     forms
 }
 
@@ -206,11 +189,14 @@ fn embedded_base64(value: &[u8], engine: &base64::engine::GeneralPurpose) -> Vec
         .collect()
 }
 
-/// Every form of the target's credential and of the proxy's login.
-pub(crate) fn needles_for(
-    credential: Option<crate::fetch::Credential<'_>>,
-    proxy: Option<&crate::proxy::ProxyHop<'_>>,
-) -> Result<(Needles, Vec<Warning>), crate::error::Refusal> {
+/// The secrets of a call and the forms its injections derive from them.
+type Forms<'a> = (Vec<&'a SecretBytes>, Vec<zeroize::Zeroizing<Vec<u8>>>);
+
+/// The target's credential and the proxy's login, with their derived forms.
+pub(crate) fn forms_for<'a>(
+    credential: Option<crate::fetch::Credential<'a>>,
+    proxy: Option<&'a crate::proxy::ProxyHop<'a>>,
+) -> Result<Forms<'a>, crate::error::Refusal> {
     let (mut secrets, mut derived) = (Vec::new(), Vec::new());
     if let Some(credential) = credential {
         secrets.push(credential.secret);
@@ -220,6 +206,21 @@ pub(crate) fn needles_for(
         secrets.push(login.secret);
         derived.push(login.pair());
     }
+    Ok((secrets, derived))
+}
+
+/// Copies of `secrets` that wipe themselves, for a matcher built on another thread (`scrub.rs`).
+pub(crate) fn copies_of(secrets: &[&SecretBytes]) -> Vec<SecretBytes> {
+    let copy = |secret: &&SecretBytes| SecretBytes::new(secret.expose().to_vec());
+    secrets.iter().map(copy).collect()
+}
+
+/// Every form of the target's credential and of the proxy's login.
+pub(crate) fn needles_for(
+    credential: Option<crate::fetch::Credential<'_>>,
+    proxy: Option<&crate::proxy::ProxyHop<'_>>,
+) -> Result<(Needles, Vec<Warning>), crate::error::Refusal> {
+    let (secrets, derived) = forms_for(credential, proxy)?;
     if secrets.is_empty() {
         return Ok((Needles::none(), Vec::new()));
     }

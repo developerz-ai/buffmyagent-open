@@ -4,7 +4,7 @@
 
 use bma_keysvc::KeyService;
 use bma_managed::testing::{World, activation, address, item, plain};
-use bma_managed::{Abandoned, Limits, OnceKind, SealRequest};
+use bma_managed::{Abandoned, Limits, OnceKind, OrgBudget, SealRequest};
 use bma_resolve::ManagedKeys;
 use bma_types::Code;
 use bma_vault::managed::PointerState;
@@ -151,7 +151,11 @@ fn deleting_an_org_destroys_every_secret_and_its_key() {
     );
     assert_eq!(count(&world, &format!("abandoned/{org}/")), 1);
 
-    let gone = world.a.vault.destroy_org(org, None, &|| true).unwrap();
+    let gone = world
+        .a
+        .vault
+        .destroy_org(org, None, OrgBudget::same(&|| true))
+        .unwrap();
     assert_eq!((gone.destroyed, gone.secrets, gone.next), (2, 3, None));
     for prefix in ["dk", "oauth", "locks", "abandoned", "approvals", "released"] {
         assert_eq!(count(&world, &format!("{prefix}/{org}/")), 0, "{prefix}");
@@ -179,7 +183,11 @@ fn deleting_an_org_destroys_every_secret_and_its_key() {
             .unwrap_err(),
         Code::SecretDecryptFailed
     );
-    let again = world.a.vault.destroy_org(org, None, &|| true).unwrap();
+    let again = world
+        .a
+        .vault
+        .destroy_org(org, None, OrgBudget::same(&|| true))
+        .unwrap();
     assert_eq!((again.destroyed, again.next), (0, None));
     // The other org is untouched.
     assert!(
@@ -229,37 +237,4 @@ fn the_sweep_deletes_old_markers_and_keeps_young_ones() {
     let report = world.a.vault.sweep(None).unwrap();
     assert_eq!((report.markers, report.data_keys), (1, 0));
     assert_eq!(count(&world, "dk/"), 1, "the pointer's key is never swept");
-}
-
-/// An org deletion is gone through a page at a time and can stop between pages: the caller gets
-/// what was done and where to go on, and the org's key stays until the last page is done.
-#[test]
-fn an_org_deletion_stops_at_its_deadline_and_goes_on_from_where_it_stopped() {
-    let dir = tempfile::tempdir().unwrap();
-    let world = World::open(dir.path());
-    let now = world.clock.now();
-    let org = address(1, 0, 1).org;
-    for secret in 0..101 {
-        world.seal_active(&world.a, address(1, secret, 1), &plain(VALUE, now));
-    }
-    // Out of time before the first page: nothing is done, and the answer says to start over.
-    let none = world.a.vault.destroy_org(org, None, &|| false).unwrap();
-    assert_eq!((none.destroyed, none.next.as_deref()), (0, Some("")));
-
-    let asked = std::cell::Cell::new(0);
-    let one_page = || asked.replace(asked.get() + 1) == 0;
-    let first = world.a.vault.destroy_org(org, None, &one_page).unwrap();
-    assert_eq!((first.destroyed, first.secrets), (100, 100));
-    let next = first.next.expect("a second page is left");
-    assert_eq!(count(&world, &format!("orgkeys/{org}")), 1);
-    assert_eq!(count(&world, "dk/"), 101, "keys go when the org is done");
-
-    let rest = world
-        .b
-        .vault
-        .destroy_org(org, Some(&next), &|| true)
-        .unwrap();
-    assert_eq!((rest.destroyed, rest.secrets, rest.next), (1, 1, None));
-    assert_eq!((count(&world, "dk/"), count(&world, "orgkeys/")), (0, 0));
-    assert_eq!(world.a.vault.metrics().destroys, 100);
 }

@@ -10,10 +10,10 @@ use bma_vault::managed::{
     DkId, ManagedAddress, Pointer, PointerState, open_envelope, peek_envelope, wrap_data_key,
 };
 
-use crate::ManagedVault;
 use crate::metrics::bump;
-use crate::names::{abandoned_object, version_of};
+use crate::names::{abandoned_object, not_custody, version_of};
 use crate::store::Put;
+use crate::{ManagedVault, dk_object};
 
 /// How often a swap is tried again when the pointer's generation moved under it.
 const SWAP_ATTEMPTS: usize = 4;
@@ -72,16 +72,34 @@ impl ManagedVault {
 
     /// Makes a sealed candidate the active version (step 4c), then deletes the keys it retired
     /// (4d). Calling again with the same arguments answers the same and repeats the deletes, so
-    /// a crash between the swap and the deletes is repaired by the retry.
+    /// a crash between the swap and the deletes is repaired by the retry, for as long as this
+    /// version is the active one. Once a later version was activated, the retry answers
+    /// `X_SECRET_VERSION_CONFLICT` like any other candidate of a passed version: this version
+    /// did become active once, and the app learns which version is active now from
+    /// [`Self::active`] (its reconcile job), not from this answer.
     ///
     /// # Errors
     ///
-    /// `X_SECRET_VERSION_CONFLICT` when the version is not the pointer's plus 1, `expected` is
-    /// not the version before it, another candidate won, or the candidate was abandoned; `X_SECRET_REVOKED` for a destroyed
-    /// secret; `X_SECRET_DECRYPT_FAILED` when the envelope does not authenticate under that
-    /// candidate key in the key store; `X_SECRET_EXPIRED` for a candidate too old to activate
-    /// (the sweep may be deleting it).
+    /// `X_SECRET_VERSION_CONFLICT` only when the pointer says this candidate lost: the version
+    /// is not the pointer's plus 1 (another candidate won, or a later version is active),
+    /// `expected` is not the version before it, or the candidate has its tombstone (abandoned or
+    /// swept). `X_SECRET_SOURCE_UNAVAILABLE` when the pointer's generation kept moving under the
+    /// swap without any of those (an `abandon` or the sweep fencing other candidates of this
+    /// secret): nobody won, call again. `X_SECRET_REVOKED` for a destroyed secret;
+    /// `X_SECRET_DECRYPT_FAILED` when the envelope does not authenticate under that candidate
+    /// key in the key store; `X_SECRET_EXPIRED` for a candidate sealed too long ago to activate
+    /// (the sweep may be deleting it); `X_SECRET_REFERENCE_INVALID` for an id of OAuth custody.
     pub fn activate(&self, request: &ActivateRequest<'_>) -> Result<ActivePointer, Code> {
+        not_custody(request.address.secret)?;
+        self.activate_candidate(request)
+    }
+
+    /// [`Self::activate`] for any secret: the app's, through the check above, and a token set of
+    /// OAuth custody, from `put_tokens`.
+    pub(crate) fn activate_candidate(
+        &self,
+        request: &ActivateRequest<'_>,
+    ) -> Result<ActivePointer, Code> {
         let address = &request.address;
         let header = peek_envelope(request.envelope)?;
         if header.aad.address != *address || header.dk_id != request.dk_id {
@@ -137,7 +155,9 @@ impl ManagedVault {
             }
             // Lost: another candidate won, or an `abandon` moved the generation. Read again.
         }
-        Err(Code::SecretVersionConflict)
+        // The generation moved every time and no read showed a loss: nobody won. Answering a
+        // conflict here would make the caller throw away a candidate that can still activate.
+        Err(Code::SecretSourceUnavailable)
     }
 
     /// Whether the pointer is at or past the target's version now.
@@ -157,14 +177,17 @@ impl ManagedVault {
     ) -> Result<(), Code> {
         let name = data_key_object(address, dk_id)?;
         let object = self.store.get(&name)?.ok_or(Code::SecretDecryptFailed)?;
-        let too_old = object
-            .created_at
+        // By the seal time the object carries, not the store's date: a re-wrap (an org key
+        // rotation) is a new write and would make an old candidate young again.
+        let stored = dk_object::decode(&object.bytes)?;
+        let too_old = stored
+            .sealed_at
             .saturating_add(self.limits.activate_window_secs);
         if self.now() >= too_old {
             return Err(Code::SecretExpired);
         }
         let keys = self.fresh_org_keys(address.org, false)?;
-        let (data_key, under_previous) = keys.unwrap(address, &object.bytes)?;
+        let (data_key, under_previous) = keys.unwrap(address, stored.wrapped)?;
         drop(open_envelope(envelope, address, &data_key)?);
         if under_previous {
             // Sealed just before an org key rotation started: wrapped again under the current
@@ -172,8 +195,9 @@ impl ManagedVault {
             // the swap means the rotation re-wrapped it first.
             let wrapped =
                 self.random(|random| wrap_data_key(&keys.current, address, &data_key, random))?;
+            let again = dk_object::encode(stored.sealed_at, &wrapped);
             self.store
-                .put(&name, &wrapped, Precondition::Matches(object.generation))?;
+                .put(&name, &again, Precondition::Matches(object.generation))?;
         }
         Ok(())
     }

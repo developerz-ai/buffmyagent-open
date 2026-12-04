@@ -14,7 +14,7 @@ publish.workspace = true
 [features]
 # Test support other crates reuse (the red-team suite): two replicas over one fake key store, a
 # clock to move by hand, and an entry sealed the way a browser seals one.
-testing = ["dep:p256"]
+testing = ["dep:p256", "bma-keysvc/fake"]
 
 [dependencies]
 # The gate change statement's signature: the same key id (SHA-256 of the SPKI) and ECDSA P-256

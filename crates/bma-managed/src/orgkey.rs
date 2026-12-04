@@ -198,12 +198,34 @@ impl ManagedVault {
     /// org: a thread that waited takes what the one before it loaded from the same read.
     fn load_org_keys(&self, org: OrgId, read: &Object, moved: bool) -> Result<Arc<OrgKeys>, Code> {
         let _loading = locked(self.orgs.load_lock(org))?;
-        if let Some((keys, read_from)) = self.cached_entry(org)?
-            && (read_from == read.generation || keys.generation == read.generation)
-        {
-            bump(&self.metrics.org_key_cache_hits);
-            return Ok(keys);
-        }
+        let newer;
+        let (read, moved) = match self.cached_entry(org)? {
+            Some((keys, read_from))
+                if read_from == read.generation || keys.generation == read.generation =>
+            {
+                bump(&self.metrics.org_key_cache_hits);
+                return Ok(keys);
+            }
+            // Another thread loaded another generation while this one waited: this thread's
+            // read may be the older one (a rotation moved the object in between). One
+            // conditional read says which: the keys in memory when they are the store's, so a
+            // caller is not refused by the per-org rule while current keys sit in memory.
+            Some((keys, _)) => match self
+                .store
+                .get_if_changed(&org_key_object(org), keys.generation)?
+            {
+                Fetched::Unchanged => {
+                    bump(&self.metrics.org_key_cache_hits);
+                    return Ok(keys);
+                }
+                Fetched::Changed(object) => {
+                    newer = object;
+                    (&newer, true)
+                }
+                Fetched::Missing => return Err(Code::SecretDecryptFailed),
+            },
+            None => (read, moved),
+        };
         let mut object = OrgKeyObject::from_bytes(&read.bytes)?;
         let unwraps = if object.previous.is_some() { 2 } else { 1 };
         let now = self.now();

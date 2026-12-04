@@ -2,7 +2,10 @@
 //! from the swap.
 #![cfg(test)]
 
-use bma_managed::testing::{Approver, World, activation, address, gate_change, item, plain};
+use bma_keysvc::KeyService;
+use bma_managed::testing::{
+    Approver, START, World, activation, address, gate_change, gate_change_until, item, plain,
+};
 use bma_managed::{GateSignature, RegateRequest};
 use bma_resolve::ManagedKeys;
 use bma_types::Code;
@@ -185,4 +188,72 @@ fn a_set_is_changed_only_by_a_key_already_in_it() {
         regate(&statement, signed(&phone, &signature)).unwrap_err(),
         Code::SecretRevoked
     );
+}
+
+/// Review round 2 (A2): a statement applies once and has an end. The app that withheld the
+/// activation of a signed change cannot post the same statement again later, while the pointer
+/// still sits at the version it names, to get a fresh candidate of the weaker set.
+#[test]
+fn a_gate_change_statement_applies_once_and_not_past_its_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::open(dir.path());
+    let phone = Approver::new(1);
+    let v1 = address(1, 7, 1);
+    let mut gated = plain(VALUE, world.clock.now());
+    gated.signed_gates = Some(phone.gates(&["destroy_data", "payment"]));
+    gated.tags.push("payments".into());
+    let sealed = world.seal_active(&world.a, v1, &gated);
+    let regate = |replica: &bma_managed::testing::Replica, statement: &[u8]| {
+        let signature = phone.sign(statement);
+        replica.vault.regate(&RegateRequest {
+            address: v1,
+            envelope: &sealed.envelope,
+            statement,
+            signature: signed(&phone, &signature),
+        })
+    };
+    let weaker = gate_change_until(v1, Some(phone.gates(&["payment"])), START + 600);
+    // The first post makes a candidate. The app never activates it.
+    let first = regate(&world.a, &weaker).unwrap();
+    // The same statement again, on the other replica, at once and after the candidate's window.
+    assert_eq!(
+        regate(&world.b, &weaker).unwrap_err().code,
+        Code::BrokerRequestReplayed
+    );
+    world.clock.advance(590);
+    assert_eq!(
+        regate(&world.b, &weaker).unwrap_err().code,
+        Code::BrokerRequestReplayed
+    );
+    // The replay left no candidate behind: only the first one's key and the active one.
+    assert_eq!(world.a.keys.list("dk/").unwrap().len(), 2);
+    assert_eq!(
+        world
+            .a
+            .vault
+            .activate(&activation(address(1, 7, 2), &first))
+            .unwrap_err(),
+        Code::SecretExpired
+    );
+
+    // A statement never posted is refused from its expiry on, and one that would outlive the
+    // longest life of a nonce is not taken at all.
+    let unused = gate_change_until(v1, None, world.clock.now() + 60);
+    world.clock.advance(60);
+    assert_eq!(
+        regate(&world.a, &unused).unwrap_err().code,
+        Code::SecretExpired
+    );
+    let endless = gate_change_until(v1, None, world.clock.now() + 2 * 86_400);
+    assert_eq!(
+        regate(&world.a, &endless).unwrap_err().code,
+        Code::HelperGateSignature
+    );
+    // A fresh statement still works, and the sweep forgets a spent nonce only past its expiry.
+    assert_eq!(world.a.keys.list("gatechanges/").unwrap().len(), 1);
+    let fresh = gate_change_until(v1, None, world.clock.now() + 600);
+    regate(&world.a, &fresh).unwrap();
+    world.clock.advance(86_400 + 600);
+    world.a.vault.sweep(None).unwrap();
+    assert_eq!(world.a.keys.list("gatechanges/").unwrap().len(), 0);
 }

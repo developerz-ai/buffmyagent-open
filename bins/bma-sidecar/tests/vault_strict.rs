@@ -6,6 +6,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
+use bma_keysvc::KeyService;
 use bma_managed::testing::{Interposed, World};
 use bma_sidecar::testing::*;
 use bma_sidecar::vault::destroy::{Destroyed, destroy_listed};
@@ -94,7 +95,10 @@ fn a_destroy_answers_what_it_did_when_its_time_is_up_or_the_key_store_stops() {
         .collect();
     let org = bma_managed::testing::address(1, 0, 1).org;
 
-    // Out of time from the start: one secret all the same, so every call makes progress.
+    // Out of time from the start: the first secret is destroyed all the same (nothing opens it
+    // from here), so every call makes progress. Its key objects wait for the next call, and
+    // until they are gone it is not counted as processed (review round 2, B3: the budget is
+    // asked before every delete, so one secret with many key objects cannot outlast it).
     let first = destroy_listed(&world.a.vault, org, &secrets, &|| false).unwrap();
     let partial = |destroyed, processed| Destroyed {
         destroyed,
@@ -102,12 +106,19 @@ fn a_destroy_answers_what_it_did_when_its_time_is_up_or_the_key_store_stops() {
         complete: false,
         next: None,
     };
-    assert_eq!(first, partial(1, 1));
-    // Time for one more after the first.
+    assert_eq!(first, partial(1, 0));
+    assert_eq!(world.a.keys.list("dk/").unwrap().len(), 4);
+    let again = destroy_listed(&world.a.vault, org, &secrets[..1], &|| true).unwrap();
+    assert_eq!(
+        (again.destroyed, again.processed, again.complete),
+        (0, 1, true)
+    );
+    assert_eq!(world.a.keys.list("dk/").unwrap().len(), 3);
+    // Time for one delete: one secret is done, the next is not started.
     let asked = Cell::new(0);
     let once = || asked.replace(asked.get() + 1) < 1;
     let more = destroy_listed(&world.a.vault, org, &secrets[1..], &once).unwrap();
-    assert_eq!(more, partial(2, 2));
+    assert_eq!(more, partial(1, 1));
 
     // The key store stops answering after the first secret of a call: what was done is
     // answered, and the rest, sent again, reads the refusal.
@@ -118,7 +129,7 @@ fn a_destroy_answers_what_it_did_when_its_time_is_up_or_the_key_store_stops() {
         down.a.keys.fail_after(0);
     });
     let stopped = destroy_listed(&slow, org, &secrets[2..], &|| true).unwrap();
-    assert_eq!(stopped, partial(0, 1));
+    assert_eq!(stopped, partial(1, 1));
     assert_eq!(
         destroy_listed(&slow, org, &secrets[3..], &|| true),
         Err(Code::SecretSourceUnavailable)
@@ -129,4 +140,32 @@ fn a_destroy_answers_what_it_did_when_its_time_is_up_or_the_key_store_stops() {
         (done.destroyed, done.processed, done.complete),
         (1, 1, true)
     );
+}
+
+/// Review round 2 (B11): the bodies are as strict as the contract. A call id outside its
+/// pattern and a destroy of more than 1000 secrets are bodies that do not parse (HTTP 400, not
+/// a 200 refusal), and a vault body is cut off at 1 MiB as it arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_id_a_long_list_and_a_large_body_are_refused_as_the_contract_says() {
+    let two = TwoReplicas::new();
+    let at = address(1, 7, 1);
+    for call_id in ["", "a/b", "has space", &"x".repeat(129)] {
+        let release = json!({
+            "org": at.org, "secret": at.secret, "version": 1, "envelope": "AAAA",
+            "device_public_key": "AAAA", "call_id": call_id
+        });
+        refused_as_shape(&two, "/v1/vault/release", &release).await;
+    }
+    let many: Vec<_> = (0..1001u128)
+        .map(|secret| bma_managed::testing::address(1, secret, 1).secret)
+        .collect();
+    let destroy = json!({ "org": at.org, "secrets": many });
+    refused_as_shape(&two, "/v1/vault/destroy", &destroy).await;
+    let thousand = json!({ "org": at.org, "secrets": [] });
+    assert!(two.a.outcome("/v1/vault/destroy", &thousand).await.is_ok());
+
+    let large = json!({ "org": at.org, "secrets": [], "pad": "x".repeat(1024 * 1024) });
+    let (status, answer) = two.a.post("/v1/vault/destroy", &large).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{answer}");
+    assert_eq!(answer["cause"], "over 1 MiB");
 }

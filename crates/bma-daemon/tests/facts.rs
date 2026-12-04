@@ -54,6 +54,7 @@ fn facts_for(request: &bma_exec::ExecRequest, method: &str) -> bma_approval::Fac
         list_hash: None,
         body: Some(body),
         signed_gates: None,
+        header_names: &[],
     };
     facts_of(&input, 1).unwrap()
 }

@@ -36,6 +36,8 @@ pub struct AppState {
     /// The managed vault; `None` when no key service is configured.
     pub vault: Option<Arc<ManagedVault>>,
     ready: Mutex<Option<(Instant, Result<(), Code>)>>,
+    /// Held by the one probe that is asking the key service: the others wait for its answer.
+    asking: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
@@ -69,6 +71,7 @@ impl AppState {
             body_timeout: limits.body_timeout,
             vault,
             ready: Mutex::new(None),
+            asking: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -85,7 +88,10 @@ impl AppState {
 
     /// Whether the key service answers, for `/readyz`. `Ok` without a vault: a secretless
     /// replica needs none. An answer is reused for [`READY_REUSE`]; a key service that does not
-    /// answer within [`READY_WAIT`] is not ready.
+    /// answer within [`READY_WAIT`] is not ready. One probe asks at a time: `/readyz` needs no
+    /// bearer, and while the answer is old or the key service slow, every other probe waits for
+    /// the one that is asking and takes its answer, instead of each starting a key service call
+    /// (a root key operation) on its own blocking thread.
     ///
     /// # Errors
     ///
@@ -94,10 +100,18 @@ impl AppState {
         let Some(vault) = self.vault.clone() else {
             return Ok(());
         };
-        let cached = self.ready.lock().ok().and_then(|held| *held);
-        if let Some((at, answer)) = cached
-            && at.elapsed() < READY_REUSE
-        {
+        let fresh = || {
+            let cached = self.ready.lock().ok().and_then(|held| *held);
+            cached
+                .filter(|(at, _)| at.elapsed() < READY_REUSE)
+                .map(|(_, answer)| answer)
+        };
+        if let Some(answer) = fresh() {
+            return answer;
+        }
+        let _asking = self.asking.lock().await;
+        // Answered while this probe waited for the one that asked.
+        if let Some(answer) = fresh() {
             return answer;
         }
         let asked = tokio::task::spawn_blocking(move || vault.ready());

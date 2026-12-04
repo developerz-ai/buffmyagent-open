@@ -121,10 +121,10 @@ fn a_lease_has_one_holder_until_it_is_released_or_expires() {
 fn a_token_set_is_sealed_read_back_and_forgotten() {
     let dir = tempfile::tempdir().unwrap();
     let world = World::open(dir.path());
-    let slot = TokenSlot {
-        org: address(1, 0, 1).org,
-        secret: address(1, 7, 1).secret,
-    };
+    let slot = TokenSlot::from_digest(
+        address(1, 0, 1).org,
+        address(1, 7, 1).secret.as_u128().to_be_bytes(),
+    );
     assert!(world.b.vault.current_tokens(slot).unwrap().is_none());
     let first = b"{\"access_token\":\"not-a-real-token-1\"}";
     let second = b"{\"access_token\":\"not-a-real-token-2\"}";
@@ -181,10 +181,10 @@ fn a_token_set_is_sealed_read_back_and_forgotten() {
 fn two_replicas_refreshing_one_token_set_leave_one_envelope_and_its_key() {
     let dir = tempfile::tempdir().unwrap();
     let world = World::open(dir.path());
-    let slot = TokenSlot {
-        org: address(1, 0, 1).org,
-        secret: address(1, 7, 1).secret,
-    };
+    let slot = TokenSlot::from_digest(
+        address(1, 0, 1).org,
+        address(1, 7, 1).secret.as_u128().to_be_bytes(),
+    );
     world
         .a
         .vault
@@ -230,10 +230,10 @@ fn two_replicas_refreshing_one_token_set_leave_one_envelope_and_its_key() {
 fn a_refresh_that_loses_after_it_sealed_deletes_its_own_key_and_envelope() {
     let dir = tempfile::tempdir().unwrap();
     let world = Arc::new(World::open(dir.path()));
-    let slot = TokenSlot {
-        org: address(1, 0, 1).org,
-        secret: address(1, 7, 1).secret,
-    };
+    let slot = TokenSlot::from_digest(
+        address(1, 0, 1).org,
+        address(1, 7, 1).secret.as_u128().to_be_bytes(),
+    );
     world
         .a
         .vault
