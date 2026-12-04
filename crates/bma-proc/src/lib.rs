@@ -38,6 +38,7 @@ pub mod probe;
 mod procfs;
 #[cfg(unix)]
 mod reaper;
+#[cfg(unix)]
 mod record_file;
 pub mod records;
 #[cfg(unix)]

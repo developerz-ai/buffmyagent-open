@@ -17,7 +17,9 @@
 //!
 //! Every refusal is `X_HELPER_PATH_REFUSED` with a fixed cause; the path is never echoed.
 
-use std::path::{Component, Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::{Component, PathBuf};
 
 use bma_capability::Refusal;
 use bma_types::Code;

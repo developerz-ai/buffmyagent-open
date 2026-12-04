@@ -3,6 +3,8 @@
 //! start that fails never wastes it. This file moves the executor's clock: it is its own binary.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// Stdio servers start through bma-proc, which has no Windows spawner yet (job objects).
+#![cfg(unix)]
 
 mod support;
 

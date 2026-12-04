@@ -143,8 +143,12 @@ pub fn frame(t: &str, body: serde_json::Value) -> serde_json::Value {
 
 pub mod exec;
 pub mod fixture;
+// Read `/proc` and run processes: only the Linux kill cases (`kill.rs`) use them.
+#[cfg(target_os = "linux")]
 pub mod memory;
+#[cfg(target_os = "linux")]
 pub mod procs;
+#[cfg(target_os = "linux")]
 pub mod stdio;
 
 /// The refusal code of a reply.

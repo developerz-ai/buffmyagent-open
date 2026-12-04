@@ -3,6 +3,8 @@
 //! gone is a survivor and keeps its pool place, and a stop during a start leaves no orphan.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// Stdio servers start through bma-proc, which has no Windows spawner yet (job objects).
+#![cfg(unix)]
 
 mod support;
 

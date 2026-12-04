@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
 use bma_types::Code;
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +87,7 @@ impl Records {
     }
 
     /// Writes `record` whole, returning its file.
+    #[cfg(unix)]
     pub(crate) fn write(&self, record: &Record) -> Result<PathBuf, Code> {
         if !valid_run(&record.run) {
             return Err(Code::HelperPathRefused);
@@ -100,6 +102,7 @@ impl Records {
 
     /// Replaces `record`'s file with it, only when the file is still there (a run's own
     /// updates): `false` once a stop or a recovery removed it.
+    #[cfg(target_os = "linux")]
     pub(crate) fn replace(&self, record: &Record) -> Result<bool, Code> {
         let text = serde_json::to_vec(record).map_err(|_| Code::HelperPathRefused)?;
         crate::record_file::replace(&self.file(&record.run), &text)
@@ -186,6 +189,3 @@ fn private(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
 }
-
-#[cfg(not(unix))]
-fn private(_path: &Path, _mode: u32) {}

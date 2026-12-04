@@ -2,6 +2,8 @@
 //! pin, no build backends by default, an image only by digest, secrets passed by name only.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// Stdio servers start through bma-proc, which has no Windows spawner yet (job objects).
+#![cfg(unix)]
 
 mod support;
 

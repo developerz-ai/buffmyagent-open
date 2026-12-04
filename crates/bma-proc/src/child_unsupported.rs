@@ -53,6 +53,25 @@ impl Child {
     pub fn lines(&self) -> Option<Lines> {
         match self.never {}
     }
+    /// The program's stdin.
+    pub fn take_stdin(&self) -> Option<tokio::process::ChildStdin> {
+        match self.never {}
+    }
+    /// Whether the program itself still runs.
+    #[must_use]
+    pub fn program_running(&self) -> bool {
+        match self.never {}
+    }
+    /// How the run ended, once it did.
+    #[must_use]
+    pub fn exited(&self) -> Option<Exit> {
+        match self.never {}
+    }
+    /// What of the run is alive now.
+    #[must_use]
+    pub fn alive(&self) -> Stopped {
+        match self.never {}
+    }
     /// Waits for the leader.
     pub async fn wait(&self) -> Exit {
         match self.never {}
@@ -73,6 +92,12 @@ impl Child {
     }
     /// Kills the run now.
     pub(crate) fn kill_now(&self) {
+        match self.never {}
+    }
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
         match self.never {}
     }
 }
