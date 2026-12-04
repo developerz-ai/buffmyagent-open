@@ -4,6 +4,10 @@
 //! caller, whose drop drops the executor: its value cache zeroizes each entry as it goes
 //! (`SecretBytes`), and the handles' bodies (already scrubbed) are freed.
 //!
+//! A connection is closed lingering ([`linger`]): an answer sent before the request was read to
+//! its end (busy, over a limit, unauthorized) would otherwise be lost, because closing a socket
+//! with unread bytes resets it and the client's system may drop the answer it had not read yet.
+//!
 //! An accept loop of its own over hyper's HTTP/1.1 server, not `axum::serve`: that one spawns
 //! connections where a deadline cannot reach them, and a cut call must end at the deadline.
 
@@ -16,7 +20,8 @@ use axum::Router;
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
@@ -30,6 +35,12 @@ pub const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
 
 /// How long a client may take to send a request head.
 pub const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The most request bytes read and discarded after the answer, before the socket is closed.
+pub const LINGER_BYTES: usize = 64 * 1024;
+
+/// The longest a closing connection waits for the client to finish or close.
+pub const LINGER: Duration = Duration::from_secs(1);
 
 /// How shutdown ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,30 +95,54 @@ pub async fn serve(
 /// Serves one connection until it closes, or closes it gracefully once `heard` says stop.
 fn connect(
     connections: &mut JoinSet<()>,
-    tcp: tokio::net::TcpStream,
+    mut tcp: TcpStream,
     router: &Router,
     heard: &watch::Receiver<bool>,
 ) {
     let service = TowerToHyperService::new(router.clone());
     let heard = heard.clone();
     track(connections, async move {
-        let mut builder = http1::Builder::new();
-        builder
-            .timer(TokioTimer::new())
-            .header_read_timeout(HEADER_TIMEOUT);
-        let mut connection = pin!(builder.serve_connection(TokioIo::new(tcp), service));
-        let mut stopping = pin!(stopped(heard));
-        let mut closing = false;
-        loop {
-            tokio::select! {
-                _ = connection.as_mut() => return,
-                () = &mut stopping, if !closing => {
-                    closing = true;
-                    connection.as_mut().graceful_shutdown();
+        {
+            let mut builder = http1::Builder::new();
+            builder
+                .timer(TokioTimer::new())
+                .header_read_timeout(HEADER_TIMEOUT);
+            // Borrowed: the socket is still ours when the connection ends, to close it lingering.
+            let mut connection = pin!(builder.serve_connection(TokioIo::new(&mut tcp), service));
+            let mut stopping = pin!(stopped(heard));
+            let mut closing = false;
+            loop {
+                tokio::select! {
+                    _ = connection.as_mut() => break,
+                    () = &mut stopping, if !closing => {
+                        closing = true;
+                        connection.as_mut().graceful_shutdown();
+                    }
                 }
             }
         }
+        linger(&mut tcp).await;
     });
+}
+
+/// Closes lingering: ends our side (the client reads the answer, then the end), then reads and
+/// discards what the client still sends, at most [`LINGER_BYTES`] and [`LINGER`], and only then
+/// lets the socket close. Nothing read here is kept or looked at.
+async fn linger(tcp: &mut TcpStream) {
+    if tcp.shutdown().await.is_err() {
+        return;
+    }
+    let discard = async {
+        let mut left = LINGER_BYTES;
+        let mut chunk = [0u8; 4096];
+        while left > 0 {
+            match tcp.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(read) => left = left.saturating_sub(read),
+            }
+        }
+    };
+    let _ = tokio::time::timeout(LINGER, discard).await;
 }
 
 /// Spawns `connection` into `connections` after dropping every connection that already ended,
