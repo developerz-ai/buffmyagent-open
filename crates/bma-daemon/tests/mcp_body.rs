@@ -91,6 +91,7 @@ fn run_gate_as(gate: &LocalGate, kind: &str, method: &str, body: &[u8]) -> Resul
         consent: &request.consent,
         approval: None,
         sql_class: None,
+        list_hash: None,
         body: Some(body),
     };
     gate.check(&input).map(|_| ())

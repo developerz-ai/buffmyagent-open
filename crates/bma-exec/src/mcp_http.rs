@@ -11,12 +11,16 @@
 //!    knows which part of a set may go where. Then the placeholder's header must be the one the
 //!    sealed injection writes.
 //! 4. A 401 on a custodied token refreshes it once and sends the same request again, to the same
-//!    URL. `WWW-Authenticate` is never read: nothing it names is dialed.
+//!    URL. `WWW-Authenticate` is never read: nothing it names is dialed. A refresh, before the
+//!    call or after a 401, goes to the token endpoint through the call's proxy (slice 20): a
+//!    proxy that fails refuses the call, and direct only with `fallback_direct`, which the
+//!    result then flags `proxy_fallback_used` whichever way the call itself went.
 //! 5. A `text/event-stream` answer is read to its end or the call's deadline and returned as one
 //!    body; a timeout ends the stream instead of refusing the call.
 //! 6. The upstream's `mcp-session-id` never reaches a result. The broker's response allow list
 //!    already drops it, and the result headers are filtered again here so a wider allow list
-//!    cannot return it. Slice 19 keeps it in the pool entry and replays it.
+//!    cannot return it. The session pool keeps it in its entry and replays it
+//!    ([`mcp_session`](crate::mcp_session), slice 19).
 //!
 //! The canonical request is `bma_canon::http_request` over what is sent: the method, the URL,
 //! the headers left after 1 and 2 (the credential the broker writes is not among them) and the
@@ -24,16 +28,20 @@
 
 use std::time::Instant;
 
-use bma_broker::{Fetched, Injection, Refusal};
+use bma_broker::{Fetched, Injection, ProxyHop, Refusal};
 use bma_types::Code;
 use bytes::BytesMut;
 
+use bma_broker::pool::{Acquire, Checkout};
+
 use crate::executor::{Executor, elapsed_ms};
 use crate::http::{self, Prepared};
+use crate::mcp_session::{self, McpSession};
 use crate::message::ExecRequest;
 use crate::oauth::refresh::{self, CallToken};
-use crate::result::{ExecResult, ExecWarning, HttpResult};
-use crate::{output, placeholder_ref, secret};
+use crate::pools::full;
+use crate::result::{ExecFlag, ExecResult, ExecWarning, HttpResult};
+use crate::{egress, output, placeholder_ref, secret};
 
 /// The caller headers an MCP exchange may carry.
 pub const PASSED_HEADERS: [&str; 4] = [
@@ -110,29 +118,118 @@ pub async fn run(
     let prepared = http::prepare_with(exec, request, call, Some(body), resolve).await;
     let mut prepared = match prepared {
         Ok(prepared) => prepared,
-        Err((refusal, hash)) => return output::refused(request, &refusal, hash),
+        Err((refusal, hash)) => {
+            let refused = output::refused(request, &refusal, hash);
+            return flagged(refused, token.as_ref().is_some_and(|t| t.fallback));
+        }
     };
     let started = Instant::now();
     let hash = Some(prepared.request_hash.clone());
-    let mut fetched = match http::send(exec, request, &prepared).await {
-        Ok(fetched) => fetched,
+    // Slice 20: resolved after the target's binding admitted the URL, as for `http`.
+    let login = match egress::login(exec, request).await {
+        Ok(login) => login,
         Err(refusal) => return output::refused(request, &refusal, hash),
     };
+    let hop = match egress::hop(request, login.as_ref()) {
+        Ok(hop) => hop,
+        Err(refusal) => return output::refused(request, &refusal, hash),
+    };
+    let pool = &exec.pools.mcp;
+    let opened = pool
+        .acquire(
+            mcp_session::key(request, &prepared, hop.as_ref()),
+            || async { Ok::<_, Refusal>(McpSession::default()) },
+        )
+        .await;
+    let Checkout {
+        lease,
+        conn: mut session,
+        ..
+    } = match opened {
+        Ok(checkout) => checkout,
+        Err(Acquire::Full { retry_after }) => {
+            let refusal = full(Code::HostTimeout, retry_after);
+            return output::refused(request, &refusal, hash);
+        }
+        Err(Acquire::Open(refusal)) => return output::refused(request, &refusal, hash),
+    };
+    // 7b, with the session held: a full session pool above kept the approval (R3-3).
+    if let Err(refusal) = crate::hooks::spend_approval(exec, request, Code::HostTimeout) {
+        lease.release(session);
+        return output::refused(request, &refusal, hash);
+    }
+    let via = Exchange {
+        token,
+        dropped,
+        hop: hop.as_ref(),
+    };
+    let result = exchange(exec, request, &mut prepared, &mut session, via).await;
+    lease.release(session);
+    let mut result = crate::hooks::after_spend(request, result);
+    result.timing_ms.dial = elapsed_ms(started);
+    result
+}
+
+/// What one exchange carries besides the request.
+struct Exchange<'a, 'h> {
+    /// The custodied token it used, if any.
+    token: Option<CallToken>,
+    /// The caller headers dropped.
+    dropped: Vec<ExecWarning>,
+    /// The call's proxy.
+    hop: Option<&'a ProxyHop<'h>>,
+}
+
+/// Sends the exchange in `session`, refreshes a custodied token once on a 401, and reads the
+/// answer.
+async fn exchange(
+    exec: &Executor,
+    request: &ExecRequest,
+    prepared: &mut Prepared,
+    session: &mut McpSession,
+    via: Exchange<'_, '_>,
+) -> ExecResult {
+    let Exchange {
+        token,
+        dropped,
+        hop,
+    } = via;
+    let hash = Some(prepared.request_hash.clone());
+    let started = Instant::now();
+    // A refresh that went direct is the egress the call used, whatever its own fetch did.
+    let mut fallback = token.as_ref().is_some_and(|t| t.fallback);
+    let mut fetched = match mcp_session::send(exec, request, prepared, session, hop).await {
+        Ok(fetched) => fetched,
+        Err(refusal) => return flagged(output::refused(request, &refusal, hash), fallback),
+    };
     if let (401, Some(custodied)) = (fetched.status, &token) {
-        match refresh::after_unauthorized(exec, custodied).await {
-            Ok(Some(fresh)) => {
+        let refused = |refusal: &Refusal, fallback| {
+            flagged(output::refused(request, refusal, hash.clone()), fallback)
+        };
+        match refresh::after_unauthorized(exec, custodied, hop).await {
+            Ok(Some((fresh, direct))) => {
                 drop(fetched);
+                fallback |= direct;
                 prepared.resolved = Some(fresh);
-                fetched = match http::send(exec, request, &prepared).await {
+                fetched = match mcp_session::send(exec, request, prepared, session, hop).await {
                     Ok(fetched) => fetched,
-                    Err(refusal) => return output::refused(request, &refusal, hash),
+                    Err(refusal) => return refused(&refusal, fallback),
                 };
             }
             Ok(None) => {}
-            Err(refusal) => return output::refused(request, &refusal, hash),
+            Err(refusal) => return refused(&refusal, fallback),
         }
     }
-    finish(exec, request, &prepared, fetched, dropped, started).await
+    let result = finish(exec, request, prepared, fetched, dropped, started).await;
+    flagged(result, fallback)
+}
+
+/// `result` with `proxy_fallback_used` when a refresh of the call went direct.
+fn flagged(mut result: ExecResult, fallback: bool) -> ExecResult {
+    if fallback && !result.flags.contains(&ExecFlag::ProxyFallbackUsed) {
+        result.flags.push(ExecFlag::ProxyFallbackUsed);
+    }
+    result
 }
 
 /// Step 9 for an MCP answer: a stream ends at the deadline, the session id is removed.

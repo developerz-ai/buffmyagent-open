@@ -81,6 +81,12 @@ fn good_body(path: &str) -> Value {
             body
         }
         "/v1/evict" => json!({ "org": ORG, "item_ids": [ITEM] }),
+        "/v1/exec/batch" => json!({
+            "v": 1, "id": "01JDZ8Y4W6T3V5Q2N7K9B00001", "org": ORG, "project": PROJECT,
+            "steps": [{ "id": "a", "exec": exec_request(7, "https://api.example.com/x") }]
+        }),
+        "/v1/cancel" => json!({ "org": ORG, "grant": ITEM }),
+        "/v1/drain" => json!({ "org": ORG, "item_ids": [ITEM] }),
         _ => json!({}),
     }
 }
@@ -111,6 +117,14 @@ async fn every_documented_route_answers_as_documented() {
                 ["ok", "refused", "error"].contains(&as_json(&body)["status"].as_str().unwrap())
             ),
             "/v1/handles/read" => assert_eq!(as_json(&body)["code"], "X_BROKER_HANDLE_NOT_FOUND"),
+            "/v1/exec/batch" => {
+                let body = as_json(&body);
+                assert_eq!(body["status"], "ok", "{body}");
+                assert_eq!(body["steps"][0]["id"], "a");
+                assert_eq!(body["steps"][0]["outcome"], "done");
+            }
+            "/v1/cancel" => assert_eq!(as_json(&body), json!({ "cancelled": 0 })),
+            "/v1/drain" => assert_eq!(as_json(&body), json!({ "in_use": 0, "stopped": 0 })),
             "/v1/classify/sql" => {
                 let body = as_json(&body);
                 for key in [
@@ -166,7 +180,6 @@ async fn every_documented_route_answers_as_documented() {
 async fn nothing_undocumented_is_served() {
     let (_, router, _) = lone();
     for path in [
-        "/v1/exec/batch",
         "/v1/key",
         "/v1/vault/seal",
         "/v1/vault/active",

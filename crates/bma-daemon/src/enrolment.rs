@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use bma_capability::{BoxFuture, Built, Dirs, Host, Scope, Shutdown, Stopped, build_all};
 use bma_egress::LocalMarks;
 use bma_exec::Executor;
+use bma_exec::work::KillScope;
 use bma_pairing::IdentityKey;
 use bma_proto::{Drops, Policy};
 use bma_resolve::Clock;
@@ -227,6 +228,17 @@ impl EnrolmentCtx {
     }
 }
 
+impl EnrolmentCtx {
+    /// This org's entries, narrowed to `items` when there are any.
+    fn drain_scope(&self, items: Vec<bma_types::ItemId>) -> bma_broker::pool::DrainScope {
+        bma_broker::pool::DrainScope {
+            org: Some(self.org),
+            connection: None,
+            items,
+        }
+    }
+}
+
 impl Host for EnrolmentCtx {
     fn executor(&self, connection: ConnectionId) -> Arc<Executor> {
         let marks = LocalMarks::load(&self.dirs.enrolment);
@@ -239,9 +251,25 @@ impl Host for EnrolmentCtx {
                 Shutdown::Exit | Shutdown::Kill(bma_capability::KillScope::All) => {
                     self.flight.cancel_all();
                     self.transfers.clear();
+                    // The kill switch: every pooled entry of this org goes (104/19.7).
+                    self.executors.drain(&self.drain_scope(Vec::new())).await;
                 }
-                Shutdown::Evict(items) => self.executors.evict(items),
-                Shutdown::Kill(_) => {}
+                // A revoked or rotated item: its pooled connections and sessions go, and a call
+                // still running with it is stopped after the hard stop (104/19.7).
+                Shutdown::Evict(items) if !items.is_empty() => {
+                    self.executors.evict(items);
+                    self.executors.drain(&self.drain_scope(items.clone())).await;
+                }
+                Shutdown::Evict(_) => {}
+                // A kill scoped to a project or to runs stops that work now (R3-4).
+                Shutdown::Kill(bma_capability::KillScope::Project(project)) => {
+                    let scope = KillScope::Project(project.clone());
+                    self.executors.kill(self.org, &scope).await;
+                }
+                Shutdown::Kill(bma_capability::KillScope::Runs(runs)) => {
+                    let scope = KillScope::Runs(runs.clone());
+                    self.executors.kill(self.org, &scope).await;
+                }
             }
             let mut rows = Vec::new();
             for built in self.capabilities() {

@@ -3,7 +3,7 @@
   "info": {
     "title": "BuffMyAgent cloud sidecar",
     "version": "1.0.0",
-    "description": "The contract between the app and the cloud sidecar (plan 104, slice 12). Port $PORT (default 8443). Prometheus text at GET /metrics on $METRICS_PORT (default 9090), outside this document. Every /v1 route needs a bearer token (BROKER_APP_TOKEN or BROKER_APP_TOKEN_NEXT). Transport errors are HTTP statuses with the body {code, cause}: 400 malformed, 401 bearer, 404 unknown route or handle, 405 method, 408 a body not read within 30 s, 413 over 40 MiB, 503 draining or busy (X_HELPER_BUSY, retry later: more than $BROKER_MAX_IN_FLIGHT /v1 calls at once, default 256, or a body that would take the bodies in flight past $BROKER_MAX_BODY_BYTES_IN_FLIGHT bytes, default 512 MiB; a body reserves its Content-Length, or 40 MiB without one). The sidecar enforces no gate: until slice 25's signed gates the app's policy decides, and every call the app sends is run. An execution outcome is HTTP 200 with ExecResult.status. Until slice 25's approval store shared by every replica, an ExecRequest carrying an approval is refused with X_HELPER_UNSUPPORTED and nothing is dialed. Not served yet: /v1/exec/batch (slice 19), the vault and key routes (25, 27), /v1/watch/tick (21), /v1/egress/* (22), /v1/proxyprov/* (26)."
+    "description": "The contract between the app and the cloud sidecar (plan 104, slice 12). Port $PORT (default 8443). Prometheus text at GET /metrics on $METRICS_PORT (default 9090), outside this document. Every /v1 route needs a bearer token (BROKER_APP_TOKEN or BROKER_APP_TOKEN_NEXT). Transport errors are HTTP statuses with the body {code, cause}: 400 malformed, 401 bearer, 404 unknown route or handle, 405 method, 408 a body not read within 30 s, 413 over 40 MiB, 503 draining or busy (X_HELPER_BUSY, retry later: more than $BROKER_MAX_IN_FLIGHT /v1 calls at once, default 256, or a body that would take the bodies in flight past $BROKER_MAX_BODY_BYTES_IN_FLIGHT bytes, default 512 MiB; a body reserves its Content-Length, or 40 MiB without one). The sidecar enforces no gate: until slice 25's signed gates the app's policy decides, and every call the app sends is run. An execution outcome is HTTP 200 with ExecResult.status. Until slice 25's approval store shared by every replica, an ExecRequest carrying an approval is refused with X_HELPER_UNSUPPORTED and nothing is dialed. Pools (slice 19): connections are reused only inside one security scope; a full pool or an open breaker answers status error with meta.pool or meta.breaker and meta.retry_after_ms. Not served yet: the vault and key routes (25, 27), /v1/watch/tick (21), /v1/egress/* (22), /v1/proxyprov/* (26)."
   },
   "components": {
     "securitySchemes": {
@@ -81,6 +81,60 @@
           "statements": { "type": "integer", "minimum": 0, "description": "Statements in the text: anything but 1 is refused by exec with X_SQL_MULTI_STATEMENT" }
         }
       },
+      "ExecBatch": {
+        "description": "ExecBatch v1, proto/exec.v1.schema.json (bma-exec): at most 20 steps for this executor, fills by JSON pointer into each step's request.",
+        "type": "object"
+      },
+      "BatchResult": {
+        "description": "BatchResult v1, proto/exec.v1.schema.json (bma-exec): one StepResult per step (done, skipped or needs_decision) and a resume token while steps are left.",
+        "type": "object",
+        "required": ["v", "id", "status", "code", "cause", "steps", "resume"],
+        "properties": {
+          "v": { "const": 1 },
+          "id": { "type": "string" },
+          "status": { "enum": ["ok", "refused", "error"] },
+          "code": { "type": ["string", "null"] },
+          "cause": { "type": ["string", "null"] },
+          "steps": { "type": "array", "items": { "type": "object" } },
+          "resume": { "type": ["string", "null"] }
+        }
+      },
+      "Cancel": {
+        "description": "Cancel, proto/exec.v1.schema.json (bma-exec): exactly one of actor (user:<uuid> or agent:<uuid>) and grant.",
+        "type": "object",
+        "required": ["org"],
+        "additionalProperties": false,
+        "properties": {
+          "org": { "type": "string", "format": "uuid" },
+          "actor": { "type": ["string", "null"] },
+          "grant": { "type": ["string", "null"], "format": "uuid" }
+        }
+      },
+      "Cancelled": {
+        "type": "object",
+        "required": ["cancelled"],
+        "additionalProperties": false,
+        "properties": { "cancelled": { "type": "integer", "minimum": 0 } }
+      },
+      "Drain": {
+        "type": "object",
+        "required": ["org"],
+        "additionalProperties": false,
+        "properties": {
+          "org": { "type": "string", "format": "uuid" },
+          "connection": { "type": ["string", "null"], "format": "uuid" },
+          "item_ids": { "type": "array", "items": { "type": "string", "format": "uuid" } }
+        }
+      },
+      "Drained": {
+        "type": "object",
+        "required": ["in_use", "stopped"],
+        "additionalProperties": false,
+        "properties": {
+          "in_use": { "type": "integer", "minimum": 0 },
+          "stopped": { "type": "integer", "minimum": 0 }
+        }
+      },
       "Evict": {
         "type": "object",
         "required": ["org", "item_ids"],
@@ -122,6 +176,51 @@
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecRequest" } } } },
         "responses": {
           "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecResult" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/exec/batch": {
+      "post": {
+        "summary": "Runs up to 20 steps for this executor (slice 19): after, fills, static or resolved policy, stop_on_error, one deadline, resume. A v other than 1 is a BatchResult with X_HELPER_UNSUPPORTED; a batch refused before any step ran (graph, fills, a resume token of another batch) has status refused and no steps. The same id sent again runs only the steps that did not finish.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecBatch" } } } },
+        "responses": {
+          "200": { "description": "The steps", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/BatchResult" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/cancel": {
+      "post": {
+        "summary": "Stops the queued and running calls of one actor or one grant in one org, and nothing else (slice 19). A body without exactly one of actor and grant is 400 with cause cancel.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Cancel" } } } },
+        "responses": {
+          "200": { "description": "How many calls were stopped", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Cancelled" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/drain": {
+      "post": {
+        "summary": "Closes the org's pooled connections and sessions on this replica, narrowed to a connection and to items when given: idle ones at once, busy ones on release, and calls still running after 5 s are stopped with X_BROKER_DRAINING. Answers once done. Send it to each replica (helper revoke, kill switch).",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Drain" } } } },
+        "responses": {
+          "200": { "description": "What was still in use, and what was stopped", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Drained" } } } },
           "400": { "$ref": "#/components/responses/Malformed" },
           "401": { "$ref": "#/components/responses/Unauthorized" },
           "408": { "$ref": "#/components/responses/Timeout" },
@@ -223,7 +322,7 @@
     },
     "/v1/evict": {
       "post": {
-        "summary": "Drops the items' cached values and every handle of the org on this replica. Send it to each replica.",
+        "summary": "Drops the items' cached values and every handle of the org on this replica, and drains the pooled connections opened with those items (as /v1/drain, at most 5 s). Send it to each replica.",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Evict" } } } },
         "responses": {

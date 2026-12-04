@@ -51,6 +51,7 @@ fn facts_for(request: &bma_exec::ExecRequest, method: &str) -> bma_approval::Fac
         consent: &request.consent,
         approval: None,
         sql_class: None,
+        list_hash: None,
         body: Some(body),
     };
     facts_of(&input, 1).unwrap()

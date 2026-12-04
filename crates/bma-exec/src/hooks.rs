@@ -15,6 +15,7 @@ use bma_types::{Code, OrgId};
 use serde_json::Value;
 
 use crate::message::{Consent, ExecRequest};
+use crate::result::ExecResult;
 
 /// What the gate sees: the canonical request the executor built, the sealed tags, the relayed
 /// consent, the approval proof and, for SQL, the statement class.
@@ -34,6 +35,9 @@ pub struct GateInput<'a> {
     pub approval: Option<&'a Value>,
     /// The SQL class (`read`, `write`, `ddl`, `destructive`, `admin`, `unknown`), for SQL only.
     pub sql_class: Option<&'a str>,
+    /// The item list hash of a bulk call (`bma_canon::list_hash`, hex), when the call is one
+    /// item of one (slice 19). A proof that claims to cover a list is refused before the gate.
+    pub list_hash: Option<&'a str>,
     /// The body about to be sent, decoded: the very buffer the executor sends (`http`,
     /// `mcp_http`; empty when there is none). `None` for SQL.
     pub body: Option<&'a [u8]>,
@@ -89,6 +93,53 @@ pub trait Admission: Send + Sync {
     ///
     /// The refusal the request is answered with; nothing of it runs.
     fn admitted(&self, id: &str, exp: u64) -> Result<(), Refusal>;
+
+    /// Request `id`, admitted, was refused before it wrote anything upstream (a full pool or
+    /// lane, an open breaker): it may be sent again under its id. Never called once anything of
+    /// it was sent or its approval was spent ([`bma_broker::sent`]). The default keeps the
+    /// record.
+    fn release(&self, id: &str) {
+        let _ = id;
+    }
+}
+
+/// Step 7b: an approval's nonce is spent before anything is sent. An open breaker refuses first
+/// (`timeout` is the kind's code), so the retry it asks for can still use the approval. Once
+/// spent, the call counts as sent: its id is never released, and its answer offers no retry.
+///
+/// # Errors
+///
+/// The breaker's refusal, or the approval store's.
+pub(crate) fn spend_approval(
+    exec: &crate::Executor,
+    request: &ExecRequest,
+    timeout: Code,
+) -> Result<(), Refusal> {
+    if request.approval.is_none() {
+        return Ok(());
+    }
+    let breakers = &exec.pools.breakers;
+    if let Some(retry) = breakers.blocked(request.org, request.connection.id) {
+        return Err(crate::pools::breaker_open(timeout, retry));
+    }
+    exec.parts
+        .approvals
+        .consume(request.org, &request.nonce, request.exp)?;
+    bma_broker::sent::mark();
+    Ok(())
+}
+
+/// `meta.reason` of a refusal that came after the call's approval was spent: the app asks the
+/// person for a new approval instead of offering a retry (review round 3, R3-3).
+pub const APPROVAL_SPENT: &str = "approval_spent";
+
+/// `result`, marked [`APPROVAL_SPENT`] when it is a refusal of an approved call whose approval
+/// was spent.
+pub(crate) fn after_spend(request: &ExecRequest, mut result: ExecResult) -> ExecResult {
+    if request.approval.is_some() && result.code.is_some() && result.meta.reason.is_none() {
+        result.meta.reason = Some(APPROVAL_SPENT.to_owned());
+    }
+    result
 }
 
 /// Approval nonces in this process's memory.
@@ -140,7 +191,9 @@ impl SeenIds {
         Ok(())
     }
 
-    /// Takes `id` out again: its admission was refused after it was recorded.
+    /// Forgets `id`: its call was refused before anything was sent (a full pool or lane, an open
+    /// breaker), or its admission was refused after it was recorded. Sending it again is not a
+    /// replay.
     pub fn forget(&self, id: &str) {
         if let Ok(mut ids) = self.ids.lock() {
             ids.remove(id);

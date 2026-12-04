@@ -551,6 +551,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "idna",
+ "proptest",
  "psl",
  "rcgen",
  "region",
@@ -695,6 +696,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonschema",
+ "proptest",
  "rcgen",
  "rustls",
  "schemars",
@@ -805,6 +807,32 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "bma-redteam"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bma-broker",
+ "bma-exec",
+ "bma-resolve",
+ "bma-types",
+ "bma-vault",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "rustls",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
@@ -940,6 +968,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hkdf",
  "p256",
+ "proptest",
  "serde_json",
  "sha2",
  "unicode-normalization",

@@ -575,6 +575,15 @@
     {
       "body": null,
       "direction": "node-request",
+      "owner": "104/19",
+      "result": null,
+      "strict": true,
+      "t": "exec.cancel",
+      "while_update_required": false
+    },
+    {
+      "body": null,
+      "direction": "node-request",
       "owner": "104/21",
       "result": null,
       "strict": false,

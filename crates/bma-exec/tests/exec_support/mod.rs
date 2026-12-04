@@ -93,6 +93,17 @@ pub fn item_id(n: u8) -> ItemId {
 
 /// A sealed private-vault `bma://` value bound to `hosts`, as the request's `items` entry.
 pub fn sealed_value(item: ItemId, value: &[u8], hosts: &[&str], inject: Injection) -> Value {
+    sealed_version(item, 1, value, hosts, inject)
+}
+
+/// [`sealed_value`] at `version`: a rotation.
+pub fn sealed_version(
+    item: ItemId,
+    at_version: u64,
+    value: &[u8],
+    hosts: &[&str],
+    inject: Injection,
+) -> Value {
     let plain = ItemPlain {
         content: Content::Value(SecretValue::new(Zeroizing::new(value.to_vec())).unwrap()),
         binding: ItemBinding {
@@ -109,7 +120,7 @@ pub fn sealed_value(item: ItemId, value: &[u8], hosts: &[&str], inject: Injectio
     let address = ItemAddress {
         org: OrgId::from_str(ORG).unwrap(),
         item,
-        version: 1,
+        version: at_version,
     };
     let version = write_version(
         &WRITER,
@@ -121,7 +132,7 @@ pub fn sealed_value(item: ItemId, value: &[u8], hosts: &[&str], inject: Injectio
     .unwrap();
     json!({
         "item_id": item.to_string(),
-        "version": 1,
+        "version": at_version,
         "vault": "private",
         "ciphertext": URL_SAFE_NO_PAD.encode(&version.ciphertext),
         "wrap": URL_SAFE_NO_PAD.encode(&version.wraps[0]),

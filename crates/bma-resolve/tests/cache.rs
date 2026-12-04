@@ -228,3 +228,39 @@ fn a_cached_value_needs_the_adapter_as_the_app_holds_it_now() {
     cache.evict(item_id(0));
     assert!(cache.is_empty());
 }
+
+/// Evicted while its fetch was in flight: the late answer is not cached, so the next call after
+/// the evict fetches again instead of reading the revoked value (review round 3, R3-5).
+fn evict_during_a_fetch(evict: impl FnOnce(&Cache)) {
+    let cache = Cache::new();
+    let items = items(1);
+    let (entered, started) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let slow = scope.spawn(|| {
+            let source = Stalled {
+                entered,
+                release: released,
+            };
+            resolve_with(&FakeClock(Cell::new(1_000)), &source, &cache, &items, 1);
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        evict(&cache);
+        release.send(()).unwrap();
+        slow.join().unwrap();
+    });
+    assert!(cache.is_empty(), "the late answer was cached");
+    let world = (
+        FakeClock(Cell::new(1_000)),
+        FakeSource::answering(Ok(FETCHED)),
+    );
+    call(&world, &cache, &items, 1);
+    assert_eq!(world.1.calls.borrow().len(), 1, "served from the cache");
+}
+
+#[test]
+fn a_value_evicted_while_it_is_fetched_is_not_cached() {
+    evict_during_a_fetch(|cache| cache.evict(item_id(1)));
+    evict_during_a_fetch(|cache| cache.evict(item_id(0)));
+    evict_during_a_fetch(Cache::evict_all);
+}

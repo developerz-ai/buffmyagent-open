@@ -105,7 +105,7 @@ fn read_inject(json: &Json) -> Option<Injection> {
         )?[0],
     )?;
     let fields: &[&str] = match kind.as_str() {
-        "basic" => &["username"],
+        "basic" | "proxy_basic" | "socks5_userpass" => &["username"],
         "header" => &["name", "prefix"],
         "query" | "env" => &["name"],
         "aws_sigv4" => &["region", "service"],
@@ -131,6 +131,12 @@ fn read_inject(json: &Json) -> Option<Injection> {
         "oauth_access_token" => Injection::OauthAccessToken,
         "xoauth2" => Injection::Xoauth2,
         "env" => Injection::Env { name: field(1)? },
+        "proxy_basic" => Injection::ProxyBasic {
+            username: field(1)?,
+        },
+        "socks5_userpass" => Injection::Socks5Userpass {
+            username: field(1)?,
+        },
         _ => return None,
     })
 }

@@ -14,6 +14,15 @@
 //! (`Executor::with_profile`): `local` may dial a private address, and is picked only for a
 //! connection the person marked local at this machine (`bma_egress::LocalMarks`).
 //!
+//! Each has its own pools (`104/19`) and its own work in flight: a connection screened under one
+//! profile is never handed to the other. A drain (`secret.evict`, `Shutdown::Evict`, the kill
+//! switch) and an `exec.cancel` reach both ([`crate::exec_stop`]).
+//!
+//! When `exec.batch` is served, each step that runs goes through `Executor::run_entered`, so it
+//! is admitted, recorded in `consumed.redb` and released exactly as a single `exec`. A
+//! `resolved` step answered `needs_decision` is checked without being recorded: nothing of it
+//! ran, and the app sends it again as a single `exec`, which is recorded then.
+//!
 //! OAuth token custody (`104/11`) is in daemon memory only (`OAuthCustody::in_memory`): token sets
 //! are lost on restart and the connection signs in again. A sealed store in the private vault
 //! needs the app's vault write API, not built yet.
@@ -110,8 +119,8 @@ pub struct ExecSetup<'a> {
 
 /// The two executors of one enrolment.
 pub struct Executors {
-    plain: Arc<Executor>,
-    local: Arc<Executor>,
+    pub(crate) plain: Arc<Executor>,
+    pub(crate) local: Arc<Executor>,
 }
 
 impl Executors {

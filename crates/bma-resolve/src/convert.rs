@@ -40,6 +40,8 @@ pub fn injection(sealed: &Injection) -> Result<Broker, Code> {
         Injection::OauthAccessToken => Broker::OauthAccessToken,
         Injection::Xoauth2 => Broker::Xoauth2,
         Injection::Env { name } => Broker::Env { name },
+        Injection::ProxyBasic { username } => Broker::ProxyBasic { username },
+        Injection::Socks5Userpass { username } => Broker::Socks5Userpass { username },
     };
     inject.validate()?;
     Ok(inject)

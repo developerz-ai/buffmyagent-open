@@ -159,6 +159,27 @@ fn embedded_base64(value: &[u8], engine: &base64::engine::GeneralPurpose) -> Vec
         .collect()
 }
 
+/// Every form of the target's credential and of the proxy's login.
+pub(crate) fn needles_for(
+    credential: Option<crate::fetch::Credential<'_>>,
+    proxy: Option<&crate::proxy::ProxyHop<'_>>,
+) -> Result<(Needles, Vec<Warning>), crate::error::Refusal> {
+    let (mut secrets, mut derived) = (Vec::new(), Vec::new());
+    if let Some(credential) = credential {
+        secrets.push(credential.secret);
+        derived.extend(credential.injection.derived_forms(credential.secret)?);
+    }
+    if let Some(login) = proxy.and_then(crate::proxy::ProxyHop::login) {
+        secrets.push(login.secret);
+        derived.push(login.pair());
+    }
+    if secrets.is_empty() {
+        return Ok((Needles::none(), Vec::new()));
+    }
+    let extra: Vec<&[u8]> = derived.iter().map(|form| form.as_slice()).collect();
+    Ok(Needles::build(&secrets, &extra)?)
+}
+
 /// Every byte but the RFC 3986 unreserved set as `%XX`, in lower or upper case hex.
 pub(crate) fn percent_encode(value: &[u8], upper: bool) -> Vec<u8> {
     let mut out = Vec::with_capacity(value.len() * 3);

@@ -1,0 +1,5 @@
+op://vault/item/field
+https://mcp.example.com/
+
+x-key:op://vault/item/field
+x-other: op://a/b/c

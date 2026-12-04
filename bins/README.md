@@ -19,7 +19,10 @@ egress. Image: [`Dockerfile.sidecar`](../Dockerfile.sidecar) (distroless, uid 65
 | `POST /v1/classify/sql` | `{ dialect, sql, mode }`, `mode` `read` or `write` (default `write`). `{ class, statement, objects, unbounded, calls_functions, statements }`: the class `/v1/exec` enforces on a connection of that mode (a call to a function outside the pure list, `calls_functions`, is `unknown` on `write`, keeps its class on `read`). Pure |
 | `POST /v1/probe/sql` | An `ExecRequest` whose `request` is exactly `{ "dialect": "postgres" }` or `{ "dialect": "mysql" }` (any other, or none: 400, cause `request`). `{ status, code, cause, result }` |
 | `POST /v1/oauth/{exchange,refresh,forget}` | `{ status, code, cause, result }`, references only. `X_HELPER_UNSUPPORTED` until slice 25: no token vault is attached, so no token sits in process memory between calls |
-| `POST /v1/evict` | `{ org, item_ids }`: drops those cached values and every handle of the org on this replica. 204 |
+| `POST /v1/exec/batch` | `ExecBatch` in, `BatchResult` out (slice 19): at most 20 steps for this executor, `after`, fills by JSON pointer into each step's `request`, `static` or `resolved` policy, `stop_on_error`, one deadline, `resume`. A batch refused before any step ran has `status` refused and no steps |
+| `POST /v1/cancel` | `{ org, actor }` (`user:<uuid>` or `agent:<uuid>`) or `{ org, grant }`: stops that actor's or grant's queued and running calls, nothing else. `{ cancelled }` |
+| `POST /v1/drain` | `{ org, connection?, item_ids? }`: closes the scope's pooled connections and sessions on this replica, busy ones on release, calls still running after 5 s stopped with `X_BROKER_DRAINING`. `{ in_use, stopped }` |
+| `POST /v1/evict` | `{ org, item_ids }`: drops those cached values and every handle of the org on this replica, and drains the pooled entries opened with those items. 204 once done |
 | `GET /metrics` on `METRICS_PORT` | Prometheus text: counts and durations by route, kind and code |
 
 Every `/v1` route needs `Authorization: Bearer` with `BROKER_APP_TOKEN` or
@@ -53,7 +56,7 @@ the executor, which zeroizes its value cache.
 | `docker build -f Dockerfile.sidecar . && bin/sidecar-smoke` | The image: non-root, no shell, `op` 2.x, serves, refuses a database variable and a read-only scratch directory |
 | `bin/probe-kind` | The probe fails closed behind `deploy/netpol.kind.yml` in kind (exit 75 without kind). The policy admits 8443 from role `web` and `worker` pods and 9090 (`/metrics`) from the `monitoring` namespace only; plan 112 carries both |
 
-Not yet, by slice: `/v1/exec/batch` (19, answers 404 until then); the key service, vault routes
+Not yet, by slice: the key service, vault routes
 and the `readyz` key service check (25: until then every managed item is
 `X_SECRET_DECRYPT_FAILED` and only secretless calls run); a shared approval store (25: until then
 every `ExecRequest` with an `approval` is refused with `X_HELPER_UNSUPPORTED` before anything is

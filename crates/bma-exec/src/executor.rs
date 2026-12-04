@@ -4,16 +4,20 @@
 
 use std::sync::Arc;
 
-use bma_broker::{Broker, Refusal};
+use bma_broker::pool::DrainScope;
+use bma_broker::{Broker, Limits, Refusal};
 use bma_resolve::{Cache, Clock, Keyring, Source};
 use bma_types::Code;
 use serde::Deserialize;
+use tokio::time::Instant;
 
 use crate::handle::HandleSink;
 use crate::hooks::{Admission, ApprovalStore, GateCheck, SeenIds};
 use crate::message::{ExecRequest, Kind, VERSION};
 use crate::oauth::OAuthCustody;
-use crate::result::ExecResult;
+use crate::pools::{DrainReport, Pools, PoolsConfig, full};
+use crate::result::{ExecFlag, ExecResult};
+use crate::work::{Cancel, Entered, stop_refusal};
 use crate::{check, http, mcp_http, sql};
 
 /// What an executor is built from. The sidecar and the helper differ only here.
@@ -44,6 +48,7 @@ pub struct Executor {
     pub(crate) seen: Arc<SeenIds>,
     pub(crate) cache: Arc<Cache>,
     pub(crate) oauth: Option<Arc<OAuthCustody>>,
+    pub(crate) pools: Pools,
     pub(crate) admission: Option<Arc<dyn Admission>>,
 }
 
@@ -51,13 +56,43 @@ impl Executor {
     /// An executor over `parts`, with an empty replay record and value cache.
     #[must_use]
     pub fn new(parts: Parts) -> Self {
+        let site = crate::pools::site_of(&parts.broker.profile);
         Self {
             parts,
             seen: Arc::new(SeenIds::default()),
             cache: Arc::new(Cache::new()),
             oauth: None,
+            pools: Pools::new(PoolsConfig::new(site)),
             admission: None,
         }
+    }
+
+    /// This executor with pools of other numbers than its site's defaults (slice 19).
+    #[must_use]
+    pub fn with_pools(mut self, config: PoolsConfig) -> Self {
+        self.pools = Pools::new(config);
+        self
+    }
+
+    /// The pools.
+    #[must_use]
+    pub fn pools(&self) -> &Pools {
+        &self.pools
+    }
+
+    /// Closes the pooled entries in `scope`: idle ones at once, busy ones on release, and stops
+    /// what still runs after the hard stop.
+    pub async fn drain(&self, scope: &DrainScope) -> DrainReport {
+        self.pools.drain(scope).await
+    }
+
+    /// Stops the queued and running calls of one actor or grant.
+    ///
+    /// # Errors
+    ///
+    /// `X_BROKER_REQUEST_INVALID` for a malformed cancel.
+    pub fn cancel(&self, cancel: &Cancel) -> Result<usize, Refusal> {
+        self.pools.cancel(cancel)
     }
 
     /// This executor with upstream OAuth token custody (slice 11): where token sets are kept and
@@ -75,6 +110,7 @@ impl Executor {
     #[must_use]
     pub fn with_profile(&self, profile: bma_broker::Profile) -> Self {
         let parts = &self.parts;
+        let site = crate::pools::site_of(&profile);
         Self {
             parts: Parts {
                 broker: Broker {
@@ -93,6 +129,9 @@ impl Executor {
             seen: Arc::clone(&self.seen),
             cache: Arc::clone(&self.cache),
             oauth: self.oauth.clone(),
+            // Its own pools: a connection screened under one profile is never handed to the
+            // other. Its calls are its own work, so a cancel or drain is sent to each sibling.
+            pools: Pools::new(PoolsConfig::new(site)),
             admission: self.admission.clone(),
         }
     }
@@ -134,28 +173,95 @@ impl Executor {
     }
 
     /// Runs one parsed request.
-    pub async fn run(&self, mut request: ExecRequest) -> ExecResult {
+    pub async fn run(&self, request: ExecRequest) -> ExecResult {
+        self.run_entered(request, None).await
+    }
+
+    /// [`Executor::run`] for a call registered as work when its batch started, so a cancel reaches
+    /// it while it waits for a worker; one stopped by then answers before admission.
+    pub(crate) async fn run_entered(
+        &self,
+        mut request: ExecRequest,
+        entered: Option<Entered>,
+    ) -> ExecResult {
         let started = std::time::Instant::now();
+        if let Some(code) = entered.as_ref().and_then(|e| e.stop.fired()) {
+            return ExecResult::refusal(&request.id, &stop_refusal(code));
+        }
         if let Err(refusal) = check::admit(self, &request) {
             return ExecResult::refusal(&request.id, &refusal);
         }
-        let mut result = match request.connection.kind {
+        // Registered before it waits for a lane: a queued call is cancelled like a running one.
+        let entered =
+            entered.unwrap_or_else(|| self.pools.works.enter(crate::work::facts(&request)));
+        let (id, tainted_input) = (request.id.clone(), request.tainted_input);
+        let stopped = entered.stop.stopped();
+        // A stopped call may have written: only a call that ran to its answer can tell.
+        let mut sent = true;
+        let mut result = tokio::select! {
+            // Biased, the stop first: a stopped call is never polled into sending.
+            biased;
+            code = stopped => ExecResult::refusal(&id, &stop_refusal(code)),
+            // Boxed: the kind's future is large, and the watch must not double it on the stack.
+            (result, wrote) = bma_broker::sent::watch(Box::pin(self.dispatch(&mut request))) => {
+                sent = wrote;
+                result
+            }
+        };
+        // A full pool or lane, or an open breaker: with nothing written, the id is released (in
+        // memory and in the admission's ledger) for a retry; else it is kept, and none offered.
+        if result.meta.pool || result.meta.breaker {
+            if sent {
+                (result.meta.pool, result.meta.breaker) = (false, false);
+                result.meta.retry_after_ms = None;
+            } else {
+                self.seen.forget(&id);
+                if let Some(admission) = &self.admission {
+                    admission.release(&id);
+                }
+            }
+        }
+        // An input filled from another call's output (a step, or the app's own graph): its
+        // result says so, whatever kind ran it.
+        if tainted_input && !result.flags.contains(&ExecFlag::TaintedInput) {
+            result.flags.push(ExecFlag::TaintedInput);
+        }
+        result.timing_ms.total = elapsed_ms(started);
+        result
+    }
+
+    /// A place in the connection's lane, then the kind's run.
+    async fn dispatch(&self, request: &mut ExecRequest) -> ExecResult {
+        let deadline = Limits::from(request.limits).deadline;
+        let wait = self.pools.acquire_wait().min(deadline);
+        let (org, connection) = (request.org, request.connection.id);
+        let Some(_lane) = self
+            .pools
+            .lanes
+            .enter(org, connection, Instant::now() + wait)
+            .await
+        else {
+            let code = match request.connection.kind {
+                Kind::Sql => Code::SqlTimeout,
+                _ => Code::HostTimeout,
+            };
+            return ExecResult::refusal(&request.id, &full(code, wait));
+        };
+        match request.connection.kind {
             // The kind request is moved out, not cloned: a large body is held once.
             Kind::Http => match http::parse_owned(std::mem::take(&mut request.request)) {
-                Ok(parsed) => http::run_parsed(self, &request, parsed).await,
+                Ok(parsed) => http::run_parsed(self, request, parsed).await,
                 Err(refusal) => ExecResult::refusal(&request.id, &refusal),
             },
             Kind::McpHttp => match http::parse_owned(std::mem::take(&mut request.request)) {
-                Ok(parsed) => mcp_http::run(self, &request, parsed).await,
+                Ok(parsed) => mcp_http::run(self, request, parsed).await,
                 Err(refusal) => ExecResult::refusal(&request.id, &refusal),
             },
-            Kind::Sql => sql::run(self, &request).await,
+            Kind::Sql => sql::run(self, request).await,
             Kind::CfPublish | Kind::Imap => {
                 ExecResult::refusal(&request.id, &Refusal::from(Code::HelperUnsupported))
             }
-        };
-        result.timing_ms.total = elapsed_ms(started);
-        result
+        }
     }
 }
 

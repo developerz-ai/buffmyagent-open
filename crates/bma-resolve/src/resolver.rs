@@ -162,6 +162,8 @@ impl Resolver<'_> {
         // adapter misses (or refuses), and `secret.evict` of either item drops the entry.
         let adapter_item = Self::sealed(input, external.adapter_item)?;
         let key = key.clone().with_adapter(adapter_item);
+        // Read before the fetch: an evict while it runs keeps its answer out of the cache.
+        let stamp = cache.stamp(&key);
         if let Some(value) = cache.get(&key, now) {
             return Ok(value);
         }
@@ -198,7 +200,7 @@ impl Resolver<'_> {
             return Err(Code::SecretBindingMismatch);
         }
         let value = source.fetch(&external.path, &token.secret, input.deadline)?;
-        cache.put(key, &value, now);
+        cache.put_unless_evicted(key, &value, now, stamp);
         Ok(value)
     }
 }

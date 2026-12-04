@@ -8,8 +8,11 @@
 //! | [`token`] | [`TokenSet`], its sealed value, the form bodies: the access token only to the resource host, the refresh token only to the token endpoint host |
 //! | [`client`] | A confidential client's secret: a reference resolved here, sent only to the token endpoint host |
 //! | `form` | Form-encoded bodies, zeroed on drop |
-//! | `endpoint` | The token and revocation endpoints, through `Broker::fetch`, redirects refused |
+//! | `endpoint` | The token and revocation endpoints, through `Broker::fetch_via`, redirects refused |
 //! | `refresh` | Refresh before expiry, on a 401 and on request, one at a time per set |
+//!
+//! A message's `egress`, `proxy` and `items` obey `ExecRequest`'s rules (slice 20): both endpoints
+//! go through that proxy, direct only with `fallback_direct`, answered as `proxy_fallback`.
 //!
 //! An executor holds custody through [`Executor::with_oauth`]; without it each call answers
 //! `X_HELPER_UNSUPPORTED`. Production sealing is not here yet: [`MemoryVault`] keeps sets in
@@ -52,7 +55,6 @@ use crate::executor::Executor;
 use crate::message::VERSION;
 use crate::oauth::endpoint::Origin;
 use crate::oauth::form::{CodeGrant, exchange_form};
-use crate::oauth::token::endpoint_binding;
 use crate::secret::resolve_wire;
 
 /// The prefix of every custodied set's name.
@@ -69,6 +71,8 @@ const NAME_PREFIX: &str = "oauth-";
 pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
     let custody = custody(exec)?;
     let request: ExchangeRequest = parse(body)?;
+    let way = request.way();
+    way.admit(exec)?;
     check_attempt(&request.attempt)?;
     let fields = [
         ("code", request.code.as_str(), 4096),
@@ -108,9 +112,11 @@ pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         ),
         None => None,
     };
+    let login = way.login(exec).await?;
+    let hop = way.hop(login.as_ref())?;
     let form = exchange_form(&grant, client.as_ref());
     let auth = client.as_ref().map(|c| (c, request.client_id.as_str()));
-    let answer = endpoint::post(exec, &token_endpoint, form, auth).await?;
+    let answer = endpoint::post(exec, &token_endpoint, form, auth, hop.as_ref()).await?;
     let origin = Origin {
         token_endpoint,
         client_id: request.client_id.clone(),
@@ -125,6 +131,7 @@ pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         secret_ref: key.secret_ref(),
         expires_at: set.expires_at,
         scope: set.scope.clone(),
+        proxy_fallback: answer.fallback,
     };
     custody.vault.put(&key, None, set).await?;
     to_value(&answer)
@@ -139,6 +146,8 @@ pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
 pub async fn refresh(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
     let custody = custody(exec)?;
     let request: RefreshRequest = parse(body)?;
+    let way = request.way();
+    way.admit(exec)?;
     let key = named(request.org, request.connection, &request.secret_ref)?;
     let held = custody
         .vault
@@ -152,11 +161,15 @@ pub async fn refresh(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         }
         None => None,
     };
-    let fresh = refresh::renew(exec, custody, &key, held.version, client).await?;
+    let login = way.login(exec).await?;
+    let hop = way.hop(login.as_ref())?;
+    let (fresh, fallback) =
+        refresh::renew(exec, custody, &key, held.version, client, hop.as_ref()).await?;
     to_value(&TokenRef {
         secret_ref: key.secret_ref(),
         expires_at: fresh.set.expires_at,
         scope: fresh.set.scope.clone(),
+        proxy_fallback: fallback,
     })
 }
 
@@ -165,11 +178,14 @@ pub async fn refresh(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
 ///
 /// # Errors
 ///
-/// As [`exchange`], and `X_HOST_NOT_BOUND` for a revocation endpoint off the token endpoint's
-/// host (nothing is forgotten then).
+/// As [`exchange`]. A revocation endpoint that does not parse, or is off the token endpoint's
+/// host, is never dialed: the revocation is skipped (`revoked: false`) and the set is still
+/// forgotten.
 pub async fn forget(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
     let custody = custody(exec)?;
     let request: ForgetRequest = parse(body)?;
+    let way = request.way();
+    way.admit(exec)?;
     let key = match (&request.secret_ref, &request.attempt) {
         (Some(secret_ref), None) => named(request.org, request.connection, secret_ref)?,
         (None, Some(attempt)) => {
@@ -178,32 +194,28 @@ pub async fn forget(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         }
         _ => return Err(invalid("secret_ref or attempt")),
     };
+    // Only the revocation needs it: a URL that does not parse skips it, never the forget.
     let revocation = request
         .revocation_endpoint
         .as_deref()
-        .map(BoundUrl::parse)
-        .transpose()?;
+        .and_then(|text| BoundUrl::parse(text).ok());
     let Some(held) = custody.vault.current(&key).await? else {
         return to_value(&Forgotten {
             forgotten: false,
             revoked: false,
+            proxy_fallback: false,
         });
     };
-    let mut revoked = false;
+    let (mut revoked, mut proxy_fallback) = (false, false);
     if let Some(url) = revocation {
-        // The refresh token goes only to the token endpoint's host: metadata that points the
-        // revocation elsewhere is refused, not followed.
-        endpoint_binding(&held.set.token_endpoint)?.check(&url)?;
-        let auth = held
-            .set
-            .client
-            .as_ref()
-            .map(|c| (c, held.set.client_id.as_str()));
-        let answer = endpoint::post(exec, &url, held.set.revoke_form(), auth).await;
-        revoked = answer.is_ok_and(|answer| (200..300).contains(&answer.status));
+        (revoked, proxy_fallback) = endpoint::revoke(exec, &held.set, &url, &way).await;
     }
     let forgotten = custody.vault.forget(&key).await?;
-    to_value(&Forgotten { forgotten, revoked })
+    to_value(&Forgotten {
+        forgotten,
+        revoked,
+        proxy_fallback,
+    })
 }
 
 /// The `bma://` name a custodied set is filed under, when `reference` is one.

@@ -83,7 +83,10 @@ async fn basic_by_default_kept_for_refresh_and_revocation_and_never_answered() {
     let again = bma_exec::oauth::refresh(&world.exec, &body).await.unwrap();
     let forget = by_ref(&reference, json!({ "revocation_endpoint": REVOKE_URL }));
     let forgotten = bma_exec::oauth::forget(&world.exec, &forget).await.unwrap();
-    assert_eq!(forgotten, json!({ "forgotten": true, "revoked": true }));
+    assert_eq!(
+        forgotten,
+        json!({ "forgotten": true, "revoked": true, "proxy_fallback": false })
+    );
     let sent: Vec<_> = world
         .auth
         .requests()

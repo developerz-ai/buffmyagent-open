@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# bin/fuzz: run the cargo-fuzz targets under fuzz/, one after another, for N minutes each.
+# bin/fuzz: run the cargo-fuzz targets under fuzz/, one after another, for N minutes each, with
+# the address sanitizer, on the nightly pinned in fuzz/rust-toolchain.toml.
 #
-#   bin/fuzz                                   # every target, 10 minutes each
+#   bin/fuzz                                   # every target, 10 minutes each (the phase gate)
+#   bin/fuzz --minutes 1                       # every target, 1 minute each
 #   bin/fuzz --target device_frame --minutes 1
+#
+# An input that runs longer than 30 seconds counts as a crash (libFuzzer's -timeout).
 #
 # A crash stops the run with libFuzzer's exit code and leaves the input in fuzz/artifacts/<target>/.
 # Make it a named regression test in the owning crate and a corpus entry, in the same change.
@@ -27,7 +31,7 @@ while [ "$#" -gt 0 ]; do
     *) usage ;;
   esac
 done
-case "$minutes" in '' | *[!0-9]*) usage ;; esac
+case "$minutes" in '' | *[!0-9]* | 0) usage ;; esac
 
 export PATH="$HOME/.cargo/bin:$PATH"
 cd fuzz
@@ -47,6 +51,7 @@ for name in $targets; do
   # New inputs go to work/ (ignored); corpus/ holds the committed seeds and is only read.
   mkdir -p "corpus/$name" "work/$name"
   echo "→ $name, $minutes minutes"
-  cargo fuzz run "$name" "work/$name" "corpus/$name" -- -max_total_time=$((minutes * 60)) -rss_limit_mb=2048
+  cargo fuzz run --sanitizer address "$name" "work/$name" "corpus/$name" -- \
+    -max_total_time=$((minutes * 60)) -timeout=30 -rss_limit_mb=2048
 done
 echo '✓ fuzz clean'

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use crate::limits::{Admission, Limits};
 use crate::metrics::{Metrics, NO_KIND};
 use crate::tokens::AppTokens;
-use crate::{outcome, routes};
+use crate::{outcome, routes, steps};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -35,6 +35,9 @@ pub const ROUTES: &[(Method, &str, &str)] = &[
     (Method::GET, "/healthz", "healthz"),
     (Method::GET, "/readyz", "readyz"),
     (Method::POST, "/v1/exec", "exec"),
+    (Method::POST, "/v1/exec/batch", "exec_batch"),
+    (Method::POST, "/v1/cancel", "cancel"),
+    (Method::POST, "/v1/drain", "drain"),
     (Method::POST, "/v1/handles/read", "handles_read"),
     (Method::POST, "/v1/classify/sql", "classify_sql"),
     (Method::POST, "/v1/probe/sql", "probe_sql"),
@@ -96,6 +99,9 @@ impl AppState {
 pub fn router(state: Arc<AppState>) -> Router {
     let v1 = Router::new()
         .route("/v1/exec", post(routes::exec))
+        .route("/v1/exec/batch", post(steps::exec_batch))
+        .route("/v1/cancel", post(steps::cancel))
+        .route("/v1/drain", post(steps::drain))
         .route("/v1/handles/read", post(routes::handles_read))
         .route("/v1/classify/sql", post(routes::classify_sql))
         .route("/v1/probe/sql", post(outcome::probe_sql))

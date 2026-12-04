@@ -20,6 +20,7 @@ pub mod daemon;
 pub mod dispatch;
 pub mod enrolment;
 pub mod exec;
+pub mod exec_stop;
 pub mod facts;
 pub mod flight;
 pub mod gate;

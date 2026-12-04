@@ -7,6 +7,7 @@
 //! | [`tokens`] | The app's bearer tokens, compared in constant time |
 //! | [`http`] | The router, the auth and drain layer, the body limit, the error body |
 //! | [`routes`], [`outcome`] | One handler per contract route |
+//! | [`steps`] | `exec.batch`, `cancel`, `drain`, and the pool metrics (slice 19) |
 //! | [`limits`] | Calls in flight and the bytes their bodies hold, past either 503 busy |
 //! | [`metrics`] | Counts and durations by route, kind and code, as Prometheus text |
 //! | [`keys`] | The managed keyring seam (no key service yet), the system clock |
@@ -27,6 +28,7 @@ pub mod outcome;
 pub mod probe;
 pub mod routes;
 pub mod serve;
+pub mod steps;
 pub mod tokens;
 pub mod wiring;
 

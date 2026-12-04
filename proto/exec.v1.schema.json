@@ -22,6 +22,18 @@
             "null"
           ]
         },
+        "grant": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The grant the call runs under, or null: `cancel { grant }` stops its work (slice 19)."
+        },
         "person": {
           "anyOf": [
             {
@@ -57,6 +69,134 @@
     "B64Url": {
       "pattern": "^[A-Za-z0-9_-]*$",
       "type": "string"
+    },
+    "BatchResult": {
+      "additionalProperties": false,
+      "description": "What `exec.batch` answers.",
+      "properties": {
+        "cause": {
+          "description": "Short text in domain terms.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "code": {
+          "anyOf": [
+            {
+              "enum": [
+                "X_CANONICAL_INVALID",
+                "X_HOST_URL_INVALID",
+                "X_HOST_SCHEME",
+                "X_HOST_NOT_BOUND",
+                "X_HOST_METHOD_NOT_ALLOWED",
+                "X_HOST_PATH_NOT_ALLOWED",
+                "X_HOST_DNS",
+                "X_HOST_PRIVATE_ADDRESS",
+                "X_HOST_REDIRECT_UNBOUND",
+                "X_HOST_REDIRECT_LIMIT",
+                "X_HOST_TLS",
+                "X_HOST_TIMEOUT",
+                "X_HOST_UNREACHABLE",
+                "X_HOST_RESPONSE_TOO_LARGE",
+                "X_HOST_PROXY_REFUSED",
+                "X_HOST_PROXY_UNREACHABLE",
+                "X_SECRET_NOT_FOUND",
+                "X_SECRET_LOCKED",
+                "X_SECRET_REVOKED",
+                "X_SECRET_EXPIRED",
+                "X_SECRET_NOT_GRANTED",
+                "X_SECRET_SOURCE_UNAVAILABLE",
+                "X_SECRET_BINDING_MISMATCH",
+                "X_SECRET_FORMAT_UNSUPPORTED",
+                "X_SECRET_VERSION_CONFLICT",
+                "X_SECRET_REFERENCE_INVALID",
+                "X_SECRET_DECRYPT_FAILED",
+                "X_SECRET_VALUE_INVALID",
+                "X_SECRET_PASSPHRASE_WEAK",
+                "X_SECRET_ENTRY_KEY_STALE",
+                "X_SQL_UNPARSEABLE",
+                "X_SQL_MULTI_STATEMENT",
+                "X_SQL_READ_ONLY",
+                "X_SQL_TIMEOUT",
+                "X_SQL_DIALECT",
+                "X_SQL_CONNECT",
+                "X_BROKER_REQUEST_INVALID",
+                "X_BROKER_REQUEST_EXPIRED",
+                "X_BROKER_REQUEST_REPLAYED",
+                "X_BROKER_HANDLE_NOT_FOUND",
+                "X_BROKER_UNAUTHORIZED",
+                "X_BROKER_BODY_TOO_LARGE",
+                "X_BROKER_DRAINING",
+                "X_HELPER_OFFLINE",
+                "X_HELPER_REQUIRED",
+                "X_HELPER_REVOKED",
+                "X_HELPER_TIMEOUT",
+                "X_HELPER_UPDATE_REQUIRED",
+                "X_HELPER_UNSUPPORTED",
+                "X_HELPER_ENROLMENT_EXPIRED",
+                "X_HELPER_ENROLMENT_INVALID",
+                "X_HELPER_PAUSED",
+                "X_HELPER_SANDBOX_UNAVAILABLE",
+                "X_HELPER_MCP_UNPINNED",
+                "X_HELPER_APPROVAL_REFUSED",
+                "X_HELPER_GATE_SIGNATURE",
+                "X_HELPER_KEY_NOT_PINNED",
+                "X_HELPER_PATH_REFUSED",
+                "X_HELPER_FRAME_TOO_LARGE",
+                "X_HELPER_RUN_LIMIT",
+                "X_HELPER_BUSY",
+                "X_HELPER_GATE_SET_BEHIND",
+                "X_HELPER_SIGNED_OUT",
+                "X_HELPER_SIGN_IN_FAILED",
+                "X_HELPER_KEYSTORE_UNAVAILABLE",
+                "X_HELPER_RUN_HANDLE_REFUSED"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The batch's refusal code, null when admitted."
+        },
+        "id": {
+          "description": "The batch's `id`, or empty when it could not be read.",
+          "type": "string"
+        },
+        "resume": {
+          "description": "Sent back with the same `id`, runs only the steps not finished. Null when all finished.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/Status",
+          "description": "`ok` once the batch was admitted (each step says how it went), else the refusal's."
+        },
+        "steps": {
+          "description": "One per step, in the request's order.",
+          "items": {
+            "$ref": "#/$defs/StepResult"
+          },
+          "type": "array"
+        },
+        "v": {
+          "description": "`1`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "status",
+        "code",
+        "steps"
+      ],
+      "type": "object"
     },
     "BodyResult": {
       "anyOf": [
@@ -112,6 +252,66 @@
         }
       ],
       "description": "The response body: inline, or a handle with a preview."
+    },
+    "Bulk": {
+      "additionalProperties": false,
+      "description": "`ExecRequest.bulk`.",
+      "properties": {
+        "hashes": {
+          "description": "The request hash of every item, lowercase hex, in item order.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "minItems": 1,
+          "type": "array"
+        },
+        "index": {
+          "description": "This call's place in `hashes`, from 0.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hashes",
+        "index"
+      ],
+      "type": "object"
+    },
+    "Cancel": {
+      "additionalProperties": false,
+      "description": "`POST /v1/cancel` (and the helper's tunnel twin): stop the work of one actor or one grant in\none org. Exactly one of `actor` and `grant`.",
+      "properties": {
+        "actor": {
+          "default": null,
+          "description": "`user:<uuid>` (also stops the agents that person's calls ran as) or `agent:<uuid>`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "grant": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A grant's UUID: the calls that carried it in `actor.grant`."
+        },
+        "org": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The org."
+        }
+      },
+      "required": [
+        "org"
+      ],
+      "type": "object"
     },
     "Connection": {
       "additionalProperties": false,
@@ -188,6 +388,46 @@
       },
       "type": "object"
     },
+    "Decision": {
+      "additionalProperties": false,
+      "description": "The resolved facts of a `needs_decision` step: never a body.",
+      "properties": {
+        "host": {
+          "description": "The host the call would reach.",
+          "type": "string"
+        },
+        "method": {
+          "description": "The method (`http`), or null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The path (`http`), or null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_hash": {
+          "description": "Hex SHA-256 of the canonical request: what an approval binds.",
+          "type": "string"
+        },
+        "sql_class": {
+          "description": "The SQL class (`sql`), or null.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "host",
+        "request_hash"
+      ],
+      "type": "object"
+    },
     "Dialect": {
       "description": "The SQL dialects.",
       "oneOf": [
@@ -202,6 +442,109 @@
           "type": "string"
         }
       ]
+    },
+    "Egress": {
+      "additionalProperties": false,
+      "description": "`ExecRequest.egress`.",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/EgressMode",
+          "description": "The mode the person chose for this connection, or the project's default."
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "EgressMode": {
+      "description": "`egress.mode`.",
+      "oneOf": [
+        {
+          "const": "cloud",
+          "description": "From the cloud sidecar's address.",
+          "type": "string"
+        },
+        {
+          "const": "relay",
+          "description": "Through the person's PC companion (slice 24). Refused until it lands.",
+          "type": "string"
+        },
+        {
+          "const": "helper",
+          "description": "The broker and keys on the person's own machine. The sidecar refuses it.",
+          "type": "string"
+        },
+        {
+          "const": "proxy",
+          "description": "Through `ExecRequest.proxy`, from whichever executor holds the secret.",
+          "type": "string"
+        }
+      ]
+    },
+    "ExecBatch": {
+      "additionalProperties": false,
+      "description": "`exec.batch`.",
+      "properties": {
+        "deadline_ms": {
+          "default": null,
+          "description": "The batch's one deadline: a step not started by then is `skipped` with\n`meta.reason = \"deadline\"`. Default 25 s, at most 120 s.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/RequestUlid",
+          "description": "A ULID: the batch's idempotency key. Sent again, the batch runs only the steps that did\nnot finish; finished ones answer their recorded result."
+        },
+        "org": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The org; every step's `exec.org` equals it."
+        },
+        "project": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The project's UUID; every step's `exec.project.id` equals it."
+        },
+        "resume": {
+          "default": null,
+          "description": "The `resume` token of an earlier answer for this `id`, checked to name this batch.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "steps": {
+          "description": "1 to 20 steps.",
+          "items": {
+            "$ref": "#/$defs/Step"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "stop_on_error": {
+          "default": false,
+          "description": "A failed or refused step cancels every step not started yet.",
+          "type": "boolean"
+        },
+        "v": {
+          "description": "Always `1`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "org",
+        "project",
+        "steps"
+      ],
+      "type": "object"
     },
     "ExecFlag": {
       "description": "Taint flags (slice 05), mirrored so the schema and a client can read them. A flag added to\nthe broker fails to compile here until it is mirrored.",
@@ -224,6 +567,21 @@
         {
           "const": "binding_private",
           "description": "The dial used a private or loopback address.",
+          "type": "string"
+        },
+        {
+          "const": "via_proxy",
+          "description": "Every hop went through the connection's own proxy (slice 20).",
+          "type": "string"
+        },
+        {
+          "const": "proxy_fallback_used",
+          "description": "The proxy failed and the person's `fallback_direct` sent a hop direct (slice 20).",
+          "type": "string"
+        },
+        {
+          "const": "tainted_input",
+          "description": "Slice 19: an input of this call was filled from another call's output.",
           "type": "string"
         }
       ]
@@ -251,14 +609,13 @@
         "bulk": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Object"
+              "$ref": "#/$defs/Bulk"
             },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "description": "Slice 19. Refused with `X_HELPER_UNSUPPORTED` until it lands."
+          "description": "Slice 19: this call is item `index` of a bulk call whose request hashes are `hashes`."
         },
         "connection": {
           "$ref": "#/$defs/Connection",
@@ -271,14 +628,13 @@
         "egress": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Object"
+              "$ref": "#/$defs/Egress"
             },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "description": "Slice 20. Refused with `X_HELPER_UNSUPPORTED` until it lands: a proxy request is never\nsilently sent direct."
+          "description": "Slice 20: the way out the person chose. Null: the executor's own address."
         },
         "exp": {
           "description": "Unix seconds after which the call and any approval of it are void.",
@@ -316,14 +672,13 @@
         "proxy": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Object"
+              "$ref": "#/$defs/ProxyRequest"
             },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "description": "Slice 20, as `egress`."
+          "description": "Slice 20: the connection's own proxy, with `egress.mode` `proxy` (or `helper`, where the\nPC dials it). Never silently skipped: a proxy that fails is a refusal."
         },
         "request": {
           "$ref": "#/$defs/KindRequest",
@@ -482,6 +837,10 @@
           "description": "The request's `id`, or empty when it could not be read.",
           "type": "string"
         },
+        "meta": {
+          "$ref": "#/$defs/ResultMeta",
+          "description": "Facts about a refusal the caller acts on (slice 19). Absent when empty."
+        },
         "redactions": {
           "description": "Replacements the redactor made.",
           "format": "uint64",
@@ -608,6 +967,30 @@
       "required": [
         "reference",
         "item"
+      ],
+      "type": "object"
+    },
+    "Fill": {
+      "additionalProperties": false,
+      "description": "One fill.",
+      "properties": {
+        "at": {
+          "description": "A JSON pointer into `exec`, under `/request/` only: `/request/url/path/<n>`,\n`/request/url/query/<name>`, `/request/headers/<n>/1`, `/request/body[/<pointer>]`,\n`/request/params/<n>/v` (SQL). Anything else is refused at parse.",
+          "type": "string"
+        },
+        "from": {
+          "description": "The step whose result the value comes from; it must be in `after`.",
+          "type": "string"
+        },
+        "pointer": {
+          "description": "A JSON pointer into that step's inline body (or its SQL result).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "from",
+        "pointer"
       ],
       "type": "object"
     },
@@ -811,6 +1194,26 @@
       "description": "A JSON object another plan owns.",
       "type": "object"
     },
+    "Outcome": {
+      "description": "How one step ended.",
+      "oneOf": [
+        {
+          "const": "done",
+          "description": "It ran (or ran before: `meta.reason = \"recorded\"`): `result` holds its answer.",
+          "type": "string"
+        },
+        {
+          "const": "skipped",
+          "description": "It did not run: `meta.reason` says why.",
+          "type": "string"
+        },
+        {
+          "const": "needs_decision",
+          "description": "Its policy is `resolved`: `decision` holds the facts; nothing was sent.",
+          "type": "string"
+        }
+      ]
+    },
     "Param": {
       "additionalProperties": false,
       "description": "One bound parameter.",
@@ -831,6 +1234,60 @@
         "t"
       ],
       "type": "object"
+    },
+    "ParamsWire": {
+      "additionalProperties": false,
+      "description": "`proxy.params`: each at most 64 bytes, no `:` and no control character.",
+      "properties": {
+        "country": {
+          "default": null,
+          "description": "`{country}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "minutes": {
+          "default": null,
+          "description": "`{minutes}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session": {
+          "default": null,
+          "description": "`{session}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "username_template": {
+          "default": null,
+          "description": "The preset's template, `{user}`, `{country}`, `{session}`, `{minutes}`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Policy": {
+      "description": "How the app's policy relates to the filled values (106 computes it).",
+      "oneOf": [
+        {
+          "const": "static",
+          "description": "The decision does not depend on filled values.",
+          "type": "string"
+        },
+        {
+          "const": "resolved",
+          "description": "It does: answer the resolved facts and send nothing.",
+          "type": "string"
+        }
+      ]
     },
     "Project": {
       "additionalProperties": false,
@@ -855,9 +1312,146 @@
       "pattern": "^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?/[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$",
       "type": "string"
     },
+    "ProxyKindWire": {
+      "description": "`proxy.kind`.",
+      "oneOf": [
+        {
+          "const": "http_connect",
+          "description": "HTTP `CONNECT`.",
+          "type": "string"
+        },
+        {
+          "const": "socks5",
+          "description": "SOCKS5.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProxyRequest": {
+      "additionalProperties": false,
+      "description": "`ExecRequest.proxy`: the proxy connection, as the app read it.",
+      "properties": {
+        "fallback_direct": {
+          "default": false,
+          "description": "True only when the person set it on the connection.",
+          "type": "boolean"
+        },
+        "host": {
+          "description": "A DNS name or an IP literal, without brackets.",
+          "type": "string"
+        },
+        "id": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The proxy connection's UUID: on the audit row, and in pool keys."
+        },
+        "kind": {
+          "$ref": "#/$defs/ProxyKindWire",
+          "description": "The protocol."
+        },
+        "params": {
+          "$ref": "#/$defs/ParamsWire",
+          "description": "Username parameters, from the provider preset."
+        },
+        "port": {
+          "description": "The proxy's port.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProxySecret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The login's sealed item (injection `proxy_basic` or `socks5_userpass`, bound to `host`\nand `port`), or null for a proxy without a login."
+        },
+        "tls_to_proxy": {
+          "description": "Verified TLS to the proxy. Required with a login.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "host",
+        "port",
+        "tls_to_proxy"
+      ],
+      "type": "object"
+    },
+    "ProxySecret": {
+      "additionalProperties": false,
+      "description": "`proxy.secret`.",
+      "properties": {
+        "expires_at": {
+          "default": null,
+          "description": "Unix seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "item": {
+          "$ref": "#/$defs/Uuid",
+          "description": "The sealed item behind it, carried in `ExecRequest.items`."
+        },
+        "reference": {
+          "description": "`bma://`, `op://` or `bw://` text.",
+          "type": "string"
+        },
+        "revoked": {
+          "default": false,
+          "description": "Revoked by a person.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reference",
+        "item"
+      ],
+      "type": "object"
+    },
     "RequestUlid": {
       "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
       "type": "string"
+    },
+    "ResultMeta": {
+      "additionalProperties": false,
+      "description": "`meta` of a result: what a caller acts on after a refusal.",
+      "properties": {
+        "breaker": {
+          "description": "The connection's breaker is open: the call was not sent.",
+          "type": "boolean"
+        },
+        "pool": {
+          "description": "The pool was full: the call was not sent.",
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "Why a step did not run, or ran before: `deadline`, `dependency`, `stop_on_error`,\n`not_sent` (refused before anything was sent: a resend runs it), `recorded`; on a recorded\nresult, `body_not_kept` (its body or SQL result was too large to keep for a later fill); on\na refusal of an approved call, `approval_spent` (ask the person to approve again).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retry_after_ms": {
+          "description": "When to try again.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
     },
     "ScopeSchema": {
       "additionalProperties": false,
@@ -1071,6 +1665,95 @@
         }
       ]
     },
+    "Step": {
+      "additionalProperties": false,
+      "description": "One step.",
+      "properties": {
+        "after": {
+          "default": [],
+          "description": "Steps that must finish `ok` first.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "exec": {
+          "$ref": "#/$defs/ExecRequest",
+          "description": "The call, a whole `ExecRequest`. Fills write into its `request` only."
+        },
+        "fills": {
+          "description": "Values from earlier steps, written into `exec` before it is parsed.",
+          "items": {
+            "$ref": "#/$defs/Fill"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "1 to 64 characters of `a-z`, `0-9`, `_`, `-`; unique in the batch.",
+          "pattern": "^[a-z0-9_-]{1,64}$",
+          "type": "string"
+        },
+        "policy": {
+          "$ref": "#/$defs/Policy",
+          "description": "`static`: the app's decision does not depend on filled values, the step runs after the\nlocal gate. `resolved`: the step answers `needs_decision` with its resolved facts."
+        }
+      },
+      "required": [
+        "id",
+        "exec"
+      ],
+      "type": "object"
+    },
+    "StepResult": {
+      "additionalProperties": false,
+      "description": "One step's answer.",
+      "properties": {
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Decision"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The facts when `needs_decision`."
+        },
+        "id": {
+          "description": "The step's id.",
+          "type": "string"
+        },
+        "meta": {
+          "$ref": "#/$defs/ResultMeta",
+          "description": "`reason` when `skipped` or recorded."
+        },
+        "outcome": {
+          "$ref": "#/$defs/Outcome",
+          "description": "How it ended."
+        },
+        "result": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExecResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its `ExecResult` when `done`, or its refusal before it was sent."
+        },
+        "session_tainted": {
+          "description": "It or a step it depends on took a filled value: its input is untrusted.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "outcome",
+        "session_tainted"
+      ],
+      "type": "object"
+    },
     "Timing": {
       "additionalProperties": false,
       "description": "Milliseconds spent.",
@@ -1195,6 +1878,15 @@
     },
     {
       "$ref": "#/$defs/ExecResult"
+    },
+    {
+      "$ref": "#/$defs/ExecBatch"
+    },
+    {
+      "$ref": "#/$defs/BatchResult"
+    },
+    {
+      "$ref": "#/$defs/Cancel"
     }
   ],
   "title": "ExecRequest and ExecResult v1"

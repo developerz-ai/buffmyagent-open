@@ -13,6 +13,7 @@ use zeroize::Zeroizing;
 
 use bma_resolve::SecretControl;
 
+use crate::egress::{Egress, ProxyRequest, Way};
 use crate::message::WireItem;
 use crate::schema::Uuid;
 use crate::secret::WireRef;
@@ -63,6 +64,17 @@ pub struct ExchangeRequest {
     /// every later refresh and revocation authenticates with it too.
     #[serde(default)]
     pub client_secret: Option<ClientSecret>,
+    /// Slice 20: the connector's way out, as on `ExecRequest`. Null: the executor's own address.
+    #[serde(default)]
+    pub egress: Option<Egress>,
+    /// Slice 20: the connector's own proxy, with `egress.mode` `proxy`: the token endpoint is
+    /// dialed through it. A proxy that fails refuses the exchange; direct only with
+    /// `fallback_direct`, and then the answer says `proxy_fallback`.
+    #[serde(default)]
+    pub proxy: Option<ProxyRequest>,
+    /// The sealed items the proxy's login needs, each at the version the app holds current.
+    #[serde(default)]
+    pub items: Vec<WireItem>,
 }
 
 /// A sealed item named by a message, with what the resolver needs to open it.
@@ -169,6 +181,17 @@ pub struct RefreshRequest {
     /// set from then on. Absent: the one sealed with the set, if any.
     #[serde(default)]
     pub client_secret: Option<ClientSecret>,
+    /// Slice 20: the connector's way out, as on `ExecRequest`. Null: the executor's own address.
+    #[serde(default)]
+    pub egress: Option<Egress>,
+    /// Slice 20: the connector's own proxy, with `egress.mode` `proxy`: the token endpoint is
+    /// dialed through it. A proxy that fails refuses the refresh; direct only with
+    /// `fallback_direct`, and then the answer says `proxy_fallback`.
+    #[serde(default)]
+    pub proxy: Option<ProxyRequest>,
+    /// The sealed items the proxy's login needs, each at the version the app holds current.
+    #[serde(default)]
+    pub items: Vec<WireItem>,
 }
 
 /// `oauth.forget`: destroy the set one reference or one attempt names, and only it. Exactly one
@@ -191,9 +214,22 @@ pub struct ForgetRequest {
     #[serde(default)]
     pub attempt: Option<String>,
     /// RFC 7009, from the authorization server's metadata. It must be on the token endpoint's
-    /// host and port, else `X_HOST_NOT_BOUND` and nothing is forgotten.
+    /// host and port; one that is not, or that does not parse, is never dialed: the revocation is
+    /// skipped (`revoked: false`) and the set is still forgotten.
     #[serde(default)]
     pub revocation_endpoint: Option<String>,
+    /// Slice 20: the connector's way out, as on `ExecRequest`. Null: the executor's own address.
+    #[serde(default)]
+    pub egress: Option<Egress>,
+    /// Slice 20: the connector's own proxy, with `egress.mode` `proxy`: the revocation endpoint
+    /// is dialed through it. A proxy that fails means no revocation (the set is still
+    /// forgotten, `revoked` false); direct only with `fallback_direct`, and then the answer
+    /// says `proxy_fallback`.
+    #[serde(default)]
+    pub proxy: Option<ProxyRequest>,
+    /// The sealed items the proxy's login needs, each at the version the app holds current.
+    #[serde(default)]
+    pub items: Vec<WireItem>,
 }
 
 /// What `exchange` and `refresh` answer: a reference, never a token.
@@ -206,6 +242,9 @@ pub struct TokenRef {
     pub expires_at: Option<u64>,
     /// The scope the upstream granted, as it wrote it.
     pub scope: Option<String>,
+    /// The proxy failed and the person's `fallback_direct` sent the token endpoint call direct.
+    #[serde(default)]
+    pub proxy_fallback: bool,
 }
 
 /// What `forget` answers.
@@ -216,4 +255,26 @@ pub struct Forgotten {
     pub forgotten: bool,
     /// The revocation endpoint accepted the revocation.
     pub revoked: bool,
+    /// The proxy failed and the person's `fallback_direct` sent the revocation direct.
+    #[serde(default)]
+    pub proxy_fallback: bool,
 }
+
+/// The way out a message names: the same `egress`, `proxy` and `items` as `ExecRequest`.
+macro_rules! way_of {
+    ($($message:ty),+) => {$(
+        impl $message {
+            pub(crate) fn way(&self) -> Way<'_> {
+                Way {
+                    org: self.org,
+                    connection: self.connection,
+                    egress: self.egress,
+                    proxy: self.proxy.as_ref(),
+                    items: &self.items,
+                }
+            }
+        }
+    )+};
+}
+
+way_of!(ExchangeRequest, RefreshRequest, ForgetRequest);

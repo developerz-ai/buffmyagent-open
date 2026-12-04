@@ -44,6 +44,7 @@ tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 rcgen = { workspace = true }
 brotli = { workspace = true }
 jsonschema = { workspace = true }
+proptest = { workspace = true }
 
 [lints]
 workspace = true

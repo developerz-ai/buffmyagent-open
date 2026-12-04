@@ -7,6 +7,10 @@
 //! between concurrent calls, and a vendor fetch (a child process, up to 10 s) runs with no lock
 //! held, so one slow source never stalls another call. Two calls that miss the same entry at
 //! once both fetch it; the second store replaces the first.
+//!
+//! An evict while a fetch is in flight wins (review round 3, R3-5): each item has an eviction
+//! generation, read before the fetch ([`Cache::stamp`]); a store whose items moved since
+//! ([`Cache::put_unless_evicted`]) is dropped, so a call after the evict never reads the old value.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -22,6 +26,8 @@ use crate::keyring::SealedItem;
 pub const TTL_SECONDS: u64 = 60;
 /// The most entries kept.
 pub const MAX_ENTRIES: usize = 256;
+/// The most items whose eviction generation is kept; past it every generation moves at once.
+const MAX_GENERATIONS: usize = 4096;
 
 /// The executor's clock, in Unix seconds. Tests drive a fake one.
 pub trait Clock {
@@ -67,10 +73,41 @@ struct Entry {
     stored_at: u64,
 }
 
+/// The eviction generations a store was stamped with before its fetch: everything's, the item's
+/// and its adapter's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp(u64, u64, u64);
+
+#[derive(Default)]
+struct Generations {
+    all: u64,
+    items: HashMap<ItemId, u64>,
+}
+
+impl Generations {
+    fn stamp(&self, key: &CacheKey) -> Stamp {
+        let of = |item: ItemId| self.items.get(&item).copied().unwrap_or(0);
+        let adapter = key
+            .adapter
+            .as_ref()
+            .map_or(0, |(adapter, _)| of(adapter.item));
+        Stamp(self.all, of(key.address.item), adapter)
+    }
+
+    fn evict(&mut self, item: ItemId) {
+        if self.items.len() >= MAX_GENERATIONS && !self.items.contains_key(&item) {
+            self.items.clear();
+            self.all += 1;
+        }
+        *self.items.entry(item).or_default() += 1;
+    }
+}
+
 /// The cache, keyed by [`CacheKey`]. Shared by reference: every method takes `&self`.
 #[derive(Default)]
 pub struct Cache {
     entries: Mutex<HashMap<CacheKey, Entry>>,
+    generations: Mutex<Generations>,
 }
 
 impl Cache {
@@ -99,6 +136,33 @@ impl Cache {
         }
         let bytes = entries.get(key)?.value.expose().to_vec();
         Some(SecretBytes::new(bytes))
+    }
+
+    fn generations(&self) -> MutexGuard<'_, Generations> {
+        self.generations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The eviction generations of `key`'s items, read before its value is fetched.
+    #[must_use]
+    pub fn stamp(&self, key: &CacheKey) -> Stamp {
+        self.generations().stamp(key)
+    }
+
+    /// [`Cache::put`], unless an item of `key` was evicted since `stamp` was read.
+    pub(crate) fn put_unless_evicted(
+        &self,
+        key: CacheKey,
+        value: &SecretBytes,
+        now: u64,
+        stamp: Stamp,
+    ) {
+        // Held across the store: an evict cannot slip between the check and the insert.
+        let generations = self.generations();
+        if generations.stamp(&key) == stamp {
+            self.put(key, value, now);
+        }
     }
 
     /// Stores a value, first dropping expired entries and then the oldest when full.
@@ -130,6 +194,8 @@ impl Cache {
 
     /// Drops one item's entries, and every value fetched with it as the adapter (`secret.evict`).
     pub fn evict(&self, item: ItemId) {
+        let mut generations = self.generations();
+        generations.evict(item);
         self.entries().retain(|key, _| {
             key.address.item != item
                 && key
@@ -141,6 +207,9 @@ impl Cache {
 
     /// Drops everything (the kill switch).
     pub fn evict_all(&self) {
+        let mut generations = self.generations();
+        generations.items.clear();
+        generations.all += 1;
         self.entries().clear();
     }
 

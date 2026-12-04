@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# 104/18 "Tests to add": each seed below caught a bug planted on a throwaway branch and is
+# replayed first on every run. Its shrunk case is also a named #[test] in the same file.
+#
+# seeded bug: WITH x AS (DELETE ...) SELECT classed read (prop_classify_regression_delete_inside_with)
+cc 36bdcdbdf2f49ef34f8da841f5ba574e24eb39f6d3ecf69bec33ee85439cff04 # shrinks to sql = "WITH x AS (DELETE FROM t WHERE id = 0 RETURNING *) SELECT * FROM x", m = Mutation { case: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], spaces: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], comments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], quote: false, wrap: false }
+# the same bug, seen by the mutation property: a WITH wrapper hid a call
+cc 39d95562c7d0283d6f0220547031c20dd0ff6d2b77030bb40be65457e1cfb965 # shrinks to (dialect, base, m) = (Postgres, "SELECT my_func()", Mutation { case: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], spaces: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], comments: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], quote: false, wrap: true })

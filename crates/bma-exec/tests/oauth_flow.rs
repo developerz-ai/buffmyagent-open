@@ -73,14 +73,20 @@ async fn the_full_flow_answers_references_only() {
     // Forget: revoked at the token endpoint's host, then destroyed.
     let forget = by_ref(&reference, json!({ "revocation_endpoint": REVOKE_URL }));
     let answer = bma_exec::oauth::forget(&world.exec, &forget).await.unwrap();
-    assert_eq!(answer, json!({ "forgotten": true, "revoked": true }));
+    assert_eq!(
+        answer,
+        json!({ "forgotten": true, "revoked": true, "proxy_fallback": false })
+    );
     let revoke = world.auth.requests().last().unwrap().clone();
     assert_eq!(revoke.target, "/revoke");
     assert!(String::from_utf8_lossy(&revoke.body).contains(&format!("token={REFRESH_1}")));
     let result = run(&world.exec, &call(&reference)).await;
     assert_eq!(result.code, Some(Code::SecretNotFound));
     let again = bma_exec::oauth::forget(&world.exec, &forget).await.unwrap();
-    assert_eq!(again, json!({ "forgotten": false, "revoked": false }));
+    assert_eq!(
+        again,
+        json!({ "forgotten": false, "revoked": false, "proxy_fallback": false })
+    );
     // Each token only ever went to its own host.
     assert!(!format!("{:?}", world.mcp.requests()).contains("rtok"));
     let auth = world.auth.requests();
@@ -220,28 +226,49 @@ async fn google_shaped_answers_keep_the_refresh_token_and_map_invalid_grant() {
     assert_eq!(refused.cause, None);
 }
 
+/// Off the token endpoint's host, or not a URL at all.
 #[tokio::test]
-async fn a_revocation_endpoint_off_the_token_host_is_refused_and_nothing_is_forgotten() {
+async fn a_bad_revocation_endpoint_is_never_dialed_and_the_set_is_forgotten() {
+    for endpoint in ["https://attacker.example.com/revoke", "not a url"] {
+        let world = World::new(Provider::new(3600, true), echo()).await;
+        let reference = secret_ref(&world.exchange().await);
+        let forget = by_ref(&reference, json!({ "revocation_endpoint": endpoint }));
+        let answer = bma_exec::oauth::forget(&world.exec, &forget).await.unwrap();
+        assert_eq!(
+            answer,
+            json!({ "forgotten": true, "revoked": false, "proxy_fallback": false }),
+            "{endpoint}"
+        );
+        assert_eq!(world.attacker.connections(), 0, "{endpoint}: never dialed");
+        assert_eq!(
+            world.auth.requests().len(),
+            1,
+            "{endpoint}: only the exchange, no revocation"
+        );
+        // The set is gone: a refresh of it finds nothing.
+        let refreshed = bma_exec::oauth::refresh(&world.exec, &by_ref(&reference, json!({}))).await;
+        assert_eq!(
+            refreshed.err().map(|refusal| refusal.code),
+            Some(Code::SecretNotFound),
+            "{endpoint}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn forgetting_by_attempt_needs_no_reference() {
     let world = World::new(Provider::new(3600, true), echo()).await;
-    let reference = secret_ref(&world.exchange().await);
-    let forget = by_ref(
-        &reference,
-        json!({ "revocation_endpoint": "https://attacker.example.com/revoke" }),
-    );
-    let refused = bma_exec::oauth::forget(&world.exec, &forget)
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code, Code::HostNotBound);
-    assert_eq!(world.attacker.connections(), 0);
-    ok(&run(&world.exec, &call(&reference)).await);
-    // Forgetting by attempt needs no reference.
+    let _ = secret_ref(&world.exchange().await);
     let body = serde_json::to_vec(&json!({
         "v": 1, "org": mcp_support::ORG, "connection": mcp_support::CONNECTION,
         "attempt": "attempt-0001",
     }))
     .unwrap();
     let answer = bma_exec::oauth::forget(&world.exec, &body).await.unwrap();
-    assert_eq!(answer, json!({ "forgotten": true, "revoked": false }));
+    assert_eq!(
+        answer,
+        json!({ "forgotten": true, "revoked": false, "proxy_fallback": false })
+    );
 }
 
 #[tokio::test]

@@ -1,0 +1,4 @@
+bma://example-key
+https://mcp.example.com/mcp
+bma://example-key
+accept: */*
