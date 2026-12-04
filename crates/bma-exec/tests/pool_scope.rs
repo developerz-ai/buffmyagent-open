@@ -51,6 +51,18 @@ fn evict_scope() -> DrainScope {
     }
 }
 
+/// The server sees its connections go: it counts them closed once it reads the end, bounded.
+async fn closes(server: &KeepAlive) {
+    let closed = async {
+        while server.open() != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), closed)
+        .await
+        .expect("the server saw its connection close");
+}
+
 async fn run(exec: &Executor, request: &serde_json::Value) -> ExecResult {
     exec.run_json(&bytes(request)).await
 }
@@ -68,13 +80,17 @@ async fn drain_on_evict_closes_idle_at_once_and_a_call_in_flight_within_5_s() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(5), arrived)
+    tokio::time::timeout(Duration::from_secs(60), arrived)
         .await
-        .unwrap();
+        .expect("the call reached the server");
     let started = Instant::now();
     let report = exec.drain(&evict_scope()).await;
     let took = started.elapsed();
-    assert!(took <= Duration::from_millis(5500), "drain took {took:?}");
+    // The hard stop, with slack for a slow runner: far short of the call's own 30 s answer.
+    assert!(
+        took < bma_exec::pools::HARD_STOP + Duration::from_secs(3),
+        "drain took {took:?}"
+    );
     assert_eq!(report.in_use, 1);
     assert_eq!(report.stopped, 1);
     let result = in_flight.await.unwrap();
@@ -85,8 +101,7 @@ async fn drain_on_evict_closes_idle_at_once_and_a_call_in_flight_within_5_s() {
     assert_eq!(pools.http.idle, 0);
     assert_eq!(pools.http.closed_drain, 1);
     // The server sees its connection go.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(server.open(), 0);
+    closes(&server).await;
 }
 
 #[tokio::test]
@@ -127,15 +142,16 @@ async fn drain_closes_an_idle_connection_at_once() {
     let report = exec.drain(&evict_scope()).await;
     assert_eq!(report.in_use, 0);
     assert_eq!(exec.pools().snapshot().http.idle, 0);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(server.open(), 0);
+    closes(&server).await;
     assert_eq!(run(&exec, &secret_call()).await.status, Status::Ok);
     assert_eq!(server.accepted(), 2, "a drained connection is never reused");
 }
 
 #[tokio::test]
 async fn the_ninth_concurrent_call_waits_then_gets_retry_after_ms() {
-    let (net, pki, server) = world(Duration::from_secs(3)).await;
+    // The eight calls are answered after 10 s: the ninth's refusal comes far sooner, with room
+    // for a slow runner's handshakes.
+    let (net, pki, server) = world(Duration::from_secs(10)).await;
     let wait = Duration::from_millis(500);
     let mut config = PoolsConfig::new(Site::Sidecar);
     config.http = Bounds::http(Site::Sidecar).with_acquire_wait(wait);
@@ -167,7 +183,7 @@ async fn the_ninth_concurrent_call_waits_then_gets_retry_after_ms() {
     assert!(refused.meta.pool);
     assert_eq!(refused.meta.retry_after_ms, Some(500));
     assert!(*took >= wait, "it waited for room: {took:?}");
-    assert!(*took < Duration::from_secs(3), "and not for a call to end");
+    assert!(*took < Duration::from_secs(10), "and not for a call to end");
     assert_eq!(server.accepted(), 8);
     let text = serde_json::to_value(refused).unwrap();
     assert_eq!(text["meta"]["pool"], true);

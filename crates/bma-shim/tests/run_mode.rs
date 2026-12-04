@@ -51,8 +51,12 @@ async fn real_sessions_decide_and_an_exited_run_is_refused() {
         session: pid_a,
         group: pid_a,
     };
-    // `setsid` makes itself the leader, then becomes `sleep`: give it a moment to do both.
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    // `setsid` makes itself the leader, then becomes `sleep`: wait for the first (macOS's Perl
+    // takes far longer to get there than Linux's `setsid`), bounded.
+    let leader = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while OsProcesses.tree_of(pid_a) != Some(tree_a) && tokio::time::Instant::now() < leader {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     assert_eq!(OsProcesses.tree_of(pid_a), Some(tree_a));
     // No process outside run A's session can join its group: the OS refuses the move.
     let joined = Command::new("sleep").arg("1").process_group(pid_a).spawn();
@@ -87,17 +91,29 @@ fn socket_path(name: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("bma-shim-{}-{name}.sock", std::process::id()))
 }
 
-/// A daemon on `path` serving one connection with the run's token.
-async fn daemon(path: &std::path::Path, handles: Arc<RunHandles>, fake: &FakeApp, token: &str) {
+/// A daemon on `path` serving one connection with the run's token. The receiver fires once the
+/// connection's handle was admitted.
+async fn daemon(
+    path: &std::path::Path,
+    handles: Arc<RunHandles>,
+    fake: &FakeApp,
+    token: &str,
+) -> tokio::sync::oneshot::Receiver<()> {
     let _ = std::fs::remove_file(path);
     let listener = UnixListener::bind(path).unwrap();
     let app = fake.app();
     let token = Token::new(token.to_owned());
+    let (admitted, on_admit) = tokio::sync::oneshot::channel();
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.unwrap();
         let forwarder = Arc::new(Forwarder::new(app, Arc::new(Fixed::new(Some(token)))));
-        let _ = serve_run(stream, &handles, |_| Some(forwarder)).await;
+        let _ = serve_run(stream, &handles, |_| {
+            let _ = admitted.send(());
+            Some(forwarder)
+        })
+        .await;
     });
+    on_admit
 }
 
 #[tokio::test]
@@ -109,7 +125,7 @@ async fn the_daemon_forwards_an_admitted_shims_lines_with_the_runs_token() {
     let handle = handles.issue("run-a").unwrap();
     // This test process plays the run: its own tree is the run's.
     handles.attach("run-a", own_tree()).unwrap();
-    daemon(
+    let _admitted = daemon(
         &path,
         handles.clone(),
         &fake,
@@ -149,7 +165,7 @@ async fn a_shim_outside_the_run_is_refused_on_the_socket() {
             },
         )
         .unwrap();
-    daemon(&path, handles, &fake, "run-token").await;
+    let _admitted = daemon(&path, handles, &fake, "run-token").await;
     let mut output = Vec::new();
     let refused = connect(&path, handle.reveal(), &b""[..], &mut output).await;
     assert_eq!(refused.unwrap_err(), Code::HelperRunHandleRefused);
@@ -165,14 +181,16 @@ async fn when_the_run_ends_its_socket_closes_and_nothing_more_is_forwarded() {
     let handles = Arc::new(RunHandles::new(own_uid(), None, Arc::new(OsProcesses)));
     let handle = handles.issue("run-a").unwrap();
     handles.attach("run-a", own_tree()).unwrap();
-    daemon(&path, handles.clone(), &fake, "run-token-ending").await;
+    let on_admit = daemon(&path, handles.clone(), &fake, "run-token-ending").await;
     // The shim's stdin never closes: only the run's end can stop it.
     let (_held, input) = tokio::io::duplex(64);
     let mut output = Vec::new();
     let ender = handles.clone();
+    // The run ends once its shim is admitted: ended any earlier, the shim would be refused.
     tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        ender.end("run-a");
+        if on_admit.await.is_ok() {
+            ender.end("run-a");
+        }
     });
     let joined = tokio::time::timeout(
         std::time::Duration::from_secs(10),

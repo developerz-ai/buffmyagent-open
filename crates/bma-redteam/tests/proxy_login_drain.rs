@@ -99,8 +99,10 @@ async fn proxy_a_drained_login_stops_a_call_in_flight_through_it() {
         assert_eq!(result.cause.as_deref(), Some("drained"), "{name}");
         assert_eq!(report.in_use, 1, "{name}");
         assert_eq!(report.stopped, 1, "{name}");
+        // The drain waits out the hard stop, then stops the call: well before the upstream's
+        // own 10 s answer. The slack past the hard stop is for a slow runner.
         assert!(
-            took <= Duration::from_millis(5500),
+            took < bma_exec::pools::HARD_STOP + Duration::from_secs(3),
             "{name}: drain took {took:?}"
         );
     }

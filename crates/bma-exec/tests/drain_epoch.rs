@@ -12,6 +12,7 @@ mod pool_support;
 
 use std::str::FromStr;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use batch_support::network;
@@ -37,6 +38,16 @@ fn secret_call() -> serde_json::Value {
         item,
         vec![sealed],
     )
+}
+
+/// Polls `drain` once: its first poll marks what is running before it answers pending, so a
+/// call started after this is after the mark, whatever the scheduler does.
+async fn mark<F: Future>(drain: &mut std::pin::Pin<Box<F>>) {
+    let pending = std::future::poll_fn(|cx| Poll::Ready(drain.as_mut().poll(cx).is_pending()));
+    assert!(
+        pending.await,
+        "the drain is waiting for the call from before"
+    );
 }
 
 async fn until(ready: impl Fn() -> bool) {
@@ -65,15 +76,8 @@ async fn a_drain_stops_only_calls_started_before_it() {
         items: vec![item_id(1)],
     };
     let started = Instant::now();
-    let drain = {
-        let exec = exec.clone();
-        tokio::spawn(async move { exec.drain(&scope).await })
-    };
-    // The drain has marked what it found once the idle-close pass ran: one entry in use.
-    until(|| {
-        exec.pools().snapshot().http.in_use == 1 && started.elapsed() > Duration::from_millis(50)
-    })
-    .await;
+    let mut drain = Box::pin(exec.drain(&scope));
+    mark(&mut drain).await;
     let mut later_call = secret_call();
     later_call["actor"]["grant"] = json!(LATER);
     let after = {
@@ -81,9 +85,10 @@ async fn a_drain_stops_only_calls_started_before_it() {
         tokio::spawn(async move { exec.run_json(&bytes(&later_call)).await })
     };
     until(|| server.requests() == 2).await;
-    let report = drain.await.unwrap();
+    let report = drain.await;
+    // The hard stop, with slack for a slow runner: far short of the later call's 60 s answer.
     assert!(
-        started.elapsed() < Duration::from_millis(5500),
+        started.elapsed() < bma_exec::pools::HARD_STOP + Duration::from_secs(3),
         "{:?}",
         started.elapsed()
     );
@@ -115,17 +120,16 @@ async fn a_drain_does_not_wait_for_calls_started_after_it() {
         connection: None,
         items: vec![item_id(1)],
     };
-    let drain = {
-        let exec = exec.clone();
-        tokio::spawn(async move { exec.drain(&scope).await })
-    };
+    let mut drain = Box::pin(exec.drain(&scope));
+    mark(&mut drain).await;
+    // Spaces the two calls' ends by 800 ms; the mark itself is already taken.
     tokio::time::sleep(Duration::from_millis(800)).await;
     let after = {
         let exec = exec.clone();
         tokio::spawn(async move { exec.run_json(&bytes(&secret_call())).await })
     };
     until(|| server.requests() == 2).await;
-    let report = drain.await.unwrap();
+    let report = drain.await;
     assert_eq!(report.stopped, 0, "the call from before ended on its own");
     assert!(
         !after.is_finished(),

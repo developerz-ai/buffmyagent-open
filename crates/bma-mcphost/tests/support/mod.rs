@@ -195,6 +195,13 @@ impl World {
         self.send_with(t, body, Cancel::never()).await
     }
 
+    /// Starts and initializes `server` with one `hello` call, so a deadline set after this bounds
+    /// a call alone, never a slow spawn.
+    pub async fn warm(&mut self, server: &Value) {
+        let hello = call_body(CONNECTION, server.clone(), "hello");
+        self.send("mcp.call", hello).await.unwrap();
+    }
+
     pub async fn send_with(
         &mut self,
         t: &str,

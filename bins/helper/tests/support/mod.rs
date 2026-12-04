@@ -35,8 +35,10 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 /// A scratch directory under the worktree's `tmp/06/`.
 pub fn scratch() -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tmp/06");
+    // Short, so the daemon's socket path stays far under macOS's 104 bytes; the separator keeps
+    // pid 12's directory 34 apart from pid 123's directory 4.
     let name = format!(
-        "{}{}",
+        "{}-{}",
         std::process::id() % 10_000,
         NEXT.fetch_add(1, Ordering::SeqCst)
     );

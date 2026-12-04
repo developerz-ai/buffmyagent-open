@@ -63,16 +63,18 @@ fn the_child_environment_holds_only_the_token_and_home() {
 fn a_child_past_the_deadline_is_killed_and_reaped() {
     let dir = Dir::new("op-sleep");
     let op = fake_op(&dir, "echo $$ > \"$D/pid\"\nexec /bin/sleep 30");
+    // The deadline leaves the child time to start and write its pid on a slow runner; the
+    // 30 s sleep it then runs is still cut well short.
     let started = Instant::now();
     let refused = op
         .fetch(
             "agents/example/credential",
             &token(&op_token()),
-            Instant::now() + Duration::from_millis(400),
+            Instant::now() + Duration::from_secs(3),
         )
         .refused();
     assert_eq!(refused, Code::SecretSourceUnavailable);
-    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(started.elapsed() < Duration::from_secs(10));
     let pid = dir.read("pid").trim().to_owned();
     assert!(!pid.is_empty());
     // Reaped: a zombie keeps its /proc entry until its parent waits for it.

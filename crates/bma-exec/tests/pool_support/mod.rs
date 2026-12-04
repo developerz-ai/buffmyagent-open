@@ -29,6 +29,8 @@ pub struct Seen {
     pub in_flight: AtomicUsize,
     pub most_in_flight: AtomicUsize,
     pub requests: Mutex<Vec<(String, Option<String>, Instant)>>,
+    /// Answers wait while a test holds this for writing ([`KeepAlive::hold`]).
+    pub hold: tokio::sync::RwLock<()>,
 }
 
 /// The server.
@@ -62,6 +64,11 @@ impl KeepAlive {
         requests.iter().map(|(_, _, at)| *at).collect()
     }
 
+    /// Holds every answer, past its delay, until the guard is dropped.
+    pub async fn hold(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.seen.hold.write().await
+    }
+
     pub fn most_in_flight(&self) -> usize {
         self.seen.most_in_flight.load(Ordering::SeqCst)
     }
@@ -86,6 +93,7 @@ async fn answer(
     let now = seen.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
     seen.most_in_flight.fetch_max(now, Ordering::SeqCst);
     tokio::time::sleep(delay).await;
+    drop(seen.hold.read().await);
     seen.in_flight.fetch_sub(1, Ordering::SeqCst);
     let body = serde_json::json!({ "path": path, "auth": auth.is_some(), "id": "42" });
     Ok(Response::builder()
