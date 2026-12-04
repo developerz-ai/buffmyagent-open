@@ -1,4 +1,4 @@
-//! Which connections a [`Target`](crate::target::Target) receives came through a proxy's tunnel.
+//! Which connections a [`Recording`](crate::recording::Recording) receives came through a proxy's tunnel.
 //!
 //! A tunnel dials from `127.0.0.1` like the executor does: macOS's loopback has no second address
 //! to dial from. So each tunnel binds its local port first and registers it here before it

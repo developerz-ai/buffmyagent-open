@@ -14,7 +14,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::{Broker, Profile};
 use bma_exec::{ExecFlag, ExecResult, Executor};
 use bma_redteam::proxies::{Behaviour, HostileProxy, Protocol, ProxyConfig};
-use bma_redteam::target::Target;
+use bma_redteam::recording::Recording;
 use bma_vault::Injection;
 use serde_json::{Value, json};
 
@@ -45,7 +45,7 @@ pub fn profiles() -> [(&'static str, Profile); 2] {
 pub struct World {
     pub pki: Pki,
     pub net: Arc<Net>,
-    pub target: Target,
+    pub target: Recording,
     pub exec: Executor,
 }
 
@@ -58,7 +58,7 @@ pub async fn world(profile: &Profile) -> World {
 pub async fn world_with(profile: &Profile, keep_alive: bool) -> World {
     let pki = Pki::new();
     let config = pki.server(&["api.example.com"], &[b"http/1.1"]);
-    let target = Target::start_with(config, keep_alive).await.unwrap();
+    let target = Recording::start_with(config, keep_alive).await.unwrap();
     let net = Arc::new(Net::default());
     net.answer("api.example.com", &[&[BOUND_IP]])
         .route(BOUND_IP, target.addr);

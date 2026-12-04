@@ -25,11 +25,19 @@
 pub mod answers;
 pub mod canary;
 pub mod envelope_edit;
+pub mod evidence;
 pub mod key_store;
+pub mod lab;
+pub mod loopback;
 pub mod managed_use;
+pub mod naive;
 pub mod proxies;
 pub mod reconcile;
+pub mod recording;
+pub mod report;
+pub mod servers;
 pub mod target;
 pub mod tunnel_source;
+pub mod url_forms;
 
 pub use bma_sidecar::testing;

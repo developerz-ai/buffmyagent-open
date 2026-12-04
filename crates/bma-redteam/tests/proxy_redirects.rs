@@ -12,7 +12,7 @@ mod exec_support;
 mod proxy_support;
 
 use bma_redteam::proxies::{Behaviour, Protocol};
-use bma_redteam::target::Target;
+use bma_redteam::recording::Recording;
 use bma_types::Code;
 use proxy_support::{Ask, profiles, world};
 
@@ -24,7 +24,7 @@ async fn a_proxy_that_tunnels_elsewhere_fails_the_certificate_check() {
             ("socks5", Protocol::Socks5),
         ] {
             let world = world(&profile).await;
-            let other = Target::start(world.pki.server(&["other.example.com"], &[b"http/1.1"]))
+            let other = Recording::start(world.pki.server(&["other.example.com"], &[b"http/1.1"]))
                 .await
                 .unwrap();
             let _proxy = world

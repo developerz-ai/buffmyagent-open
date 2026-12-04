@@ -6,8 +6,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 /// What the library adds to the binary's list.
-const LIBRARY_ONLY: [&str; 12] = [
-    // Slice 17: hostile TLS peers.
+const LIBRARY_ONLY: [&str; 13] = [
+    // Slice 17: hostile TLS peers, and a gzip answer.
+    "flate2",
     "rustls",
     "tokio-rustls",
     // Slice 25: `bma_sidecar::testing` and the managed vault's attacker helpers.

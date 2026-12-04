@@ -4,9 +4,10 @@
 //! [`assert_absent`] looks for the value plain, in base64 (standard and URL alphabets, padded or
 //! not, at every byte alignment inside a longer encoded run), in hex (lower and upper case),
 //! fully percent-encoded (lower and upper case), percent-encoded as a URL library writes it (only
-//! the bytes that are not unreserved), as JSON `\u00XX` escapes and as the string a JSON
-//! serializer writes. Splitting the value
-//! across chunks is the caller's concern: scan the joined bytes.
+//! the bytes that are not unreserved), as JSON `\u00XX` escapes, as the string a JSON serializer
+//! writes and as UTF-16 in either byte order. A basic-auth header (`base64(user:value)`) is the
+//! base64 case at some alignment. Splitting the value across chunks is the caller's concern:
+//! scan the joined bytes.
 
 // Test support compiled as a library module: finding the canary panics, as a failing test does.
 #![allow(clippy::panic)]
@@ -17,6 +18,20 @@ use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
 #[must_use]
 pub fn canary(n: u32) -> Vec<u8> {
     format!("canary-value-not-a-secret-{n:04}").into_bytes()
+}
+
+/// A canary for this run only: plain words around 128 random bits, so a value left over from
+/// another run, or a constant a server happens to hold, never reads as this one.
+#[must_use]
+pub fn fresh() -> Vec<u8> {
+    use std::hash::{BuildHasher, Hasher};
+    // The standard library's per-process random hasher keys: random bits without a dependency.
+    let word = || {
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    };
+    format!("canary-{:016x}{:016x}-plain-words", word(), word()).into_bytes()
 }
 
 /// Every form of `canary` the scanner looks for, each named.
@@ -53,6 +68,12 @@ pub fn encodings(canary: &[u8]) -> Vec<(String, Vec<u8>)> {
     };
     out.push(("percent-reserved".to_owned(), reserved(false)));
     out.push(("PERCENT-RESERVED".to_owned(), reserved(true)));
+    let wide = |big: bool| -> Vec<u8> {
+        let pair = |b: &u8| if big { [0, *b] } else { [*b, 0] };
+        canary.iter().flat_map(pair).collect()
+    };
+    out.push(("utf16le".to_owned(), wide(false)));
+    out.push(("utf16be".to_owned(), wide(true)));
     if let Ok(quoted) = serde_json::to_string(&String::from_utf8_lossy(canary)) {
         let inner = quoted.trim_matches('"').as_bytes().to_vec();
         out.push(("json-string".to_owned(), inner));
@@ -140,6 +161,11 @@ mod tests {
                     .collect::<String>()
                     .into_bytes(),
                 serde_json::to_vec(&String::from_utf8_lossy(&raw)).unwrap(),
+                raw.iter().flat_map(|b| [*b, 0]).collect(),
+                raw.iter().flat_map(|b| [0, *b]).collect(),
+                STANDARD
+                    .encode([b"user:", c.as_slice()].concat())
+                    .into_bytes(),
             ] {
                 assert!(
                     find(&blob, &c).is_some(),
@@ -148,6 +174,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_fresh_canary_differs_each_time_and_is_found() {
+        let (a, b) = (fresh(), fresh());
+        assert_ne!(a, b);
+        assert!(find(&hex::encode(&a).into_bytes(), &a).is_some());
+        assert!(find(&a, &b).is_none());
     }
 
     #[test]

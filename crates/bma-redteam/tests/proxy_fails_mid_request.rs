@@ -19,7 +19,7 @@ use bma_types::Code;
 use proxy_support::{Ask, DIRECT, TUNNELLED, profiles, world};
 use tokio::sync::Notify;
 
-async fn cut_when(stage: impl Fn(&bma_redteam::target::Target) -> Arc<Notify>, label: &str) {
+async fn cut_when(stage: impl Fn(&bma_redteam::recording::Recording) -> Arc<Notify>, label: &str) {
     for (name, profile) in profiles() {
         for (kind, protocol) in [
             ("http_connect", Protocol::Connect),

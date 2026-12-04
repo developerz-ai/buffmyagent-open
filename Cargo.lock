@@ -1005,6 +1005,7 @@ dependencies = [
  "bma-update",
  "bma-vault",
  "bytes",
+ "flate2",
  "futures-util",
  "hex",
  "http",
