@@ -101,3 +101,38 @@ fn a_safe_method_that_sends_a_body_is_a_write() {
         assert_eq!(facts_for(&bare, method).effect, "read", "{method}");
     }
 }
+
+#[test]
+fn an_s3_presign_overwrite_is_a_delete_on_a_helper() {
+    let link = |method: &str, overwrite: bool| {
+        let upload = method == "PUT";
+        let call = json!({
+            "v": 1, "id": ulid(), "org": ORG_A,
+            "project": { "id": PROJECT, "ref": "acme/app" },
+            "actor": { "person": PERSON, "agent": null, "client": null, "run": null, "token_kind": "api" },
+            "connection": {
+                "id": CONNECTION, "kind": "s3_presign", "hosts": ["s3.example.com"],
+                "s3": { "endpoint": "s3.example.com", "bucket": "files", "path_style": true, "create_only_enforced": true }
+            },
+            "request": {
+                "method": method, "bucket": "files", "key": "a.txt", "minutes": 5,
+                "content_type": upload.then_some("text/plain"), "content_length": upload.then_some(1),
+                "overwrite": overwrite
+            },
+            "nonce": nonce(), "exp": now() + 300
+        });
+        bma_exec::parse(&serde_json::to_vec(&call).unwrap()).unwrap()
+    };
+    for (method, overwrite, effect) in [
+        ("GET", false, "read"),
+        ("PUT", false, "write"),
+        ("PUT", true, "delete"),
+    ] {
+        let facts = facts_for(&link(method, overwrite), method);
+        assert_eq!(
+            (facts.kind.as_str(), facts.effect.as_str()),
+            ("http", effect),
+            "{method} {overwrite}"
+        );
+    }
+}

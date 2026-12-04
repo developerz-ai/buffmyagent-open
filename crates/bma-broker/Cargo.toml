@@ -8,26 +8,21 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# Shared by every build, the browser's (wasm32) included (104/23).
 [dependencies]
 bma-types = { workspace = true }
 url = { workspace = true }
 idna = { workspace = true }
+# The script of each letter of a host label a setup page shows (`shown_host.rs`, 104/27). The
+# version idna already links: no new crate in the tree.
+icu_properties = "~2.4"
 psl = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["net", "time", "rt", "io-util"] }
-hyper = { workspace = true, features = ["client", "http1", "http2"] }
-hyper-util = { workspace = true, features = ["tokio"] }
 http = { workspace = true }
-http-body-util = { workspace = true }
 bytes = { workspace = true }
-rustls = { workspace = true }
-tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
-webpki-roots = { workspace = true }
-hickory-resolver = { workspace = true, features = ["tokio", "system-config"] }
 zeroize = { workspace = true, features = ["serde"] }
-region = { workspace = true }
 aho-corasick = { workspace = true }
 base64 = { workspace = true }
 hex = { workspace = true }
@@ -36,10 +31,24 @@ brotli-decompressor = { workspace = true }
 sha2 = { workspace = true }
 hmac = { workspace = true }
 subtle = { workspace = true }
+sha1 = "~0.11"
 tracing = { workspace = true }
+
+# Native only: sockets, name resolution, TLS, the tokio runtime, memory locking and the log
+# filter. The browser build has none of them: `fetch` is its transport.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["net", "time", "rt", "io-util"] }
+hyper = { workspace = true, features = ["client", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+http-body-util = { workspace = true }
+rustls = { workspace = true }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
+webpki-roots = { workspace = true }
+hickory-resolver = { workspace = true, features = ["tokio", "system-config"] }
+region = { workspace = true }
 tracing-subscriber = { workspace = true }
 
-[dev-dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { workspace = true, features = ["net", "time", "rt", "macros", "io-util", "sync"] }
 hyper = { workspace = true, features = ["server", "http2"] }
 rcgen = { workspace = true }

@@ -274,5 +274,6 @@ pub fn vectors() -> Value {
         "pointer": String::from_utf8(pointer.to_bytes().unwrap()).unwrap(),
         "gate_change": String::from_utf8(change.to_bytes().unwrap()).unwrap(),
         "rejects": rejects(&entry_plain),
+        "form": super::forms::vectors(),
     })
 }

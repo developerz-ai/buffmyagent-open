@@ -29,7 +29,7 @@ pub(crate) async fn decide(
         Kind::Http => http_facts(exec, request).await,
         Kind::Sql => sql_facts(exec, request).await,
         Kind::McpHttp => mcp_facts(exec, request).await,
-        Kind::CfPublish | Kind::Imap => Err((
+        Kind::S3Presign | Kind::CfPublish | Kind::Imap => Err((
             Refusal::from(Code::HelperUnsupported).with_cause("resolved step of this kind"),
             None,
         )),

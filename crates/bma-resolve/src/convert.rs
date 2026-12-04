@@ -1,10 +1,17 @@
 //! The sealed wire shapes of `bma-vault` turned into the broker's types, so slices 104/09 to 11
 //! enforce exactly what was sealed: the binding through `bma_broker::Binding`, the injection
-//! through `bma_broker::Injection` (checked by its own `validate`).
+//! through `bma_broker::Injection` (checked by its own `validate`), and a sealed form's rules
+//! through `bma_broker::InjectRule` (slice 27): the vault writes each rule's JCS, the broker
+//! reads it with its own strict reader and checks it, so the two crates share a text and no
+//! code.
 
-use bma_broker::{Binding, HostPattern, Injection as Broker};
+use bma_broker::inject_plan::Fields;
+use bma_broker::{Binding, HostPattern, InjectRule, Injection as Broker, SecretBytes};
 use bma_types::Code;
+use bma_vault::managed::{InjectRules, SealedFields};
 use bma_vault::{Injection, ItemBinding};
+
+use crate::input::ResolvedForm;
 
 /// The sealed binding as the broker enforces it.
 ///
@@ -42,7 +49,87 @@ pub fn injection(sealed: &Injection) -> Result<Broker, Code> {
         Injection::Env { name } => Broker::Env { name },
         Injection::ProxyBasic { username } => Broker::ProxyBasic { username },
         Injection::Socks5Userpass { username } => Broker::Socks5Userpass { username },
+        Injection::Rules => Broker::Rules,
     };
     inject.validate()?;
     Ok(inject)
+}
+
+/// The sealed rules as the broker applies them, each checked by the broker.
+///
+/// # Errors
+///
+/// `X_SECRET_FORMAT_UNSUPPORTED` for a rule the broker does not read or refuses.
+pub fn rules(sealed: &InjectRules) -> Result<Vec<InjectRule>, Code> {
+    let refused = Code::SecretFormatUnsupported;
+    sealed
+        .texts()
+        .map_err(|_| refused)?
+        .iter()
+        .map(|text| {
+            let rule: InjectRule = serde_json::from_str(text).map_err(|_| refused)?;
+            rule.check().map(|()| rule)
+        })
+        .collect()
+}
+
+/// A sealed form as the executor uses it: the sealed values moved into the broker's locked
+/// buffers, the rules, and the names a plain value may be handed in under (a form field that is
+/// neither sealed nor forced to be).
+///
+/// # Errors
+///
+/// As [`rules`]; the broker's refusal of a field name.
+pub fn form(sealed: SealedFields) -> Result<ResolvedForm, Code> {
+    let (values, listed, sealed_rules) = sealed.into_parts();
+    let rules = rules(&sealed_rules)?;
+    let plain_names = listed
+        .iter()
+        .filter(|field| field.forced().is_none() && !values.contains_key(&field.name))
+        .map(|field| field.name.clone())
+        .collect();
+    let mut fields = Fields::new();
+    for (name, value) in values {
+        let bytes = SecretBytes::new(std::mem::take(&mut *value.into_bytes()));
+        fields
+            .insert_sealed(&name, bytes)
+            .map_err(|refusal| refusal.code)?;
+    }
+    Ok(ResolvedForm {
+        fields,
+        rules,
+        plain_names,
+    })
+}
+
+/// Whether a call could use the rules of `sealed` at `now`: the broker's own plan builder, over
+/// the sealed values and a stand-in for each plain field the form lists. It refuses a name no
+/// field of the form has, a password, secret key or seed slot that names a field which is not
+/// sealed, two rules on one position, a one-time-code variable that shadows a field or that
+/// nothing reads, and a seed that is not base32.
+///
+/// # Errors
+///
+/// As [`rules`], and the plan builder's refusal (`X_SECRET_FORMAT_UNSUPPORTED`,
+/// `X_SECRET_VALUE_INVALID` for a seed).
+pub fn check_usable(sealed: &SealedFields, now: u64) -> Result<(), Code> {
+    let rules = rules(&sealed.rules)?;
+    let mut fields = Fields::new();
+    for (name, value) in sealed.values() {
+        // A copy in a buffer that wipes itself, dropped with this check.
+        let copy = SecretBytes::new(value.expose().to_vec());
+        fields
+            .insert_sealed(name, copy)
+            .map_err(|refusal| refusal.code)?;
+    }
+    for field in sealed.form() {
+        if sealed.value(&field.name).is_none() {
+            fields
+                .insert_agent(&field.name, String::from("x"))
+                .map_err(|refusal| refusal.code)?;
+        }
+    }
+    bma_broker::InjectPlan::build(&rules, &fields, now)
+        .map(|_| ())
+        .map_err(|refusal| refusal.code)
 }

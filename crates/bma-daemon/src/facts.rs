@@ -4,7 +4,7 @@
 //! | Fact | Source on a helper |
 //! |---|---|
 //! | kind | the connection's kind: `http`, `sql`, `mcp` (`mcp_http`) |
-//! | effect | the method (a `GET`, `HEAD` or `OPTIONS` about to send a body is a write), the SQL class; every `mcp` call writes |
+//! | effect | the method (a `GET`, `HEAD` or `OPTIONS` about to send a body is a write), the SQL class; every `mcp` call writes; an `s3_presign` link is the call it allows, an overwrite a delete |
 //! | method, host, path | the canonical request (also the transport of `mcp`) |
 //! | SQL class | the executor's own classifier |
 //! | MCP tool | `params.name` of a `tools/call` body the executor will send, for any kind (a stdio server's line too: its canonical method is `MCP`); else none. An `mcp` body the helper cannot read exactly is refused ([`crate::mcp_body`]); a rule on kind `mcp` also matches such a call relayed as `http` |
@@ -24,6 +24,7 @@ use bma_approval::proof::host_of;
 use bma_broker::Refusal;
 use bma_exec::GateInput;
 use bma_exec::message::{Kind, TokenKind};
+use bma_exec::presign_message::gate_effect;
 
 pub(crate) fn token_kind(kind: TokenKind) -> &'static str {
     match kind {
@@ -47,6 +48,8 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Result<Facts, Refusal> {
     let (kind, effect) = match request.connection.kind {
         Kind::Sql => ("sql", Facts::effect_of_sql_class(class)),
         Kind::McpHttp => ("mcp", "write"),
+        // A link is the HTTP call it allows; an overwrite destroys the object it replaces.
+        Kind::S3Presign => ("http", gate_effect(request).unwrap_or("delete")),
         _ => ("http", Facts::effect_of_http(&canonical.method, body)),
     };
     // The tool is read from the bytes about to be sent, whatever kind was relayed: a call relayed

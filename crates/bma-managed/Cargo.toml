@@ -34,6 +34,10 @@ zeroize = { workspace = true }
 
 [dev-dependencies]
 bma-managed = { path = ".", features = ["testing"] }
+# The reject fixtures of vectors/credential-forms, sealed as a page that skips the vault's own
+# checks would seal them.
+base64 = { workspace = true }
+serde_json = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

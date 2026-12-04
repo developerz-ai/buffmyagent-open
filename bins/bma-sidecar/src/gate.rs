@@ -31,6 +31,7 @@ use bma_approval::{
 };
 use bma_broker::Refusal;
 use bma_exec::message::{Kind, TokenKind};
+use bma_exec::presign_message::gate_effect;
 use bma_exec::{GateCheck, GateInput, GateOutcome};
 use bma_resolve::Clock;
 use bma_types::Code;
@@ -88,6 +89,8 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Facts {
     let (kind, effect) = match request.connection.kind {
         Kind::Sql => ("sql", Facts::effect_of_sql_class(class)),
         Kind::McpHttp => ("mcp", "write"),
+        // A link is the HTTP call it allows; an overwrite destroys the object it replaces.
+        Kind::S3Presign => ("http", gate_effect(request).unwrap_or("delete")),
         _ => {
             let body = input.body.unwrap_or_default();
             ("http", Facts::effect_of_http(&canonical.method, body))

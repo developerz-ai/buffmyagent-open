@@ -9,6 +9,9 @@ use bma_vault::managed::{DkId, ManagedAddress, PointerState};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::wire_form::segment;
+pub use super::wire_form::{Carry, DisplayBody};
+
 /// A version: a whole number from 1, as the contract's `minimum: 1` says. `0` is a body that
 /// does not parse (HTTP 400), not a refusal of the vault.
 fn version<'de, D: Deserializer<'de>>(from: D) -> Result<u64, D::Error> {
@@ -85,10 +88,16 @@ pub struct SealBody {
     /// The entry ciphertext.
     #[serde(with = "b64")]
     pub entry: Vec<u8>,
-    /// Slice 27's `carry: { envelope }` (raising a field to secret). Not built: a seal that
-    /// names it is refused with `X_HELPER_UNSUPPORTED`, never sealed without it.
+    /// The setup request the entry answers, or null (slice 27): bound by the entry.
+    #[serde(default, deserialize_with = "segment")]
+    pub request: Option<String>,
+    /// The single-use id of the setup link the entry came from, or null: one entry per link.
+    #[serde(default, deserialize_with = "segment")]
+    pub link: Option<String>,
+    /// Step 18: the entry holds only one more sealed field, added to this active envelope of
+    /// the version before.
     #[serde(default)]
-    pub carry: Option<serde_json::Value>,
+    pub carry: Option<Carry>,
 }
 
 /// `POST /v1/vault/abandon`.
@@ -212,6 +221,9 @@ pub struct SealedAnswer {
     pub dk_id: String,
     /// SHA-256 of the envelope's authenticated data.
     pub aad_sha256: String,
+    /// The display envelope of a sealed form, for `POST /v1/vault/display`; null for a single
+    /// value. Ciphertext.
+    pub display_sealed: Option<super::wire_form::Binary>,
 }
 
 impl SealedAnswer {
@@ -227,6 +239,7 @@ impl SealedAnswer {
                 .map(|b| format!("{b:02x}"))
                 .collect(),
             envelope: sealed.envelope,
+            display_sealed: sealed.display.map(super::wire_form::Binary),
         }
     }
 }

@@ -11,8 +11,11 @@
 #   bin/vectors --pin-vault <name>  # pin one of vectors/vault-v1.json, managed-vault-v1.json
 #                                   # after a deliberate format change; the other must still
 #                                   # match its pin, so one change never re-pins a drift elsewhere
-#   bin/vectors <checkout>          # copy canonical-request.json and pairing-v1.json from a checkout
-#                                   # of the application repository
+#   bin/vectors --pin-forms         # pin vectors/credential-forms/ after a deliberate change to the
+#                                   # fixtures written here (forced-secret.json, inject/)
+#   bin/vectors <checkout>          # copy canonical-request.json, pairing-v1.json and the form
+#                                   # fixtures (credential-forms/forms/) from a checkout of the
+#                                   # application repository
 #   bin/vectors <https url>         # copy canonical-request.json from a URL that serves it
 #
 # The helper protocol schemas run the other way: generated here (bma-proto) and copied by hash into
@@ -29,7 +32,7 @@ HASH=vectors/canonical-request.sha256
 SOURCE_PATH=packages/domain/vectors/canonical-request.json
 
 usage() {
-  echo 'usage: bin/vectors --check | --pin-vault (vault-v1 | managed-vault-v1) | <checkout> | <https url>' >&2
+  echo 'usage: bin/vectors --check | --pin-vault (vault-v1 | managed-vault-v1) | --pin-forms | <checkout> | <https url>' >&2
   exit 2
 }
 
@@ -45,6 +48,31 @@ fi
 # application's (105/04), run by crates/bma-pairing/tests/phrase_vectors.rs.
 PINNED=(canonical-request vault-v1 managed-vault-v1 pairing-v1)
 VAULT_PINNED=(vault-v1 managed-vault-v1)
+
+# The credential form fixtures (plan 104 slice 27): a directory pinned by one manifest, a line
+# `<sha256>  <path under the directory>` per file, sorted. forms/ is the application's
+# (packages/domain/src/forms/fixtures, copied unchanged); forced-secret.json and inject/ are
+# written here and copied by hash into the application, which runs them too.
+FORMS_DIR=vectors/credential-forms
+FORMS_PIN=vectors/credential-forms.sha256
+FORMS_SOURCE=packages/domain/src/forms/fixtures
+
+forms_manifest() {
+  local file
+  (cd "$FORMS_DIR" && find . -type f -name '*.json' | sed 's#^\./##' | LC_ALL=C sort) | while read -r file; do
+    printf '%s  %s\n' "$(sha256_of "$FORMS_DIR/$file")" "$file"
+  done
+}
+
+check_forms() {
+  [ -d "$FORMS_DIR" ] && [ -f "$FORMS_PIN" ] || { echo "vectors: $FORMS_DIR or $FORMS_PIN is missing" >&2; return 1; }
+  if [ "$(forms_manifest)" != "$(cat "$FORMS_PIN")" ]; then
+    echo "vectors: $FORMS_DIR does not match $FORMS_PIN" >&2
+    diff <(cat "$FORMS_PIN") <(forms_manifest) >&2 || true
+    return 1
+  fi
+  echo "vectors: credential-forms in sync ($(wc -l < "$FORMS_PIN" | tr -d ' ') files, sha256 $(sha256_of "$FORMS_PIN"))"
+}
 
 check_one() {
   local file="vectors/$1.json" hash="vectors/$1.sha256" pinned actual
@@ -65,6 +93,11 @@ if [ "$1" = --check ]; then
   for name in "${PINNED[@]}"; do
     check_one "$name" || status=1
   done
+  check_forms || {
+    status=1
+    echo '  credential-forms/forms/ is the application'"'"'s: copy it again with bin/vectors <checkout>.' >&2
+    echo '  forced-secret.json and inject/ change only on purpose: bin/vectors --pin-forms.' >&2
+  }
   if [ "$status" -ne 0 ]; then
     echo '  canonical-request.json and pairing-v1.json are never edited here: copy them again with bin/vectors <checkout>.' >&2
     echo '  vault-v1.json and managed-vault-v1.json change only with a new format byte: bin/vectors --pin-vault <name>.' >&2
@@ -83,6 +116,17 @@ if [ "$1" = --check ]; then
     fi
     echo "vectors: $schema in sync (sha256 $actual)"
   done
+  exit 0
+fi
+
+if [ "$1" = --pin-forms ]; then
+  # Every other pinned file must still match: one change never hides a drift in another.
+  for name in "${PINNED[@]}"; do
+    check_one "$name" >/dev/null || { echo "vectors: $name drifted too; fix that first" >&2; exit 1; }
+  done
+  [ -d "$FORMS_DIR" ] || { echo "vectors: $FORMS_DIR is missing" >&2; exit 1; }
+  forms_manifest > "$FORMS_PIN"
+  echo "vectors: credential-forms pinned ($(wc -l < "$FORMS_PIN" | tr -d ' ') files, sha256 $(sha256_of "$FORMS_PIN"))"
   exit 0
 fi
 
@@ -134,6 +178,17 @@ case "$1" in
       cp -- "$pairing" vectors/pairing-v1.json
       sha256_of vectors/pairing-v1.json > vectors/pairing-v1.sha256
       echo "vectors: pairing copied (sha256 $(cat vectors/pairing-v1.sha256))"
+    fi
+    if [ -d "$1/$FORMS_SOURCE" ]; then
+      # The application's form fixtures, unchanged. A file that is not a form is refused.
+      for form in "$1/$FORMS_SOURCE"/*.json; do
+        grep -q '"form_version"' "$form" || { echo "vectors: $form is not a form fixture" >&2; exit 1; }
+      done
+      mkdir -p "$FORMS_DIR/forms"
+      rm -f "$FORMS_DIR"/forms/*.json
+      cp -- "$1/$FORMS_SOURCE"/*.json "$FORMS_DIR/forms/"
+      forms_manifest > "$FORMS_PIN"
+      echo "vectors: credential forms copied (sha256 $(sha256_of "$FORMS_PIN"))"
     fi
     ;;
 esac

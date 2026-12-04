@@ -1,0 +1,137 @@
+{
+  "about": "The capability sets of the places a broker runs (plan 104 slice 23). Generated from bma_broker::capability; copied by hash into the app, which asks it whether a connection can use a mode. The executor refuses a call outside its set with X_HELPER_UNSUPPORTED and meta.capability, one of `capabilities`.",
+  "browser_forbidden_headers": [
+    "accept-charset",
+    "accept-encoding",
+    "access-control-request-headers",
+    "access-control-request-method",
+    "connection",
+    "content-length",
+    "cookie",
+    "cookie2",
+    "date",
+    "dnt",
+    "expect",
+    "host",
+    "keep-alive",
+    "origin",
+    "referer",
+    "set-cookie",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "via"
+  ],
+  "browser_forbidden_prefixes": [
+    "proxy-",
+    "sec-"
+  ],
+  "capabilities": [
+    "kinds",
+    "event_streams",
+    "address_pinning",
+    "redirect_recheck",
+    "private_targets",
+    "proxy_hop",
+    "injection_kinds",
+    "browser_header_rules",
+    "user_agent",
+    "client_certificates",
+    "vendor_adapters",
+    "pools",
+    "watches",
+    "batches",
+    "response_cap"
+  ],
+  "sets": {
+    "extension": {
+      "address_pinning": false,
+      "batches": true,
+      "browser_header_rules": true,
+      "client_certificates": false,
+      "event_streams": {
+        "max_ms": 60000
+      },
+      "injection_kinds": [
+        "bearer",
+        "basic",
+        "header",
+        "query",
+        "oauth_access_token",
+        "aws_sigv4"
+      ],
+      "kinds": [
+        "http",
+        "mcp_http"
+      ],
+      "pools": false,
+      "private_targets": "no",
+      "proxy_hop": false,
+      "redirect_recheck": false,
+      "response_cap": {
+        "max_bytes": 8388608,
+        "max_ms": 120000
+      },
+      "user_agent": false,
+      "vendor_adapters": [],
+      "watches": "while_browser_runs"
+    },
+    "helper": {
+      "address_pinning": true,
+      "batches": true,
+      "browser_header_rules": false,
+      "client_certificates": true,
+      "event_streams": {
+        "max_ms": null
+      },
+      "injection_kinds": "all",
+      "kinds": "all",
+      "pools": true,
+      "private_targets": "with_local_mark",
+      "proxy_hop": true,
+      "redirect_recheck": true,
+      "response_cap": {
+        "max_bytes": 67108864,
+        "max_ms": null
+      },
+      "user_agent": true,
+      "vendor_adapters": [
+        "op",
+        "bw"
+      ],
+      "watches": "yes"
+    },
+    "sidecar": {
+      "address_pinning": true,
+      "batches": true,
+      "browser_header_rules": false,
+      "client_certificates": true,
+      "event_streams": {
+        "max_ms": null
+      },
+      "injection_kinds": "all",
+      "kinds": [
+        "http",
+        "sql",
+        "mcp_http",
+        "s3_presign"
+      ],
+      "pools": true,
+      "private_targets": "no",
+      "proxy_hop": true,
+      "redirect_recheck": true,
+      "response_cap": {
+        "max_bytes": 67108864,
+        "max_ms": null
+      },
+      "user_agent": true,
+      "vendor_adapters": [
+        "op",
+        "bw"
+      ],
+      "watches": "yes"
+    }
+  },
+  "v": 1
+}

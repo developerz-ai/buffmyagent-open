@@ -2,7 +2,7 @@
   "$defs": {
     "Actor": {
       "additionalProperties": false,
-      "description": "Attribution, per the contracts. The canonical actor is the agent when there is one, else the\nperson.",
+      "description": "Attribution, per the contracts. The canonical actor is the agent, else the person.",
       "properties": {
         "agent": {
           "anyOf": [
@@ -315,8 +315,16 @@
     },
     "Connection": {
       "additionalProperties": false,
-      "description": "The connection row. Its hosts and scope come from the cloud and can only narrow what the\nsealed binding admits.",
+      "description": "The connection row. Its hosts and scope can only narrow what the sealed binding admits.",
       "properties": {
+        "fields": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "The plain values of a sealed credential form's fields, by field name (104/27). Taken\nonly for a field the sealed form lists and does not force to be secret.",
+          "type": "object"
+        },
         "hosts": {
           "default": [],
           "description": "The hosts the row names. With a secret, compared with the sealed binding; without one,\nthe only binding there is.",
@@ -348,6 +356,17 @@
             "type": "integer"
           },
           "type": "array"
+        },
+        "s3": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/S3Connection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`s3_presign` only, and required there: the store's connector fields (104/28)."
         },
         "scope": {
           "$ref": "#/$defs/ScopeSchema",
@@ -604,7 +623,7 @@
             }
           ],
           "default": null,
-          "description": "An approval proof (type owned by `106/01`, verified by `105/05`). Opaque here. The cloud\nsidecar reads one more member, `keys`: up to 10 P-256 public keys (SPKI DER, base64url). A\nsignature on a managed secret's signed gate counts only if its key is there and listed."
+          "description": "An approval proof (`106/01`, verified by `105/05`). Opaque. The sidecar also reads `keys`:\nup to 10 P-256 SPKI DER keys, base64url; a signed gate counts only a listed one."
         },
         "bulk": {
           "anyOf": [
@@ -655,7 +674,7 @@
         },
         "limits": {
           "$ref": "#/$defs/LimitsSchema",
-          "description": "Byte caps and timers; a missing value takes the default, a value over the ceiling the\nceiling."
+          "description": "Byte caps and timers: a missing one is the default, one over its ceiling the ceiling."
         },
         "nonce": {
           "description": "16 random bytes, base64url without padding: enters the canonical request.",
@@ -678,11 +697,11 @@
               "type": "null"
             }
           ],
-          "description": "Slice 20: the connection's own proxy, with `egress.mode` `proxy` (or `helper`, where the\nPC dials it). Never silently skipped: a proxy that fails is a refusal."
+          "description": "Slice 20: the connection's own proxy (`egress.mode` `proxy`, or `helper` where the PC\ndials it). Never silently skipped: a proxy that fails is a refusal."
         },
         "request": {
           "$ref": "#/$defs/KindRequest",
-          "description": "The kind's own request: [`HttpRequest`], [`SqlRequest`] or the `mcp_http` exchange."
+          "description": "The kind's own request: [`HttpRequest`], [`SqlRequest`] or a `PresignRequest`."
         },
         "session_tainted": {
           "default": false,
@@ -840,6 +859,17 @@
         "meta": {
           "$ref": "#/$defs/ResultMeta",
           "description": "Facts about a refusal the caller acts on (slice 19). Absent when empty."
+        },
+        "presign": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PresignResult"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The `s3_presign` link (104/28): a capability, never logged. Absent for any other kind."
         },
         "redactions": {
           "description": "Replacements the redactor made.",
@@ -1098,6 +1128,11 @@
           "type": "string"
         },
         {
+          "const": "s3_presign",
+          "description": "A presigned URL for one object of an S3 compatible store (104/28). Dials nothing.",
+          "type": "string"
+        },
+        {
           "const": "cf_publish",
           "description": "Reserved for `108/25`: answers `X_HELPER_UNSUPPORTED` until that plan lands it.",
           "type": "string"
@@ -1118,6 +1153,10 @@
         {
           "$ref": "#/$defs/SqlRequest",
           "description": "`sql`."
+        },
+        {
+          "$ref": "#/$defs/PresignRequest",
+          "description": "`s3_presign`."
         }
       ],
       "description": "`request`: the shape the connection's kind takes."
@@ -1289,6 +1328,175 @@
         }
       ]
     },
+    "PresignAudit": {
+      "additionalProperties": false,
+      "description": "What an audit row, a log line and a metric may say about a link.",
+      "properties": {
+        "bucket": {
+          "description": "The bucket.",
+          "type": "string"
+        },
+        "key_sha256": {
+          "description": "Lowercase hex SHA-256 of the object key: the key itself can be a person's file name.",
+          "type": "string"
+        },
+        "method": {
+          "description": "`GET`, `PUT` or `HEAD`.",
+          "type": "string"
+        },
+        "minutes": {
+          "description": "The lifetime asked for.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overwrite": {
+          "description": "A `PUT` that may replace an object.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bucket",
+        "key_sha256",
+        "method",
+        "minutes",
+        "overwrite"
+      ],
+      "type": "object"
+    },
+    "PresignMethodSchema": {
+      "description": "The methods a link may carry, schema only: the executor answers any other with\n`X_HOST_METHOD_NOT_ALLOWED`.",
+      "enum": [
+        "GET",
+        "PUT",
+        "HEAD"
+      ],
+      "type": "string"
+    },
+    "PresignRequest": {
+      "additionalProperties": false,
+      "description": "`request` for `s3_presign`: one object, one method.",
+      "properties": {
+        "bucket": {
+          "description": "Must be the connection's bucket.",
+          "type": "string"
+        },
+        "content_length": {
+          "default": null,
+          "description": "`PUT` only, required: the exact body size, at most 5 GiB. Signed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "content_sha256": {
+          "default": null,
+          "description": "`PUT` only: lowercase hex SHA-256 of the body. Signed when given, else `UNSIGNED-PAYLOAD`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "content_type": {
+          "default": null,
+          "description": "`PUT` only, required: a `type/subtype` without parameters. Signed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "download_name": {
+          "default": null,
+          "description": "`GET` and `HEAD` only: signed as `response-content-disposition: attachment`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "One object key under the connection's prefix: no wildcard, no `..`, no empty segment.",
+          "type": "string"
+        },
+        "method": {
+          "$ref": "#/$defs/PresignMethodSchema",
+          "description": "`GET`, `PUT` or `HEAD`. `DELETE`, multipart and bucket calls go through `exec`."
+        },
+        "minutes": {
+          "description": "Lifetime: 1 to 60, or up to 10080 (7 days) with `share`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overwrite": {
+          "default": false,
+          "description": "`PUT` only: replace an object that exists. Gated as destroying data; signed without\n`if-none-match: *` only once the gate passed.",
+          "type": "boolean"
+        },
+        "share": {
+          "default": false,
+          "description": "A share link: allowed only where the connection has `share_links`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "method",
+        "bucket",
+        "key",
+        "minutes"
+      ],
+      "type": "object"
+    },
+    "PresignResult": {
+      "additionalProperties": false,
+      "description": "`presign` of a result: the link and how to use it.",
+      "properties": {
+        "audit": {
+          "$ref": "#/$defs/PresignAudit",
+          "description": "The facts the app records instead of the link."
+        },
+        "expires_at": {
+          "description": "Unix seconds at which the link stops working (the executor's clock).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "headers_to_send": {
+          "description": "`[[name, value]]` the uploader must send exactly, lowercase, `host` excluded.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "sensitive_url": {
+          "description": "Always true: `url` is a capability (the contract's marker for the app).",
+          "type": "boolean"
+        },
+        "url": {
+          "description": "The link, signature included. A capability: hand it to whoever moves the bytes, never to\na log, an audit row or a metric. Its `Debug` prints a placeholder.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "sensitive_url",
+        "expires_at",
+        "headers_to_send",
+        "audit"
+      ],
+      "type": "object"
+    },
     "Project": {
       "additionalProperties": false,
       "description": "The project: its UUID for the canonical request, its slugs for people.",
@@ -1430,6 +1638,13 @@
           "description": "The connection's breaker is open: the call was not sent.",
           "type": "boolean"
         },
+        "capability": {
+          "description": "`X_HELPER_UNSUPPORTED` because the place this executor runs lacks a capability: the row\nof `proto/capabilities.v1.json` that refused (104/23).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "pool": {
           "description": "The pool was full: the call was not sent.",
           "type": "boolean"
@@ -1451,6 +1666,50 @@
           ]
         }
       },
+      "type": "object"
+    },
+    "S3Connection": {
+      "additionalProperties": false,
+      "description": "`connection.s3`: the store, as 103's `s3` connector and its preset hold it. The region and\nthe access key id are not here: they are sealed with the secret (`aws_sigv4`, service `s3`),\nso the cloud cannot point a key at another region or account.",
+      "properties": {
+        "bucket": {
+          "description": "The connection's one bucket. A request for any other is refused.",
+          "type": "string"
+        },
+        "create_only_enforced": {
+          "default": false,
+          "description": "The provider refuses a presigned `PUT` signed with `if-none-match: *` over an object that\nexists (`docs/s3-providers.md`). False, the default: no presigned `PUT` at all; uploads\ngo through `exec` as a brokered `PUT`, gated as usual.",
+          "type": "boolean"
+        },
+        "endpoint": {
+          "description": "`host` or `host:port`: no scheme, path or user.",
+          "type": "string"
+        },
+        "path_style": {
+          "description": "`https://<endpoint>/<bucket>/<key>`; false: `https://<bucket>.<endpoint>/<key>`.",
+          "type": "boolean"
+        },
+        "prefix": {
+          "default": "",
+          "description": "Every key is under it: empty, or ending in `/`.",
+          "type": "string"
+        },
+        "share_links": {
+          "default": false,
+          "description": "The person turned share links on for this bucket: a link may last up to 7 days.",
+          "type": "boolean"
+        },
+        "size_enforced": {
+          "default": false,
+          "description": "The provider refuses a body whose length differs from the signed `content-length`.\nInformational here: with false, 109 checks the size after the upload.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "endpoint",
+        "bucket",
+        "path_style"
+      ],
       "type": "object"
     },
     "ScopeSchema": {
@@ -1567,7 +1826,7 @@
         },
         "params": {
           "default": [],
-          "description": "Bound parameters, in order, each `{ \"t\": \"<type>\", \"v\": \"<text>\" | null }`: the canonical\nrequest's own form, so the approved hash and the bound values come from the same text.",
+          "description": "Bound parameters in order, `{ \"t\": \"<type>\", \"v\": \"<text>\" | null }`: the canonical form.",
           "items": {
             "$ref": "#/$defs/Param"
           },
@@ -1825,7 +2084,7 @@
     },
     "WireItem": {
       "additionalProperties": false,
-      "description": "One sealed item version. Binary fields are base64url without padding. A `managed` item is its\nenvelope alone: `wrap`, `signer` and `signature` are not read for it (its key is read from\nthe key store at the path the active pointer names). A `private` item needs all three.",
+      "description": "One sealed item version, binary fields base64url without padding. A `managed` item is its\nenvelope alone (`wrap`, `signer`, `signature` unread: its key is in the key store at the\npath the active pointer names). A `private` item needs all three.",
       "properties": {
         "ciphertext": {
           "$ref": "#/$defs/B64Url",

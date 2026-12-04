@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "form": "forms/postgres.json",
+  "about": "A database login: the user name and database are plain, the password sealed.",
+  "sealed": [
+    "password"
+  ],
+  "plain": [
+    "database",
+    "host",
+    "port",
+    "ssl_mode",
+    "username"
+  ],
+  "inject": [
+    {
+      "kind": "sql_login",
+      "database": "database",
+      "password": "password",
+      "username": "username"
+    }
+  ]
+}

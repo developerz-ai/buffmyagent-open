@@ -5,10 +5,6 @@ use crate::body::Body;
 use crate::taint::{Flag, TaintFacts, flags};
 use crate::warning::Warning;
 
-/// The response header an upstream MCP server names its session with. Never returned to a
-/// caller; kept apart in [`Fetched::upstream_session`] for the executor's session pool.
-pub const SESSION_HEADER: &str = "mcp-session-id";
-
 /// A response. Read the body, then the flags.
 pub struct Fetched {
     /// The status code.

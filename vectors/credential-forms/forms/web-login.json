@@ -1,0 +1,36 @@
+{
+  "form_version": 1,
+  "fields": [
+    {
+      "name": "username",
+      "label": "Username",
+      "type": "username",
+      "required": true,
+      "visibility": "agent"
+    },
+    {
+      "name": "password",
+      "label": "Password",
+      "type": "password",
+      "required": true,
+      "visibility": "secret",
+      "inject": { "kind": "json_body", "target": "password" }
+    },
+    {
+      "name": "otp_seed",
+      "label": "Authenticator setup code",
+      "type": "totp_seed",
+      "required": false,
+      "visibility": "secret",
+      "help": "The text under the QR code, if the site asks for a one-time code.",
+      "inject": { "kind": "totp" }
+    },
+    {
+      "name": "since",
+      "label": "Account opened",
+      "type": "date",
+      "required": false,
+      "visibility": "person"
+    }
+  ]
+}

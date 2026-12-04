@@ -4,16 +4,15 @@
 
 use std::time::Instant;
 
-use bma_broker::{Binding, BoundUrl, Refusal, filter_request};
+use bma_broker::{Binding, BoundUrl, Refusal};
 use bma_resolve::Resolved;
-use bma_types::Code;
 use bytes::Bytes;
 use http::Method;
 
 use crate::executor::elapsed_ms;
 use crate::http::take_body;
 use crate::message::{ExecRequest, HttpRequest};
-use crate::{check, secret};
+use crate::secret;
 
 /// A call built through step 6: what it sends and its request hash, before the gate.
 pub(crate) struct Built {
@@ -54,14 +53,8 @@ where
         Some(body) => body,
         None => take_body(&mut http).map_err(fail)?,
     };
-    // A body on a safe method has no defined meaning: an upstream may act on it, or read it as
-    // the start of the next request on a pooled connection. Refused before the secret, for
-    // every profile (review round 4, 2).
-    if method.is_safe() && !body.is_empty() {
-        return Err(fail(
-            Refusal::from(Code::BrokerRequestInvalid).with_cause("body_shape"),
-        ));
-    }
+    // No body on a safe method, before the secret (review round 4, 2).
+    crate::wire::no_body_on_safe(&method, &body).map_err(fail)?;
     // 4. The secret and its sealed binding.
     let started = Instant::now();
     let resolved = resolve().await.map_err(fail)?;
@@ -72,29 +65,33 @@ where
         None => secret::row_binding(request).map_err(fail)?,
     };
     binding.check(&url).map_err(|code| fail(code.into()))?;
+    // 5b. A sealed form (104/27): a sealed field's placeholder outside its rule refuses the
+    // call, a plain one is filled, and the scope and the binding judge the filled request.
+    let (url, headers, body) = match resolved.as_ref().and_then(|r| r.form.as_ref()) {
+        Some(form) => {
+            let filled = crate::form::fill(form, &method, url, http.headers, body).map_err(fail)?;
+            let scope = &request.connection.scope;
+            scope
+                .check(&method, &filled.url)
+                .map_err(|code| fail(code.into()))?;
+            binding
+                .check(&filled.url)
+                .map_err(|code| fail(code.into()))?;
+            crate::wire::no_body_on_safe(&method, &filled.body).map_err(fail)?;
+            (filled.url, filled.headers, filled.body)
+        }
+        None => (url, http.headers, body),
+    };
     // 6. The canonical request, from what will be sent (the caller's headers after the deny
-    // list, without what the injection writes).
-    let reserved = resolved
-        .as_ref()
-        .map(|r| r.inject.reserved_headers())
-        .unwrap_or_default();
-    let reserved: Vec<&str> = reserved.iter().map(String::as_str).collect();
-    let (kept, _) = filter_request(&http.headers, &reserved).map_err(fail)?;
-    let pairs: Vec<(&str, &str)> = kept
-        .iter()
-        .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
-        .collect();
-    let context = check::context(request).map_err(fail)?;
-    let canonical = bma_canon::http_request(&context, method.as_str(), url.as_str(), &pairs, &body)
-        .map_err(|fault| fail(Refusal::from(Code::CanonicalInvalid).with_cause(fault.field())))?;
-    let hash = canonical
-        .hash()
-        .map_err(|fault| fail(Refusal::from(Code::CanonicalInvalid).with_cause(fault.field())))?
-        .to_hex();
+    // list, without what the injection or the form's rules write).
+    let reserved = crate::wire::reserved_headers(resolved.as_ref());
+    let (canonical, hash) =
+        crate::wire::canonical_http(request, &method, &url, &headers, &reserved, &body)
+            .map_err(fail)?;
     Ok(Built {
         method,
         url,
-        headers: http.headers,
+        headers,
         body,
         resolved,
         binding,

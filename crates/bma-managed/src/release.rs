@@ -90,6 +90,10 @@ impl ManagedVault {
         if !may_release(&plain.tags, listed, gated, &sha256_hex(&device)) {
             return Err(Code::SecretNotGranted);
         }
+        // The release format carries one value: a sealed form is never released.
+        let ManagedContent::Value(value) = &plain.content else {
+            return Err(Code::SecretNotGranted);
+        };
         let now = self.now();
         self.consume_once(
             request.address.org,
@@ -97,7 +101,6 @@ impl ManagedVault {
             request.call_id,
             now.saturating_add(self.limits.once_max_ttl_secs),
         )?;
-        let ManagedContent::Value(value) = &plain.content;
         let (enc, sealed) =
             self.random(|random| hpke::seal(&device, &info, &[], value.expose(), random))?;
         Ok([&[FORMAT_MANAGED, SUITE_V1][..], &enc, &sealed].concat())

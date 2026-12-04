@@ -15,24 +15,34 @@
 //!
 //! Nothing here logs, and no `Debug` prints a value or a reference path.
 
-pub mod bw;
 pub mod cache;
-mod child;
 pub mod convert;
 mod input;
 pub mod keyring;
-pub mod op;
 pub mod reference;
 pub mod resolver;
+
+// The vendor CLIs are child processes: native only. The browser build (104/23) resolves values
+// of the private vault and refuses `op://` and `bw://` before it gets here.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod bw;
+#[cfg(not(target_arch = "wasm32"))]
+mod child;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod op;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod subprocess;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use bw::{BwRegion, BwSource};
 pub use cache::{Cache, Clock};
-pub use input::{ResolveInput, Resolved, SecretControl, SecretRef, Source};
+pub use input::{ResolveInput, Resolved, ResolvedForm, SecretControl, SecretRef, Source};
 pub use keyring::{
     HelperKeyring, Keyring, ManagedKeys, Opened, SealedItem, SidecarKeyring, VaultKind,
 };
+#[cfg(not(target_arch = "wasm32"))]
 pub use op::{OpRegion, OpSource};
 pub use reference::{BwField, Reference};
 pub use resolver::Resolver;
+#[cfg(not(target_arch = "wasm32"))]
 pub use subprocess::{Cli, locate};

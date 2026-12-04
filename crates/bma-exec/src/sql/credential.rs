@@ -2,6 +2,10 @@
 //! field, so the sealed value is the JSON object `{"user": "...", "password": "..."}` (as the
 //! `aws_sigv4` value is JSON); any other shape is `X_SECRET_FORMAT_UNSUPPORTED`.
 //!
+//! A sealed credential form (104/27) names its login with a `sql_login` rule instead: the user
+//! name and the database are plain fields of the form, the password a sealed one, and the
+//! database must be the one the sealed binding names.
+//!
 //! This is the one file of the `sql` kind that reads a secret's bytes
 //! (`tests/workspace_policy.rs` lists it): the driver takes the password as text, so it is
 //! copied once into a zeroized string that lives until the connection is open, and the scrubbing
@@ -11,8 +15,9 @@
 
 use std::fmt;
 
-use bma_broker::{Injection, MIN_SECRET, Needles, Refusal, SHORT_SECRET, Warning};
-use bma_resolve::Resolved;
+use bma_broker::inject_plan::FieldValue;
+use bma_broker::{InjectPlan, Injection, MIN_SECRET, Needles, Refusal, SHORT_SECRET, Warning};
+use bma_resolve::{Resolved, ResolvedForm};
 use bma_types::Code;
 use serde::Deserialize;
 use zeroize::Zeroizing;
@@ -45,15 +50,54 @@ struct Sealed {
     password: Zeroizing<String>,
 }
 
+fn unsupported(cause: &'static str) -> Refusal {
+    Refusal::from(Code::SecretFormatUnsupported).with_cause(cause)
+}
+
+/// The login a sealed form's `sql_login` rule names.
+fn read_form(form: &ResolvedForm, database: Option<&str>) -> Result<Login, Refusal> {
+    // No one-time code enters a database login: the time is not read.
+    let plan = InjectPlan::build(&form.rules, &form.fields, 0)?;
+    let login = plan
+        .sql_login()
+        .ok_or_else(|| unsupported("sql needs a sql_login rule"))?;
+    // The role and the database name the session: they are plain fields, never sealed ones.
+    let (FieldValue::Agent(user), FieldValue::Agent(named)) = (&login.username, &login.database)
+    else {
+        return Err(unsupported(
+            "sql_login takes a plain user name and database",
+        ));
+    };
+    if user.is_empty() || user.len() > 256 {
+        return Err(unsupported("sql_login user"));
+    }
+    if Some(*named) != database {
+        return Err(Code::SecretBindingMismatch.into());
+    }
+    let password = String::from_utf8(login.password.expose().to_vec())
+        .map(Zeroizing::new)
+        .map_err(|_| unsupported("sql_login password is not text"))?;
+    let (needles, warnings) = plan.needles()?;
+    Ok(Login {
+        user: (*user).to_owned(),
+        password,
+        needles,
+        warnings,
+    })
+}
+
 /// The login of `resolved`.
 ///
 /// # Errors
 ///
-/// `X_SECRET_FORMAT_UNSUPPORTED` for another injection, a value that is not the JSON object or an
-/// empty user; `X_SECRET_VALUE_INVALID` for a password too short to scrub.
+/// `X_SECRET_FORMAT_UNSUPPORTED` for another injection, a value that is not the JSON object, an
+/// empty user, or a form without a usable `sql_login` rule; `X_SECRET_BINDING_MISMATCH` for a
+/// form whose database is not the sealed binding's; `X_SECRET_VALUE_INVALID` for a password too
+/// short to scrub.
 pub fn read(resolved: &Resolved) -> Result<Login, Refusal> {
-    let unsupported =
-        |cause: &'static str| Refusal::from(Code::SecretFormatUnsupported).with_cause(cause);
+    if let Some(form) = &resolved.form {
+        return read_form(form, resolved.database.as_deref());
+    }
     if resolved.inject != Injection::SqlPassword {
         return Err(unsupported("sql needs the sql_password injection"));
     }
@@ -77,4 +121,87 @@ pub fn read(resolved: &Resolved) -> Result<Login, Refusal> {
         needles,
         warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use bma_broker::inject_plan::Fields;
+    use bma_broker::{Binding, HostPattern, SecretBytes};
+    use bma_types::ItemId;
+
+    use super::*;
+
+    /// Plain words, built at run time: no literal here reads as a credential.
+    fn words() -> Vec<u8> {
+        ["made", "up", "plain", "phrase"].join("-").into_bytes()
+    }
+
+    /// A form item bound to one database, with `rules` and a sealed `password`.
+    fn resolved(rules: &str, sealed_user: bool) -> Resolved {
+        let mut fields = Fields::new();
+        fields
+            .insert_sealed("password", SecretBytes::new(words()))
+            .unwrap();
+        if sealed_user {
+            fields
+                .insert_sealed("username", SecretBytes::new(b"app_reader".to_vec()))
+                .unwrap();
+        } else {
+            fields
+                .insert_agent("username", "app_reader".to_owned())
+                .unwrap();
+        }
+        fields.insert_agent("database", "app".to_owned()).unwrap();
+        Resolved {
+            secret: SecretBytes::new(Vec::new()),
+            binding: Binding::new(
+                vec![HostPattern::parse("db.example.com").unwrap()],
+                vec![5432],
+                false,
+            ),
+            database: Some("app".to_owned()),
+            inject: Injection::Rules,
+            tags: Vec::new(),
+            hosts: vec!["db.example.com".to_owned()],
+            ports: vec![5432],
+            item_id: ItemId::from_u128(7),
+            version: 1,
+            signed_gates: None,
+            extension_keys_sha256: Vec::new(),
+            answered_by: 0,
+            form: Some(ResolvedForm {
+                fields,
+                rules: serde_json::from_str(rules).unwrap(),
+                plain_names: vec!["database".to_owned(), "username".to_owned()],
+            }),
+        }
+    }
+
+    const LOGIN: &str = r#"[{"kind":"sql_login","username":"username","password":"password","database":"database"}]"#;
+
+    #[test]
+    fn a_forms_sql_login_rule_names_the_login_and_scrubs_the_password() {
+        let login = read(&resolved(LOGIN, false)).unwrap();
+        assert_eq!(login.user, "app_reader");
+        assert_eq!(login.password.as_bytes(), words());
+        let echoed = [b"FATAL: ".as_slice(), &words()].concat();
+        assert_eq!(login.needles.scrub(&echoed).0, b"FATAL: [redacted]");
+        assert!(!format!("{login:?}").contains("phrase"));
+    }
+
+    #[test]
+    fn a_form_without_a_usable_login_is_refused() {
+        // No `sql_login` rule, a sealed user name, and a database other than the sealed one.
+        let header = r#"[{"kind":"header","name":"x-key","template":"{{password}}"}]"#;
+        let refused = read(&resolved(header, false)).unwrap_err();
+        assert_eq!(refused.code, Code::SecretFormatUnsupported);
+        let refused = read(&resolved(LOGIN, true)).unwrap_err();
+        assert_eq!(refused.code, Code::SecretFormatUnsupported);
+        let mut elsewhere = resolved(LOGIN, false);
+        elsewhere.database = Some("other".to_owned());
+        assert_eq!(
+            read(&elsewhere).unwrap_err().code,
+            Code::SecretBindingMismatch
+        );
+    }
 }

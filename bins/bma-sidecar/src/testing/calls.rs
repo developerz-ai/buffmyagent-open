@@ -101,10 +101,16 @@ pub fn sealed_of(answer: &Value) -> Sealed {
     {
         *byte = u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap();
     }
+    let display = answer["display_sealed"].as_str().map(|text| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(text)
+            .unwrap()
+    });
     Sealed {
         envelope,
         dk_id: DkId::from_hex(text("dk_id")).unwrap(),
         aad_sha256,
+        display,
     }
 }
 

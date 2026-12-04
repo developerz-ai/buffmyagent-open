@@ -58,6 +58,14 @@ A pin file that fails its MAC makes every gated call refuse, consent rows includ
 
 The ledger anchors both files: it keeps the SHA-256 of the last copy the helper wrote. A deleted file, or an older copy sealed under the same key and put back, no longer matches and is treated as damaged. Deleting the ledger itself loses the anchors and the single-use records; the MAC key in the OS keystore is the root of all three.
 
+## The extension
+
+The Chrome extension runs the same broker and approval crates, built to WebAssembly (`crates/bma-core-wasm`, plan 104 slice 23). Its reduced capability set is declared by the core in `bma_broker::capability::EXTENSION` and published in `proto/capabilities.v1.json`; a call that needs anything outside it is refused with `X_HELPER_UNSUPPORTED` and `meta.capability`. The approval check is `bma_approval::Gate::check`, over trust roots the extension passes in, with its consumed-nonce store as the ledger. A task-scope proof is refused there until that store can count uses.
+
+**Honest limit.** Without address pinning and redirect inspection, the extension's host binding rests on the core's exact-host check plus the browser's own optional host permission. That is two independent checks for the host, and none for the address behind it. The browser resolves the name; the core cannot see or screen the address it reaches. It refuses IP literal targets and internal names (`localhost`, `*.local`, `*.internal`, single labels, metadata names) before `fetch` is called, and refuses every redirect, which it cannot inspect.
+
+**The service worker is inside the credential boundary.** The device key is a non-extractable WebCrypto key; item keys and secret values live in WebAssembly memory and are zeroed after the call, and the module exports no function that returns a key or a secret. One place is unavoidable: the browser's `fetch` takes its headers from JavaScript, so the core builds the `Headers` object inside the worker and the injected value exists there as a JavaScript string for the length of that call (in the URL, for a `query` injection). A JavaScript string cannot be wiped. So the worker holds secrets, briefly; pages, the popup, storage, logs and messages are outside the boundary and never see one.
+
 ## Local marks and the team switch
 
 `local.json` (the connections a person marked as on their own network, with the exact hosts each may reach) and `grants.json` (the connections teammates may run on this PC) widen what the helper does, so they are kept like the pins: sealed with the enrolment's MAC key and anchored in the ledger. A file that is not sealed, fails its MAC, or is not the copy the helper last wrote (an older, wider copy put back) marks and grants nothing, and `doctor` says `unreadable`. Plain files written before this change are not migrated: they read as damaged, and the person runs `buffmyagent local add` and `buffmyagent egress grants on` again. The ledger has one writer, so these commands change the files only while the daemon is stopped.
@@ -142,6 +150,54 @@ Changing the set needs a statement signed by a key already in it; the sidecar se
 The limit of turning it on by regate: the statement of a first turn-on is signed by nothing, so the app that relays it chooses the approver keys in it. An app compromised at the moment gates are first turned on by regate can put in its own approver key, sign its own proofs from then on, and be the only one who can change the set. Turning it on by entering the value again from a native client (the phone, the companion, the helper) does not have that limit: the fingerprints are sealed with the value on the device, to an entry key checked against the offline root, and the app carries only ciphertext. A browser entry has the limit named under Entry. Once a set is sealed, the app cannot change it.
 
 Limits of this build: a signed gate on the sidecar takes a request proof signed by a phone's P-256 key. A passkey assertion is refused (the envelope names no origin to check it against), and so is a task scope (its use counter needs a store this build does not have). The sidecar cannot read what an `mcp_http` message does, so a sealed class cannot be narrowed to the dangerous tools of an MCP connector: with any class sealed, every message through that secret needs a proof, listing tools included. A read is read from the method: an upstream that changes state on a plain `GET` is not gated. The method-override rule knows the three header names above and no other way a server may take its method (a `_method` field in a form or a query is not read). The session handshake of an MCP connector (`initialize` and `notifications/initialized`) is written by the sidecar itself, to the call's URL with the call's credential, after a message that passed its gate met a session error: it carries no proof of its own. A message that reaches a replica with no session at a stateful MCP server is refused there after one transmission, so it costs the person one approval. A token set under signed gates is not revoked at the provider when it is forgotten. The revocation endpoint of a set without signed gates is the one the app named at the exchange, held to the token endpoint's host and port: its path is the app's. Cached org keys and data keys are locked in memory only when the process's `mlockall` succeeds, which needs an unlimited memlock limit: plan 112 must give the sidecar's pod that limit, and until it does a cached key can reach swap.
+
+### Sealed credential forms
+
+A setup page is built from a form: a list of fields and the rules that say where each sealed field goes (plan 104 slice 27). The form is written by a preset or proposed by an agent, so it is data from someone who must not decide where a secret goes. Everything that matters is checked again in the sidecar, where the values are opened. The code is `crates/bma-vault/src/managed/{fields,forced,inject_rules,mask,carry}.rs`, `crates/bma-broker/src/inject_plan` and `placeholder.rs`, and `crates/bma-exec/src/form.rs`.
+
+| A form can decide | A form cannot decide |
+|---|---|
+| Which fields exist, their labels and types | That a `password`, `token`, `multiline_secret`, `key_file` or `totp_seed` field, or one with a secret word in its name or label (`password`, `pass`, `passwd`, `secret`, `token`, `key`, `pin`, `cvv`, `seed`, `private`, `credential`), stays out of the sealed set. The sidecar refuses the entry (`X_SECRET_VALUE_INVALID`) |
+| Where a sealed field goes: a header, basic authentication, a query parameter, a path segment, a JSON or form body field, a database login, a SigV4 signature, a one-time code | Where the request goes. A rule has no scheme, host or port: it writes into a request the sealed binding already admitted, on every hop |
+| | Anything after the values were typed. The hosts, the rule list (`inject_sha256`), the names of the sealed fields and the setup request are authenticated data of the envelope. A changed rule is another envelope, and that needs the values again |
+
+Where a sealed form is used:
+
+| Kind | Rules that apply |
+|---|---|
+| `http`, `mcp_http` | `header`, `basic`, `query`, `path`, `json_body`, `form_body`, `sigv4`, `totp`, written into every hop after the binding admitted it. On the Chrome extension only `header`, `basic`, `query` and `sigv4` (its declared injection kinds, `proto/capabilities.v1.json`); a form with another rule is refused there with `X_HELPER_UNSUPPORTED` |
+| `sql` | `sql_login`. The user name and the database are plain fields, the password a sealed one, and the database must be the one the sealed binding names (`X_SECRET_BINDING_MISMATCH` otherwise) |
+| `s3_presign`, a stdio server's variable, a proxy's login, an OAuth client secret, a vendor adapter's token, a release to the extension | None: these take one sealed value, and a form in their place is refused |
+
+A `path` or `query` rule writes after the connection's scope judged the caller's URL: the scope sees the path the agent sent, and the rule then replaces the one segment or parameter the person sealed it for.
+
+The sealed plaintext also lists every field of the form that holds a value, sealed or not. At call time the app hands in the plain values of the connection row (`connection.fields`), and the executor takes one only for a field that list names and the forced-secret rule does not cover. A value under a sealed field's name, under a forced name, or under a name the form never had is refused with `X_SECRET_BINDING_MISMATCH`, before anything is sent. So the app cannot keep a password on its row and present it as plain, and cannot shadow a sealed field.
+
+Refused field kinds (card numbers, bank logins, recovery codes, master passwords, passkeys) are refused by the page and by the app's form validation, which read the form's help and placeholder texts. The entry does not carry those texts, so the sidecar does not repeat that check.
+
+#### Placeholders
+
+An agent may write `{{name}}` in a call. For a plain field it is replaced wherever it stands, before the scope, the binding, the canonical request and the gate judge the call: what a person approves is the request with the plain values in it. For a sealed field, or a one-time code, it is accepted only at the exact position a rule fills, where the rule overwrites it. Anywhere else the call is refused with `X_SECRET_REFERENCE_INVALID`, `meta.field`, `meta.at` and one `meta.allowed` per position that is allowed. The call does not run and the agent's text is in no answer and no log line. A name that is neither is not ours: it is sent as the agent wrote it.
+
+Responses are scanned for every sealed field of the item, in the forms listed above, for each line of 16 bytes or more of a multi-line field, for every value a rule rendered from a sealed field, for the `user:password` pair of basic authentication, and for the previous, current and next one-time code. The seed and the code never reach the agent.
+
+#### The display limit
+
+For a person who manages the connection, a `token` field of 20 characters or more shows its last 4 characters, so one key can be told from another. At seal the sidecar puts those characters, and nothing else, in a second small envelope (`display_sealed`), under the same data key and bound to the org, the secret and the version. `POST /v1/vault/display` opens it only while the pointer names that version.
+
+The sidecar cannot know who asks: the app says a signed-in person who manages the connection does. So, stated plainly: a compromised app can read the last 4 characters of a `token` field of an active secret, and nothing else of any sealed value. A token under 20 characters, a token that does not end in 4 printable ASCII characters, and every other field type show nothing. The display envelope has one fixed-size entry per `token` field, so its length says how many such fields the form has and nothing about their values. The mask an agent sees is the app's constant (`{"set": true, "masked": "••••••", "updated": "<date>"}`): it is built from the row's metadata and never from the vault.
+
+What the app does see of a sealed value is its size: an entry and an envelope are as long as their plaintext. The app must not show or derive anything from that length.
+
+#### One entry per link, and the test call
+
+An entry made from a setup link carries the link's single-use id and the setup request's id in its HPKE `info`, and the request id again inside the ciphertext and in the envelope's authenticated data. Forwarded with another request, link, secret or org it does not open. The sidecar records each link id it sealed an entry for (`requests/<org>/<link>`, a create-only object kept as long as an entry could still be sealed) and refuses a second entry for it with `X_BROKER_REQUEST_REPLAYED`.
+
+`POST /v1/vault/test` makes one `GET` of a path on a bound host through the normal executor and answers the status and a 200 character summary of the redacted body. It may open the candidate of the next version, so a person can test a value before the app activates it; the candidate must authenticate under its own candidate key. No other route opens a candidate. A hostile app can use the test route to make `GET` requests of any path on a bound host with a candidate it never activates. That is inside the stated limit of an app compromise (calls to already bound hosts), and narrower: `GET` only, no query, no headers, no body.
+
+#### Raising a field to secret
+
+`POST /v1/vault/seal` with `carry: { envelope }` takes an entry that holds only the raised field. The sidecar opens the active envelope, adds the field and seals the next version. The entry must state the same hosts, ports, rules, tags, gates and extension keys as the active version, exactly, or the seal is refused with `X_SECRET_BINDING_MISMATCH`; a field cannot be removed or replaced this way. Activation retires the old key as always.
 
 ### Owner-blocked
 
