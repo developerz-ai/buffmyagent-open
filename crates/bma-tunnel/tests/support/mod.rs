@@ -108,7 +108,13 @@ impl App {
 impl Control {
     /// One control call. Plain HTTP/1.1 by hand: the workspace has no HTTP client to spare.
     pub async fn call(&self, method: &str, path: &str, body: &Value) -> Value {
-        let body = body.to_string();
+        // No body for a call without one: the app answers a `GET` without reading a body, and
+        // closing over unread bytes resets the connection, which can lose the answer (macOS).
+        let body = if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        };
         let mut tcp = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
         let head = format!(
             "{method} {path} HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-type: application/json\r\n\
