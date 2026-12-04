@@ -70,6 +70,7 @@ codes! {
     SecretDecryptFailed => "X_SECRET_DECRYPT_FAILED",
     SecretValueInvalid => "X_SECRET_VALUE_INVALID",
     SecretPassphraseWeak => "X_SECRET_PASSPHRASE_WEAK",
+    SecretEntryKeyStale => "X_SECRET_ENTRY_KEY_STALE",
 
     // SQL: parsing and running a statement.
     SqlUnparseable => "X_SQL_UNPARSEABLE",
