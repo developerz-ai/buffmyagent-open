@@ -77,12 +77,14 @@ async fn secret_evict_stops_a_call_still_running_with_the_item_within_the_hard_s
     )
     .await;
     assert_eq!(evicted["ok"], true, "{evicted}");
-    let reply = tokio::time::timeout(Duration::from_secs(2), task)
+    let reply = tokio::time::timeout(Duration::from_secs(5), task)
         .await
         .unwrap()
         .unwrap();
+    // The evict waits out the hard stop, then stops the call: the slack past it covers the
+    // capabilities' shutdowns on a slow runner, far short of the call's own end.
     assert!(
-        started.elapsed() < Duration::from_millis(6500),
+        started.elapsed() < bma_exec::pools::HARD_STOP + Duration::from_secs(3),
         "{:?}",
         started.elapsed()
     );

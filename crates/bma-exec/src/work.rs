@@ -15,7 +15,8 @@ use bma_broker::pool::DrainScope;
 use bma_types::{Code, ConnectionId, ItemId, OrgId};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, futures::Notified};
+use tokio::time::{Instant, Timeout};
 
 use crate::check;
 use crate::message::ExecRequest;
@@ -246,9 +247,9 @@ impl Works {
             .count()
     }
 
-    /// Waits until a call leaves, or `until` passes.
-    pub async fn changed(&self, until: tokio::time::Instant) {
-        let _ = tokio::time::timeout_at(until, self.left.notified()).await;
+    /// Waits until a call leaves, or `until` passes, counting from this call (see `Pool::changed`).
+    pub fn changed(&self, until: Instant) -> Timeout<Notified<'_>> {
+        tokio::time::timeout_at(until, self.left.notified())
     }
 
     fn stop_where(&self, code: Code, hit: impl Fn(u64, &WorkFacts) -> bool) -> usize {

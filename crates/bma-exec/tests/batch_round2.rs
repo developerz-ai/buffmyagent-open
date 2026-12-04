@@ -53,8 +53,10 @@ async fn a_step_cancelled_before_it_starts_never_reaches_the_server() {
         actor: None,
         grant: Some(REVOKED.into()),
     };
-    // A ready worker and a fired stop at once: the stop must win every time.
+    // A ready worker and a fired stop at once: the stop must win every time. `a`'s answer is
+    // held until the stop has fired, so `b` cannot start first on a slow runner.
     for round in 0..16 {
+        let held = server.hold().await;
         let steps = vec![
             step("a", &[], under(KEPT, &format!("/v1/a{round}"))),
             step("b", &["a"], under(REVOKED, &format!("/v1/b{round}"))),
@@ -69,6 +71,7 @@ async fn a_step_cancelled_before_it_starts_never_reaches_the_server() {
             1,
             "round {round}: b waits on a"
         );
+        drop(held);
         let result = running.await.unwrap();
         assert!(ok(named(&result, "a")), "round {round}");
         let b = named(&result, "b").result.as_ref().unwrap();

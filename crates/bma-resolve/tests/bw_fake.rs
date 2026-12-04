@@ -240,7 +240,7 @@ fn a_slow_listing_does_not_hold_up_another_projects_lookup() {
     let dir = Dir::new("bw-slow");
     // The slow project's listing waits (at most 5 s) for `go`; the other answers at once.
     let wait = format!(
-        "[ \"$last\" = \"{slow}\" ] && {{ i=0; while [ ! -f \"$D/go\" ] && [ $i -lt 100 ]; do /bin/sleep 0.05; i=$((i+1)); done; }}\nf="
+        "[ \"$last\" = \"{slow}\" ] && {{ : > \"$D/started\"; i=0; while [ ! -f \"$D/go\" ] && [ $i -lt 100 ]; do /bin/sleep 0.05; i=$((i+1)); done; }}\nf="
     );
     let script = dir.script("bws", &FAKE.replacen("f=", &wait, 1));
     for project in [PROJECT, slow] {
@@ -262,8 +262,12 @@ fn a_slow_listing_does_not_hold_up_another_projects_lookup() {
             bw.fetch(&format!("{slow}/db-password/value"), &token(TOKEN), soon())
                 .unwrap();
         });
-        // Let the slow listing start before the second lookup.
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // The slow listing has started before the second lookup, bounded.
+        let started = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !dir.file("started").exists() && std::time::Instant::now() < started {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(dir.file("started").exists(), "the slow listing started");
         let at = std::time::Instant::now();
         bw.fetch(
             &format!("{PROJECT}/db-password/value"),
@@ -274,8 +278,10 @@ fn a_slow_listing_does_not_hold_up_another_projects_lookup() {
         let took = at.elapsed();
         fs::write(dir.file("go"), "").unwrap();
         waiting.join().unwrap();
+        // Held by the slow listing, this lookup would take its full 5 s; two `sh` spawns on a
+        // slow runner fit well inside 4 s.
         assert!(
-            took < std::time::Duration::from_secs(2),
+            took < std::time::Duration::from_secs(4),
             "waited {took:?} on the slow listing"
         );
     });

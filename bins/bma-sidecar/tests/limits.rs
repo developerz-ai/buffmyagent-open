@@ -20,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 /// A sidecar with `limits`, serving on loopback until the test ends.
-async fn start(limits: Limits) -> SocketAddr {
+async fn start(limits: Limits) -> (SocketAddr, Arc<AppState>) {
     let parts = parts(
         &Arc::new(Net::default()),
         &Pki::new(),
@@ -37,13 +37,26 @@ async fn start(limits: Limits) -> SocketAddr {
     let metrics = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = main.local_addr().unwrap();
     tokio::spawn(serve(
-        state,
+        state.clone(),
         main,
         metrics,
         std::future::pending(),
         Duration::from_secs(1),
     ));
-    addr
+    (addr, state)
+}
+
+/// Waits, bounded, until the calls and body bytes still free are `free`: what a held request
+/// reserved, or what its end gave back, is seen by the sidecar, not assumed after a pause.
+async fn free(state: &AppState, free: (usize, usize)) {
+    let seen = async {
+        while state.admission().free() != free {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), seen)
+        .await
+        .unwrap_or_else(|_| panic!("free {:?}, wanted {free:?}", state.admission().free()));
 }
 
 /// Sends a request head that promises `length` body bytes and sends `body` of them.
@@ -69,7 +82,7 @@ async fn answer(mut stream: TcpStream) -> (u16, Value) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_body_that_does_not_arrive_in_time_is_408() {
-    let addr = start(Limits {
+    let (addr, _) = start(Limits {
         max_in_flight: 4,
         body_timeout: Duration::from_millis(200),
         ..Limits::default()
@@ -88,15 +101,16 @@ async fn a_body_that_does_not_arrive_in_time_is_408() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn past_the_in_flight_limit_a_call_is_busy() {
-    let addr = start(Limits {
+    let (addr, state) = start(Limits {
         max_in_flight: 1,
         body_timeout: Duration::from_secs(30),
         ..Limits::default()
     })
     .await;
+    let bytes = Limits::default().max_body_bytes_in_flight;
     // Holds the one permit: its body never arrives.
     let held = send(addr, "POST", "/v1/classify/sql", 100, b"{").await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    free(&state, (0, bytes - 100)).await;
     let sql = br#"{"dialect":"postgres","sql":"SELECT 1"}"#;
     let (status, body) = answer(send(addr, "POST", "/v1/classify/sql", sql.len(), sql).await).await;
     assert_eq!(status, 503);
@@ -107,14 +121,14 @@ async fn past_the_in_flight_limit_a_call_is_busy() {
     let (status, _) = answer(send(addr, "GET", "/healthz", 0, b"").await).await;
     assert_eq!(status, 200, "/healthz is outside the limit");
     drop(held);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    free(&state, (1, bytes)).await;
     let (status, _) = answer(send(addr, "POST", "/v1/classify/sql", sql.len(), sql).await).await;
     assert_eq!(status, 200, "the permit comes back when the call ends");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn past_the_body_byte_budget_a_call_is_busy() {
-    let addr = start(Limits {
+    let (addr, state) = start(Limits {
         max_in_flight: 16,
         body_timeout: Duration::from_secs(30),
         max_body_bytes_in_flight: 1000,
@@ -122,7 +136,7 @@ async fn past_the_body_byte_budget_a_call_is_busy() {
     .await;
     // Reserves 800 of the 1000 bytes: its body never arrives.
     let held = send(addr, "POST", "/v1/classify/sql", 800, b"{").await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    free(&state, (15, 200)).await;
     let sql = br#"{"dialect":"postgres","sql":"SELECT 1"}"#;
     let (status, _) = answer(send(addr, "POST", "/v1/classify/sql", sql.len(), sql).await).await;
     assert_eq!(status, 200, "a small body fits beside it");
@@ -145,7 +159,7 @@ async fn past_the_body_byte_budget_a_call_is_busy() {
     let (status, _) = answer(chunked).await;
     assert_eq!(status, 503, "an unknown length reserves the whole limit");
     drop(held);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    free(&state, (16, 1000)).await;
     let (status, _) =
         answer(send(addr, "POST", "/v1/classify/sql", padded.len(), &padded).await).await;
     assert_eq!(status, 200, "the bytes come back when the call ends");
@@ -155,15 +169,16 @@ async fn past_the_body_byte_budget_a_call_is_busy() {
 /// closes lingering, so the unread body does not reset the connection under the answer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refusal_before_the_body_was_read_arrives_whole() {
-    let addr = start(Limits {
+    let (addr, state) = start(Limits {
         max_in_flight: 1,
         body_timeout: Duration::from_secs(30),
         ..Limits::default()
     })
     .await;
+    let bytes = Limits::default().max_body_bytes_in_flight;
     // Holds the one permit: its body never arrives.
     let held = send(addr, "POST", "/v1/classify/sql", 100, b"{").await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    free(&state, (0, bytes - 100)).await;
     // 32 KiB the sidecar refuses without reading; every round must get the whole answer.
     let big = vec![b' '; 32 * 1024];
     for _ in 0..50 {

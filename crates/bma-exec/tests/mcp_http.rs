@@ -246,12 +246,14 @@ async fn an_event_stream_is_one_body_read_to_its_end_or_the_deadline() {
             &[("content-type", "text/event-stream")],
             &[b"data: one\n\n"],
         );
-        parts.insert(2, Vec::new());
+        // Held open 10 s: the 4 s deadline leaves a slow runner room to dial and read the first
+        // event, and still ends the stream.
+        parts.splice(2..2, std::iter::repeat_n(Vec::new(), 5));
         parts
     }))
     .await;
     let mut request = mcp_request(URL, &[], RPC, &[HOST]);
-    request["limits"]["deadline_ms"] = 1000.into();
+    request["limits"]["deadline_ms"] = 4000.into();
     let result = run(&exec, &request).await;
     assert_eq!(result.status, Status::Ok, "{result:?}");
     assert_eq!(body_of(&result), b"data: one\n\n");

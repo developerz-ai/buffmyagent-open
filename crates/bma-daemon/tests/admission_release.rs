@@ -72,11 +72,11 @@ async fn a_call_the_breaker_refused_is_released_and_its_retry_is_admitted() {
     // The person's mark, sealed with the enrolment's key through the daemon's trust files.
     let id = CONNECTION.parse().unwrap();
     bma_egress::local::add(&ctx.dirs.enrolment, id, &["127.0.0.1".to_owned()]).unwrap();
-    // A port nothing listens on: every dial is refused, and nothing is written.
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    // A port bound and never listened on, held for the whole test: every dial is refused, and
+    // no other socket can take it (a released port could be reused, even as a dial's own source).
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = held.local_addr().unwrap().port();
     for _ in 0..5 {
         let body = http_exec(&vault, port);
         let reply = exec(&ctx, &body).await;

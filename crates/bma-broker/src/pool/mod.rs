@@ -228,9 +228,13 @@ impl<K: Scoped, C: Pooled> Pool<K, C> {
             .count()
     }
 
-    /// Waits until an entry is released or closed, or `until` passes.
-    pub async fn changed(&self, until: Instant) {
-        let _ = tokio::time::timeout_at(until, self.inner.notify.notified()).await;
+    /// Waits until an entry is released or closed, or `until` passes. The wait counts from this
+    /// call, not from the first poll: a release between a caller's check and its await is kept.
+    pub fn changed(&self, until: Instant) -> impl Future<Output = ()> + '_ {
+        let notified = self.inner.notify.notified();
+        async move {
+            let _ = tokio::time::timeout_at(until, notified).await;
+        }
     }
 
     /// Counters and gauges.

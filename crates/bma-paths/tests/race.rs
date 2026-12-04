@@ -14,26 +14,31 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use bma_paths::{Flagged, PathClass};
 use support::World;
 
-/// Swaps `dir` for a link to `target` and back until told to stop. Answers the swaps made.
-fn swapper(dir: PathBuf, target: PathBuf, stop: Arc<AtomicBool>) -> thread::JoinHandle<usize> {
+/// Swaps `dir` for a link to `target` and back until told to stop, counting each swap in
+/// `swaps`.
+fn swapper(
+    dir: PathBuf,
+    target: PathBuf,
+    stop: Arc<AtomicBool>,
+    swaps: Arc<AtomicUsize>,
+) -> thread::JoinHandle<()> {
     thread::spawn(move || {
         let away = dir.with_extension("away");
-        let mut swaps = 0;
         while !stop.load(Ordering::Relaxed) {
             if fs::rename(&dir, &away).is_ok() {
                 let _ = symlink(&target, &dir);
-                swaps += 1;
+                swaps.fetch_add(1, Ordering::Relaxed);
                 let _ = fs::remove_file(&dir);
                 let _ = fs::rename(&away, &dir);
             }
         }
-        swaps
     })
 }
 
@@ -43,13 +48,19 @@ fn race(level: &Path, world: &World) {
         .write("s/SKILL.md", b"seed\n", Flagged::Write)
         .unwrap();
     let stop = Arc::new(AtomicBool::new(false));
+    let swaps = Arc::new(AtomicUsize::new(0));
     let attacker = swapper(
         level.to_path_buf(),
         world.outside.clone(),
         Arc::clone(&stop),
+        Arc::clone(&swaps),
     );
     let mut answers = (0, 0);
-    for round in 0..200 {
+    // 200 rounds at least, and on until the attacker has swapped (a slow runner may not have
+    // scheduled its thread yet), bounded.
+    let bound = Instant::now() + Duration::from_secs(60);
+    let mut round = 0;
+    while round < 200 || (swaps.load(Ordering::Relaxed) == 0 && Instant::now() < bound) {
         let rel = format!("s/f{}.md", round % 50);
         match skills.write(&rel, b"payload\n", Flagged::Write) {
             Ok(_) => answers.0 += 1,
@@ -57,11 +68,15 @@ fn race(level: &Path, world: &World) {
         }
         let _ = skills.remove(format!("s/f{}.md", (round + 25) % 50));
         let _ = skills.list();
+        round += 1;
     }
     stop.store(true, Ordering::Relaxed);
-    let swaps = attacker.join().unwrap();
-    assert!(swaps > 0, "the attacker never swapped");
-    assert_eq!(answers.0 + answers.1, 200);
+    attacker.join().unwrap();
+    assert!(
+        swaps.load(Ordering::Relaxed) > 0,
+        "the attacker never swapped"
+    );
+    assert_eq!(answers.0 + answers.1, round);
     // The target of every link is exactly as it was.
     assert_eq!(support::files_under(&world.outside), ["keep.txt"]);
     assert_eq!(

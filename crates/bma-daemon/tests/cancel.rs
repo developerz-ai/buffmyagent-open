@@ -41,9 +41,12 @@ async fn silent_database() -> (u16, oneshot::Receiver<()>, oneshot::Receiver<()>
     (port, dialled_rx, closed_rx)
 }
 
-async fn stopped_exec(
+/// An exec dialled and held, then `arm` (untimed), then `stop`: the exec must answer within 2 s
+/// of the stop alone. Answers what `arm` answered.
+async fn stopped_exec<T>(
+    arm: impl AsyncFnOnce(&Arc<bma_daemon::EnrolmentCtx>) -> T,
     stop: impl FnOnce(&Arc<bma_daemon::EnrolmentCtx>, bma_capability::CancelSource),
-) {
+) -> T {
     let world = World::new();
     let material = world.seed("acme", ORG_A, Vec::new(), Some(&writers()));
     let vault = *bma_vault::hpke::Decapsulator::public_key(&material.keys().unwrap().vault);
@@ -69,6 +72,7 @@ async fn stopped_exec(
         .await
         .unwrap()
         .unwrap();
+    let armed = arm(&ctx).await;
     let started = Instant::now();
     stop(&ctx, source);
     let reply = tokio::time::timeout(Duration::from_secs(2), task)
@@ -89,51 +93,59 @@ async fn stopped_exec(
         .unwrap()
         .unwrap();
     assert_eq!(ctx.in_flight(), 0);
+    armed
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_tunnel_cancel_drops_the_exec_and_its_connection() {
-    stopped_exec(|_, source| source.cancel()).await;
+    stopped_exec(async |_| {}, |_, source| source.cancel()).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_drops_the_exec_and_its_connection() {
-    stopped_exec(|ctx, source| {
-        let ctx = Arc::clone(ctx);
-        tokio::spawn(async move {
-            let _keep = source;
-            let _ = ctx
-                .stop(&Shutdown::Kill(bma_capability::KillScope::All))
-                .await;
-        });
-    })
+    stopped_exec(
+        async |_| {},
+        |ctx, source| {
+            let ctx = Arc::clone(ctx);
+            tokio::spawn(async move {
+                let _keep = source;
+                let _ = ctx
+                    .stop(&Shutdown::Kill(bma_capability::KillScope::All))
+                    .await;
+            });
+        },
+    )
     .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_project_kill_drops_that_projects_exec_only_and_counts_it() {
     type Rows = Vec<(&'static str, bma_capability::Stopped)>;
-    // The kills answer after the exec was dropped: their rows are waited for, not assumed to be
-    // there when the exec's own answer arrives.
-    let (record, rows) = oneshot::channel::<(Rows, Rows)>();
-    stopped_exec(move |ctx, source| {
-        let ctx = Arc::clone(ctx);
-        tokio::spawn(async move {
-            let _keep = source;
+    // Our kill answers after the exec was dropped: its rows are waited for, not assumed to be
+    // there when the exec's own answer arrives. The other project's kill runs first, untimed.
+    let (record, rows) = oneshot::channel::<Rows>();
+    let other = stopped_exec(
+        async |ctx| {
             let other = KillScope::Project("0192f0c0-2222-7000-8000-0000000000ff".into());
             let other = ctx.stop(&Shutdown::Kill(other)).await;
             // The other project's kill left this exec running.
             assert_eq!(ctx.in_flight(), 1);
-            let ours = KillScope::Project(support::exec::PROJECT.into());
-            let ours = ctx.stop(&Shutdown::Kill(ours)).await;
-            let _ = record.send((other, ours));
-        });
-    })
+            other
+        },
+        move |ctx, source| {
+            let ctx = Arc::clone(ctx);
+            tokio::spawn(async move {
+                let _keep = source;
+                let ours = KillScope::Project(support::exec::PROJECT.into());
+                let _ = record.send(ctx.stop(&Shutdown::Kill(ours)).await);
+            });
+        },
+    )
     .await;
-    let (other, ours) = tokio::time::timeout(Duration::from_secs(30), rows)
+    let ours = tokio::time::timeout(Duration::from_secs(30), rows)
         .await
-        .expect("both kills answered")
-        .expect("the kills ran to their end");
+        .expect("our kill answered")
+        .expect("the kill ran to its end");
     let requests = |rows: &Rows| {
         rows.iter()
             .find(|(name, _)| *name == "requests")

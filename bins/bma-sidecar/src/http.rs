@@ -93,6 +93,12 @@ impl AppState {
     pub fn drain(&self) {
         self.draining.store(true, Ordering::SeqCst);
     }
+
+    /// The permits behind the limits, for a reader of what is held now.
+    #[must_use]
+    pub fn admission(&self) -> &Admission {
+        &self.admission
+    }
 }
 
 /// The contract port's router.
