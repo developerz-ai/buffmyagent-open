@@ -7,6 +7,8 @@
 //! An `mcp_http` body is decoded once too, and the gate reads that same buffer, borrowing.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// Peak memory is read from /proc (VmHWM); the daemon socket is Unix only.
+#![cfg(target_os = "linux")]
 
 mod support;
 

@@ -4,7 +4,7 @@
 //!
 //! | [`Behaviour`] | What the proxy does with a tunnel |
 //! |---|---|
-//! | `Normal` | Connects to the target it was asked for, from [`PROXY_SOURCE`] |
+//! | `Normal` | Connects to the target it was asked for, as a registered tunnel ([`PROXY_SOURCE`]) |
 //! | `Intercept` | Terminates the executor's TLS with its own certificate |
 //! | `Redirect` | Connects to another address than the one asked for |
 //! | `CloseOn` | Tunnels, then closes both sides when the target signals a stage |
@@ -12,18 +12,18 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rustls::ServerConfig;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio_rustls::TlsAcceptor;
 
-/// The source address a proxy dials targets from, so a target can tell a tunnelled connection
-/// (from here) from a direct one (from `127.0.0.1`).
+/// The source a target reports for a tunnelled connection, so a case can tell it from a direct
+/// one (`127.0.0.1`). Tunnels dial from loopback too; [`crate::tunnel_source`] tells them apart.
 pub const PROXY_SOURCE: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
 
 /// The protocol a proxy speaks.
@@ -158,8 +158,8 @@ async fn serve<S: Stream>(mut client: S, config: &ProxyConfig, seen: Seen) {
         }
         return;
     }
-    let Some(upstream) = (match target {
-        Some(addr) => dial_from_source(addr).await.ok(),
+    let Some((upstream, _registered)) = (match target {
+        Some(addr) => crate::tunnel_source::dial(addr).await.ok(),
         None => None,
     }) else {
         return;
@@ -172,12 +172,6 @@ async fn serve<S: Stream>(mut client: S, config: &ProxyConfig, seen: Seen) {
         _ => None,
     };
     pipe(client, upstream, seen, cut).await;
-}
-
-async fn dial_from_source(addr: SocketAddr) -> io::Result<TcpStream> {
-    let socket = TcpSocket::new_v4()?;
-    socket.bind(SocketAddr::new(IpAddr::V4(PROXY_SOURCE), 0))?;
-    socket.connect(addr).await
 }
 
 /// Copies both ways, recording what the executor sends, until either side ends or `cut`.

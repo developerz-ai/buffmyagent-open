@@ -2,6 +2,8 @@
 //! is injected, the upstream sees it, and the result comes back with it scrubbed.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// Drives the daemon over its Unix socket; the Windows named pipe is not built yet.
+#![cfg(unix)]
 
 mod support;
 

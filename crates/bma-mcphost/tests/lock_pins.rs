@@ -4,8 +4,9 @@
 //! writers of `stdio.json` at once never lose each other's change.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-// Stdio servers start through bma-proc, which has no Windows spawner yet (job objects).
-#![cfg(unix)]
+// Servers are counted and cleaned up through `/proc` (tests/support/procs.rs), and bma-proc's
+// supervision is proven on Linux only (no /proc on macOS, no spawner on Windows yet).
+#![cfg(target_os = "linux")]
 
 mod support;
 

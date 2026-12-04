@@ -49,10 +49,12 @@ pub enum Kind {
 /// `X_HELPER_PATH_REFUSED` for a bad `unix:` path; `X_HELPER_UNSUPPORTED` for a socket on
 /// Windows.
 pub fn kind(host: &str) -> Result<Kind, Refusal> {
+    // Windows has no Unix socket to dial: every `unix:` host is unsupported, whatever its path
+    // (a Unix absolute path is not absolute there).
+    if cfg!(windows) && host.starts_with(socket::UNIX_PREFIX) {
+        return Err(Refusal::from(Code::HelperUnsupported).with_cause("Windows dials TCP only"));
+    }
     if let Some(path) = socket::parse(host)? {
-        if cfg!(windows) {
-            return Err(Refusal::from(Code::HelperUnsupported).with_cause("Windows dials TCP only"));
-        }
         return Ok(Kind::Unix(path));
     }
     let bare = host.trim_start_matches('[').trim_end_matches(']');

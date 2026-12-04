@@ -14,7 +14,7 @@ fn a_name_with_a_path_in_it_is_refused() {
 fn a_relative_location_is_refused_and_a_missing_one_unsupported() {
     assert_eq!(at(Path::new("bin/sh")), Err(Code::HelperPathRefused));
     assert_eq!(
-        at(Path::new("/nonexistent/example/tool")),
+        at(&std::env::temp_dir().join("nonexistent/example/tool")),
         Err(Code::HelperUnsupported)
     );
     assert_eq!(
@@ -75,10 +75,15 @@ fn a_program_another_user_could_change_is_refused() {
     }
     mode(&bin, 0o775);
     mode(&tool, 0o755);
-    // Group-writable by the user's own primary group (umask 002) is fine; by another group of
-    // theirs it is not, when there is one to test with.
-    assert!(at(&tool).is_ok());
+    // Group-writable by the user's own primary group (umask 002) is fine when no one else is in
+    // that group (macOS: `staff` is shared, and the directory takes its parent's group); by
+    // another group of theirs it is not, when there is one to test with.
     let me = rustix::process::getgid().as_raw();
+    let own_private = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&bin).unwrap().gid() == me && private_group()
+    };
+    assert_eq!(at(&tool).is_ok(), own_private);
     if let Some(other) = rustix::process::getgroups()
         .unwrap_or_default()
         .into_iter()
