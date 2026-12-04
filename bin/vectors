@@ -8,7 +8,8 @@
 #
 #   bin/vectors --check             # each vectors file matches its .sha256 beside it, and each
 #                                   # proto/<name>.json matches proto/<name>.sha256
-#   bin/vectors --pin-vault         # pin vectors/vault-v1.json after a deliberate format change
+#   bin/vectors --pin-vault         # pin vectors/vault-v1.json and managed-vault-v1.json after a
+#                                   # deliberate format change
 #   bin/vectors <checkout>          # copy canonical-request.json and pairing-v1.json from a checkout
 #                                   # of the application repository
 #   bin/vectors <https url>         # copy canonical-request.json from a URL that serves it
@@ -34,9 +35,11 @@ usage() {
 [ "$#" -eq 1 ] || usage
 
 # The files pinned by hash. vault-v1.json is written here (tests/vectors.rs of bma-vault) and
-# copied by hash into the application repository (slice 104/14). pairing-v1.json is the
+# copied by hash into the application repository (slice 104/14); managed-vault-v1.json likewise
+# (tests/managed_vectors.rs, slice 104/25). pairing-v1.json is the
 # application's (105/04), run by crates/bma-pairing/tests/phrase_vectors.rs.
-PINNED=(canonical-request vault-v1 pairing-v1)
+PINNED=(canonical-request vault-v1 managed-vault-v1 pairing-v1)
+VAULT_PINNED=(vault-v1 managed-vault-v1)
 
 check_one() {
   local file="vectors/$1.json" hash="vectors/$1.sha256" pinned actual
@@ -59,7 +62,7 @@ if [ "$1" = --check ]; then
   done
   if [ "$status" -ne 0 ]; then
     echo '  canonical-request.json and pairing-v1.json are never edited here: copy them again with bin/vectors <checkout>.' >&2
-    echo '  vault-v1.json changes only with a new format byte: bin/vectors --pin-vault.' >&2
+    echo '  vault-v1.json and managed-vault-v1.json change only with a new format byte: bin/vectors --pin-vault.' >&2
     exit "$status"
   fi
   for schema in proto/*.json; do
@@ -79,8 +82,10 @@ if [ "$1" = --check ]; then
 fi
 
 if [ "$1" = --pin-vault ]; then
-  sha256_of vectors/vault-v1.json > vectors/vault-v1.sha256
-  echo "vectors: vault-v1 pinned (sha256 $(cat vectors/vault-v1.sha256))"
+  for name in "${VAULT_PINNED[@]}"; do
+    sha256_of "vectors/$name.json" > "vectors/$name.sha256"
+    echo "vectors: $name pinned (sha256 $(cat "vectors/$name.sha256"))"
+  done
   exit 0
 fi
 

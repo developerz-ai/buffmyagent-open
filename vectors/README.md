@@ -19,6 +19,7 @@ The file is generated elsewhere and copied here unchanged. `canonical-request.sh
 | A vector changes only with a new format or suite byte | A reader of format 1 must open every format 1 value ever written |
 | Every value in it is made up | The file is public |
 | Each output is also checked against the AAD, `info` or statement written out as text | The bytes are checked against the format's words, not only against this implementation |
+| `managed-vault-v1.json` follows the same rules | The managed vault (slice 104/25, format byte `0x02`): entry, envelope, data key wrap, pointer, entry-key certificate, gate change and the reject cases. Written by `cargo test -p bma-vault --test managed_vectors -- --ignored` |
 
 ## Pairing vectors
 

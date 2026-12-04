@@ -1,0 +1,82 @@
+# Key service: the managed vault's root key and key store
+
+The managed vault keeps no key in the app's database. A root key in a hardware-protected cloud key service wraps org keys and entry keys; a bucket outside the cluster holds every wrapped key and the active pointers. `crates/bma-keysvc` is the seam between the sidecar and both: the `KeyService` trait, a file-backed fake, and the Google Cloud adapter (plan 104 slice 25, "Choice of key service").
+
+## Objects
+
+| Object | Content | Written by |
+|---|---|---|
+| Root key | Cloud KMS key, HSM protection level, yearly rotation, old versions kept | Provisioned outside this repository (plan 112 slice 27) |
+| `orgkeys/<org>` | An org key wrapped by the root, additional data `{ org }` | First secret of an org |
+| `dk/<org>/<secret>/<version>/<dk id>` | A data key wrapped by the org key | At seal, as a candidate |
+| `active/<org>/<secret>` | The active pointer `{ version, dk_id, aad_sha256, state }` | `activate` and `destroy`, compare-and-swap on the generation |
+| `consumed/<org>/<nonce>` | A spent entry nonce | Seal, create-only |
+| `entry/<key id>` | An entry key's private half, wrapped by the root | Provisioned |
+
+Names are segments of `[A-Za-z0-9._-]` joined by `/`, at most 512 bytes, ids only. Every object name carries the org, so the cloud's own audit log shows access per org.
+
+Objects are stored as raw bytes (`application/octet-stream`), not base64: the broker's redactor only replaces the bearer it injected, so a binary body passes through unchanged. A read is two requests: the object's metadata (conditional with `ifGenerationNotMatch`, so an unchanged pointer is one 304), then its media pinned with `ifGenerationMatch` to the generation the metadata named, so bytes and generation always belong together.
+
+## The adapter
+
+| Call | API |
+|---|---|
+| `wrap`, `unwrap` | KMS `cryptoKeys/<key>:encrypt` and `:decrypt` with `additionalAuthenticatedData`. The wrapped bytes keep the `cryptoKeyVersions/<n>` the encrypt answer names |
+| `current_root`, `ready` | The encrypt of a fixed probe: the version it names. The broker identity needs no other right on the key |
+| `get`, `get_if_changed` | Storage metadata, then media |
+| `put` | Media upload: `ifGenerationMatch=0` for create-only, `=<g>` for compare-and-swap. 412 is `Conflict` |
+| `delete` | Object delete; 404 is success |
+| `list` | Object list by `prefix`, every page |
+
+Every request goes through `bma-broker`, bound to `sts.googleapis.com`, `iamcredentials.googleapis.com`, `cloudkms.googleapis.com` and `storage.googleapis.com` on port 443 and nothing else; the broker injects the bearer. The trait blocks: the sidecar calls it from `spawn_blocking`, never from an async worker thread.
+
+Errors carry no bytes and no names. `Unavailable` (timeouts, 408, 429, 5xx, transport) reports `X_SECRET_SOURCE_UNAVAILABLE`; `Denied` (401 after one token refresh, 403), `Invalid` (400, 404, a wrong additional data) and `Conflict` report `X_SECRET_DECRYPT_FAILED`.
+
+## Identity
+
+Workload identity federation, no stored key. The adapter reads the projected service account token from its file on every exchange, trades it at `sts.googleapis.com/v1/token` for a federated token, and, when `impersonate` names a service account, trades that at IAM credentials `generateAccessToken`. The access token is cached until two minutes before it expires and never logged; a 401 drops it and the request is retried once with a new one.
+
+IAM the adapter needs, on the key store's project:
+
+| Right | For |
+|---|---|
+| `cloudkms.cryptoKeyVersions.useToEncrypt`, `useToDecrypt` on the root key (`roles/cloudkms.cryptoKeyEncrypterDecrypter`) | `wrap`, `unwrap`, `current_root`, `ready` |
+| `storage.objects.get`, `storage.objects.create` on the bucket | Reads and create-only writes |
+| `storage.objects.delete` | Compare-and-swap (an overwrite needs it in Cloud Storage) and `delete` |
+| `storage.objects.list` | `list` |
+| `iam.serviceAccounts.getAccessToken` on the impersonated account, granted to the pool's principal | Only with `impersonate` |
+
+Plan 112 slice 27 splits these between two identities: the broker (encrypt, decrypt, get, create) and the keeper (get, list, delete, no right on the root key). With that split the broker's pointer swap on `active/` is an overwrite, which needs `delete`: open item for 112 (give the broker overwrite on `active/` only, by an IAM condition on the object name, or route activation through the keeper). The adapter answers `Denied` for any call its identity has no right to.
+
+## Configuration
+
+`GcpConfig` is plain values; the crate reads no environment. The sidecar (and `bin/keysvc-smoke`) take them from:
+
+| Variable | `GcpConfig` field | Example |
+|---|---|---|
+| `BROKER_KEYS_PROJECT` | `project` | `keys-staging` |
+| `BROKER_KEYS_LOCATION` | `location` | `europe-west1` |
+| `BROKER_KEYS_KEY_RING` | `key_ring` | `vault` |
+| `BROKER_KEYS_KEY` | `key` | `root` |
+| `BROKER_KEYS_BUCKET` | `bucket` | the key store bucket |
+| `BROKER_KEYS_AUDIENCE` | `audience` | `//iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>` |
+| `BROKER_KEYS_TOKEN_FILE` | `token_file` | the projected token, audience the key service only, 600 s |
+| `BROKER_KEYS_IMPERSONATE` (optional) | `impersonate` | a service account email |
+| `BROKER_KEYS_OBJECT_PREFIX` (optional) | `object_prefix` | empty, or `<env>/` |
+
+## The fake
+
+`FakeKeyService` keeps root keys (`root/<n>`, mode 0600), objects and a generation counter in a directory, every write a temporary file renamed into place under one lock file. Any number of instances, in one process or several, agree, so it stands in for two sidecar replicas. Its test hooks count calls per method and name prefix (unwraps per org by their additional data) and inject failures (`fail_next`, `fail_after` for a crash between two writes). Never for production: its root key is on the same disk.
+
+## Smoke test
+
+```text
+bin/keysvc-smoke --fake                 # the fake, in a temporary directory
+bin/keysvc-smoke --project <staging>    # the real service, settings from the variables above
+```
+
+Under a fresh `smoke/<random>/` prefix it checks: ready; the current root version; wrap and unwrap with additional data; a wrong additional data refused; create-only twice (the second refused); compare-and-swap with a stale generation (refused) and the current one; conditional reads answering unchanged, changed and missing; a listing of exactly what it wrote; delete twice. It deletes what it wrote in every case. Exit 0 passed, 1 a check failed, 2 usage, 75 when cargo or the real adapter's settings are missing.
+
+## Owner-blocked
+
+The live run needs the staging project, the HSM key ring and key, the bucket (no versioning, soft delete off), the workload identity pool trusting the k3s service account issuer, and the projected token in the broker pod. Plan 112 slice 27 provisions them; until then `bin/keysvc-smoke --project <staging>` exits 75. Also to confirm on that run, because the adapter was built against the documented behaviour only: a metadata read with a failing `ifGenerationNotMatch` answers 304, and a missing object answers 404 to it.
