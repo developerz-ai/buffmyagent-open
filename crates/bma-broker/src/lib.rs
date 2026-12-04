@@ -40,6 +40,7 @@ mod scope;
 mod secret;
 pub mod sent;
 pub mod sigv4;
+pub mod sigv4_presign;
 mod taint;
 mod url;
 mod warning;
