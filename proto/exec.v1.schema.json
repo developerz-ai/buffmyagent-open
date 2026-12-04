@@ -1433,7 +1433,7 @@
           "type": "boolean"
         },
         "reason": {
-          "description": "Why a step did not run, or ran before: `deadline`, `dependency`, `stop_on_error`,\n`not_sent` (refused before anything was sent: a resend runs it), `recorded`; on a recorded\nresult, `body_not_kept` (its body or SQL result was too large to keep for a later fill).",
+          "description": "Why a step did not run, or ran before: `deadline`, `dependency`, `stop_on_error`,\n`not_sent` (refused before anything was sent: a resend runs it), `recorded`; on a recorded\nresult, `body_not_kept` (its body or SQL result was too large to keep for a later fill); on\na refusal of an approved call, `approval_spent` (ask the person to approve again).",
           "type": [
             "string",
             "null"

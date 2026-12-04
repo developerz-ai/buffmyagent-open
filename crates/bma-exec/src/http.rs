@@ -87,7 +87,7 @@ pub async fn prepare(
     request: &ExecRequest,
     http: HttpRequest,
 ) -> Result<Prepared, (Refusal, Option<String>)> {
-    prepare_with(exec, request, http, None, || async {
+    let prepared = prepare_with(exec, request, http, None, || async {
         let resolved = secret::resolve(exec, request).await?;
         // An OAuth token set comes only from custody (`mcp_http`): sealed in the request, its
         // whole value (refresh token included) would be sent as the bearer.
@@ -99,10 +99,15 @@ pub async fn prepare(
         }
         Ok(resolved)
     })
-    .await
+    .await?;
+    // 7b. The pool is checked out inside the broker's send, after this: a full one answers
+    // `approval_spent` ([`crate::hooks::after_spend`]).
+    crate::hooks::spend_approval(exec, request, Code::HostTimeout)
+        .map_err(|refusal| (refusal, Some(prepared.request_hash.clone())))?;
+    Ok(prepared)
 }
 
-/// [`prepare`] with step 4 supplied by the caller: `mcp_http` resolves an upstream OAuth token
+/// Steps 2 to 7 of [`prepare`] (7b, the approval, is the caller's) supplied by the caller: `mcp_http` resolves an upstream OAuth token
 /// from custody and checks a reference placeholder there. `resolve` runs in step 4's place,
 /// after the URL and scope checks and before anything is built with the secret. `body` is the
 /// body already decoded by the caller (decoded once, the same bytes gated and sent); `None`
@@ -133,7 +138,8 @@ where
     let with_hash = |refusal: Refusal| (refusal, Some(hash.clone()));
     // 6b. A bulk item is at its place in the list its consent covers (slice 19).
     let list_hash = crate::bulk::bind(request, &hash).map_err(with_hash)?;
-    // 7. The gate, then 7b: an approval's nonce is spent before anything is sent.
+    // 7. The gate. 7b, spending an approval's nonce, is the caller's: `mcp_http` holds its
+    // session first, so a full session pool keeps the approval (review round 3, R3-3).
     let tags = resolved.as_ref().map(|r| r.tags.as_slice()).unwrap_or(&[]);
     let gate = exec
         .parts
@@ -149,7 +155,6 @@ where
             body: Some(&body),
         })
         .map_err(with_hash)?;
-    crate::hooks::spend_approval(exec, request, Code::HostTimeout).map_err(with_hash)?;
     Ok(Prepared {
         method,
         url,
@@ -238,8 +243,9 @@ pub async fn run_parsed(exec: &Executor, request: &ExecRequest, http: HttpReques
         Err((refusal, hash)) => return output::refused(request, &refusal, hash),
     };
     let started = Instant::now();
-    match egress::send(exec, request, &prepared).await {
+    let result = match egress::send(exec, request, &prepared).await {
         Ok(fetched) => output::finish(exec, request, &prepared, fetched, started).await,
         Err(refusal) => output::refused(request, &refusal, Some(prepared.request_hash)),
-    }
+    };
+    crate::hooks::after_spend(request, result)
 }

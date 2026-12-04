@@ -153,6 +153,11 @@ pub async fn run(
         }
         Err(Acquire::Open(refusal)) => return output::refused(request, &refusal, hash),
     };
+    // 7b, with the session held: a full session pool above kept the approval (R3-3).
+    if let Err(refusal) = crate::hooks::spend_approval(exec, request, Code::HostTimeout) {
+        lease.release(session);
+        return output::refused(request, &refusal, hash);
+    }
     let via = Exchange {
         token,
         dropped,
@@ -160,7 +165,7 @@ pub async fn run(
     };
     let result = exchange(exec, request, &mut prepared, &mut session, via).await;
     lease.release(session);
-    let mut result = result;
+    let mut result = crate::hooks::after_spend(request, result);
     result.timing_ms.dial = elapsed_ms(started);
     result
 }

@@ -15,6 +15,7 @@ use bma_types::{Code, OrgId};
 use serde_json::Value;
 
 use crate::message::{Consent, ExecRequest};
+use crate::result::ExecResult;
 
 /// What the gate sees: the canonical request the executor built, the sealed tags, the relayed
 /// consent, the approval proof and, for SQL, the statement class.
@@ -126,6 +127,19 @@ pub(crate) fn spend_approval(
         .consume(request.org, &request.nonce, request.exp)?;
     bma_broker::sent::mark();
     Ok(())
+}
+
+/// `meta.reason` of a refusal that came after the call's approval was spent: the app asks the
+/// person for a new approval instead of offering a retry (review round 3, R3-3).
+pub const APPROVAL_SPENT: &str = "approval_spent";
+
+/// `result`, marked [`APPROVAL_SPENT`] when it is a refusal of an approved call whose approval
+/// was spent.
+pub(crate) fn after_spend(request: &ExecRequest, mut result: ExecResult) -> ExecResult {
+    if request.approval.is_some() && result.code.is_some() && result.meta.reason.is_none() {
+        result.meta.reason = Some(APPROVAL_SPENT.to_owned());
+    }
+    result
 }
 
 /// Approval nonces in this process's memory.
