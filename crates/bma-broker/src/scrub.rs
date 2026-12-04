@@ -11,10 +11,12 @@
 use bma_types::Code;
 use subtle::ConstantTimeEq;
 
+use crate::call::Credential;
+use crate::call_needles::{Login, forms_for, needles_for};
 use crate::error::Refusal;
-use crate::fetch::Credential;
+use crate::inject_plan::InjectPlan;
 use crate::proxy::ProxyHop;
-use crate::redact::{Needles, copies_of, forms_for, identity, needles_for};
+use crate::redact::{Needles, copies_of};
 use crate::secret::SecretBytes;
 use crate::warning::Warning;
 
@@ -26,7 +28,7 @@ pub const INLINE_BUILD_MAX: usize = 4096;
 pub struct PreparedScrub {
     needles: Needles,
     warnings: Vec<Warning>,
-    /// Which credential these are the needles of (`redact::identity`).
+    /// Which credential these are the needles of (`identity`).
     identity: [u8; 32],
 }
 
@@ -39,7 +41,7 @@ impl PreparedScrub {
     /// As a call with this credential: a value too short to scrub, or one its injection refuses.
     pub fn new(credential: Credential<'_>) -> Result<Self, Refusal> {
         let identity = identity(credential)?;
-        let (needles, warnings) = needles_for(Some(credential), None)?;
+        let (needles, warnings) = needles_for(Some(credential), None, None)?;
         Ok(Self {
             needles,
             warnings,
@@ -62,17 +64,19 @@ impl PreparedScrub {
 
 /// The needles of one call, built where the size of its secrets says: see the module header.
 pub(crate) async fn needles_of_call(
-    credential: Option<Credential<'_>>,
+    (credential, plan): (Option<Credential<'_>>, Option<&InjectPlan<'_>>),
     proxy: Option<&ProxyHop<'_>>,
     prepared: Option<&PreparedScrub>,
 ) -> Result<(Needles, Vec<Warning>), Refusal> {
+    // Prepared needles cover one credential: never a sealed form's plan.
+    let prepared = prepared.filter(|_| plan.is_none());
     if let Some(ready) = prepared.and_then(|scrub| scrub.for_call(credential)) {
         return Ok(ready);
     }
-    let (secrets, derived) = forms_for(credential, proxy)?;
+    let (secrets, derived) = forms_for(credential, plan, login_of(proxy))?;
     let size: usize = secrets.iter().map(|secret| secret.len()).sum();
     if size <= INLINE_BUILD_MAX {
-        return needles_for(credential, proxy);
+        return needles_for(credential, plan, login_of(proxy));
     }
     // Copies in buffers that wipe themselves: the blocking task cannot borrow the call.
     let owned = copies_of(&secrets);
@@ -86,11 +90,26 @@ pub(crate) async fn needles_of_call(
         .map_err(|_| Refusal::from(Code::SecretFormatUnsupported))??)
 }
 
-/// A refusal with nothing of the secret in its cause or meta.
-pub(crate) fn scrub_refusal(mut refusal: Refusal, needles: &Needles) -> Refusal {
-    refusal.cause = refusal.cause.map(|cause| needles.scrub_str(&cause).0);
-    for (_, value) in &mut refusal.meta {
-        *value = needles.scrub_str(value).0;
-    }
-    refusal
+/// Which credential a set of needles belongs to: SHA-256 over the exact secret and every form
+/// its injection derives from it (the `basic` pair, the AWS keys), each with its length before
+/// it. Two credentials have the same needles exactly when they have the same identity. A
+/// digest, so no copy of the value is kept.
+fn identity(credential: Credential<'_>) -> Result<[u8; 32], Code> {
+    use sha2::Digest;
+    let derived = credential.injection.derived_forms(credential.secret)?;
+    let mut hash = sha2::Sha256::new();
+    let mut part = |bytes: &[u8]| {
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+    };
+    part(credential.secret.expose());
+    derived.iter().for_each(|form| part(form));
+    Ok(hash.finalize().into())
+}
+
+/// The proxy's login, as the redactor takes it.
+fn login_of<'a>(proxy: Option<&'a ProxyHop<'a>>) -> Option<Login<'a>> {
+    proxy
+        .and_then(ProxyHop::login)
+        .map(|login| (login.secret, login.pair()))
 }

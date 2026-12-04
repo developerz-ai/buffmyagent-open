@@ -644,7 +644,7 @@
     },
     "WireItem": {
       "additionalProperties": false,
-      "description": "One sealed item version. Binary fields are base64url without padding. A `managed` item is its\nenvelope alone: `wrap`, `signer` and `signature` are not read for it (its key is read from\nthe key store at the path the active pointer names). A `private` item needs all three.",
+      "description": "One sealed item version, binary fields base64url without padding. A `managed` item is its\nenvelope alone (`wrap`, `signer`, `signature` unread: its key is in the key store at the\npath the active pointer names). A `private` item needs all three.",
       "properties": {
         "ciphertext": {
           "$ref": "#/$defs/B64Url",

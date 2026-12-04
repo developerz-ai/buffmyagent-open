@@ -5,39 +5,10 @@
 use bma_types::Code;
 
 use crate::binding::Binding;
+use crate::names::is_internal_name;
 use crate::profile::Profile;
 use crate::resolve::{DNS_DEADLINE, Resolve};
 use crate::url::{BoundUrl, Host};
-
-/// Names a proxy would resolve inside its own network.
-const INTERNAL_SUFFIXES: [&str; 5] = [
-    ".localhost",
-    ".local",
-    ".internal",
-    ".svc",
-    ".cluster.local",
-];
-
-/// Cloud instance metadata names that do not end in one of [`INTERNAL_SUFFIXES`].
-const METADATA_NAMES: [&str; 5] = [
-    "localhost",
-    "metadata",
-    "metadata.goog",
-    "instance-data",
-    "metadata.tencentyun.com",
-];
-
-/// True for a name the executor refuses to hand a proxy: `localhost` and the internal
-/// suffixes, a metadata name, and a single label, which the proxy would complete with its own
-/// search domains.
-#[must_use]
-pub fn is_internal_name(name: &str) -> bool {
-    !name.contains('.')
-        || METADATA_NAMES.contains(&name)
-        || INTERNAL_SUFFIXES
-            .iter()
-            .any(|suffix| name.ends_with(suffix))
-}
 
 /// Screens the target of a proxied hop. An IP literal is classified as without a proxy; an
 /// internal name is refused; the cloud profile also resolves the name itself and refuses when
@@ -74,33 +45,4 @@ pub(crate) async fn screen_target(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::is_internal_name;
-
-    #[test]
-    fn internal_names_are_known_by_suffix_and_by_name() {
-        for name in [
-            "localhost",
-            "db.localhost",
-            "printer.local",
-            "metadata.google.internal",
-            "api.default.svc",
-            "api.default.svc.cluster.local",
-            "metadata",
-            "metadata.goog",
-            "intranet",
-        ] {
-            assert!(is_internal_name(name), "{name}");
-        }
-        for name in [
-            "api.example.com",
-            "localhost.example.com",
-            "svc.example.com",
-        ] {
-            assert!(!is_internal_name(name), "{name}");
-        }
-    }
 }

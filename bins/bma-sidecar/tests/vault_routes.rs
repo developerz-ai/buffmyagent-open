@@ -58,10 +58,11 @@ async fn seal_then_activate_and_what_each_refuses() {
     other_key["key_id"] = json!("entry-of-the-app");
     let refused = two.a.outcome("/v1/vault/seal", &other_key).await;
     assert_eq!(code(refused), "X_SECRET_ENTRY_KEY_STALE");
+    // A carry adds a field to the active version before: version 1 has none (slice 27).
     let mut carried = entry.clone();
     carried["carry"] = json!({ "envelope": "AAAA" });
     let refused = two.a.outcome("/v1/vault/seal", &carried).await;
-    assert_eq!(code(refused), "X_HELPER_UNSUPPORTED");
+    assert_eq!(code(refused), "X_SECRET_VERSION_CONFLICT");
     let mut stray = entry.clone();
     stray["hosts"] = json!(["attacker.example.com"]);
     let (status, answer) = two.a.post("/v1/vault/seal", &stray).await;

@@ -3,20 +3,16 @@
 //! [`with_resolver`] is the one way this crate runs the resolver (stdio env and the OAuth client
 //! secret use it too).
 
-use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use bma_broker::{Binding, HostPattern, Refusal};
-use bma_resolve::{
-    Cache, Reference, ResolveInput, Resolved, Resolver, SealedItem, SecretControl, SecretRef,
-    Source, VaultKind,
-};
+use bma_broker::Refusal;
+use bma_resolve::{Cache, ResolveInput, Resolved, Resolver, SecretControl, Source};
 use bma_types::{Code, OrgId};
-use bma_vault::ItemAddress;
-use bma_vault::hpke::PublicKeyBytes;
 
 use crate::executor::Executor;
-use crate::message::{ExecRequest, Vault, WireItem};
+use crate::message::{ExecRequest, WireItem};
+pub use crate::wire::row_binding;
+pub(crate) use crate::wire::{current_of, sealed_items, secret_ref};
 
 /// The longest a vendor source may take, inside the call's own deadline.
 pub const SOURCE_DEADLINE: Duration = Duration::from_secs(10);
@@ -29,6 +25,10 @@ pub const SOURCE_DEADLINE: Duration = Duration::from_secs(10);
 /// for an item or reference that cannot be read.
 pub async fn resolve(exec: &Executor, request: &ExecRequest) -> Result<Option<Resolved>, Refusal> {
     let Some(spec) = request.connection.secret.clone() else {
+        // Plain form values belong to a sealed form: without a secret there is none.
+        if !request.connection.fields.is_empty() {
+            return Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("connection.fields"));
+        }
         return Ok(None);
     };
     let reference = secret_ref(&spec.reference, spec.item)?;
@@ -47,7 +47,7 @@ pub async fn resolve(exec: &Executor, request: &ExecRequest) -> Result<Option<Re
     let row_hosts = request.connection.hosts.clone();
     let deadline =
         Instant::now() + SOURCE_DEADLINE.min(bma_broker::Limits::from(request.limits).deadline);
-    let resolved = with_resolver(exec, move |resolver, cache| {
+    let mut resolved = with_resolver(exec, move |resolver, cache| {
         let input = ResolveInput {
             org,
             connection_id,
@@ -62,6 +62,15 @@ pub async fn resolve(exec: &Executor, request: &ExecRequest) -> Result<Option<Re
         Ok(resolver.resolve(&input, cache)?)
     })
     .await?;
+    crate::capability::admit_resolved(exec.parts.broker.profile.capabilities(), &resolved)?;
+    match &mut resolved.form {
+        Some(form) => crate::form::admit_plain(form, &request.connection.fields)?,
+        // A single value has no form: a row that carries form values disagrees with it.
+        None if !request.connection.fields.is_empty() => {
+            return Err(Code::SecretBindingMismatch.into());
+        }
+        None => {}
+    }
     Ok(Some(resolved))
 }
 
@@ -148,10 +157,12 @@ where
     F: FnOnce(&Resolver<'_>, &Cache) -> Result<T, Refusal> + Send + 'static,
 {
     let parts = &exec.parts;
+    // A place without vendor adapters (the extension) never runs one, whatever it was built with.
+    let adapters = parts.broker.profile.capabilities().vendor_adapters;
     let (keyring, op, bw, clock) = (
         parts.keyring.clone(),
-        parts.op.clone(),
-        parts.bw.clone(),
+        parts.op.clone().filter(|_| adapters.admits("op")),
+        parts.bw.clone().filter(|_| adapters.admits("bw")),
         parts.clock.clone(),
     );
     let cache = exec.cache.clone();
@@ -167,88 +178,4 @@ where
     tokio::task::spawn_blocking(task)
         .await
         .map_err(|_| Refusal::from(Code::SecretSourceUnavailable))?
-}
-
-/// A reference's text, parsed, with the sealed item behind it.
-///
-/// # Errors
-///
-/// `X_SECRET_REFERENCE_INVALID`.
-pub(crate) fn secret_ref(text: &str, item: bma_types::ItemId) -> Result<SecretRef, Refusal> {
-    let reference = Reference::from_str(text).map_err(Refusal::from)?;
-    Ok(SecretRef { reference, item })
-}
-
-/// The version of each item a message carries, as the app holds it current.
-pub(crate) fn current_of(items: &[WireItem]) -> Vec<(bma_types::ItemId, u64)> {
-    items
-        .iter()
-        .map(|item| (item.item_id, item.version))
-        .collect()
-}
-
-/// A message's sealed items, in `org`.
-///
-/// # Errors
-///
-/// `X_BROKER_REQUEST_INVALID` for a private item whose signer key is missing or of the wrong
-/// length.
-pub(crate) fn sealed_items(org: OrgId, items: &[WireItem]) -> Result<Vec<SealedItem>, Refusal> {
-    items.iter().map(|item| sealed(org, item)).collect()
-}
-
-fn sealed(org: OrgId, item: &WireItem) -> Result<SealedItem, Refusal> {
-    let address = ItemAddress {
-        org,
-        item: item.item_id,
-        version: item.version,
-    };
-    let ciphertext = item.ciphertext.clone();
-    match item.vault {
-        // The envelope alone: whatever wrap, signer or signature came with it is dropped here,
-        // so nothing downstream can read them.
-        Vault::Managed => Ok(SealedItem {
-            address,
-            vault: VaultKind::Managed,
-            ciphertext,
-            wrap: Vec::new(),
-            signer: [0; bma_vault::format::PUBLIC_KEY_LEN],
-            signature: Vec::new(),
-        }),
-        Vault::Private => {
-            let signer: PublicKeyBytes = item
-                .signer
-                .as_slice()
-                .try_into()
-                .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("items"))?;
-            Ok(SealedItem {
-                address,
-                vault: VaultKind::Private,
-                ciphertext,
-                wrap: item.wrap.clone(),
-                signer,
-                signature: item.signature.clone(),
-            })
-        }
-    }
-}
-
-/// The binding of a connection without a secret: the row's hosts and ports, never a private
-/// address. No hosts admits nothing; an open fetch (plan 109) is not served yet.
-///
-/// # Errors
-///
-/// `X_HOST_URL_INVALID` for a row host that is not a pattern, `X_HELPER_UNSUPPORTED` for an
-/// open fetch.
-pub fn row_binding(request: &ExecRequest) -> Result<Binding, Refusal> {
-    let connection = &request.connection;
-    if connection.open {
-        return Err(Refusal::from(Code::HelperUnsupported).with_cause("open fetch"));
-    }
-    let hosts = connection
-        .hosts
-        .iter()
-        .map(|host| HostPattern::parse(host))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Binding::new(hosts, connection.ports.clone(), false))
 }

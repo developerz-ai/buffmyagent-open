@@ -1,0 +1,41 @@
+[package]
+name = "bma-core-wasm"
+version = "0.1.0"
+description = "The broker and approval core for the browser extension: wasm32, fetch as its transport, a declared capability set"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# cdylib for the extension (bin/build-wasm), rlib so the browser tests link it.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# Everything is the wasm32 build; natively the crate is empty (src/lib.rs), so `cargo test
+# --workspace` and clippy on the host stay green without a browser.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bma-approval = { path = "../bma-approval" }
+bma-broker = { workspace = true }
+bma-canon = { path = "../bma-canon" }
+bma-exec = { path = "../bma-exec" }
+bma-resolve = { path = "../bma-resolve" }
+bma-types = { workspace = true }
+# Without the vault's own page bindings: this module exports only its own surface.
+bma-vault = { path = "../bma-vault", default-features = false }
+base64 = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+zeroize = { workspace = true }
+wasm-bindgen = "~0.2.130"
+wasm-bindgen-futures = "~0.4.80"
+js-sys = "~0.3.107"
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test = "~0.3.80"
+p256 = { workspace = true, features = ["ecdh"] }
+
+[lints]
+workspace = true

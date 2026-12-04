@@ -88,6 +88,8 @@ fn inject_json(inject: &Injection) -> Json {
         Injection::Socks5Userpass { username } => {
             ("socks5_userpass", vec![("username", text(username))])
         }
+        // Never written: `check` refuses it first. No reader knows this kind.
+        Injection::Rules => ("rules", vec![]),
     };
     let mut members = vec![("kind", text(kind))];
     members.extend(extra);
@@ -98,6 +100,8 @@ pub(crate) fn check(plain: &ItemPlain) -> Result<(), Code> {
     let external = match &plain.content {
         Content::Value(_) => true,
         Content::External(external) => rules::external_path(&external.path),
+        // A sealed form is the managed vault's: no item of this codec holds one.
+        Content::Fields(_) => false,
     };
     (external
         && rules::binding(&plain.binding)
@@ -129,6 +133,7 @@ pub(crate) fn encode(plain: &ItemPlain) -> Result<Zeroizing<Vec<u8>>, Code> {
                 Json::String(std::mem::take(&mut *b64::encode(value.expose()))),
             ));
         }
+        Content::Fields(_) => return Err(Code::SecretValueInvalid),
         Content::External(external) => {
             members.push(("kind", text("external")));
             members.push((

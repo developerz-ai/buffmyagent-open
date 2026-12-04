@@ -12,6 +12,9 @@
 //! generation, read before the fetch ([`Cache::stamp`]); a store whose items moved since
 //! ([`Cache::put_unless_evicted`]) is dropped, so a call after the evict never reads the old value.
 
+// The browser build has no vendor source, so nothing is stored in or read from the cache there.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 

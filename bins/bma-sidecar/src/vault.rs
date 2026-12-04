@@ -6,7 +6,9 @@
 //! | Route | Does |
 //! |---|---|
 //! | `GET /v1/key` | The signed certificate of the entry key a client seals to |
-//! | `POST /v1/vault/seal` | An entry becomes an envelope and a candidate key |
+//! | `POST /v1/vault/seal` | An entry becomes an envelope and a candidate key; with `carry`, one more sealed field of the active version |
+//! | `POST /v1/vault/display` | The last 4 characters of a sealed form's `token` fields (`vault/display.rs`) |
+//! | `POST /v1/vault/test` | One `GET` through a sealed credential, active or candidate (`vault/test.rs`) |
 //! | `POST /v1/vault/activate`, `GET /v1/vault/active` | The pointer's swap, and reading it |
 //! | `POST /v1/vault/abandon` | Retires a candidate for good, or says it is the active one |
 //! | `POST /v1/vault/destroy` | Tombstones secrets, or a whole org and its key, inside a time budget (`vault/destroy.rs`) |
@@ -15,14 +17,18 @@
 //! | `POST /v1/vault/release` | The value as HPKE ciphertext to a listed extension key |
 //! | `POST /v1/vault/sweep` | Deletes what no pointer names any more in one org (the keeper job) |
 //!
-//! No route answers a value: `release` answers ciphertext only its listed device opens. Without a
+//! No route answers a value: `release` answers ciphertext only its listed device opens, `display`
+//! the last 4 characters of a `token` field of 20 or more, `test` a redacted summary. Without a
 //! key service every route answers `X_SECRET_SOURCE_UNAVAILABLE`.
 
 pub mod destroy;
+pub mod display;
 mod metrics;
 pub mod rotate;
 pub mod sweep;
+pub mod test;
 pub mod wire;
+pub mod wire_form;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -35,9 +41,10 @@ use axum::routing::{get, post};
 use bma_broker::Refusal;
 use bma_managed::{
     Abandoned, ActivateRequest, GateSignature, ManagedVault, Refused, RegateRequest,
-    ReleaseRequest, SealRequest,
+    ReleaseRequest, SealForm, SealRequest,
 };
 use bma_types::{Code, ItemId, OrgId};
+use bma_vault::managed::EntryLink;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -68,6 +75,8 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/v1/vault/regate", post(regate))
         .route("/v1/vault/release", post(release))
         .route("/v1/vault/sweep", post(sweep::route))
+        .route("/v1/vault/display", post(display::route))
+        .route("/v1/vault/test", post(test::route))
 }
 
 /// Runs `work` with the vault on the blocking pool.
@@ -148,7 +157,10 @@ where
 
 /// A body of at most [`BODY_MAX`] as `T`, strictly: the limit is counted as the body arrives,
 /// so nothing past 1 MiB is buffered. Only the category of a failure goes out.
-async fn parse<T: DeserializeOwned>(state: &AppState, body: Body) -> Result<T, ApiError> {
+pub(crate) async fn parse<T: DeserializeOwned>(
+    state: &AppState,
+    body: Body,
+) -> Result<T, ApiError> {
     let bytes = read_body_within(body, state.body_timeout, BODY_MAX, "over 1 MiB").await?;
     serde_json::from_slice(&bytes)
         .map_err(|error| ApiError::invalid(if error.is_data() { "shape" } else { "syntax" }))
@@ -168,16 +180,26 @@ async fn key(State(state): State<Arc<AppState>>) -> Response {
 /// `POST /v1/vault/seal`.
 async fn seal(State(state): State<Arc<AppState>>, body: Body) -> Response {
     run_explained(&state, "vault_seal", body, |vault, input: SealBody| {
-        if input.carry.is_some() {
-            return Err(Refusal::from(Code::HelperUnsupported));
+        // A request is answered through a link: one without is a body the app built wrong.
+        if input.request.is_some() && input.link.is_none() {
+            return Err(
+                Refusal::from(Code::BrokerRequestInvalid).with_cause("request without link")
+            );
         }
-        let sealed = vault
-            .seal(&SealRequest {
-                address: input.address.into(),
-                key_id: &input.key_id,
-                entry: &input.entry,
-            })
-            .map_err(explained)?;
+        let link = input.link.map(|link| EntryLink {
+            link,
+            request: input.request,
+        });
+        let form = SealForm {
+            link: link.as_ref(),
+            carry: input.carry.as_ref().map(|carry| carry.envelope.as_slice()),
+        };
+        let request = SealRequest {
+            address: input.address.into(),
+            key_id: &input.key_id,
+            entry: &input.entry,
+        };
+        let sealed = vault.seal_from(&request, &form).map_err(explained)?;
         Ok(SealedAnswer::of(input.address.version, sealed))
     })
     .await

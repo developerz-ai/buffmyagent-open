@@ -192,7 +192,10 @@ impl ManagedVault {
             };
             match self.open_plain(&address, &envelope.bytes, true) {
                 Ok(plain) => {
-                    let ManagedContent::Value(value) = plain.content;
+                    // A token set is one value: the sidecar sealed it itself.
+                    let ManagedContent::Value(value) = plain.content else {
+                        return Err(Code::SecretFormatUnsupported);
+                    };
                     return Ok(Some(CurrentTokens {
                         version: pointer.version,
                         value: value.into_bytes(),

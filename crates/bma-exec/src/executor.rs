@@ -7,17 +7,17 @@ use std::sync::Arc;
 use bma_broker::{Broker, Limits, Refusal};
 use bma_resolve::{Cache, Clock, Keyring, Source};
 use bma_types::Code;
-use serde::Deserialize;
 use tokio::time::Instant;
 
+use crate::check::parse;
 use crate::handle::HandleSink;
 use crate::hooks::{Admission, ApprovalStore, GateCheck, SeenIds};
-use crate::message::{ExecRequest, Kind, VERSION};
+use crate::message::{ExecRequest, Kind};
 use crate::oauth::OAuthCustody;
 use crate::pools::{Pools, PoolsConfig, full};
 use crate::result::{ExecFlag, ExecResult};
 use crate::work::{Entered, stop_refusal};
-use crate::{check, http, mcp_http, sql};
+use crate::{check, http, mcp_http, presign, sql};
 
 /// What an executor is built from. The sidecar and the helper differ only here.
 pub struct Parts {
@@ -66,6 +66,26 @@ impl Executor {
             admission: None,
             cancels: sql::guard::Cancels::default(),
         }
+    }
+
+    /// An executor over the same broker, sources, clock, gate, handles and approval store, with
+    /// another keyring and an empty replay record, value cache and pools of its own. For a call
+    /// that must open what the usual keyring refuses: the sidecar's test of a candidate
+    /// (`POST /v1/vault/test`, 104/27).
+    #[must_use]
+    pub fn with_keyring(&self, keyring: Arc<dyn Keyring + Send + Sync>) -> Self {
+        let parts = &self.parts;
+        Self::new(Parts {
+            broker: parts.broker.clone(),
+            keyring,
+            op: parts.op.clone(),
+            bw: parts.bw.clone(),
+            clock: parts.clock.clone(),
+            handles: parts.handles.clone(),
+            gate: parts.gate.clone(),
+            approvals: parts.approvals.clone(),
+            replica: parts.replica.clone(),
+        })
     }
 
     /// This executor with pools of other numbers than its site's defaults (slice 19).
@@ -256,6 +276,7 @@ impl Executor {
                 Err(refusal) => ExecResult::refusal(&request.id, &refusal),
             },
             Kind::Sql => sql::run(self, request).await,
+            Kind::S3Presign => presign::run(self, request).await,
             Kind::CfPublish | Kind::Imap => {
                 ExecResult::refusal(&request.id, &Refusal::from(Code::HelperUnsupported))
             }
@@ -266,33 +287,4 @@ impl Executor {
 /// Milliseconds since `since`, saturating.
 pub(crate) fn elapsed_ms(since: std::time::Instant) -> u64 {
     u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
-}
-
-/// The id, when it can be read, for the refusal of a message that does not parse.
-#[derive(Deserialize)]
-struct Peek {
-    v: Option<serde_json::Value>,
-    id: Option<serde_json::Value>,
-}
-
-/// Strict parse. The version is checked first, so a v2 message with fields v1 does not know is
-/// refused as unsupported, not as malformed.
-pub fn parse(bytes: &[u8]) -> Result<ExecRequest, (String, Refusal)> {
-    let peek: Peek = serde_json::from_slice(bytes)
-        .map_err(|_| (String::new(), Refusal::from(Code::BrokerRequestInvalid)))?;
-    let id = match peek.id {
-        Some(serde_json::Value::String(id)) if check::is_ulid(&id) => id,
-        _ => String::new(),
-    };
-    if peek.v != Some(serde_json::Value::from(VERSION)) {
-        return Err((id, Refusal::from(Code::HelperUnsupported)));
-    }
-    serde_json::from_slice(bytes).map_err(|error| {
-        // The serde message can quote the input; only its category goes out.
-        let cause = if error.is_data() { "shape" } else { "syntax" };
-        (
-            id,
-            Refusal::from(Code::BrokerRequestInvalid).with_cause(cause),
-        )
-    })
 }

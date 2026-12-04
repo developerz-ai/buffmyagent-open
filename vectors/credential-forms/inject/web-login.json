@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "form": "forms/web-login.json",
+  "about": "A JSON sign-in body: a plain user name, a sealed password, and a one-time code computed from the sealed seed for each call.",
+  "sealed": [
+    "otp_seed",
+    "password"
+  ],
+  "plain": [
+    "since",
+    "username"
+  ],
+  "inject": [
+    {
+      "kind": "json_body",
+      "pointer": "/username",
+      "template": "{{username}}"
+    },
+    {
+      "kind": "json_body",
+      "pointer": "/password",
+      "template": "{{password}}"
+    },
+    {
+      "kind": "totp",
+      "algorithm": "SHA1",
+      "digits": 6,
+      "into": "code",
+      "period": 30,
+      "seed": "otp_seed"
+    },
+    {
+      "kind": "json_body",
+      "pointer": "/code",
+      "template": "{{code}}"
+    }
+  ]
+}

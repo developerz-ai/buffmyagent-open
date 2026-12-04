@@ -108,6 +108,9 @@ pub enum Content {
     Value(SecretValue),
     /// A reference to the user's manager: `kind: external`.
     External(ExternalRef),
+    /// The sealed fields of a credential form with their rules (the managed vault, 104/27). The
+    /// private vault's item codec does not write it.
+    Fields(crate::managed::fields::SealedFields),
 }
 
 /// Where the secret may go, as sealed. Host patterns are checked for their characters here and
@@ -174,6 +177,9 @@ pub enum Injection {
         /// The account's user name.
         username: String,
     },
+    /// The item's own inject rules: the content is [`Content::Fields`] (the managed vault,
+    /// 104/27). The private vault's item codec does not write it.
+    Rules,
 }
 
 /// The plaintext of a sealed item.
@@ -198,6 +204,7 @@ impl fmt::Debug for ItemPlain {
         let content = match &self.content {
             Content::Value(_) => "value",
             Content::External(_) => "external",
+            Content::Fields(_) => "fields",
         };
         f.debug_struct("ItemPlain")
             .field("kind", &content)

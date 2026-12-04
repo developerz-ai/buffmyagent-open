@@ -24,3 +24,16 @@ The file is generated elsewhere and copied here unchanged. `canonical-request.sh
 ## Pairing vectors
 
 `pairing-v1.json` is the application's (`packages/domain/vectors/`, slice 105/04): the pairing digest and its four words, the approver key list hash, the bytes a signed helper call covers and the `X-BMA-Signature` header shapes. It is copied with `bin/vectors <checkout>` beside the canonical request vectors, pinned by `pairing-v1.sha256`, and run by `crates/bma-pairing/tests/phrase_vectors.rs`, which also checks that `wordlist_sha256` is the hash of this repository's word list.
+
+## Credential form fixtures
+
+`credential-forms/` holds the fixtures of a sealed credential form (plan 104 slice 27), pinned together by `credential-forms.sha256`: one line per file, `<sha256>  <path>`, sorted. `bin/vectors --check` fails on a changed, added or missing file.
+
+| Path | Whose | Run by |
+|---|---|---|
+| `forms/*.json` | The application's (`packages/domain/src/forms/fixtures`, `form_version: 1`), copied unchanged by `bin/vectors <checkout>` | `crates/bma-vault/tests/form_fixtures.rs`: every field's forced-secret verdict, and each form sealed with its `inject/` rules |
+| `forced-secret.json` | Written here: the types and words of the forced-secret rule, how a name or label splits into words, and cases. The application copies it by hash and runs the same cases against `forms/visibility.ts` | The same test, against `bma_vault::managed::forced` |
+| `inject/<form>.json` | Written here: the rule list of each form fixture, which fields it seals and which stay plain | The same test, and the broker's reader (`bma-resolve`, `tests/form_rules.rs`) |
+| `inject/rejects.json` | Written here: rule lists and entries a page must not build, each with the check that refuses it | `crates/bma-managed/tests/forms.rs` |
+
+A file written here changes only on purpose, then `bin/vectors --pin-forms`. The application adds the `inject` rule type to its form schema from these files, so a change here is a change there.

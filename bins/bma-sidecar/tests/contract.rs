@@ -102,6 +102,10 @@ fn good_body(path: &str) -> Value {
         "/v1/vault/regate" => json!({
             "org": ORG, "secret": ITEM, "version": 1, "envelope": "AAAA", "statement": "AAAA"
         }),
+        "/v1/vault/display" => json!({
+            "org": ORG, "secret": ITEM, "version": 1, "display_sealed": "AAAA"
+        }),
+        "/v1/vault/test" => json!({ "call": exec_request(8, "https://api.example.com/x") }),
         "/v1/vault/release" => json!({
             "org": ORG, "secret": ITEM, "version": 1, "envelope": "AAAA",
             "device_public_key": "AAAA", "call_id": "call-1"
@@ -223,8 +227,6 @@ async fn every_documented_route_answers_as_documented() {
 async fn nothing_undocumented_is_served() {
     let (_, router, _) = lone();
     for path in [
-        "/v1/vault/display",
-        "/v1/vault/test",
         "/v1/vault",
         "/v1/watch/tick",
         "/v1/egress/health",

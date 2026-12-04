@@ -146,60 +146,11 @@ impl Needles {
     }
 }
 
-/// The secrets of a call and the forms its injections derive from them.
-type Forms<'a> = (Vec<&'a SecretBytes>, Vec<zeroize::Zeroizing<Vec<u8>>>);
-
-/// The target's credential and the proxy's login, with their derived forms.
-pub(crate) fn forms_for<'a>(
-    credential: Option<crate::fetch::Credential<'a>>,
-    proxy: Option<&'a crate::proxy::ProxyHop<'a>>,
-) -> Result<Forms<'a>, crate::error::Refusal> {
-    let (mut secrets, mut derived) = (Vec::new(), Vec::new());
-    if let Some(credential) = credential {
-        secrets.push(credential.secret);
-        derived.extend(credential.injection.derived_forms(credential.secret)?);
-    }
-    if let Some(login) = proxy.and_then(crate::proxy::ProxyHop::login) {
-        secrets.push(login.secret);
-        derived.push(login.pair());
-    }
-    Ok((secrets, derived))
-}
-
-/// Which credential a set of needles belongs to: SHA-256 over the exact secret and every form
-/// its injection derives from it (the `basic` pair, the AWS keys), each with its length before
-/// it. Two credentials have the same needles exactly when they have the same identity. A
-/// digest, so no copy of the value is kept.
-pub(crate) fn identity(credential: crate::fetch::Credential<'_>) -> Result<[u8; 32], Code> {
-    use sha2::Digest;
-    let derived = credential.injection.derived_forms(credential.secret)?;
-    let mut hash = sha2::Sha256::new();
-    let mut part = |bytes: &[u8]| {
-        hash.update((bytes.len() as u64).to_be_bytes());
-        hash.update(bytes);
-    };
-    part(credential.secret.expose());
-    derived.iter().for_each(|form| part(form));
-    Ok(hash.finalize().into())
-}
-
 /// Copies of `secrets` that wipe themselves, for a matcher built on another thread (`scrub.rs`).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn copies_of(secrets: &[&SecretBytes]) -> Vec<SecretBytes> {
     let copy = |secret: &&SecretBytes| SecretBytes::new(secret.expose().to_vec());
     secrets.iter().map(copy).collect()
-}
-
-/// Every form of the target's credential and of the proxy's login.
-pub(crate) fn needles_for(
-    credential: Option<crate::fetch::Credential<'_>>,
-    proxy: Option<&crate::proxy::ProxyHop<'_>>,
-) -> Result<(Needles, Vec<Warning>), crate::error::Refusal> {
-    let (secrets, derived) = forms_for(credential, proxy)?;
-    if secrets.is_empty() {
-        return Ok((Needles::none(), Vec::new()));
-    }
-    let extra: Vec<&[u8]> = derived.iter().map(|form| form.as_slice()).collect();
-    Ok(Needles::build(&secrets, &extra)?)
 }
 
 /// Scrubs a stream. Push chunks in order, then [`Redactor::finish`].

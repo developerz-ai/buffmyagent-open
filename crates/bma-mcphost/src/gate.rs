@@ -106,6 +106,8 @@ pub fn exec_request(org: OrgId, call: &CallBody) -> ExecRequest {
             ports: Vec::new(),
             open: false,
             secret: None,
+            s3: None,
+            fields: std::collections::BTreeMap::new(),
         },
         items: Vec::new(),
         request: Value::Null,

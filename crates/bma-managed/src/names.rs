@@ -6,6 +6,7 @@
 //! | `entrycert/<key id>` | The signed certificate of the entry key `entry/<key id>`, as JSON | 112's ceremony, [`crate::provision_entry_key`] |
 //! | `approvals/<org>/<nonce>` | Created once per approval nonce; content: its expiry | [`crate::ManagedVault::consume_once`] |
 //! | `released/<org>/<call id>` | Created once per released call id; content: its expiry | [`crate::ManagedVault::release`] |
+//! | `requests/<org>/<link id>` | Created once per setup link an entry was sealed for; content as a consumed entry's | [`crate::ManagedVault::seal`] |
 //! | `gatechanges/<org>/<nonce>` | Created once per gate change statement; content: its expiry | [`crate::ManagedVault::regate`] |
 //! | `locks/<org>/rotate` | The lease of an org key rotation, kept for the least time between two | [`crate::ManagedVault::rotate_org`] |
 //! | `locks/<org>/<name>` | A lease: holder and expiry | [`crate::ManagedVault::acquire_lease`] |

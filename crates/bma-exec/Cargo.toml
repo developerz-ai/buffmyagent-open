@@ -14,8 +14,9 @@ publish.workspace = true
 bma-broker = { path = "../bma-broker" }
 bma-canon = { path = "../bma-canon" }
 bma-resolve = { path = "../bma-resolve" }
+# The vault's browser page bindings are the page's, not this crate's.
+bma-vault = { path = "../bma-vault", default-features = false }
 bma-types = { workspace = true }
-bma-vault = { path = "../bma-vault" }
 base64 = { workspace = true }
 bytes = { workspace = true }
 http = { workspace = true }
@@ -25,16 +26,20 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt", "time", "sync"] }
 tracing = { workspace = true }
 zeroize = { workspace = true, features = ["serde"] }
-# The `sql` kind (slice 10): Postgres and MySQL over rustls with the bundled webpki roots (the
-# aws-lc-rs provider, as everywhere else); no native-tls, no system store, no RSA auth backend.
+
+# Native only: the tokio runtime and the `sql` kind's drivers
+# (Postgres and MySQL over rustls with the bundled webpki roots, the aws-lc-rs provider as
+# everywhere else; no native-tls, no system store, no RSA auth backend). The browser build
+# (104/23) compiles the wire messages only.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio = { workspace = true, features = ["rt", "time", "sync"] }
 sqlx = { workspace = true, features = ["postgres", "mysql", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
 sqlparser = { workspace = true, features = ["visitor"] }
 futures-util = { workspace = true }
 
-[dev-dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { workspace = true, features = ["net", "time", "rt", "rt-multi-thread", "macros", "io-util", "sync", "test-util"] }
 hyper = { workspace = true, features = ["server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["tokio"] }
@@ -45,6 +50,8 @@ rcgen = { workspace = true }
 brotli = { workspace = true }
 jsonschema = { workspace = true }
 proptest = { workspace = true }
+# presign: the log capture of a link (104/28).
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

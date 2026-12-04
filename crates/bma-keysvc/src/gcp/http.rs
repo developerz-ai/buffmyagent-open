@@ -201,6 +201,7 @@ impl Http for BrokerHttp {
                 secret,
             }),
             approval: false,
+            plan: None,
             gate_matched: false,
             limits: Limits::from(LimitsInput {
                 deadline_ms: Some(REQUEST_DEADLINE.as_millis() as u64),
