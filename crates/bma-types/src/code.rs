@@ -113,6 +113,8 @@ codes! {
     HelperSignInFailed => "X_HELPER_SIGN_IN_FAILED",
     HelperKeystoreUnavailable => "X_HELPER_KEYSTORE_UNAVAILABLE",
     HelperRunHandleRefused => "X_HELPER_RUN_HANDLE_REFUSED",
+    HelperUpdateRefused => "X_HELPER_UPDATE_REFUSED",
+    HelperServiceUnavailable => "X_HELPER_SERVICE_UNAVAILABLE",
 }
 
 impl fmt::Display for Code {

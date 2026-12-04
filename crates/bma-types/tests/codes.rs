@@ -60,10 +60,10 @@ fn the_list_holds_every_family() {
     assert_eq!(count("X_HOST_"), 15);
     assert_eq!(count("X_SECRET_"), 14);
     assert_eq!(count("X_SQL_"), 6);
-    assert_eq!(count("X_HELPER_"), 23);
+    assert_eq!(count("X_HELPER_"), 25);
     assert_eq!(count("X_CANONICAL_"), 1);
     assert_eq!(count("X_BROKER_"), 7);
-    assert_eq!(Code::ALL.len(), 66);
+    assert_eq!(Code::ALL.len(), 68);
 }
 
 #[test]

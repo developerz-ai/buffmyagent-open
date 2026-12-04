@@ -87,7 +87,9 @@ impl Status {
             | HelperGateSetBehind
             | HelperSignedOut
             | HelperSignInFailed
-            | HelperRunHandleRefused => Self::Refused,
+            | HelperRunHandleRefused
+            | HelperUpdateRefused
+            | HelperServiceUnavailable => Self::Refused,
         }
     }
 }

@@ -150,7 +150,9 @@
                 "X_HELPER_SIGNED_OUT",
                 "X_HELPER_SIGN_IN_FAILED",
                 "X_HELPER_KEYSTORE_UNAVAILABLE",
-                "X_HELPER_RUN_HANDLE_REFUSED"
+                "X_HELPER_RUN_HANDLE_REFUSED",
+                "X_HELPER_UPDATE_REFUSED",
+                "X_HELPER_SERVICE_UNAVAILABLE"
               ],
               "type": "string"
             },
@@ -805,7 +807,9 @@
                 "X_HELPER_SIGNED_OUT",
                 "X_HELPER_SIGN_IN_FAILED",
                 "X_HELPER_KEYSTORE_UNAVAILABLE",
-                "X_HELPER_RUN_HANDLE_REFUSED"
+                "X_HELPER_RUN_HANDLE_REFUSED",
+                "X_HELPER_UPDATE_REFUSED",
+                "X_HELPER_SERVICE_UNAVAILABLE"
               ],
               "type": "string"
             },
