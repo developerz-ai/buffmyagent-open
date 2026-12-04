@@ -18,12 +18,15 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use bma_broker::Refusal;
+use bma_capability::Cancel;
 use bma_proc::{Program, Spawner, probe};
 use bma_types::Code;
 use sha2::{Digest, Sha256};
 
+use crate::command::{Commands, How};
 use crate::config::Config;
 use crate::ledger::Ledger;
+use crate::local::LockRule;
 use crate::pin::{Pin, Runner};
 
 /// What a runner works with: the spawner, the machine's config, the enrolment's cache.
@@ -40,9 +43,23 @@ pub struct Ctx<'a> {
     pub ledger: &'a Ledger,
     /// Where a `binary` pin may sit, as the person listed them in this enrolment's `stdio.json`.
     pub binary_dirs: &'a [PathBuf],
+    /// Holds each runner command while it runs, for a kill.
+    pub commands: &'a Commands,
+    /// The request's cancel: a runner command ends when it fires.
+    pub cancel: Cancel,
 }
 
 impl Ctx<'_> {
+    /// How this context runs a command.
+    #[must_use]
+    pub fn how(&self) -> How<'_> {
+        How {
+            spawner: self.spawner,
+            commands: self.commands,
+            cancel: self.cancel.clone(),
+        }
+    }
+
     /// A runner program, by bare name, from the listed directories.
     ///
     /// # Errors
@@ -78,6 +95,8 @@ pub struct Resolved {
     pub integrities: Vec<String>,
     /// The commands it declares.
     pub bins: Vec<String>,
+    /// The digest of the full lock ([`crate::lock`]); empty for `docker` and `binary`.
+    pub lock: String,
 }
 
 /// How a server starts.
@@ -115,12 +134,13 @@ pub async fn resolve(
 /// # Errors
 ///
 /// `X_HELPER_MCP_UNPINNED` with cause `integrity_changed` when what arrived does not hash to
-/// the pin, the runner's refusal otherwise.
-pub async fn install(ctx: &Ctx<'_>, pin: &Pin) -> Result<PathBuf, Refusal> {
+/// the pin, cause `lock_changed` when the full lock is not the one approved here, the runner's
+/// refusal otherwise.
+pub async fn install(ctx: &Ctx<'_>, pin: &Pin, lock: &LockRule) -> Result<PathBuf, Refusal> {
     ctx.ledger.admit(pin)?;
     match pin.runner {
-        Runner::Npx => npx::install(ctx, pin).await,
-        Runner::Uvx => uvx::install(ctx, pin).await,
+        Runner::Npx => npx::install(ctx, pin, lock).await,
+        Runner::Uvx => uvx::install(ctx, pin, lock).await,
         Runner::Docker => docker::install(ctx, pin).await,
         Runner::Binary => binary::check(ctx, pin).map(|_| PathBuf::new()),
     }
@@ -150,12 +170,22 @@ pub fn launch(
 /// The marker a finished install leaves.
 pub(crate) const INSTALLED: &str = ".installed";
 
-/// The cache directory of `pin` when a finished install is there, else a fresh one made for it
-/// (a half-finished one is removed first).
-pub(crate) fn prepare_dir(ctx: &Ctx<'_>, pin: &Pin) -> Result<Option<bma_proc::WorkDir>, Refusal> {
+/// The cache directory of `pin` when a finished install of an admitted lock is there, else a
+/// fresh one made for it (a half-finished one, or one of another lock, is removed first).
+pub(crate) fn prepare_dir(
+    ctx: &Ctx<'_>,
+    pin: &Pin,
+    lock: &LockRule,
+) -> Result<Option<bma_proc::WorkDir>, Refusal> {
     let dir = ctx.install_dir(pin);
-    if dir.join(INSTALLED).is_file() {
-        return Ok(None);
+    if let Ok(done) = std::fs::read_to_string(dir.join(INSTALLED)) {
+        let fits = match lock {
+            LockRule::Any => true,
+            LockRule::Must(digest) => done == *digest,
+        };
+        if fits {
+            return Ok(None);
+        }
     }
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|_| Code::HelperPathRefused)?;
@@ -168,9 +198,24 @@ pub(crate) fn prepare_dir(ctx: &Ctx<'_>, pin: &Pin) -> Result<Option<bma_proc::W
     Ok(Some(bma_proc::WorkDir::create(ctx.cache, name)?))
 }
 
-/// Leaves the marker of a finished install.
-pub(crate) fn finish(dir: &Path) -> Result<(), Refusal> {
-    std::fs::write(dir.join(INSTALLED), b"").map_err(|_| Code::HelperPathRefused.into())
+/// Checks a fresh install's full lock against `rule`.
+///
+/// # Errors
+///
+/// `X_HELPER_MCP_UNPINNED`, cause `lock_changed`.
+pub(crate) fn check_lock(rule: &LockRule, digest: &str) -> Result<(), Refusal> {
+    match rule {
+        LockRule::Must(approved) if approved != digest => {
+            tracing::warn!("a stdio server's dependencies are not the ones approved here");
+            Err(crate::pin::unpinned("lock_changed"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Leaves the marker of a finished install, naming the digest of its lock.
+pub(crate) fn finish(dir: &Path, lock: &str) -> Result<(), Refusal> {
+    std::fs::write(dir.join(INSTALLED), lock).map_err(|_| Code::HelperPathRefused.into())
 }
 
 /// Reads a file the runner wrote, at most `max` bytes.

@@ -1,11 +1,12 @@
 //! [`Child`]: one started run. Its own session and group, its output, its stop and its meter.
 //!
-//! The leader is reaped by a thread of its own: it waits without reaping (`waitid` with
-//! `WNOWAIT`), reads the leader's CPU time while it is still a zombie, then reaps it. The same
-//! thread then watches what the leader left: processes the helper adopted and the run claimed
-//! ([`crate::adopt`]), reaped as they exit, until none is left. Dropping a [`Child`] kills every
-//! process of the run that is still alive, on a thread of its own (the scan reads `/proc`): a
-//! run never outlives its handle by accident.
+//! The leader is the run's trampoline, the parent of the program and of everything the program
+//! leaves behind ([`crate::trampoline`]). A thread of its own scans the run while it lives
+//! ([`crate::reaper`]), then reads the program's end from the trampoline's name, reaps it and
+//! reports the program's exit. [`Child::program_running`] says whether the program itself still
+//! runs; [`Child::exited`] whether the whole run ended. Dropping a [`Child`] kills every process
+//! of the run that is still alive, on a thread of its own: a run never outlives its handle by
+//! accident.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -17,21 +18,23 @@ use tokio::sync::watch;
 
 use crate::group::{Member, Tracker};
 use crate::output::{Lines, start as start_output};
-use crate::reaper::{drop_run, leader_cpu, reap, watch_left};
+use crate::reaper::{Recording, drop_run, leader_cpu, watch};
 use crate::records::Record;
 use crate::spawn::Spawner;
 use crate::stop::{Ladder, StopMode, Stopped, count, stop};
 
-/// How a run's leader ended, with its meter.
+/// How a run ended, with its meter: the program's own exit code or signal, read from its
+/// trampoline; the trampoline's when the program never started (`121`, `127`) or the
+/// trampoline was killed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Exit {
-    /// Its exit status, when it exited.
+    /// The exit status, when it exited.
     pub code: Option<i32>,
     /// The signal that ended it, when one did.
     pub signal: Option<i32>,
-    /// From spawn to exit.
+    /// From spawn to the end of the run's last process.
     pub wall: Duration,
-    /// Its CPU time and that of the descendants it reaped.
+    /// The CPU time of the run's processes the trampoline reaped.
     pub cpu: Duration,
 }
 
@@ -53,13 +56,11 @@ pub(crate) fn start(
     mut command: std::process::Command,
     redact: &Needles,
 ) -> Result<Child, Code> {
-    // The leader is registered before any claim can run, so it is never taken for an orphan.
-    let mut registry = crate::adopt::registry();
     let mut started_child = command.spawn().map_err(|_| Code::HelperUnsupported)?;
     let started = Instant::now();
     let pid = i32::try_from(started_child.id()).map_err(|_| Code::HelperUnsupported)?;
-    registry.leader(pid);
-    drop(registry);
+    // A trampoline is never swept as an orphan: its own thread below reaps it.
+    crate::adopt::registry().insert(pid);
     let start_ticks = leader_start(pid);
     let tracker = Arc::new(Mutex::new(Tracker::new(
         pid,
@@ -68,20 +69,36 @@ pub(crate) fn start(
             pid,
             start: start_ticks,
         }),
+        &[],
     )));
     let piped = (started_child.stdout.take(), started_child.stderr.take());
     let stdin = started_child.stdin.take();
     // The std handle is never waited on: the reaper thread below owns the pid.
     drop(started_child);
+    let mut record_file = None;
+    let recording = match &spawner.records {
+        Some(records) => {
+            let record = Record {
+                run: run.to_owned(),
+                pid,
+                group: pid,
+                start: start_ticks,
+                boot: crate::records::boot_id(),
+                members: vec![(pid, start_ticks)],
+            };
+            record_file = Some(records.write(&record)?);
+            Some(Recording {
+                records: records.clone(),
+                record,
+            })
+        }
+        None => None,
+    };
     let (exit_tx, exit) = watch::channel(None);
     let watched = Arc::clone(&tracker);
     std::thread::Builder::new()
         .name(format!("bma-proc-reap-{pid}"))
-        .spawn(move || {
-            reap(pid, started, &exit_tx, &watched);
-            crate::adopt::leader_gone(pid);
-            watch_left(&watched);
-        })
+        .spawn(move || watch(pid, started, &exit_tx, &watched, recording))
         .map_err(|_| Code::HelperUnsupported)?;
     let mut child = Child {
         pid,
@@ -91,7 +108,7 @@ pub(crate) fn start(
         lines: Mutex::new(None),
         stdin: Mutex::new(None),
         ladder: spawner.ladder,
-        record: None,
+        record: record_file,
     };
     let (Some(stdout), Some(stderr)) = piped else {
         return Err(Code::HelperUnsupported);
@@ -105,15 +122,6 @@ pub(crate) fn start(
         let stdin =
             tokio::process::ChildStdin::from_std(stdin).map_err(|_| Code::HelperUnsupported)?;
         child.stdin = Mutex::new(Some(stdin));
-    }
-    if let Some(records) = &spawner.records {
-        child.record = Some(records.write(&Record {
-            run: run.to_owned(),
-            pid,
-            group: pid,
-            start: start_ticks,
-            boot: crate::records::boot_id(),
-        })?);
     }
     Ok(child)
 }
@@ -154,7 +162,31 @@ impl Child {
         self.stdin.lock().ok()?.take()
     }
 
-    /// Waits for the leader to end.
+    /// Whether the program itself still runs: `false` once it ended, even while processes it
+    /// left keep the run alive (read from the trampoline's name; without `/proc`, the run's).
+    #[must_use]
+    pub fn program_running(&self) -> bool {
+        if self.exited().is_some() {
+            return false;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use crate::supervise::{ProgramEnd, program_end};
+            match crate::procfs::comm(self.pid)
+                .as_deref()
+                .and_then(program_end)
+            {
+                Some(ProgramEnd::Exited(_) | ProgramEnd::Signalled(_)) => false,
+                // Running, or not named yet (the program is starting), or a zombie trampoline
+                // whose exit is about to be sent.
+                _ => crate::procfs::stat(self.pid).is_some_and(|stat| !stat.dead),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        true
+    }
+
+    /// Waits for the run to end: the program and every process it left.
     pub async fn wait(&self) -> Exit {
         let mut exit = self.exit.clone();
         loop {
@@ -172,7 +204,7 @@ impl Child {
         }
     }
 
-    /// The leader's exit, if it ended.
+    /// The run's exit, once its last process ended.
     #[must_use]
     pub fn exited(&self) -> Option<Exit> {
         *self.exit.borrow()

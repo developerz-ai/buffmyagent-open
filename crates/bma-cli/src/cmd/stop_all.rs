@@ -85,7 +85,7 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
         cmd.push(' ');
         cmd.push_str(org);
     }
-    match bma_daemon::ipc::ask(&env.daemon_socket, &cmd).await {
+    match bma_daemon::ipc::ask_control(&env.daemon_socket, &cmd).await {
         Ok(answer) => {
             let (lines, done) = lines(&answer);
             for line in lines {
@@ -93,7 +93,11 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             }
             if done { exit::OK } else { exit::REFUSED }
         }
-        Err(_) => {
+        Err(bma_daemon::ipc::Unanswered::Unconfirmed) => refused(
+            "the helper daemon took the request and did not answer: not confirmed",
+            bma_types::Code::HelperOffline,
+        ),
+        Err(bma_daemon::ipc::Unanswered::NotRunning) => {
             out("the helper daemon is not running: nothing is running to stop");
             if !pause {
                 return exit::OK;

@@ -1,126 +1,147 @@
-//! A run's processes, as the kernel sees them, and the signals that reach all of them.
+//! A run's processes, as the kernel sees them, and the signals that reach them.
 //!
-//! A run starts as the leader of a new session (the trampoline's `setsid()`) and, on Linux, as a
-//! child subreaper: a descendant whose parent exits is re-parented to the leader rather than to
-//! `init`. So a grandchild that double-forks and calls `setsid()` to leave still has a parent
-//! inside the run. Once the leader exits, its children go to the helper, itself the subreaper,
-//! and the run claims them ([`crate::adopt`]). [`Tracker::members`] reads `/proc` every time,
-//! every process of every user (one the helper cannot signal still counts):
+//! The run's leader is its trampoline ([`crate::trampoline`]): it leads the run's session and is
+//! the child subreaper of everything below it, so every process of the run, an escapee that
+//! called `setsid()` included, is its descendant for the run's whole life. [`Tracker::members`]
+//! reads `/proc` every time, every process of every user (one the helper cannot signal still
+//! counts):
 //!
-//! 1. every process of the run's session that started no earlier than the leader (a session id
-//!    is reused once the run is over: an older process is not the run's),
-//! 2. every process seen or claimed before, still alive with the same start time (one that left
-//!    the session),
+//! 1. the leader, and every process of its session that started no earlier than it, while the
+//!    session is the run's: once the leader was reaped and a scan finds the session empty, the
+//!    session is never matched again (its id may be reused),
+//! 2. every process recorded before, alive with the same start time,
 //! 3. every descendant of those, by parent id, to a fixed point.
 //!
-//! Once the leader was reaped and a scan finds nothing, the run is finished for good: a later
-//! session with the reused id is never taken for it.
+//! A process whose main thread exited while another thread runs shows as a zombie with more than
+//! one thread: it is alive ([`crate::procfs`]). Once the leader was reaped and a scan finds no
+//! member, the run is finished for good.
 //!
-//! A kill first freezes (`SIGSTOP`) everything found, again and again until a pass finds nothing
-//! new: a stopped process cannot fork, so a fork bomb cannot outrun it. Then `SIGKILL` to all.
-//! Each signal goes through a pidfd opened before the start time is compared, so a recycled pid
-//! is never signalled.
+//! A trampoline killed by something other than the helper leaves its children to the helper (the
+//! backstop subreaper, [`crate::adopt`]) or to `init`. The run then follows what it recorded and
+//! what is still in its session; when the helper cannot tell whether anything else of the run
+//! lives, the run is `lost`: every count reports one survivor more, never a silent done.
+//!
+//! A kill freezes (`SIGSTOP`) every member but the leader, again and again until a pass finds
+//! nothing new (a stopped process cannot fork), then sends `SIGKILL` to them. The leader keeps
+//! reaping and exits by itself once they are gone; only a last `SIGKILL` reaches it.
 //!
 //! Other Unix systems have no `/proc`: the group is signalled with `kill(-pgid)` and a survivor
-//! is counted when the group still answers. Grandchildren that leave the group are not found
-//! there (owner-blocked: macOS).
+//! is counted when the group still answers (owner-blocked: macOS).
 
 use std::collections::HashMap;
 
-/// A process of the run: its pid and start time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Member {
-    pub pid: i32,
-    pub start: u64,
-}
+use crate::signal::send;
+pub(crate) use crate::signal::{Member, Sig};
 
-/// What one tracker knows about one run's session.
-pub(crate) struct Tracker {
-    session: i32,
-    /// The leader's start: no member started before it.
-    floor: u64,
-    seen: HashMap<i32, u64>,
-    /// The leader was reaped: the helper now claims what it left.
-    leader_done: bool,
-    /// Latched: the leader was reaped and a scan found nothing.
-    finished: bool,
-}
-
+/// Members a record or a tracker keeps at most: a fork bomb cannot grow them without bound.
+pub(crate) const RECORDED_MAX: usize = 4096;
 /// How many freeze passes a kill makes before it signals what it has.
 const FREEZE_PASSES: usize = 512;
 
-#[derive(Clone, Copy)]
-pub(crate) enum Sig {
-    Interrupt,
-    Terminate,
-    Stop,
-    Kill,
-}
-
-impl Sig {
-    fn raw(self) -> rustix::process::Signal {
-        use rustix::process::Signal;
-        match self {
-            Sig::Interrupt => Signal::INT,
-            Sig::Terminate => Signal::TERM,
-            Sig::Stop => Signal::STOP,
-            Sig::Kill => Signal::KILL,
-        }
-    }
+/// What one tracker knows about one run.
+pub(crate) struct Tracker {
+    session: i32,
+    leader: Option<Member>,
+    /// The leader's start: no member started before it.
+    floor: u64,
+    /// Members found, alive or a zombie at the last scan, with their start times.
+    seen: HashMap<i32, u64>,
+    /// Distinct members ever found.
+    ever: usize,
+    session_open: bool,
+    leader_reaped: bool,
+    leader_killed: bool,
+    finished: bool,
+    lost: bool,
 }
 
 impl Tracker {
     /// The run whose session id is `session`, whose leader started at `floor`; `leader` is that
-    /// process when it is still there.
-    pub(crate) fn new(session: i32, floor: u64, leader: Option<Member>) -> Self {
-        let mut seen = HashMap::new();
+    /// process when it is still there, `recorded` what an earlier scan saw.
+    pub(crate) fn new(
+        session: i32,
+        floor: u64,
+        leader: Option<Member>,
+        recorded: &[(i32, u64)],
+    ) -> Self {
+        let mut seen: HashMap<i32, u64> = recorded.iter().copied().collect();
         if let Some(leader) = leader {
             seen.insert(leader.pid, leader.start);
         }
         Self {
             session,
+            leader,
             floor,
+            ever: seen.len(),
             seen,
-            leader_done: false,
+            // Without its leader, a session id proves nothing: it may be reused.
+            session_open: leader.is_some(),
+            leader_reaped: leader.is_none(),
+            leader_killed: false,
             finished: false,
+            lost: false,
         }
     }
 
-    /// The leader was reaped (or is gone, for a recovered record): from now on the processes it
-    /// left that the helper adopted are claimed on every scan.
-    pub(crate) fn leader_done(&mut self) {
-        self.leader_done = true;
+    /// The leader was reaped. `lost` when it died of a signal the helper did not send while
+    /// processes it could not attribute may live.
+    pub(crate) fn leader_reaped(&mut self, lost: bool) {
+        self.leader_reaped = true;
+        self.lost |= lost;
+    }
+
+    /// The helper sent the leader its `SIGKILL`.
+    pub(crate) fn leader_killed(&self) -> bool {
+        self.leader_killed
     }
 
     /// Distinct processes ever found in the run.
     pub(crate) fn seen(&self) -> usize {
-        self.seen.len()
+        self.ever
     }
 
-    /// The run's processes alive now (not exited, not zombies).
+    /// The members recorded now, at most [`RECORDED_MAX`].
+    pub(crate) fn recorded(&self) -> Vec<(i32, u64)> {
+        let mut out: Vec<(i32, u64)> = self.seen.iter().map(|(p, s)| (*p, *s)).collect();
+        out.sort_unstable();
+        out.truncate(RECORDED_MAX);
+        out
+    }
+
+    /// What a count reports beyond the members found: one when the run is lost.
+    pub(crate) fn unknown(&self) -> usize {
+        usize::from(self.lost)
+    }
+
+    /// The run's processes alive now.
     #[cfg(target_os = "linux")]
     pub(crate) fn members(&mut self) -> Vec<Member> {
         if self.finished {
             return Vec::new();
         }
-        if self.leader_done {
-            for member in crate::adopt::claim(self.floor) {
-                self.seen.insert(member.pid, member.start);
-            }
-            crate::adopt::reap(&self.seen);
+        self.members_in(&crate::procfs::table())
+    }
+
+    /// [`Tracker::members`] over `table`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn members_in(&mut self, table: &[crate::procfs::Stat]) -> Vec<Member> {
+        if self.finished {
+            return Vec::new();
         }
-        let table = crate::procfs::table();
+        let in_session =
+            |stat: &crate::procfs::Stat| stat.session == self.session && stat.start >= self.floor;
+        let session_alive = table.iter().any(|stat| in_session(stat) && !stat.dead);
         let mut found: HashMap<i32, crate::procfs::Stat> = table
             .iter()
             .filter(|stat| {
-                (stat.session == self.session && stat.start >= self.floor)
+                (self.session_open && in_session(stat))
                     || self.seen.get(&stat.pid) == Some(&stat.start)
             })
             .map(|stat| (stat.pid, *stat))
             .collect();
         loop {
             let before = found.len();
-            for stat in &table {
+            for stat in table {
                 if !found.contains_key(&stat.pid) && found.contains_key(&stat.ppid) {
                     found.insert(stat.pid, *stat);
                 }
@@ -130,7 +151,18 @@ impl Tracker {
             }
         }
         for stat in found.values() {
-            self.seen.insert(stat.pid, stat.start);
+            if self.seen.insert(stat.pid, stat.start) != Some(stat.start) {
+                self.ever += 1;
+            }
+        }
+        // Forget what is gone, so the record stays bounded; a fork bomb past the cap keeps the
+        // first members found.
+        self.seen
+            .retain(|pid, start| found.get(pid).is_some_and(|s| s.start == *start));
+        if self.seen.len() > RECORDED_MAX {
+            let keep: std::collections::HashSet<i32> =
+                self.recorded().into_iter().map(|(pid, _)| pid).collect();
+            self.seen.retain(|pid, _| keep.contains(pid));
         }
         let alive: Vec<Member> = found
             .values()
@@ -140,7 +172,10 @@ impl Tracker {
                 start: stat.start,
             })
             .collect();
-        self.finished = self.leader_done && alive.is_empty();
+        if self.leader_reaped && !session_alive {
+            self.session_open = false;
+        }
+        self.finished = self.leader_reaped && alive.is_empty() && !self.lost;
         alive
     }
 
@@ -149,7 +184,7 @@ impl Tracker {
     pub(crate) fn members(&mut self) -> Vec<Member> {
         let alive = rustix::process::Pid::from_raw(self.session)
             .is_some_and(|pid| rustix::process::test_kill_process_group(pid).is_ok());
-        self.seen.entry(self.session).or_insert(0);
+        let _ = (self.floor, self.session_open, self.finished);
         if alive {
             vec![Member {
                 pid: self.session,
@@ -160,21 +195,26 @@ impl Tracker {
         }
     }
 
-    /// Sends `sig` to every member now. Returns how many were signalled.
-    pub(crate) fn signal(&mut self, sig: Sig) -> usize {
-        let members = self.members();
-        members
-            .iter()
-            .filter(|member| send(**member, sig.raw()))
-            .count()
+    fn others(&mut self) -> Vec<Member> {
+        let leader = self.leader;
+        self.members()
+            .into_iter()
+            .filter(|member| Some(*member) != leader)
+            .collect()
     }
 
-    /// Freezes every member until a pass finds no new one, then kills them all.
+    /// Sends `sig` to every member but the leader. Returns how many were signalled.
+    pub(crate) fn signal(&mut self, sig: Sig) -> usize {
+        let members = self.others();
+        members.iter().filter(|member| send(**member, sig)).count()
+    }
+
+    /// Freezes every member but the leader until a pass finds no new one, then kills them.
     pub(crate) fn kill_now(&mut self) {
         let mut frozen = std::collections::HashSet::new();
         for _ in 0..FREEZE_PASSES {
             let fresh: Vec<Member> = self
-                .members()
+                .others()
                 .into_iter()
                 .filter(|member| !frozen.contains(member))
                 .collect();
@@ -182,34 +222,24 @@ impl Tracker {
                 break;
             }
             for member in fresh {
-                send(member, Sig::Stop.raw());
+                send(member, Sig::Stop);
                 frozen.insert(member);
             }
         }
-        for member in self.members() {
-            send(member, Sig::Kill.raw());
+        for member in self.others() {
+            send(member, Sig::Kill);
+        }
+    }
+
+    /// Kills the leader, last.
+    pub(crate) fn kill_leader(&mut self) {
+        if let Some(leader) = self.leader {
+            self.leader_killed = true;
+            send(leader, Sig::Kill);
         }
     }
 }
 
-/// Signals `member` if the pid still names the process that started at `member.start`.
-#[cfg(target_os = "linux")]
-fn send(member: Member, signal: rustix::process::Signal) -> bool {
-    use rustix::process::{Pid, PidfdFlags, kill_process, pidfd_open, pidfd_send_signal};
-    let Some(pid) = Pid::from_raw(member.pid) else {
-        return false;
-    };
-    let same = || crate::procfs::stat(member.pid).is_some_and(|stat| stat.start == member.start);
-    match pidfd_open(pid, PidfdFlags::empty()) {
-        // The pidfd names one process for good: compare its start once it is held.
-        Ok(fd) => same() && pidfd_send_signal(&fd, signal).is_ok(),
-        Err(rustix::io::Errno::NOSYS) => same() && kill_process(pid, signal).is_ok(),
-        Err(_) => false,
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn send(member: Member, signal: rustix::process::Signal) -> bool {
-    rustix::process::Pid::from_raw(member.pid)
-        .is_some_and(|pid| rustix::process::kill_process_group(pid, signal).is_ok())
-}
+#[cfg(all(test, target_os = "linux"))]
+#[path = "group_tests.rs"]
+mod tests;

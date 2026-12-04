@@ -30,8 +30,8 @@ async fn two_calls_reuse_one_process() {
     assert_eq!(text_of(&first), text_of(&second));
     assert_eq!(world.mcp.servers().len(), 1);
     assert_eq!(world.mcp.probe().mcp_active, 1);
-    let pid = world.mcp.servers()[0].pid();
-    assert_eq!(text_of(&first), format!("hello from {pid}"));
+    let program = support::procs::program_of(world.mcp.servers()[0].pid()).unwrap();
+    assert_eq!(text_of(&first), format!("hello from {program}"));
     assert_eq!(first["flags"], json!(["untrusted_content"]));
 }
 
@@ -39,7 +39,7 @@ async fn two_calls_reuse_one_process() {
 async fn an_idle_server_stops_on_the_fake_clock() {
     let mut world = World::new();
     let server = world.binary("normal");
-    world
+    let first = world
         .send("mcp.call", call_body(CONNECTION, server.clone(), "hello"))
         .await
         .unwrap();
@@ -59,7 +59,7 @@ async fn an_idle_server_stops_on_the_fake_clock() {
         .send("mcp.call", call_body(CONNECTION, server, "hello"))
         .await
         .unwrap();
-    assert_ne!(text_of(&again), format!("hello from {pid}"));
+    assert_ne!(text_of(&again), text_of(&first));
 }
 
 #[tokio::test(flavor = "multi_thread")]

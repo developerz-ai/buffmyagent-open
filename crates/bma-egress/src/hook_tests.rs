@@ -98,3 +98,23 @@ fn a_mark_with_no_hosts_admits_no_private_address() {
     assert!(marks.is_marked(nas.connection.id));
     assert!(!local_dial(&marks, &nas));
 }
+
+#[test]
+fn a_teammate_needs_a_row_that_names_hosts() {
+    // With no row hosts the resolver compares nothing: the frame could pick any item of the org.
+    let dir = tempfile::tempdir().unwrap();
+    let id = ConnectionId::from_str(A).unwrap();
+    crate::grants::set(dir.path(), id, true).unwrap();
+    let mut empty = request(&[], "https://api.example.com/", json!([]), "http");
+    empty.actor.person = Some("0192f0c0-4444-7000-8000-000000000009".into());
+    let refused = admit_request(dir.path(), &empty).unwrap_err();
+    assert_eq!(refused.cause.as_deref(), Some("unbound"));
+    let mut named = request(
+        &["api.example.com"],
+        "https://api.example.com/",
+        json!([]),
+        "http",
+    );
+    named.actor.person = empty.actor.person.clone();
+    assert!(admit_request(dir.path(), &named).is_ok());
+}

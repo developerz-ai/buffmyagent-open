@@ -22,6 +22,7 @@
 //!
 //! Sandboxing is slice `105/12`'s: its hook is the `sandbox` field of the spawn in [`process`].
 
+pub mod approval;
 pub mod capability;
 pub mod command;
 pub mod config;
@@ -33,6 +34,7 @@ mod host;
 pub mod ledger;
 pub mod local;
 mod local_write;
+pub mod lock;
 pub mod message;
 pub mod names;
 mod owner;
@@ -47,6 +49,7 @@ pub mod runners;
 pub mod secret_env;
 mod start;
 pub mod tools;
+pub mod var;
 
 use std::sync::{Arc, OnceLock};
 

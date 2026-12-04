@@ -19,12 +19,14 @@ A function called from a `SELECT` can write (`SELECT my_func()`, `SELECT lo_unli
 
 ## Postgres roles
 
-Run these as the database's owner, not through an agent. Replace `app`, `public` and the passwords.
+Run these as the database's owner, not through an agent. Replace `app`, `public` and the passwords: a placeholder in angle brackets is not valid SQL, so a block run unedited fails instead of creating a role with a published password.
+
+`buffmyagent db role postgres` (or `mysql`) prints the same blocks with a new password for each role, made on your machine. The statements go to stdout and the passwords to stderr, so `buffmyagent db role postgres | psql ...` never sends a password to the server, where a failed statement would be logged. The Postgres statements carry each password's SCRAM-SHA-256 verifier, which Postgres stores as is, and `REVOKE CREATE ON SCHEMA public FROM PUBLIC`. The MySQL statements keep the placeholders: type each password from stderr, in quotes, where its placeholder is.
 
 A read connection:
 
 ```sql
-CREATE ROLE agent_read LOGIN PASSWORD 'choose-a-long-password';
+CREATE ROLE agent_read LOGIN PASSWORD <a long password>;
 GRANT CONNECT ON DATABASE app TO agent_read;
 GRANT USAGE ON SCHEMA public TO agent_read;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_read;
@@ -35,7 +37,7 @@ ALTER ROLE agent_read SET default_transaction_read_only = on;
 A write connection, with only the grants it needs:
 
 ```sql
-CREATE ROLE agent_write LOGIN PASSWORD 'choose-another-long-password';
+CREATE ROLE agent_write LOGIN PASSWORD <another long password>;
 GRANT CONNECT ON DATABASE app TO agent_write;
 GRANT USAGE ON SCHEMA public TO agent_write;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO agent_write;
@@ -47,10 +49,10 @@ Do not grant `CREATE` on the schema, `TRUNCATE`, ownership of any table, `pg_rea
 ## MySQL users
 
 ```sql
-CREATE USER 'agent_read'@'%' IDENTIFIED BY 'choose-a-long-password';
+CREATE USER 'agent_read'@'%' IDENTIFIED BY <a long password>;
 GRANT SELECT ON app.* TO 'agent_read'@'%';
 
-CREATE USER 'agent_write'@'%' IDENTIFIED BY 'choose-another-long-password';
+CREATE USER 'agent_write'@'%' IDENTIFIED BY <another long password>;
 GRANT SELECT, INSERT, UPDATE, DELETE ON app.* TO 'agent_write'@'%';
 ```
 

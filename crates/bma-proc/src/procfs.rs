@@ -10,7 +10,9 @@ pub(crate) struct Stat {
     pub ppid: i32,
     pub group: i32,
     pub session: i32,
-    /// Exited, not yet reaped (`Z`) or gone (`X`): not running, not counted.
+    /// Exited and not yet reaped (`Z`) or gone (`X`), with no thread left: not running, not
+    /// counted. A process whose main thread exited while another runs shows `Z` with more than
+    /// one thread: it is alive.
     pub dead: bool,
     /// Clock ticks after boot. With the pid, names one process for good: a reused pid has a
     /// later start.
@@ -28,12 +30,13 @@ pub(crate) fn parse(text: &str) -> Option<Stat> {
     let number = |index: usize| -> Option<u64> { fields.get(index)?.parse().ok() };
     let signed = |index: usize| -> Option<i32> { fields.get(index)?.parse().ok() };
     let state = *fields.first()?;
+    let threads = number(17)?;
     Some(Stat {
         pid,
         ppid: signed(1)?,
         group: signed(2)?,
         session: signed(3)?,
-        dead: state == "Z" || state == "X",
+        dead: (state == "Z" || state == "X") && threads <= 1,
         start: number(19)?,
         cpu_ticks: [11, 12, 13, 14]
             .iter()
@@ -45,6 +48,14 @@ pub(crate) fn parse(text: &str) -> Option<Stat> {
 /// The process `pid`, when it exists.
 pub(crate) fn stat(pid: i32) -> Option<Stat> {
     parse(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// The process's name (`comm`), as its own threads set it: another process cannot change it.
+pub(crate) fn comm(pid: i32) -> Option<String> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let open = text.find('(')?;
+    let close = text.rfind(')')?;
+    text.get(open + 1..close).map(str::to_owned)
 }
 
 /// Every process the kernel shows, of every user: a run's process that turned setuid, or that
@@ -89,7 +100,13 @@ mod tests {
         );
         assert_eq!((stat.start, stat.cpu_ticks, stat.dead), (98765, 13, false));
         assert!(
-            parse("4242 (x) Z 1 2 3 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 5")
+            parse("4242 (x) Z 1 2 3 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 5")
+                .unwrap()
+                .dead
+        );
+        // A zombie main thread with another thread running is alive.
+        assert!(
+            !parse("4242 (x) Z 1 2 3 0 0 0 0 0 0 0 0 0 0 0 0 0 2 0 5")
                 .unwrap()
                 .dead
         );

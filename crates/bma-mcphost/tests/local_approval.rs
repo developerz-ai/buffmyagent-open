@@ -166,7 +166,7 @@ fn the_file_is_private_and_a_bad_pin_is_never_written() {
     }
     let mut env = local::Approval::new(connection, Runner::Npx, "example-server", "1.0.0", "");
     env.integrity = format!("sha512-{}", "A".repeat(86) + "==");
-    env.env = vec!["LD_PRELOAD".into()];
+    env.env = vec![bma_mcphost::var::Var::secret("LD_PRELOAD", None)];
     assert!(local::add_pin(&enrolment, &env).is_err());
     assert_eq!(std::fs::read(enrolment.join(STDIO_FILE)).unwrap(), before);
     let settings = local::Local::load(&enrolment).unwrap();

@@ -30,6 +30,9 @@ use serde_json::{Value, json};
 use support::ORG_A;
 use support::exec::{CONNECTION, PERSON, PROJECT, nonce, now};
 
+const ITEM_A: &str = "0192f0c0-7777-7000-8000-0000000000a1";
+const ITEM_B: &str = "0192f0c0-7777-7000-8000-0000000000b2";
+
 struct NoLedger;
 
 impl bma_approval::Ledger for NoLedger {
@@ -134,7 +137,10 @@ fn a_proof_for_one_server_configuration_releases_no_other() {
         "runner": "npx", "package": "example-server", "version": "1.0.0",
         "integrity": format!("sha512-{}==", "A".repeat(86)),
         "args": ["--read-only"],
-        "env": [{ "name": "API_URL", "value": "https://api.example.com" }],
+        "env": [
+            { "name": "API_URL", "value": "https://api.example.com" },
+            { "name": "API_TOKEN", "reference": "bma://token", "item": ITEM_A },
+        ],
     });
     let (nonce, exp) = (nonce(), now() + 300);
     let approved = call(server.clone(), &nonce, exp);
@@ -144,6 +150,13 @@ fn a_proof_for_one_server_configuration_releases_no_other() {
         Ok(Verdict::Approved(_))
     ));
     let changes = [
+        (
+            "env",
+            json!([
+                { "name": "API_URL", "value": "https://api.example.com" },
+                { "name": "API_TOKEN", "reference": "bma://token", "item": ITEM_B },
+            ]),
+        ),
         ("args", json!(["--allow-writes"])),
         ("args", json!([])),
         (

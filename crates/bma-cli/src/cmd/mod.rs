@@ -2,6 +2,7 @@
 
 pub mod approvers;
 pub mod common;
+pub mod confirm;
 pub mod db;
 pub mod doctor;
 pub mod egress;
@@ -20,6 +21,7 @@ pub mod run;
 pub mod self_test;
 pub mod status;
 pub mod stdio;
+pub mod stdio_args;
 pub mod stop_all;
 pub mod unenroll;
 pub mod version;

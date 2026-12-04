@@ -60,8 +60,9 @@ async fn the_child_sees_no_daemon_variable_and_no_token() {
     };
     let child = spawner().spawn("env", spec).unwrap();
     cleanup.session(child.pid());
-    let cmdline = format!("/proc/{}/cmdline", child.pid());
-    // Wait for the trampoline to become the program.
+    let program = support::program_pid(child.pid()).await;
+    let cmdline = format!("/proc/{program}/cmdline");
+    // Wait for the program to have started (its own argv, not an empty read mid-exec).
     assert!(
         until(Duration::from_secs(5), || {
             // Exactly the program's argv: not the trampoline's, not an empty read mid-exec.
@@ -71,7 +72,7 @@ async fn the_child_sees_no_daemon_variable_and_no_token() {
         })
         .await
     );
-    let environ = std::fs::read(format!("/proc/{}/environ", child.pid())).unwrap();
+    let environ = std::fs::read(format!("/proc/{program}/environ")).unwrap();
     let args = std::fs::read(&cmdline).unwrap();
 
     let expected: BTreeSet<String> = ["PATH", "HOME", "LC_ALL", "EDITOR"]

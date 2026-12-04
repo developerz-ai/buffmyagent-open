@@ -203,6 +203,7 @@ mod tests {
             state_dir: "target/bma-cli-test".into(),
             daemon_socket: "target/bma-cli-test/none.sock".into(),
             home: None,
+            in_run: false,
         }
     }
 

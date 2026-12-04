@@ -149,3 +149,24 @@ impl Drop for Cleanup {
         }
     }
 }
+
+/// The program's pid under the trampoline `leader`, from the name the trampoline gives itself.
+pub fn program_of(leader: i32) -> Option<i32> {
+    let text = std::fs::read_to_string(format!("/proc/{leader}/stat")).ok()?;
+    let name = &text[text.find('(')? + 1..text.rfind(')')?];
+    match bma_proc::supervise::program_end(name)? {
+        bma_proc::supervise::ProgramEnd::Running(pid) => Some(pid),
+        _ => None,
+    }
+}
+
+/// Waits for the program under `leader` to start, and returns its pid.
+pub async fn program_pid(leader: i32) -> i32 {
+    let mut found = None;
+    until(Duration::from_secs(10), || {
+        found = program_of(leader);
+        found.is_some()
+    })
+    .await;
+    found.unwrap_or_else(|| panic!("no program under trampoline {leader}"))
+}

@@ -31,7 +31,7 @@ async fn a_child_that_ignores_interrupt_and_terminate_is_gone_with_its_children(
     lines.next().await.unwrap();
     assert!(
         until(Duration::from_secs(5), || in_session(child.pid()).len()
-            == 3)
+            == 4)
         .await
     );
 
@@ -196,8 +196,8 @@ async fn a_member_the_helper_cannot_read_the_owner_of_is_still_stopped() {
     assert_eq!(owner, 0, "the prctl took effect");
     assert_eq!(
         child.alive().survivors,
-        2,
-        "the shell and the hidden process"
+        3,
+        "the trampoline, the shell and the hidden process"
     );
     let stopped = child.stop(StopMode::Kill).await;
     assert_eq!(stopped.survivors, 0, "{stopped:?}");

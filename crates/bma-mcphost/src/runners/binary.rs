@@ -43,8 +43,16 @@ fn allowed(ctx: &Ctx<'_>, path: &str) -> Result<PathBuf, Refusal> {
     }
 }
 
+/// The file's owner may be trusted: this user, or root. A file another user owns could be
+/// replaced by that user between its pin and its start.
+#[must_use]
+pub fn owner_ok(owner: u32, me: u32) -> bool {
+    owner == me || owner == 0
+}
+
 /// `sha256:<hex>` of the file at `path`, read through one handle that is also checked to be a
-/// regular file no one else may write.
+/// regular file owned by this user or root that neither its group nor others may write (a group
+/// write bit is refused whoever else is in the group).
 ///
 /// # Errors
 ///
@@ -57,7 +65,10 @@ pub fn hash_file(path: &Path) -> Result<String, Refusal> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if !owner_ok(meta.uid(), rustix::process::getuid().as_raw()) {
+            return Err(refused("binary_owner"));
+        }
         if meta.permissions().mode() & 0o022 != 0 {
             return Err(refused("binary_writable"));
         }
@@ -95,6 +106,7 @@ pub fn resolve(ctx: &Ctx<'_>, path: &str) -> Result<Resolved, Refusal> {
         integrity: integrity.clone(),
         integrities: vec![integrity],
         bins: vec![canonical.to_string_lossy().into_owned()],
+        lock: String::new(),
     })
 }
 
@@ -129,4 +141,17 @@ pub fn launch(ctx: &Ctx<'_>, pin: &Pin) -> Result<Launch, Refusal> {
         args: os_args(pin.args.iter().map(String::as_str)),
         container: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::owner_ok;
+
+    #[test]
+    fn only_this_user_or_root_may_own_a_pinned_binary() {
+        assert!(owner_ok(1000, 1000));
+        assert!(owner_ok(0, 1000));
+        assert!(!owner_ok(1001, 1000));
+        assert!(!owner_ok(65534, 1000));
+    }
 }

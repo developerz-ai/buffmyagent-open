@@ -54,7 +54,8 @@ async fn a_reused_pid_is_never_signalled() {
         .unwrap();
     let pid = bystander.pid();
     cleanup.session(pid);
-    assert!(until(Duration::from_secs(5), || in_session(pid).len() == 2).await);
+    // The trampoline, the program and its sleeper.
+    assert!(until(Duration::from_secs(5), || in_session(pid).len() == 3).await);
     let (.., start) = stat(pid).unwrap();
 
     let records = Records::new(&dir.path().join("runs"));
@@ -64,6 +65,7 @@ async fn a_reused_pid_is_never_signalled() {
         group: pid,
         start: start.saturating_sub(1),
         boot: bma_proc::records::boot_id(),
+        members: Vec::new(),
     };
     std::fs::create_dir_all(dir.path().join("runs")).unwrap();
     std::fs::write(
@@ -77,7 +79,7 @@ async fn a_reused_pid_is_never_signalled() {
     assert!(running(pid));
     assert_eq!(
         in_session(pid).len(),
-        2,
+        3,
         "nothing of the bystander was touched"
     );
     assert!(records.list().is_empty());
@@ -104,6 +106,7 @@ async fn a_record_of_another_boot_or_of_none_signals_nothing() {
             group: pid,
             start,
             boot: boot.map(str::to_owned),
+            members: vec![(pid, start)],
         };
         std::fs::write(
             runs.join(format!("{run}.json")),
@@ -121,6 +124,59 @@ async fn a_record_of_another_boot_or_of_none_signals_nothing() {
     assert!(running(pid), "a process of this boot was signalled");
     assert!(Records::new(&runs).list().is_empty());
     bystander.stop(bma_proc::StopMode::Kill).await;
+}
+
+/// The trampoline is gone: only recorded members whose start still matches are stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_without_its_trampoline_stops_only_what_it_recorded() {
+    let dir = scratch();
+    let mut cleanup = Cleanup::default();
+    let spawn = |name: &str| {
+        spawner()
+            .spawn(name, sh(dir.path(), name, "exec sleep 600"))
+            .unwrap()
+    };
+    let (recorded, other) = (spawn("recorded"), spawn("other"));
+    cleanup.session(recorded.pid());
+    cleanup.session(other.pid());
+    let program = |child: &bma_proc::Child| {
+        let mut found = None;
+        for pid in in_session(child.pid()) {
+            if pid != child.pid() {
+                found = Some(pid);
+            }
+        }
+        found
+    };
+    assert!(
+        until(Duration::from_secs(5), || program(&recorded).is_some()
+            && program(&other).is_some())
+        .await
+    );
+    let (mine, theirs) = (program(&recorded).unwrap(), program(&other).unwrap());
+    let (.., mine_start) = stat(mine).unwrap();
+    let runs = dir.path().join("runs");
+    std::fs::create_dir_all(&runs).unwrap();
+    let record = Record {
+        run: "left".into(),
+        // A trampoline whose pid now names the other run's trampoline (another start): neither
+        // it nor its session is matched.
+        pid: other.pid(),
+        group: other.pid(),
+        start: 1,
+        boot: bma_proc::records::boot_id(),
+        members: vec![(mine, mine_start), (theirs, 1)],
+    };
+    std::fs::write(runs.join("left.json"), serde_json::to_vec(&record).unwrap()).unwrap();
+    let recovered = Records::new(&runs).recover().await;
+    assert_eq!(recovered[0].stopped.survivors, 0, "{recovered:?}");
+    assert!(until(Duration::from_secs(5), || !running(mine)).await);
+    assert!(
+        running(theirs),
+        "a pid recorded with another start is not the run's"
+    );
+    other.stop(bma_proc::StopMode::Kill).await;
+    recorded.stop(bma_proc::StopMode::Kill).await;
 }
 
 #[test]

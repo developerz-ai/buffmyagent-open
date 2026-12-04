@@ -1,17 +1,19 @@
 //! `buffmyagent local add|remove <connection> [--host <host>]...`, `local list` and
 //! `local tls off|on <connection>`: what a person marks as on their own network, at this machine
-//! (`105/18`, `bma_egress::local`). A mark names its exact hosts: a call of the connection may
+//! (`105/18`, `bma_egress::local`). `add` asks the person at this machine first (`cmd::confirm`);
+//! `remove` only narrows and does not. A mark names its exact hosts: a call of the connection may
 //! reach a private or loopback address only when it dials one of them. The cloud has no message
 //! that writes `local.json`; this command is the only writer. The daemon reads the file on every
 //! call, so it may run or not.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use bma_egress::{LocalMarks, WriteError};
 use bma_types::{Code, ConnectionId};
 
 use crate::cmd::common::{layout, org_flag, out, pick_org, refused};
+use crate::cmd::confirm::{Confirm, Terminal};
 use crate::cmd::printable::say;
 use crate::{Command, Env, exit, usage};
 
@@ -76,6 +78,28 @@ fn connection_and_hosts(words: &[&str]) -> Option<(ConnectionId, Vec<String>)> {
     Some((id, hosts))
 }
 
+/// Adds the mark of `id` with `hosts` once a person at this machine confirmed what will be
+/// written (`cmd::confirm`): a mark widens what the helper may reach. Nothing is written when
+/// they did not.
+///
+/// # Errors
+///
+/// `X_HELPER_APPROVAL_REFUSED` when the write was not confirmed.
+pub(crate) fn add_confirmed(
+    dir: &Path,
+    id: ConnectionId,
+    hosts: &[String],
+    confirm: &dyn Confirm,
+) -> Result<Result<bool, WriteError>, Code> {
+    let mut what = vec![format!(
+        "{}: connection {id} marked local, on your own network",
+        bma_egress::LOCAL_FILE
+    )];
+    what.extend(hosts.iter().map(|host| format!("it may reach {host}")));
+    confirm.confirm(&what)?;
+    Ok(bma_egress::local::add(dir, id, hosts))
+}
+
 /// Runs `local`.
 pub async fn run(args: &[&str], env: &Env) -> i32 {
     let (org, rest) = org_flag(args);
@@ -93,6 +117,19 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             return exit::USAGE;
         }
     };
+    let hosts = marked
+        .as_ref()
+        .map_or(&[][..], |(_, hosts)| hosts.as_slice());
+    if hosts
+        .iter()
+        .any(|host| bma_egress::local::host(host).is_err())
+    {
+        say(
+            "buffmyagent: --host takes an exact name or address with no port, path or pattern: \
+             --host 127.0.0.1, --host nas.example.com, --host ::1",
+        );
+        return exit::USAGE;
+    }
     let dir = match enrolment_dir(env, org) {
         Ok(dir) => dir,
         Err(status) => return status,
@@ -100,7 +137,10 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
     let done = match (rest.as_slice(), marked) {
         (["list"], _) => return list(&LocalMarks::load(&dir)),
         (["add", ..], Some((id, hosts))) => {
-            let done = bma_egress::local::add(&dir, id, &hosts);
+            let done = match add_confirmed(&dir, id, &hosts, &Terminal::of(env)) {
+                Ok(done) => done,
+                Err(code) => return refused("the mark was not confirmed at this machine", code),
+            };
             if done.is_ok()
                 && LocalMarks::load(&dir)
                     .entries()
@@ -164,6 +204,35 @@ mod tests {
     use super::*;
 
     const A: &str = "0192f0c0-3333-7000-8000-000000000001";
+
+    struct Answer(bool);
+
+    impl Confirm for Answer {
+        fn confirm(&self, what: &[String]) -> Result<(), Code> {
+            assert!(what.iter().any(|line| line.contains("nas.example.com")));
+            if self.0 {
+                Ok(())
+            } else {
+                Err(Code::HelperApprovalRefused)
+            }
+        }
+    }
+
+    #[test]
+    fn a_mark_is_written_only_once_confirmed_at_the_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ConnectionId::from_str(A).unwrap();
+        let hosts = ["nas.example.com".to_owned()];
+        let refused = add_confirmed(dir.path(), id, &hosts, &Answer(false));
+        assert_eq!(refused.unwrap_err(), Code::HelperApprovalRefused);
+        assert!(!dir.path().join(bma_egress::LOCAL_FILE).exists());
+        assert!(
+            add_confirmed(dir.path(), id, &hosts, &Answer(true))
+                .unwrap()
+                .unwrap()
+        );
+        assert!(LocalMarks::load(dir.path()).is_marked_host(id, "nas.example.com"));
+    }
 
     #[test]
     fn add_takes_a_connection_and_repeated_hosts_only() {

@@ -185,3 +185,39 @@ async fn a_multi_line_secret_split_at_its_newline_is_still_redacted() {
     assert_eq!(joined(&items, Stream::Stdout), b"[redacted]\n");
     child.wait().await;
 }
+
+/// The pipes end only when every process holding them is gone (the trampoline holds none), and
+/// a kill of the run unblocks a reader.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_output_ends_with_its_last_holder_and_a_kill_unblocks_the_reader() {
+    let dir = scratch();
+    let mut cleanup = Cleanup::default();
+    let child = spawner()
+        .spawn(
+            "holder",
+            sh(dir.path(), "w", "echo first; sleep 600 & exit 0"),
+        )
+        .unwrap();
+    cleanup.session(child.pid());
+    let mut lines = child.lines().unwrap();
+    let first = lines.next().await.unwrap();
+    assert!(matches!(first, Output::Line { ref bytes, .. } if bytes.as_ref() == b"first"));
+    assert!(until(Duration::from_secs(5), || !child.program_running()).await);
+    let pending = tokio::time::timeout(Duration::from_millis(300), lines.next()).await;
+    assert!(pending.is_err(), "the sleeper still holds the pipe");
+    assert_eq!(child.stop(bma_proc::StopMode::Kill).await.survivors, 0);
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        while lines.next().await.is_some() {}
+    })
+    .await;
+    assert!(ended.is_ok(), "the kill unblocked the reader");
+
+    // Nothing left behind: the output ends as the program does.
+    let child = spawner()
+        .spawn("plain", sh(dir.path(), "x", "echo only"))
+        .unwrap();
+    cleanup.session(child.pid());
+    let lines = child.lines().unwrap();
+    let all = tokio::time::timeout(Duration::from_secs(5), collect(lines)).await;
+    assert!(all.is_ok());
+}

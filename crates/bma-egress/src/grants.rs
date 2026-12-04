@@ -14,7 +14,7 @@ use std::path::Path;
 use bma_types::ConnectionId;
 use serde::{Deserialize, Serialize};
 
-use crate::store::{WriteError, read_bounded, write_atomic};
+use crate::store::{WriteError, locked, read_bounded, write_atomic};
 
 /// The file name inside the enrolment's directory.
 pub const GRANTS_FILE: &str = "grants.json";
@@ -81,12 +81,17 @@ impl Grants {
     }
 }
 
-/// Turns the switch of `connection` on or off. `false` when it already was.
+/// Turns the switch of `connection` on or off, holding `grants.json.lock`. `false` when it
+/// already was.
 ///
 /// # Errors
 ///
 /// The file does not read (it is never clobbered), or the disk refused.
 pub fn set(dir: &Path, connection: ConnectionId, on: bool) -> Result<bool, WriteError> {
+    locked(dir, GRANTS_FILE, || set_unlocked(dir, connection, on))
+}
+
+fn set_unlocked(dir: &Path, connection: ConnectionId, on: bool) -> Result<bool, WriteError> {
     let mut file = match read(&dir.join(GRANTS_FILE)) {
         Ok(found) => found.unwrap_or_default(),
         Err(()) => return Err(WriteError::Unreadable),

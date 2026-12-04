@@ -1,7 +1,9 @@
 //! The writers of `stdio.json`, for `buffmyagent stdio` at the machine only: no message type
 //! reaches them. Each reads the file, changes one thing, and writes it whole by atomic rename
 //! (a new file, mode 0600, synced, then renamed over the old one). A file that does not read is
-//! never clobbered; a value that is not valid is never written.
+//! never clobbered; a value that is not valid is never written. The read, the edit and the write
+//! run under an exclusive lock on `.stdio.json.lock` beside it, so two writers at once never lose
+//! each other's change (a removed approval never comes back).
 
 use std::fs::OpenOptions;
 use std::io::{self, Write};
@@ -10,7 +12,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use bma_types::ConnectionId;
 
-use crate::env::allowed_name;
 use crate::local::{Approval, File, STDIO_FILE, read};
 use crate::pin::Runner;
 
@@ -29,6 +30,15 @@ pub enum WriteError {
 }
 
 fn change(dir: &Path, edit: impl FnOnce(&mut File) -> bool) -> Result<bool, WriteError> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let lock = options.open(dir.join(format!(".{STDIO_FILE}.lock")))?;
+    lock.lock()?;
     let mut file = read(dir)
         .map_err(|()| WriteError::Unreadable)?
         .unwrap_or_default();
@@ -65,9 +75,7 @@ pub fn set_runner(dir: &Path, runner: Runner, on: bool) -> Result<bool, WriteErr
 /// [`WriteError::Invalid`] for a pin that is not exact, an argument the pin refuses, or a
 /// variable name a server may not be given; else [`WriteError`].
 pub fn add_pin(dir: &Path, approval: &Approval) -> Result<bool, WriteError> {
-    approval.pin().map_err(|_| WriteError::Invalid)?;
-    let names = approval.names();
-    if names.len() != approval.env.len() || !names.iter().all(|name| allowed_name(name)) {
+    if !approval.valid() {
         return Err(WriteError::Invalid);
     }
     change(dir, |file| {
@@ -76,6 +84,41 @@ pub fn add_pin(dir: &Path, approval: &Approval) -> Result<bool, WriteError> {
         }
         file.pins.push(approval.clone());
         true
+    })
+}
+
+/// Lists `registry` (`host[:port]`, as an image names it) as a docker registry on the person's
+/// network that a pin may name. `false` when it already was.
+///
+/// # Errors
+///
+/// [`WriteError::Invalid`] for a value that is not a registry part; else [`WriteError`].
+pub fn add_registry(dir: &Path, registry: &str) -> Result<bool, WriteError> {
+    let probe = format!("{registry}/x/y");
+    if crate::names::docker_registry(&probe) != Some(registry)
+        || !crate::names::is_docker_image(&probe)
+    {
+        return Err(WriteError::Invalid);
+    }
+    change(dir, |file| {
+        if file.registries.iter().any(|listed| listed == registry) {
+            return false;
+        }
+        file.registries.push(registry.to_owned());
+        true
+    })
+}
+
+/// Stops listing `registry`. `false` when it was not listed.
+///
+/// # Errors
+///
+/// [`WriteError`].
+pub fn remove_registry(dir: &Path, registry: &str) -> Result<bool, WriteError> {
+    change(dir, |file| {
+        let before = file.registries.len();
+        file.registries.retain(|listed| listed != registry);
+        file.registries.len() != before
     })
 }
 

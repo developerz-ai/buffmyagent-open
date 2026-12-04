@@ -1,132 +1,173 @@
-//! The helper as the child subreaper (Linux): a process of a run whose leader exits is
-//! re-parented to the helper, never to `init`, so it can still be found, stopped and reaped.
+//! The helper as the backstop child subreaper (Linux).
 //!
-//! While the leader lives it is the run's subreaper (the trampoline): every descendant that
-//! loses its parent goes to it and stays a descendant. When the leader itself exits, its
-//! children (an escapee that called `setsid()` among them) go to the helper. The run claims them
-//! there ([`claim`]): a child of the helper that is not a run leader, not in the helper's own
-//! session (the helper's direct children, `op` or `bws`, are), not claimed by another run, and
-//! started after this run's leader. A claimed process is a member of the run for good: the
-//! tracker follows it and its descendants, a stop reaches it, and once it exits the helper reaps
-//! it ([`reap`]).
+//! Each run's trampoline is its own subreaper for the run's whole life ([`crate::trampoline`]),
+//! so a run's processes never reach the helper while the trampoline lives. Only when a
+//! trampoline is killed by something other than the helper do its children come here. The
+//! helper never claims them for a run (they may be any run's): the run follows what it recorded
+//! and reports itself lost when something may be missing ([`crate::group`]), and the helper
+//! [`sweep`]s: a child of the helper that has stayed a zombie for [`ZOMBIE_GRACE`] and is not a
+//! run's trampoline is reaped. The grace leaves every process the helper started itself to the
+//! code that waits for it (each of those waits is bounded well below it).
 //!
-//! Residual, stated: an orphan of something else the helper started (a CLI's own background
-//! process that left the helper's session) that is adopted while a run's leader is exiting, and
-//! started after that run, is claimed by that run and stopped with it. Two runs whose leaders
-//! exit at the same instant may claim each other's escapees: each escapee is still claimed, by
-//! one run, and stopped with it; none is missed.
+//! Locks: [`registry`] holds the trampolines' pids only, and no `/proc` walk or spawn runs under
+//! it. A trampoline's pid is removed in the same critical section as its reap, so a pid reused
+//! after that reap is never mistaken for it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
-
-use crate::group::Member;
+use std::time::{Duration, Instant};
 
 static ON: AtomicBool = AtomicBool::new(false);
-static REGISTRY: Mutex<Registry> = Mutex::new(Registry::new());
+static LEADERS: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
 
-/// Run leaders this process started, and adopted processes a run claimed.
-pub(crate) struct Registry {
-    leaders: BTreeSet<i32>,
-    claimed: BTreeMap<i32, u64>,
-}
+/// How long a zombie child of the helper may wait for its own reaper before the helper reaps it.
+pub const ZOMBIE_GRACE: Duration = Duration::from_secs(60);
+/// How often the helper looks for zombie children.
+const SWEEP_EVERY: Duration = Duration::from_secs(10);
 
-impl Registry {
-    const fn new() -> Self {
-        Self {
-            leaders: BTreeSet::new(),
-            claimed: BTreeMap::new(),
-        }
-    }
-
-    /// `pid` is a run leader: never claimed, never reaped here (its own thread reaps it).
-    pub(crate) fn leader(&mut self, pid: i32) {
-        self.leaders.insert(pid);
-    }
-}
-
-/// The registry, held across a leader's spawn so a claim never sees it unregistered.
-pub(crate) fn registry() -> MutexGuard<'static, Registry> {
-    match REGISTRY.lock() {
+/// The trampolines this process started and has not reaped yet.
+pub(crate) fn registry() -> MutexGuard<'static, BTreeSet<i32>> {
+    match LEADERS.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     }
 }
 
-/// Makes this process the child subreaper (Linux). The daemon calls it once at start; a test
-/// process may too. `false` where the system has none: an escapee whose leader exited is then
-/// re-parented to `init` and not found (owner-blocked: macOS).
+/// True once [`adopt_orphans`] made this process the subreaper.
+pub(crate) fn on() -> bool {
+    ON.load(Ordering::SeqCst)
+}
+
+/// Makes this process the backstop child subreaper (Linux) and starts its sweep. The daemon
+/// calls it once at start; a test process may too. `false` where the system has none: the
+/// children of a killed trampoline then go to `init`, and the run reports itself lost.
 #[must_use]
 pub fn adopt_orphans() -> bool {
     #[cfg(target_os = "linux")]
     let on = rustix::process::set_child_subreaper(Some(rustix::process::getpid())).is_ok();
     #[cfg(not(target_os = "linux"))]
     let on = false;
-    if on {
-        ON.store(true, Ordering::SeqCst);
+    if on && !ON.swap(true, Ordering::SeqCst) {
+        let started = std::thread::Builder::new()
+            .name("bma-proc-orphans".into())
+            .spawn(|| {
+                let mut zombies = HashMap::new();
+                loop {
+                    std::thread::sleep(SWEEP_EVERY);
+                    sweep(&mut zombies, Instant::now());
+                }
+            });
+        if started.is_err() {
+            tracing::warn!("no thread to reap orphans: a killed run's processes stay zombies");
+        }
     }
     on
 }
 
-/// The leader `pid` was reaped.
-pub(crate) fn leader_gone(pid: i32) {
-    registry().leaders.remove(&pid);
-}
-
-/// Claims the helper's adopted children that started at `floor` or later (module docs).
+/// True when a child of this process may belong to a run whose trampoline was killed: a live
+/// child outside this process's own session that is not a trampoline and not in `known`.
+/// Without the subreaper role nothing is seen here, and the answer is `true`.
 #[cfg(target_os = "linux")]
-pub(crate) fn claim(floor: u64) -> Vec<Member> {
-    if !ON.load(Ordering::SeqCst) {
-        return Vec::new();
+pub(crate) fn unknown_children(known: &[(i32, u64)]) -> bool {
+    if !on() {
+        return true;
     }
     let me = rustix::process::getpid().as_raw_nonzero().get();
-    let Some(own_session) = crate::procfs::stat(me).map(|stat| stat.session) else {
-        return Vec::new();
+    let Some(own) = crate::procfs::stat(me).map(|stat| stat.session) else {
+        return true;
     };
-    let mut registry = registry();
-    let fresh: Vec<Member> = crate::procfs::table()
-        .into_iter()
-        .filter(|stat| {
-            stat.ppid == me
-                && !stat.dead
-                && stat.session != own_session
-                && stat.start >= floor
-                && !registry.leaders.contains(&stat.pid)
-                && registry.claimed.get(&stat.pid) != Some(&stat.start)
-        })
-        .map(|stat| Member {
-            pid: stat.pid,
-            start: stat.start,
-        })
-        .collect();
-    for member in &fresh {
-        registry.claimed.insert(member.pid, member.start);
-    }
-    fresh
+    let table = crate::procfs::table();
+    let leaders = registry().clone();
+    table.iter().any(|stat| {
+        stat.ppid == me
+            && !stat.dead
+            && stat.session != own
+            && !leaders.contains(&stat.pid)
+            && !known.contains(&(stat.pid, stat.start))
+    })
 }
 
-/// Reaps every claimed process of `members` that exited: a zombie child of this process that is
-/// not a leader. Returns how many were reaped.
+/// One sweep: reaps every zombie child that is not a trampoline and was a zombie, with the same
+/// start, for [`ZOMBIE_GRACE`]. `zombies` carries when each was first seen. Answers how many.
 #[cfg(target_os = "linux")]
-pub(crate) fn reap(members: &HashMap<i32, u64>) -> usize {
+pub(crate) fn sweep(zombies: &mut HashMap<(i32, u64), Instant>, now: Instant) -> usize {
     use rustix::process::{Pid, WaitOptions, waitpid};
     let me = rustix::process::getpid().as_raw_nonzero().get();
-    let mut registry = registry();
+    let found: Vec<(i32, u64)> = crate::procfs::table()
+        .into_iter()
+        .filter(|stat| stat.ppid == me && stat.dead)
+        .map(|stat| (stat.pid, stat.start))
+        .collect();
+    zombies.retain(|key, _| found.contains(key));
     let mut reaped = 0;
-    for (pid, start) in members {
-        let ours = registry.claimed.get(pid) == Some(start) && !registry.leaders.contains(pid);
-        let zombie = crate::procfs::stat(*pid)
-            .is_some_and(|stat| stat.start == *start && stat.dead && stat.ppid == me);
-        if !(ours && zombie) {
+    for key in found {
+        let since = *zombies.entry(key).or_insert(now);
+        if now.duration_since(since) < ZOMBIE_GRACE {
             continue;
         }
-        let Some(raw) = Pid::from_raw(*pid) else {
+        let leaders = registry();
+        let same = crate::procfs::stat(key.0).is_some_and(|stat| stat.start == key.1);
+        if leaders.contains(&key.0) || !same {
             continue;
-        };
-        if matches!(waitpid(Some(raw), WaitOptions::NOHANG), Ok(Some(_))) {
-            registry.claimed.remove(pid);
+        }
+        if let Some(pid) = Pid::from_raw(key.0)
+            && matches!(waitpid(Some(pid), WaitOptions::NOHANG), Ok(Some(_)))
+        {
+            zombies.remove(&key);
             reaped += 1;
         }
     }
     reaped
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn sweep(_zombies: &mut HashMap<(i32, u64), Instant>, _now: Instant) -> usize {
+    0
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn a_zombie_child_no_one_waits_for_is_reaped_after_the_grace() {
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        // Nobody will wait for it: it stays a zombie child of this process.
+        drop(child);
+        let zombie = || crate::procfs::stat(pid).is_some_and(|stat| stat.dead);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !zombie() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(zombie());
+        let mut seen = HashMap::new();
+        let now = Instant::now();
+        sweep(&mut seen, now);
+        assert!(zombie(), "within the grace it is left to its own reaper");
+        sweep(&mut seen, now + ZOMBIE_GRACE);
+        assert!(crate::procfs::stat(pid).is_none(), "reaped");
+        // A trampoline is never swept, however long it waits.
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let pid = i32::try_from(child.id()).unwrap();
+        drop(child);
+        registry().insert(pid);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !crate::procfs::stat(pid).is_some_and(|s| s.dead) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        sweep(&mut seen, now);
+        sweep(&mut seen, now + ZOMBIE_GRACE);
+        assert!(
+            crate::procfs::stat(pid).is_some(),
+            "a trampoline is its own thread's"
+        );
+        registry().remove(&pid);
+        let _ = rustix::process::waitpid(
+            rustix::process::Pid::from_raw(pid),
+            rustix::process::WaitOptions::empty(),
+        );
+    }
 }

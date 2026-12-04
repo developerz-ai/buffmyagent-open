@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use bma_broker::Refusal;
 use bma_proc::StopMode;
-use bma_types::{Code, ConnectionId};
+use bma_types::{Code, ConnectionId, ItemId};
 
 use crate::config::{Clock, PoolLimits};
 use crate::pin::Pin;
@@ -47,6 +47,9 @@ pub(crate) struct State {
     pub(crate) last_used: Duration,
 }
 
+/// The number of the latest eviction, and the latest ones with their items.
+pub(crate) type Evictions = (u64, std::collections::VecDeque<(u64, Vec<ItemId>)>);
+
 /// One key's slot. A stop that forgets the slot retires it, so a start still running in it
 /// stops its server instead of publishing it where nothing would reach it again.
 #[derive(Default)]
@@ -65,6 +68,8 @@ pub struct Pool {
     /// Stopped servers something of survived (a process, a container): kept, with their pool
     /// place, until a later stop finds nothing left.
     pub(crate) survivors: Mutex<Vec<Arc<Server>>>,
+    /// Evictions, numbered: a start compares the number it began at with what came after.
+    pub(crate) evictions: Mutex<Evictions>,
 }
 
 fn busy(cause: &'static str, wait: Duration) -> Refusal {
@@ -85,6 +90,7 @@ impl Pool {
             every: Arc::new(Mutex::new(Vec::new())),
             places: Arc::new(AtomicUsize::new(0)),
             survivors: Mutex::new(Vec::new()),
+            evictions: Mutex::new((0, std::collections::VecDeque::new())),
         }
     }
 

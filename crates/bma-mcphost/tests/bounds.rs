@@ -23,7 +23,11 @@ async fn a_server_that_floods_requests_is_marked_broken_and_stopped() {
         )
         .await
         .unwrap_err();
-    assert_eq!(refused.code, Code::HostUnreachable, "{refused:?}");
+    assert_eq!(
+        (refused.code, refused.cause.as_deref()),
+        (Code::HelperOffline, Some("outcome_unknown")),
+        "the call was written before the flood"
+    );
     let pid = world.mcp.servers()[0].pid();
     assert!(!world.mcp.servers()[0].alive());
     assert!(

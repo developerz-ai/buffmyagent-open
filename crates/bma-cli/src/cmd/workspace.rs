@@ -158,6 +158,7 @@ mod tests {
             state_dir: root.join("state"),
             daemon_socket: root.join("none.sock"),
             home: None,
+            in_run: false,
         }
     }
 
@@ -212,6 +213,7 @@ mod tests {
         let home = root.join("code");
         let env = Env {
             home: Some(home.clone()),
+            in_run: false,
             ..env(&root)
         };
         assert_eq!(

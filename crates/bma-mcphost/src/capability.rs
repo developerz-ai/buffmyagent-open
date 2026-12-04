@@ -2,7 +2,7 @@
 //!
 //! | Message | Answer |
 //! |---|---|
-//! | `mcp.resolve` | `name`, `version`, `integrity`, `integrities`, `bins`. Nothing the package ships runs |
+//! | `mcp.resolve` | `name`, `version`, `integrity`, `integrities`, `bins`, `lock` (the full lock's digest, `npx`/`uvx`). Nothing the package ships runs |
 //! | `mcp.list` | `tools` (as data), `tools_sha256`, `flags: ["untrusted_content"]` |
 //! | `mcp.call` | `content` inline or `handle` and `bytes`, `is_error`, `omitted`, `flags` |
 //! | `mcp.stop` | `stopped`, `survivors` |
@@ -34,14 +34,14 @@ use crate::tools::{self, Sink};
 pub const RUNNERS: &[&str] = &["node", "uv", "docker"];
 
 impl McpHost {
-    async fn resolve(&self, body: Json) -> Result<Json, Refusal> {
+    async fn resolve(&self, ctx: &Ctx<'_>, body: Json) -> Result<Json, Refusal> {
         let inner = self.inner()?;
         let body: ResolveBody = parse(body)?;
         crate::owner::admit_resolve(&self.scope, &body.actor)?;
         let local = Local::load(&self.scope.dirs.enrolment)?;
-        local.runner(body.runner)?;
+        local.resolvable(body.runner, &body.package)?;
         let resolved = runners::resolve(
-            &inner.ctx(&local),
+            &inner.ctx(&local, &ctx.cancel),
             body.runner,
             &body.package,
             &body.version,
@@ -53,6 +53,7 @@ impl McpHost {
             "integrity": resolved.integrity,
             "integrities": resolved.integrities,
             "bins": resolved.bins,
+            "lock": resolved.lock,
         });
         Ok(object(out))
     }
@@ -174,8 +175,13 @@ async fn detect(inner: Arc<Inner>) -> Vec<String> {
         };
         let version = async {
             let work = fresh_dir(&inner.scratch, "probe")?;
+            let how = crate::command::How {
+                spawner: &inner.spawner,
+                commands: &inner.commands,
+                cancel: bma_capability::Cancel::never(),
+            };
             let ran = run(
-                &inner.spawner,
+                &how,
                 program,
                 vec!["--version".into()],
                 base(&inner.config, work.path())?,
@@ -233,7 +239,7 @@ impl Capability for McpHost {
     ) -> BoxFuture<'a, Result<Json, Refusal>> {
         Box::pin(async move {
             match t {
-                "mcp.resolve" => self.resolve(body).await,
+                "mcp.resolve" => self.resolve(ctx, body).await,
                 "mcp.list" => self.list(ctx, body).await,
                 "mcp.call" => self.call(ctx, body).await,
                 "mcp.stop" => self.stop_message(body).await,
@@ -249,9 +255,9 @@ impl Capability for McpHost {
             };
             match reason {
                 Shutdown::Evict(items) => inner.pool.evict(items).await,
-                Shutdown::Exit => inner.pool.kill(&KillScope::All).await,
+                Shutdown::Exit => inner.kill(&KillScope::All).await,
                 // A project or run kill stops only the servers that served it.
-                Shutdown::Kill(scope) => inner.pool.kill(scope).await,
+                Shutdown::Kill(scope) => inner.kill(scope).await,
             }
         })
     }

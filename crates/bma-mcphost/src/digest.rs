@@ -7,12 +7,14 @@
 //! ```json
 //! { "v": 1, "runner": "npx", "package": "...", "version": "...", "integrity": "...",
 //!   "args": ["..."], "install_scripts": false,
-//!   "env": [{ "name": "A", "value_sha256": "<hex of the literal>" }, { "name": "B", "secret": true }] }
+//!   "env": [{ "name": "A", "value_sha256": "<hex of the literal>" },
+//!           { "name": "B", "secret": true, "item": "<sealed item uuid>" }] }
 //! ```
 //!
-//! with every field exactly as the message carries it and `env` sorted by name. A literal enters
-//! only as its hash; a secret only as its name. The cloud builds the same text from the row it
-//! sends.
+//! with every field exactly as the message carries it and `env` sorted by name ([`crate::var`]).
+//! A literal enters only as its hash; a secret as its name and the sealed item it is (not the
+//! item's version, so a rotation keeps an approval in progress valid). The cloud builds the same
+//! text from the row it sends.
 
 use bma_broker::Refusal;
 use bma_canon::{canonicalize_to_bytes, parse_json_text};
@@ -21,6 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::message::ServerSpec;
+use crate::var::Var;
 
 /// The hex digest of `server`.
 ///
@@ -31,13 +34,7 @@ pub fn server_digest(server: &ServerSpec) -> Result<String, Refusal> {
     let mut env: Vec<Value> = server
         .env
         .iter()
-        .map(|entry| match &entry.value {
-            Some(value) => json!({
-                "name": entry.name,
-                "value_sha256": hex::encode(Sha256::digest(value.as_bytes())),
-            }),
-            None => json!({ "name": entry.name, "secret": true }),
-        })
+        .map(|entry| Var::of(entry).digest_entry())
         .collect();
     env.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     let text = json!({

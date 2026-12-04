@@ -35,6 +35,7 @@ fn env() -> (tempfile::TempDir, Env) {
         state_dir: dir.path().join("state"),
         daemon_socket: dir.path().join("no-daemon.sock"),
         home: None,
+        in_run: false,
     };
     (dir, env)
 }

@@ -4,22 +4,28 @@
 //! NAS or internal services, and only the person knows which private hosts they meant to expose.
 //! So a mark names its exact hosts: a connection marked with none reaches no private address.
 //!
-//! A file that does not read is never overwritten: the person fixes or removes it first.
+//! A file that does not read is never overwritten: the person fixes or removes it first. Each
+//! edit holds `local.json.lock`, so two commands at once never lose a change.
 
 use std::path::Path;
 
 use bma_types::ConnectionId;
 
 use crate::marks::{Entry, File, LOCAL_FILE, read};
-use crate::store::{WriteError, host_text, write_atomic};
+use crate::store::{WriteError, host_text, locked, write_atomic};
 
-/// An exact host as a mark holds it: lower case, no pattern, no port, no path.
+/// An exact host as a mark holds it: lower case, no pattern, no port, no path. A `:` is kept
+/// only in an IPv6 address: `127.0.0.1:5432` would be saved and never match a dial.
 ///
 /// # Errors
 ///
-/// [`WriteError::Invalid`] for anything else (a URL, `*.example.com`, a space).
+/// [`WriteError::Invalid`] for anything else (a URL, `*.example.com`, a space, a port).
 pub fn host(text: &str) -> Result<String, WriteError> {
-    host_text(text).ok_or(WriteError::Invalid)
+    let host = host_text(text).ok_or(WriteError::Invalid)?;
+    if host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err() {
+        return Err(WriteError::Invalid);
+    }
+    Ok(host)
 }
 
 fn load(dir: &Path) -> Result<File, WriteError> {
@@ -48,6 +54,14 @@ fn checked(hosts: &[String]) -> Result<Vec<String>, WriteError> {
 /// [`WriteError::Invalid`] for a host that is not exact; the file does not read, or the disk
 /// refused.
 pub fn add(dir: &Path, connection: ConnectionId, hosts: &[String]) -> Result<bool, WriteError> {
+    locked(dir, LOCAL_FILE, || add_unlocked(dir, connection, hosts))
+}
+
+fn add_unlocked(
+    dir: &Path,
+    connection: ConnectionId,
+    hosts: &[String],
+) -> Result<bool, WriteError> {
     let hosts = checked(hosts)?;
     let mut file = load(dir)?;
     let mut changed = false;
@@ -84,6 +98,14 @@ pub fn add(dir: &Path, connection: ConnectionId, hosts: &[String]) -> Result<boo
 /// [`WriteError::Invalid`] for a host that is not exact; the file does not read, or the disk
 /// refused.
 pub fn remove(dir: &Path, connection: ConnectionId, hosts: &[String]) -> Result<bool, WriteError> {
+    locked(dir, LOCAL_FILE, || remove_unlocked(dir, connection, hosts))
+}
+
+fn remove_unlocked(
+    dir: &Path,
+    connection: ConnectionId,
+    hosts: &[String],
+) -> Result<bool, WriteError> {
     let hosts = checked(hosts)?;
     let mut file = load(dir)?;
     let count = |file: &File| {
@@ -115,6 +137,10 @@ pub fn remove(dir: &Path, connection: ConnectionId, hosts: &[String]) -> Result<
 /// [`WriteError::Invalid`] when the connection is not marked local; the file does not read, or
 /// the disk refused.
 pub fn set_no_tls(dir: &Path, connection: ConnectionId, on: bool) -> Result<bool, WriteError> {
+    locked(dir, LOCAL_FILE, || set_no_tls_unlocked(dir, connection, on))
+}
+
+fn set_no_tls_unlocked(dir: &Path, connection: ConnectionId, on: bool) -> Result<bool, WriteError> {
     let mut file = load(dir)?;
     if on && !file.connections.iter().any(|entry| entry.id == connection) {
         return Err(WriteError::Invalid);

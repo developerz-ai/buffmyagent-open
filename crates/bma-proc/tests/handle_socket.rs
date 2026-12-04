@@ -57,7 +57,7 @@ async fn a_handle_from_another_run_or_another_user_is_refused() {
     cleanup.session(run_b.pid());
     for run in [&run_a, &run_b] {
         let pid = run.pid();
-        assert!(until(Duration::from_secs(5), || in_session(pid).len() == 2).await);
+        assert!(until(Duration::from_secs(5), || in_session(pid).len() == 3).await);
     }
     let handle_a = handle_of(run_a.pid());
     let handle_b = handle_of(run_b.pid());

@@ -43,6 +43,10 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 tracing = { workspace = true }
 
+# The owner of a pinned `binary` is compared with this user (`getuid`).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
 [dev-dependencies]
 bma-mcphost = { workspace = true, features = ["test-trampoline"] }
 rustix = { workspace = true, features = ["process"] }

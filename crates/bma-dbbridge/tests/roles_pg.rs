@@ -1,6 +1,6 @@
 //! `db role postgres` on a real server: the role its statement creates, which holds only a
-//! SCRAM-SHA-256 verifier, signs in with the password printed on its own line, and the server
-//! never saw that password.
+//! SCRAM-SHA-256 verifier, signs in with the password printed on stderr, and the server never
+//! saw that password.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -16,17 +16,17 @@ async fn the_printed_verifier_signs_in_with_the_printed_password() {
     let Some(mut pg) = admin::pg().await else {
         return;
     };
-    let text = bma_dbbridge::roles::statements(Dialect::Postgres).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
+    let roles = bma_dbbridge::roles::roles(Dialect::Postgres).unwrap();
+    let lines: Vec<&str> = roles.statements.lines().collect();
     let create = lines
         .iter()
         .find(|line| line.starts_with("CREATE ROLE agent_read LOGIN PASSWORD 'SCRAM-SHA-256$"))
         .unwrap();
-    let at = lines
-        .iter()
-        .position(|line| *line == "-- agent_read:")
+    let password = roles
+        .passwords
+        .lines()
+        .find_map(|line| line.strip_prefix("agent_read: "))
         .unwrap();
-    let password = lines[at + 1];
     assert!(!create.contains(password));
     let role = sql::unique("bma_scram");
     pg.exec(&create.replace("agent_read", &role)).await;

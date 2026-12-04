@@ -161,3 +161,31 @@ pub fn is_docker_image(image: &str) -> bool {
     };
     first_ok && rest.iter().all(|part| image_part(part))
 }
+
+/// The registry part of a docker image (`host[:port]` before the first `/`), as docker reads it:
+/// a first part with a `.` or a `:`, or `localhost`. `None` for Docker Hub.
+#[must_use]
+pub fn docker_registry(image: &str) -> Option<&str> {
+    let (first, _) = image.split_once('/')?;
+    let host = first.split_once(':').map_or(first, |(host, _)| host);
+    (first.contains(['.', ':']) || host == "localhost").then_some(first)
+}
+
+/// A registry on the person's own network: `localhost`, an IP literal, a single label, or a
+/// `.local`, `.internal`, `.localhost`, `.lan` or `.home.arpa` name. Docker would dial it from
+/// this machine, so only a registry the person listed here may be named.
+#[must_use]
+pub fn is_private_registry(registry: &str) -> bool {
+    let host = registry.trim_start_matches('[');
+    let host = match host.split_once(']') {
+        Some((literal, _)) => literal,
+        None => host.split_once(':').map_or(host, |(host, _)| host),
+    };
+    let host = host.to_ascii_lowercase();
+    host.parse::<std::net::IpAddr>().is_ok()
+        || host == "localhost"
+        || !host.contains('.')
+        || [".local", ".internal", ".localhost", ".lan", ".home.arpa"]
+            .iter()
+            .any(|suffix| host.ends_with(suffix))
+}

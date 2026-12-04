@@ -17,11 +17,19 @@
 //!   crate. A text check: it finds a `.claude` literal, `claude` in any string literal (a path
 //!   built by `concat!` or `format!`) and the listed APIs, not a path assembled from bytes or
 //!   read from input. Review covers the rest.
-//! - No library code under `crates/` reads the environment or the arguments (`std::env`): the
-//!   binaries under `bins/` read them and pass values in. The test trampolines are listed.
+//! - No library code under `crates/` names `std::env` (but `std::env::consts`), however it is
+//!   imported: the binaries under `bins/` read the environment and the arguments and pass
+//!   values in. Test items (`#[cfg(test)]`, anywhere in a file) are exempt; the test
+//!   trampolines are listed.
+//!
+//! The text rules read source through `tests/support/lex.rs`: literals apart from code (a `'"'`
+//! never flips them), comments dropped.
 //!
 //! Each rule is a function, tested on a planted case before it is run on the workspace: a rule
 //! that stopped matching would otherwise pass everything.
+
+#[path = "support/lex.rs"]
+mod lex;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -537,28 +545,18 @@ const CREATE_APIS: &[&str] = &[
     "OFlags::CREATE",
 ];
 
-/// Source text without comments: a line whose first token is `//` (doc comments included) is
-/// dropped, and a line is cut at ` // `. A doc comment may name `.claude`.
-fn code_of(text: &str) -> String {
-    text.lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .map(|line| line.split(" // ").next().unwrap_or(line))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// True when code names a `.claude` path: `.claude` not followed by an identifier character or
-/// `(`, so `self.claude()` and `.claude_dir` are not paths; or a string literal holds `claude`
-/// in any case (`concat!(".", "claude")`, `format!(".{}", "Claude")`).
-fn names_claude_path(code: &str) -> bool {
+/// True when source names a `.claude` path: `.claude` in code not followed by an identifier
+/// character or `(` (so `self.claude()` and `.claude_dir` are not paths), or a string literal
+/// holding `claude` in any case (`concat!(".", "claude")`, `format!(".{}", "Claude")`).
+fn names_claude_path(source: &lex::Split) -> bool {
+    let code = &source.code;
     let dotted = code.match_indices(".claude").any(|(at, word)| {
         let next = code[at + word.len()..].chars().next();
         !next.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '(')
     });
-    let in_literal = code
-        .split('"')
-        .skip(1)
-        .step_by(2)
+    let in_literal = source
+        .literals
+        .iter()
         .any(|literal| literal.to_ascii_lowercase().contains("claude"));
     dotted || in_literal
 }
@@ -579,13 +577,21 @@ fn claude_writers(root: &Path) -> Vec<String> {
             }
             let mut sources = Vec::new();
             files_under(&dir.join("src"), &mut sources);
-            let code: String = sources
+            let mut source = lex::Split {
+                code: String::new(),
+                literals: Vec::new(),
+            };
+            for path in sources
                 .iter()
                 .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
-                .map(|path| code_of(&fs::read_to_string(path).unwrap()))
-                .collect::<Vec<_>>()
-                .join("\n");
-            if names_claude_path(&code) && CREATE_APIS.iter().any(|api| code.contains(api)) {
+            {
+                let one = lex::split(&fs::read_to_string(path).unwrap());
+                source.code.push_str(&one.code);
+                source.code.push('\n');
+                source.literals.extend(one.literals);
+            }
+            let code = &source.code;
+            if names_claude_path(&source) && CREATE_APIS.iter().any(|api| code.contains(api)) {
                 let name = dir.file_name().unwrap().to_string_lossy();
                 found.push(format!("{top}/{name}"));
             }
@@ -645,6 +651,20 @@ fn a_planted_claude_writer_is_found() {
             "crates/mkdir/src/lib.rs",
             "fn k() { rustix::fs::mkdir(\"/h/.claude/skills\", m); }\n",
         ),
+        // A `'"'` before the path: a naive split by quotes pairs them wrongly and misses it.
+        (
+            "crates/quote/src/lib.rs",
+            "fn q(d: &Path) { let c = '\"'; fs::write(d.join(concat!(\".\", \"claude\")), b\"\"); }\n",
+        ),
+        // ... and the same split would flag this one, which names no such path.
+        (
+            "crates/unquoted/src/lib.rs",
+            "fn u() { let c = '\"'; fs::write(p, b\"x\"); let claude = 1; }\n",
+        ),
+        (
+            "crates/raw/src/lib.rs",
+            "fn r() { fs::write(r#\"/h/.claude/agents/a.md\"#, b\"\"); }\n",
+        ),
     ] {
         let path = dir.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -661,6 +681,8 @@ fn a_planted_claude_writer_is_found() {
             "crates/direct",
             "crates/formatted",
             "crates/mkdir",
+            "crates/quote",
+            "crates/raw",
             "crates/split",
         ]
     );
@@ -684,11 +706,24 @@ const ENV_READERS: &[&str] = &[
     "crates/bma-mcphost/src/bin/bma-mcphost-trampoline.rs",
     "crates/bma-proc/src/bin/bma-proc-trampoline.rs",
 ];
-const ENV_READS: &[&str] = &["env::var", "env::args", "env::vars", "var_os(", "args_os("];
+/// True when `code` (test items removed) names `std::env` but its constants: a path, a `use`
+/// (an alias included) or a `std::{..., env, ...}` group.
+fn reads_env(code: &str) -> bool {
+    let code = code.replace("std::env::consts", "");
+    if code.contains("std::env") {
+        return true;
+    }
+    code.match_indices("std::{").any(|(at, open)| {
+        let group = &code[at + open.len()..];
+        let group = &group[..group.find('}').unwrap_or(group.len())];
+        group
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word == "env")
+    })
+}
 
-/// Files under `root/crates/*/src` (relative, `/`-separated) whose code before any
-/// `#[cfg(test)]` reads the environment or the arguments, and that are not listed. A file named
-/// `*_tests.rs` is test code.
+/// Files under `root/crates/*/src` (relative, `/`-separated) that read the environment outside
+/// their test items and are not listed. A file named `*_tests.rs` is test code.
 fn env_readers(root: &Path) -> Vec<String> {
     let mut files = Vec::new();
     files_under(&root.join("crates"), &mut files);
@@ -704,9 +739,9 @@ fn env_readers(root: &Path) -> Vec<String> {
                 && relative.ends_with(".rs")
                 && !relative.ends_with("_tests.rs");
             let text = fs::read_to_string(&path).ok()?;
-            let code = code_of(text.split("#[cfg(test)]").next().unwrap_or(""));
-            let reads = ENV_READS.iter().any(|read| code.contains(read));
-            (library && reads && !ENV_READERS.contains(&relative.as_str())).then_some(relative)
+            let code = lex::without_tests(&lex::split(&text).code);
+            let listed = ENV_READERS.contains(&relative.as_str());
+            (library && reads_env(&code) && !listed).then_some(relative)
         })
         .collect();
     found.sort();
@@ -731,6 +766,24 @@ fn a_planted_env_reader_is_found() {
             "crates/e/src/bin/tool.rs",
             "fn main() { std::env::args_os(); }\n",
         ),
+        // A test module first does not exempt what follows it.
+        (
+            "crates/f/src/lib.rs",
+            "#[cfg(test)]\nmod t { fn t() {} }\nfn f() { std::env::var(\"X\"); }\n",
+        ),
+        (
+            "crates/g/src/lib.rs",
+            "use std::env as e;\nfn g() { e::var(\"X\"); }\n",
+        ),
+        (
+            "crates/h/src/lib.rs",
+            "use std::{env, fs};\nfn h() { env::var(\"X\"); }\n",
+        ),
+        // Constants, a literal, a comment: not reads.
+        (
+            "crates/i/src/lib.rs",
+            "// std::env::var\nfn i() { let _ = (std::env::consts::OS, \"std::env::var\"); }\n",
+        ),
     ] {
         let path = dir.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -738,7 +791,16 @@ fn a_planted_env_reader_is_found() {
     }
     let found = env_readers(&dir);
     fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(found, ["crates/a/src/lib.rs", "crates/e/src/bin/tool.rs"]);
+    assert_eq!(
+        found,
+        [
+            "crates/a/src/lib.rs",
+            "crates/e/src/bin/tool.rs",
+            "crates/f/src/lib.rs",
+            "crates/g/src/lib.rs",
+            "crates/h/src/lib.rs",
+        ]
+    );
 }
 
 #[test]

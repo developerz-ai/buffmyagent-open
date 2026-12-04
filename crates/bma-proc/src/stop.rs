@@ -1,6 +1,8 @@
 //! The stop ladder (slice step 2): interrupt, wait, terminate, wait, kill, each to every process
-//! of the run, then count what is still alive from `/proc`. A stop never reports done over a
-//! survivor: [`Stopped::survivors`] is what the kernel still shows.
+//! of the run but its trampoline, which exits by itself once they are gone (a last `SIGKILL`
+//! reaches it if it has not), then count what is still alive from `/proc`. A stop never reports
+//! done over a survivor: [`Stopped::survivors`] is what the kernel still shows, plus one for a
+//! run that lost track of its processes ([`crate::group`]).
 //!
 //! | Step | Default wait after |
 //! |---|---|
@@ -75,10 +77,14 @@ pub(crate) async fn stop(tracker: &Arc<Mutex<Tracker>>, ladder: Ladder, mode: St
         }
     }
     with(tracker, Tracker::kill_now);
-    gone_within(tracker, ladder.kill).await;
-    // One more pass for anything a frozen process forked between the last scan and its stop.
-    with(tracker, Tracker::kill_now);
-    gone_within(tracker, TICK * 5).await;
+    if !gone_within(tracker, ladder.kill).await {
+        // One more pass for anything a frozen process forked between the last scan and its
+        // stop, then the trampoline itself.
+        with(tracker, Tracker::kill_now);
+        gone_within(tracker, TICK * 5).await;
+        with(tracker, Tracker::kill_leader);
+        gone_within(tracker, TICK * 5).await;
+    }
     count(tracker)
 }
 
@@ -101,7 +107,7 @@ pub(crate) async fn gone_within(tracker: &Arc<Mutex<Tracker>>, limit: Duration) 
 /// What the process table says now.
 pub(crate) fn count(tracker: &Arc<Mutex<Tracker>>) -> Stopped {
     with(tracker, |t| {
-        let survivors = t.members().len();
+        let survivors = t.members().len() + t.unknown();
         Stopped {
             stopped: u32::try_from(t.seen().saturating_sub(survivors)).unwrap_or(u32::MAX),
             survivors: u32::try_from(survivors).unwrap_or(u32::MAX),

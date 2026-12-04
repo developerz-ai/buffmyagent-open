@@ -11,6 +11,7 @@
 //! | `BMA_LOG` | `warn`; one of `error`, `warn`, `info`, `debug`, `trace` |
 //! | `PATH` | where `op` and `bws` are looked for, and the runners of a stdio MCP server (`node`, `npm`, `uv`, `docker`); also the `PATH` such a server starts with |
 //! | `LANG` | handed to a stdio MCP server when set |
+//! | `BMA_RUN_HANDLE` | set inside a helper run: a command that widens what the helper may do refuses |
 //!
 //! A debug build also reads `BMA_TEST_CA_PEM` (a PEM file of test roots: the control plane may
 //! then be on loopback), `BMA_TEST_LINK` (a `ws://` loopback tunnel URL) and
@@ -246,6 +247,7 @@ async fn serve() {
         daemon_socket: daemon_socket(&state_dir),
         state_dir,
         home: var("HOME").map(PathBuf::from),
+        in_run: var("BMA_RUN_HANDLE").is_some(),
     };
     tracing::debug!(origin = %env.origin, "starting");
     let status = bma_cli::run(&args, &env).await;

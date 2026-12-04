@@ -8,9 +8,12 @@
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
-use bma_cli::{Env, exit, run};
+use bma_cli::cmd::confirm::Confirm;
+use bma_cli::cmd::stdio::run_with;
+use bma_cli::{Env, exit};
 use bma_mcphost::local::{Local, STDIO_FILE};
 use bma_mcphost::pin::Runner;
+use bma_types::Code;
 
 const CONNECTION: &str = "0192f0c0-3333-7000-8000-000000000003";
 
@@ -35,15 +38,40 @@ fn env() -> (tempfile::TempDir, Env) {
         state_dir: dir.path().join("state"),
         daemon_socket: dir.path().join("no-daemon.sock"),
         home: None,
+        in_run: false,
     };
     (dir, env)
 }
 
-async fn stdio(env: &Env, words: &[&str]) -> i32 {
-    let mut args = vec!["stdio".to_owned()];
-    args.extend(words.iter().map(|w| (*w).to_owned()));
-    run(&args, env).await
+/// A person at the machine who answers `answer` and records what they were shown.
+struct Person {
+    answer: bool,
+    shown: std::sync::Mutex<Vec<String>>,
 }
+
+impl Confirm for Person {
+    fn confirm(&self, what: &[String]) -> Result<(), Code> {
+        self.shown.lock().unwrap().extend(what.iter().cloned());
+        if self.answer {
+            Ok(())
+        } else {
+            Err(Code::HelperApprovalRefused)
+        }
+    }
+}
+
+fn person(answer: bool) -> Person {
+    Person {
+        answer,
+        shown: std::sync::Mutex::new(Vec::new()),
+    }
+}
+
+async fn stdio(env: &Env, words: &[&str]) -> i32 {
+    run_with(words, env, &person(true))
+}
+
+const LOCK: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 #[tokio::test]
 async fn a_person_turns_runners_on_lists_a_directory_and_approves_a_pin() {
@@ -69,6 +97,8 @@ async fn a_person_turns_runners_on_lists_a_directory_and_approves_a_pin() {
         "--stdio",
         "--env",
         "API_TOKEN",
+        "--lock",
+        LOCK,
     ];
     assert_eq!(stdio(&env, &add).await, exit::OK);
     let settings = Local::load(&enrolment).unwrap();
@@ -111,4 +141,34 @@ async fn a_person_turns_runners_on_lists_a_directory_and_approves_a_pin() {
     assert_eq!(stdio(&env, &["runners"]).await, exit::REFUSED);
     assert_eq!(stdio(&env, &["runners", "on", "uvx"]).await, exit::REFUSED);
     assert_eq!(std::fs::read(enrolment.join(STDIO_FILE)).unwrap(), b"[]");
+}
+
+#[tokio::test]
+async fn nothing_widens_without_a_person_and_inside_a_run_nothing_is_asked() {
+    let (_dir, mut env) = env();
+    let file = env.config_dir.join("enrolments/acme").join(STDIO_FILE);
+    let no = person(false);
+    assert_eq!(
+        run_with(&["runners", "on", "npx"], &env, &no),
+        exit::REFUSED
+    );
+    assert!(!file.exists(), "a refused change was written");
+    assert_eq!(
+        no.shown.lock().unwrap()[0],
+        "acme: stdio MCP servers may run with npx"
+    );
+    // Inside a helper run the real terminal refuses before it asks anything.
+    env.in_run = true;
+    let terminal = bma_cli::cmd::confirm::Terminal::of(&env);
+    assert_eq!(
+        run_with(&["runners", "on", "npx"], &env, &terminal),
+        exit::REFUSED
+    );
+    assert!(!file.exists());
+    // Narrowing never asks.
+    assert_eq!(
+        run_with(&["runners", "off", "npx"], &env, &terminal),
+        exit::OK
+    );
+    assert_eq!(run_with(&["runners"], &env, &terminal), exit::OK);
 }

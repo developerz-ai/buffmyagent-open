@@ -19,6 +19,10 @@ use bma_proc::StopMode;
 use bma_types::ItemId;
 
 use crate::pool::{Key, Pool};
+
+/// Evictions remembered for starts in progress; a start older than all of them treats itself as
+/// evicted.
+const EVICTIONS_KEPT: usize = 256;
 use crate::process::Server;
 
 impl Pool {
@@ -106,8 +110,38 @@ impl Pool {
         total
     }
 
-    /// Stops every server whose environment holds one of `items`.
+    /// The number of the latest eviction.
+    #[must_use]
+    pub fn eviction_generation(&self) -> u64 {
+        self.evictions.lock().map_or(u64::MAX, |log| log.0)
+    }
+
+    /// An eviction after `since` named one of `items` (or the record cannot tell: true).
+    #[must_use]
+    pub fn evicted_since(&self, since: u64, items: &[ItemId]) -> bool {
+        let Ok(log) = self.evictions.lock() else {
+            return true;
+        };
+        let oldest = log.1.front().map_or(log.0, |(n, _)| n.saturating_sub(1));
+        if since < oldest {
+            return true;
+        }
+        log.1
+            .iter()
+            .any(|(n, evicted)| *n > since && evicted.iter().any(|item| items.contains(item)))
+    }
+
+    /// Stops every server whose environment holds one of `items`, and records the eviction for
+    /// starts still in progress.
     pub async fn evict(&self, items: &[ItemId]) -> Stopped {
+        if let Ok(mut log) = self.evictions.lock() {
+            log.0 = log.0.saturating_add(1);
+            let n = log.0;
+            log.1.push_back((n, items.to_vec()));
+            while log.1.len() > EVICTIONS_KEPT {
+                log.1.pop_front();
+            }
+        }
         self.stop_where(
             |s| s.items.iter().any(|item| items.contains(item)),
             |_| false,

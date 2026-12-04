@@ -1,15 +1,22 @@
 //! One runner command (`npm ci`, `uv pip compile`, `docker pull`, `node --version`), run to its
 //! end through `bma-proc`: its own session and group, the base environment, a daemon-made
 //! directory. Its standard output is kept up to [`STDOUT_MAX`]; its standard error is dropped.
+//!
+//! A command ends at its timeout or at the request's `Cancel` (its group is killed), and while it
+//! runs it is held in the enrolment's [`Commands`], so a kill stops it and counts it.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bma_broker::{Needles, Refusal};
+use bma_capability::{Cancel, Stopped};
 use bma_proc::{
-    ChildEnv, CommandSpec, Output, Program, Sandbox, Spawner, Stdin, StopMode, Stream, WorkDir,
+    Child, ChildEnv, CommandSpec, Output, Program, Sandbox, Spawner, Stdin, StopMode, Stream,
+    WorkDir,
 };
 use bma_types::Code;
 
@@ -33,6 +40,55 @@ impl Ran {
     }
 }
 
+/// The runner commands of one enrolment running now.
+#[derive(Default)]
+pub struct Commands {
+    live: Mutex<HashMap<u64, Arc<Child>>>,
+    next: AtomicU64,
+}
+
+impl Commands {
+    fn hold(&self, child: &Arc<Child>) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut live) = self.live.lock() {
+            live.insert(id, Arc::clone(child));
+        }
+        id
+    }
+
+    fn drop_id(&self, id: u64) {
+        if let Ok(mut live) = self.live.lock() {
+            live.remove(&id);
+        }
+    }
+
+    /// Kills every command running now, by group, and says what the kernel still shows.
+    pub async fn stop_all(&self) -> Stopped {
+        let children: Vec<Arc<Child>> = self
+            .live
+            .lock()
+            .map(|live| live.values().cloned().collect())
+            .unwrap_or_default();
+        let mut total = Stopped::default();
+        for child in children {
+            let one = child.stop(StopMode::Kill).await;
+            total.stopped = total.stopped.saturating_add(one.stopped);
+            total.survivors = total.survivors.saturating_add(one.survivors);
+        }
+        total
+    }
+}
+
+/// How commands run: the spawner, where they are held, and the request's cancel.
+pub struct How<'a> {
+    /// Starts each command.
+    pub spawner: &'a Spawner,
+    /// Holds each while it runs.
+    pub commands: &'a Commands,
+    /// Ends each when it fires.
+    pub cancel: Cancel,
+}
+
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh run name for a command of `kind`.
@@ -45,20 +101,21 @@ pub fn run_name(kind: &str) -> String {
     )
 }
 
-/// Runs `program args` in `cwd` with `env`, for at most `timeout`.
+/// Runs `program args` in `cwd` with `env`, for at most `timeout` and until `how.cancel` fires.
 ///
 /// # Errors
 ///
-/// `X_HELPER_TIMEOUT` when it ran too long (it is killed with its group), the spawn's refusal.
+/// `X_HELPER_TIMEOUT` cause `runner` when it ran too long, cause `cancelled` on a cancel (it is
+/// killed with its group either way), the spawn's refusal.
 pub async fn run(
-    spawner: &Spawner,
+    how: &How<'_>,
     program: Program,
     args: Vec<OsString>,
     env: ChildEnv,
     cwd: WorkDir,
     timeout: Duration,
 ) -> Result<Ran, Refusal> {
-    let child = spawner.spawn(
+    let child = how.spawner.spawn(
         &run_name("cmd"),
         CommandSpec {
             program,
@@ -71,6 +128,14 @@ pub async fn run(
             redact: Needles::none(),
         },
     )?;
+    let child = Arc::new(child);
+    let held = how.commands.hold(&child);
+    let ran = run_held(&child, timeout, how.cancel.clone()).await;
+    how.commands.drop_id(held);
+    ran
+}
+
+async fn run_held(child: &Child, timeout: Duration, mut cancel: Cancel) -> Result<Ran, Refusal> {
     let Some(mut lines) = child.lines() else {
         return Err(Code::HelperUnsupported.into());
     };
@@ -96,13 +161,15 @@ pub async fn run(
             stdout,
         }
     };
-    match tokio::time::timeout(timeout, read).await {
-        Ok(ran) => Ok(ran),
-        Err(_) => {
-            child.stop(StopMode::Kill).await;
-            Err(Refusal::from(Code::HelperTimeout).with_cause("runner"))
-        }
-    }
+    let cause = tokio::select! {
+        ran = tokio::time::timeout(timeout, read) => match ran {
+            Ok(ran) => return Ok(ran),
+            Err(_) => "runner",
+        },
+        () = cancel.cancelled() => "cancelled",
+    };
+    child.stop(StopMode::Kill).await;
+    Err(Refusal::from(Code::HelperTimeout).with_cause(cause))
 }
 
 /// Makes `dir` (and its parents) with mode 0700 where the system has modes.

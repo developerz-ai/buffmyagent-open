@@ -62,6 +62,7 @@ while IFS= read -r line; do
       sleep 0.2
       text "$id" "forked" ;;
     *'"name":"exit"'*) exit 3 ;;
+    *'"name":"abandon"'*) sleep 300 & echo $! > abandoned.pid; exit 4 ;;
     *'"name":"silent"'*) : ;;
   esac
 done
@@ -83,6 +84,7 @@ pub const NODE: &str = "#!/bin/sh\nexec /bin/sh \"$@\"\n";
 /// `--ignore-scripts` is on the argv.
 pub const NPM: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> '@LOG@'
+printf 'userconfig=%s globalconfig=%s\n' "$npm_config_userconfig" "$npm_config_globalconfig" >> '@LOG@.env'
 case "$1" in
   pack) cp '@FIX@/pkg.tgz' "$4/example-server-1.0.0.tgz"; echo '[]' ;;
   install)

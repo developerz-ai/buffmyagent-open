@@ -211,7 +211,13 @@ async fn the_same_version_with_a_changed_integrity_is_refused() {
         (refused.code, refused.cause.as_deref()),
         (Code::HelperMcpUnpinned, Some("integrity_changed"))
     );
-    // A pin naming the new bytes for the old version is refused before npm runs.
+    // A pin naming the new bytes for the old version, approved here all the same, is refused
+    // by the ledger before npm runs.
+    let spec = serde_json::from_value(fixture.server(false)).unwrap();
+    let approval =
+        bma_mcphost::local::Approval::of(CONNECTION.parse().unwrap(), &spec, Some("ab".repeat(32)));
+    bma_mcphost::local::add_pin(&world.scope.dirs.enrolment, &approval).unwrap();
+    world.approves = false;
     let before = fixture.calls().len();
     let refused = world
         .send("mcp.list", list_body(CONNECTION, fixture.server(false)))

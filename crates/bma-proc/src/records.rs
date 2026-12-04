@@ -1,12 +1,13 @@
-//! Crash recovery (slice step 8). Each run leaves `{ run, pid, group, start, boot }` in the state
-//! directory while it lives; a daemon that starts after a crash stops what its predecessor left.
-//! A record of another boot (or with none) names nothing alive now: it is dropped and nothing is
+//! Crash recovery (slice step 8). Each run leaves `{ run, pid, group, start, boot, members }` in
+//! the state directory while it lives, its members (pid and start time) brought up to date by
+//! every scan of the run; a daemon that starts after a crash stops what its predecessor left. A
+//! record of another boot (or with none) names nothing alive now: it is dropped and nothing is
 //! signalled.
 //!
-//! A pid alone is not a process: it is reused. A record is acted on only when the leader is gone
-//! (its session may still hold members: the kernel never reuses a pid while it names a live
-//! session or group) or still has the recorded start time. A leader pid alive with another start
-//! time is a reused pid: the run is over and nothing is signalled.
+//! A pid alone is not a process: it is reused. When the trampoline is still there with the
+//! recorded start time, the run is followed from it (its session and its descendants). Otherwise
+//! only the recorded members whose start time still matches, and their descendants, are
+//! stopped: a session id without its leader proves nothing, since it may be reused.
 
 use std::path::{Path, PathBuf};
 
@@ -33,6 +34,9 @@ pub struct Record {
     /// The kernel's boot id when the run started (Linux), which pid and start belong to.
     #[serde(default)]
     pub boot: Option<String>,
+    /// The members of the last scan, `(pid, start)`, the trampoline included, at most 4096.
+    #[serde(default)]
+    pub members: Vec<(i32, u64)>,
 }
 
 /// This boot's id, from `/proc/sys/kernel/random/boot_id`; `None` elsewhere.
@@ -132,21 +136,17 @@ async fn stop_left(record: &Record) -> Stopped {
         tracing::info!("a recorded run is of another boot: nothing to stop");
         return Stopped::default();
     }
-    let leader = match crate::procfs::stat(record.pid) {
-        Some(now) if now.start != record.start => {
-            tracing::info!("a recorded run's pid was reused: nothing to stop");
-            return Stopped::default();
-        }
-        Some(_) => Some(Member {
+    let leader = crate::procfs::stat(record.pid)
+        .filter(|now| now.start == record.start)
+        .map(|_| Member {
             pid: record.pid,
             start: record.start,
-        }),
-        None => None,
-    };
+        });
     let tracker = std::sync::Arc::new(std::sync::Mutex::new(Tracker::new(
         record.group,
         record.start,
         leader,
+        &record.members,
     )));
     stop(&tracker, Ladder::default(), StopMode::Kill).await
 }

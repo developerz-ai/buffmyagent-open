@@ -38,6 +38,32 @@ pub(crate) fn read_bounded(path: &Path, max: u64) -> Result<Option<Vec<u8>>, ()>
     }
 }
 
+/// Runs `edit` (a read, a change and a [`write_atomic`] of `dir/name`) holding an exclusive lock
+/// on `dir/<name>.lock` (`File::lock`, released when the file closes), so two commands run at once
+/// at the machine never lose one's change. The lock file holds nothing and is kept.
+///
+/// # Errors
+///
+/// The lock file could not be opened or locked; `edit`'s.
+pub(crate) fn locked<T>(
+    dir: &Path,
+    name: &str,
+    edit: impl FnOnce() -> Result<T, WriteError>,
+) -> Result<T, WriteError> {
+    let mut options = OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let lock = options.open(dir.join(format!("{name}.lock")))?;
+    lock.lock()?;
+    let done = edit();
+    drop(lock);
+    done
+}
+
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
 /// Writes `bytes` to `dir/name`: a new temporary file in `dir` (mode 0600, created exclusively),

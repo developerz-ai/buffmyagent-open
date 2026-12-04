@@ -183,10 +183,11 @@ impl Server {
             .map_err(Refusal::from)
     }
 
-    /// True while it runs and speaks.
+    /// True while it runs and speaks. The server program itself must run: a process it left
+    /// behind (which keeps the run, and maybe its stdout, open) does not keep it alive.
     #[must_use]
     pub fn alive(&self) -> bool {
-        !self.stopping.load(Ordering::SeqCst) && self.child.exited().is_none() && !self.rpc.broken()
+        !self.stopping.load(Ordering::SeqCst) && self.child.program_running() && !self.rpc.broken()
     }
 
     /// The leader's pid, for tests and `doctor`.

@@ -8,112 +8,29 @@
 //! | `runners` | none | a runner not listed is `X_HELPER_UNSUPPORTED`, cause `runner_off`, `mcp.resolve` included |
 //! | `binary_dirs` | none | where a `binary` pin may sit; none refuses that runner |
 //! | `require_local_pins` | `true` | a server runs only at a pin approved here (an owner may relax it by hand) |
-//! | `pins` | none | approved pins per connection: runner, package, version, integrity, args, install scripts, env names |
+//! | `registries` | none | docker registries on the person's network (`localhost`, IP literals, single labels, `.local`, `.internal`) a pin may name |
+//! | `pins` | none | approved pins per connection ([`crate::approval`]): runner, package, version, integrity, args, install scripts, every variable, the lock digest |
 //!
 //! A pin the cloud sends that differs from every approval of its connection in any of those
 //! fields is `X_HELPER_MCP_UNPINNED`, cause `not_approved_here`. A file that is there but does
 //! not read (a link, too large, not this shape) refuses every message: `X_HELPER_ENROLMENT_INVALID`,
 //! cause `stdio_json`.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use bma_broker::Refusal;
 use bma_types::{Code, ConnectionId};
 use serde::{Deserialize, Serialize};
 
+pub use crate::approval::Approval;
 use crate::message::ServerSpec;
+use crate::names::{docker_registry, is_private_registry};
 use crate::pin::{Pin, Runner};
 
 /// The file name inside the enrolment's directory.
 pub const STDIO_FILE: &str = "stdio.json";
 
 pub(crate) const MAX_BYTES: u64 = 256 * 1024;
-
-/// One pin a person approved at this machine for one connection.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Approval {
-    /// The connection it runs for.
-    pub connection: ConnectionId,
-    /// The runner.
-    pub runner: Runner,
-    /// Package, image or absolute path.
-    pub package: String,
-    /// Exact version or label.
-    #[serde(default)]
-    pub version: String,
-    /// The integrity `mcp.resolve` answered.
-    #[serde(default)]
-    pub integrity: String,
-    /// The server's own arguments.
-    #[serde(default)]
-    pub args: Vec<String>,
-    /// Package install scripts may run.
-    #[serde(default)]
-    pub install_scripts: bool,
-    /// The names of the variables it may be given.
-    #[serde(default)]
-    pub env: Vec<String>,
-}
-
-impl Approval {
-    /// An approval with no arguments, no variables and no install scripts.
-    #[must_use]
-    pub fn new(
-        connection: ConnectionId,
-        runner: Runner,
-        package: &str,
-        version: &str,
-        integrity: &str,
-    ) -> Self {
-        Self {
-            connection,
-            runner,
-            package: package.to_owned(),
-            version: version.to_owned(),
-            integrity: integrity.to_owned(),
-            args: Vec::new(),
-            install_scripts: false,
-            env: Vec::new(),
-        }
-    }
-
-    /// The approval of exactly `spec` for `connection`.
-    #[must_use]
-    pub fn of(connection: ConnectionId, spec: &ServerSpec) -> Self {
-        Self {
-            connection,
-            runner: spec.runner,
-            package: spec.package.clone(),
-            version: spec.version.clone(),
-            integrity: spec.integrity.clone(),
-            args: spec.args.clone(),
-            install_scripts: spec.install_scripts,
-            env: spec.env.iter().map(|entry| entry.name.clone()).collect(),
-        }
-    }
-
-    /// The checked pin it approves.
-    ///
-    /// # Errors
-    ///
-    /// The pin's refusals.
-    pub fn pin(&self) -> Result<Pin, Refusal> {
-        Pin::parse(
-            self.runner,
-            &self.package,
-            &self.version,
-            &self.integrity,
-            &self.args,
-            self.install_scripts,
-        )
-    }
-
-    pub(crate) fn names(&self) -> BTreeSet<&str> {
-        self.env.iter().map(String::as_str).collect()
-    }
-}
 
 fn yes() -> bool {
     true
@@ -127,6 +44,8 @@ pub(crate) struct File {
     pub(crate) runners: Vec<Runner>,
     #[serde(default)]
     pub(crate) binary_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    pub(crate) registries: Vec<String>,
     #[serde(default = "yes")]
     pub(crate) require_local_pins: bool,
     #[serde(default)]
@@ -138,6 +57,7 @@ impl Default for File {
         Self {
             runners: Vec::new(),
             binary_dirs: Vec::new(),
+            registries: Vec::new(),
             require_local_pins: true,
             pins: Vec::new(),
         }
@@ -238,37 +158,72 @@ impl Local {
         }
     }
 
-    /// `spec` (checked as `pin`) may run for `connection`: its runner is on and a person approved
-    /// exactly this pin, these arguments, install scripts and variable names here.
+    /// The docker registries on the person's own network listed here.
+    #[must_use]
+    pub fn registries(&self) -> &[String] {
+        &self.file.registries
+    }
+
+    /// `runner` is on, and for `docker` the image's registry is not on the person's network
+    /// unless listed here.
     ///
     /// # Errors
     ///
-    /// `X_HELPER_UNSUPPORTED` cause `runner_off`; `X_HELPER_MCP_UNPINNED` cause
-    /// `not_approved_here`.
+    /// `X_HELPER_UNSUPPORTED` cause `runner_off`; `X_HOST_PRIVATE_ADDRESS` cause `registry`.
+    pub fn resolvable(&self, runner: Runner, package: &str) -> Result<(), Refusal> {
+        self.runner(runner)?;
+        if runner == Runner::Docker
+            && let Some(registry) = docker_registry(package)
+            && is_private_registry(registry)
+            && !self.file.registries.iter().any(|listed| listed == registry)
+        {
+            return Err(Refusal::from(Code::HostPrivateAddress).with_cause("registry"));
+        }
+        Ok(())
+    }
+
+    /// `spec` (checked as `pin`) may run for `connection`: its runner is on, its registry is not
+    /// a private one nobody listed, and a person approved exactly this pin, these arguments,
+    /// install scripts and variables here. Answers the approved lock digest, if any.
+    ///
+    /// # Errors
+    ///
+    /// As [`Local::resolvable`]; `X_HELPER_MCP_UNPINNED` cause `not_approved_here`.
     pub fn admit(
         &self,
         connection: ConnectionId,
         spec: &ServerSpec,
         pin: &Pin,
-    ) -> Result<(), Refusal> {
-        self.runner(pin.runner)?;
+    ) -> Result<LockRule, Refusal> {
+        self.resolvable(pin.runner, &pin.package)?;
         if !self.file.require_local_pins {
-            return Ok(());
+            return Ok(LockRule::Any);
         }
-        let names: BTreeSet<&str> = spec.env.iter().map(|entry| entry.name.as_str()).collect();
-        let approved = self.file.pins.iter().any(|approval| {
-            approval.connection == connection
-                && approval.names() == names
-                && approval.pin().is_ok_and(|approved| approved == *pin)
-        });
-        if approved {
-            Ok(())
-        } else {
-            Err(Refusal::from(Code::HelperMcpUnpinned).with_cause("not_approved_here"))
-        }
+        let approved = self
+            .file
+            .pins
+            .iter()
+            .find(|approval| approval.admits(connection, spec, pin))
+            .ok_or_else(|| {
+                Refusal::from(Code::HelperMcpUnpinned).with_cause("not_approved_here")
+            })?;
+        Ok(match &approved.lock {
+            Some(lock) => LockRule::Must(lock.clone()),
+            None => LockRule::Any,
+        })
     }
 }
 
+/// What an install's full lock must hash to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LockRule {
+    /// Pins need no approval here (`require_local_pins` off), or the runner has no lock.
+    Any,
+    /// The digest approved at the machine.
+    Must(String),
+}
+
 pub use crate::local_write::{
-    WriteError, add_binary_dir, add_pin, remove_binary_dir, remove_pins, set_runner,
+    WriteError, add_binary_dir, add_pin, add_registry, remove_binary_dir, remove_pins,
+    remove_registry, set_runner,
 };

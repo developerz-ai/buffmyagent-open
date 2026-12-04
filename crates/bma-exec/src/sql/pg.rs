@@ -72,25 +72,34 @@ pub async fn connect(session: &Session<'_>) -> Result<(PgConnection, PgConnectOp
 }
 
 /// A session the pool holds: the connection, its options (a cancel dials a second connection
-/// with them) and its backend pid.
+/// with them), its backend pid and when that backend started: a pid is reused once the session
+/// ends, so a cancel names both.
 pub struct PgSession {
     conn: PgConnection,
     options: PgConnectOptions,
     pid: i32,
+    started: String,
 }
 
-/// Opens a session and reads its pid.
+/// Opens a session and reads its pid and start.
 ///
 /// # Errors
 ///
 /// The connect refusals, or the mapped error of the pid query.
 pub async fn open(session: &Session<'_>) -> Result<PgSession, Refusal> {
     let (mut conn, options) = connect(session).await?;
-    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut conn)
-        .await
-        .map_err(|error| errors::statement(&error))?;
-    Ok(PgSession { conn, options, pid })
+    let (pid, started): (i32, String) = sqlx::query_as(
+        "SELECT pid, backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .map_err(|error| errors::statement(&error))?;
+    Ok(PgSession {
+        conn,
+        options,
+        pid,
+        started,
+    })
 }
 
 /// `DISCARD ALL` before reuse: session settings, prepared statements, temporary tables, locks
@@ -122,7 +131,7 @@ pub async fn run(
         .map(|(index, param)| pg_codec::param(index, param))
         .collect::<Result<Vec<_>, _>>()?;
     let mut guard = Some(CancelGuard::new(
-        cancel(pg.options.clone(), pg.pid),
+        cancel(pg.options.clone(), pg.pid, pg.started.clone()),
         &session.cancels,
     ));
     let work = transaction(&mut pg.conn, session, sql, bound, budget, &mut guard);
@@ -241,31 +250,38 @@ async fn execute(
     Ok(collected)
 }
 
-/// Cancels the statement of session `pid` from a second connection with the same options, and
-/// asks again every [`CANCEL_RECHECK`] until the server shows `pid` running nothing (a cancel
-/// that arrived before the statement started is sent again). `true` once that is seen; the
-/// caller bounds the wait.
-async fn cancel(options: PgConnectOptions, pid: i32) -> bool {
-    let started = std::time::Instant::now();
+/// Cancels the statement of session `pid`, started at `started`, from a second connection with
+/// the same options, and asks again every [`CANCEL_RECHECK`] until the server shows that session
+/// running nothing (a cancel that arrived before the statement started is sent again). Both are
+/// matched: once the session ended its pid may belong to another session of the same role, which
+/// is never cancelled. `true` once the session is seen idle or gone; the caller bounds the wait.
+pub(super) async fn cancel(options: PgConnectOptions, pid: i32, started: String) -> bool {
+    let begun = std::time::Instant::now();
     let connect = PgConnection::connect_with(&options);
     let Ok(Ok(mut connection)) = tokio::time::timeout(CANCEL_CONNECT, connect).await else {
-        tracing::debug!(target: "bma.stop", ms = started.elapsed().as_millis(), "sql: cancel could not connect");
+        tracing::debug!(target: "bma.stop", ms = begun.elapsed().as_millis(), "sql: cancel could not connect");
         return false;
     };
-    tracing::debug!(target: "bma.stop", ms = started.elapsed().as_millis(), "sql: cancel connected");
+    tracing::debug!(target: "bma.stop", ms = begun.elapsed().as_millis(), "sql: cancel connected");
     let gone = loop {
-        let _ = sqlx::query("SELECT pg_cancel_backend($1)")
-            .bind(pid)
-            .execute(&mut connection)
-            .await;
+        let _ = sqlx::query(
+            "SELECT pg_cancel_backend(pid) FROM pg_stat_activity \
+             WHERE pid = $1 AND backend_start::text = $2",
+        )
+        .bind(pid)
+        .bind(&started)
+        .execute(&mut connection)
+        .await;
         tokio::time::sleep(CANCEL_RECHECK).await;
         // No row: the session ended. A null state (not visible to this role) is not a
         // confirmation. The same role always sees its own sessions.
-        let state: Result<Option<Option<String>>, _> =
-            sqlx::query_scalar("SELECT state FROM pg_stat_activity WHERE pid = $1")
-                .bind(pid)
-                .fetch_optional(&mut connection)
-                .await;
+        let state: Result<Option<Option<String>>, _> = sqlx::query_scalar(
+            "SELECT state FROM pg_stat_activity WHERE pid = $1 AND backend_start::text = $2",
+        )
+        .bind(pid)
+        .bind(&started)
+        .fetch_optional(&mut connection)
+        .await;
         match state {
             Ok(None) => break true,
             Ok(Some(Some(state))) if state != "active" => break true,
@@ -273,7 +289,11 @@ async fn cancel(options: PgConnectOptions, pid: i32) -> bool {
             Err(_) => break false,
         }
     };
-    tracing::debug!(target: "bma.stop", gone, ms = started.elapsed().as_millis(), "sql: cancel ended");
+    tracing::debug!(target: "bma.stop", gone, ms = begun.elapsed().as_millis(), "sql: cancel ended");
     let _ = connection.close().await;
     gone
 }
+
+#[cfg(test)]
+#[path = "pg_cancel_tests.rs"]
+mod cancel_tests;

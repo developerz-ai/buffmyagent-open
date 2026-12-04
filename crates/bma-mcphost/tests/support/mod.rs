@@ -10,6 +10,7 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub mod approvals;
 pub mod exec;
 pub mod fake;
 pub mod npm;
@@ -26,8 +27,6 @@ use bma_capability::{
 };
 use bma_exec::{Executor, MemoryHandles};
 use bma_mcphost::local;
-use bma_mcphost::message::ServerSpec;
-use bma_mcphost::pin::Runner;
 use bma_mcphost::{Clock, Config, McpHost, PoolLimits};
 use bma_types::{Code, ConnectionId};
 use serde_json::{Value, json};
@@ -82,6 +81,8 @@ pub struct World {
     pub scope: Scope,
     /// Approve each pin a test sends before it is sent.
     pub approves: bool,
+    /// Lock digests resolved so far, by `runner package version`.
+    pub locks: std::collections::HashMap<String, String>,
     pub cleanup: procs::Cleanup,
 }
 
@@ -154,6 +155,7 @@ impl World {
             fakebin,
             scope,
             approves: true,
+            locks: std::collections::HashMap::new(),
             cleanup: procs::Cleanup::default(),
         };
         world.enable_runners();
@@ -169,43 +171,6 @@ impl World {
         world
     }
 
-    /// Every runner on and the fake server's directory listed, as a person would at the machine.
-    pub fn enable_runners(&mut self) {
-        let dir = &self.scope.dirs.enrolment;
-        for runner in [Runner::Npx, Runner::Uvx, Runner::Docker, Runner::Binary] {
-            local::set_runner(dir, runner, true).unwrap();
-        }
-        local::add_binary_dir(dir, &self.dir.path().join("bin")).unwrap();
-    }
-
-    /// Approves `server` for `connection` here, as `buffmyagent stdio pins add` does.
-    pub fn approve(&self, connection: &str, server: &Value) {
-        let spec: ServerSpec = serde_json::from_value(server.clone()).unwrap();
-        let approval = local::Approval::of(connection.parse().unwrap(), &spec);
-        local::add_pin(&self.scope.dirs.enrolment, &approval).unwrap();
-    }
-
-    /// Approves the body's pin when this world approves and the pin is one a person could approve.
-    fn approve_sent(&self, t: &str, body: &Value) {
-        if !self.approves || !matches!(t, "mcp.list" | "mcp.call") {
-            return;
-        }
-        let (Some(connection), Some(server)) = (body["connection"].as_str(), body.get("server"))
-        else {
-            return;
-        };
-        let Ok(spec) = serde_json::from_value::<ServerSpec>(server.clone()) else {
-            return;
-        };
-        let Ok(connection) = connection.parse() else {
-            return;
-        };
-        let _ = local::add_pin(
-            &self.scope.dirs.enrolment,
-            &local::Approval::of(connection, &spec),
-        );
-    }
-
     /// Sends one message.
     pub async fn send(&mut self, t: &str, body: Value) -> Result<Json, Refusal> {
         self.send_with(t, body, Cancel::never()).await
@@ -217,7 +182,7 @@ impl World {
         body: Value,
         cancel: Cancel,
     ) -> Result<Json, Refusal> {
-        self.approve_sent(t, &body);
+        self.approve_sent(t, &body).await;
         let Value::Object(body) = body else {
             panic!("a body is an object")
         };

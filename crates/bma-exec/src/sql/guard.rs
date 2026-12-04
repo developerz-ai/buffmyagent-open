@@ -70,7 +70,7 @@ impl Cancels {
     }
 
     /// Records `handle`, first settling the cancels that already ended: one that confirmed its
-    /// statement gone is forgotten, one that did not is counted until a settle reports it.
+    /// statement gone is forgotten, one that did not is counted as a failure until it ages out.
     fn push(&self, handle: JoinHandle<bool>) {
         let now = tokio::time::Instant::now();
         let mut pending = self.pending();
@@ -113,25 +113,29 @@ impl Cancels {
     }
 
     /// Waits, at most `bound` in all, for every pending cancel. Answers how many statements
-    /// were not confirmed gone: a cancel that failed in the last [`FAILED_KEPT`], or one still
-    /// running at the bound (it keeps running; the next settle does not see it again).
+    /// are not confirmed gone: a cancel that failed in the last [`FAILED_KEPT`], or one still
+    /// running at the bound. Nothing is forgotten by being reported: a failure leaves only by
+    /// age, a running cancel only once it ends (confirmed, or then counted as a failure), so a
+    /// second kill counts the same survivors again.
     pub async fn settle(&self, bound: Duration) -> usize {
-        let (running, mut unconfirmed) = {
-            let mut pending = self.pending();
-            pending.age(tokio::time::Instant::now());
-            (
-                std::mem::take(&mut pending.running),
-                std::mem::take(&mut pending.failed).len(),
-            )
-        };
+        let running = std::mem::take(&mut self.pending().running);
         let until = tokio::time::Instant::now() + bound;
-        for handle in running {
-            match tokio::time::timeout_at(until, handle).await {
+        let mut still = Vec::new();
+        let mut failed = 0;
+        for mut handle in running {
+            match tokio::time::timeout_at(until, &mut handle).await {
                 Ok(Ok(true)) => {}
-                _ => unconfirmed += 1,
+                Ok(_) => failed += 1,
+                Err(_) => still.push(handle),
             }
         }
-        unconfirmed
+        let now = tokio::time::Instant::now();
+        let mut pending = self.pending();
+        pending.failed.extend(std::iter::repeat_n(now, failed));
+        pending.age(now);
+        let count = pending.failed.len() + still.len() + pending.running.len();
+        pending.running.extend(still);
+        count
     }
 }
 
@@ -212,8 +216,23 @@ mod tests {
         disarmed.disarm();
         drop(disarmed);
         assert_eq!(cancels.settle(Duration::from_millis(200)).await, 2);
-        // Each is counted once: the next settle has nothing left.
-        assert_eq!(cancels.settle(Duration::from_millis(200)).await, 0);
+        // Neither statement is known gone: a second kill still counts both.
+        assert_eq!(cancels.settle(Duration::from_millis(200)).await, 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_running_at_the_bound_is_counted_until_it_ends() {
+        let cancels = Cancels::default();
+        let (tell, told) = tokio::sync::oneshot::channel::<bool>();
+        drop(CancelGuard::new(
+            async move { told.await.unwrap_or(false) },
+            &cancels,
+        ));
+        assert_eq!(cancels.settle(Duration::from_millis(10)).await, 1);
+        assert_eq!(cancels.settle(Duration::from_millis(10)).await, 1);
+        // It confirms later: no survivor any more.
+        tell.send(true).unwrap();
+        assert_eq!(cancels.settle(Duration::from_millis(10)).await, 0);
     }
 
     #[tokio::test]

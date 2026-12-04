@@ -1,6 +1,7 @@
 //! `stdio.json` is written at the machine only (`105/09`, overview Risks: the helper starts only
-//! locally enabled runtimes). A person turns a runner on, lists a directory and approves a pin
-//! with the real `buffmyagent stdio`; then every message type the protocol registers, and
+//! locally enabled runtimes). The real `buffmyagent stdio` refuses with no controlling terminal
+//! and inside a run; a person approves a pin through the functions it calls; then every message
+//! type the protocol registers, and
 //! made-up ones, try to write it, and an `mcp.list` of a pin no person approved is refused: the
 //! file stays byte for byte as the person left it, and nothing starts.
 
@@ -8,6 +9,8 @@
 
 mod support;
 
+use bma_mcphost::local::Approval;
+use bma_mcphost::pin::Runner;
 use bma_proto::registry::{Direction, MESSAGES};
 use serde_json::{Value, json};
 use support::exec::PERSON;
@@ -17,20 +20,29 @@ use support::{ORG_A, World};
 
 const CONNECTION: &str = "0192f0c0-3333-7000-8000-000000000003";
 
-async fn cli(world: &World, words: &[&str]) -> i32 {
-    let status = tokio::process::Command::new(env!("CARGO_BIN_EXE_buffmyagent"))
+/// Runs the real binary with no controlling terminal (`setsid --wait`), inside a run or not.
+async fn cli(world: &World, words: &[&str], in_run: bool) -> (i32, String) {
+    let mut command = tokio::process::Command::new("setsid");
+    command
+        .arg("--wait")
+        .arg(env!("CARGO_BIN_EXE_buffmyagent"))
         .args(words)
         .env_clear()
         .env("HOME", &world.dir)
         .env("BMA_CONFIG_DIR", world.config())
         .env("BMA_STATE_DIR", world.state())
         .env("BMA_DAEMON_SOCKET", world.socket())
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .await
-        .unwrap();
-    status.code().unwrap()
+        .stderr(std::process::Stdio::piped());
+    if in_run {
+        command.env("BMA_RUN_HANDLE", "not-a-real-handle");
+    }
+    let out = command.output().await.unwrap();
+    (
+        out.status.code().unwrap(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
 }
 
 fn actor() -> Value {
@@ -57,18 +69,26 @@ async fn no_message_writes_stdio_json_and_an_unapproved_pin_starts_nothing() {
     let world = World::new().await;
     let _seeded = enrol(&world, "acme", ORG_A, Vec::new());
     let integrity = format!("sha512-{}==", "A".repeat(86));
-    assert_eq!(cli(&world, &["stdio", "runners", "on", "npx"]).await, 0);
-    let add = [
-        "stdio",
-        "pins",
-        "add",
-        CONNECTION,
-        "npx",
+    let enrolment = world.config().join("enrolments/acme");
+    // Nobody at a terminal: the command refuses and writes nothing, here as inside a run.
+    let (code, said) = cli(&world, &["stdio", "runners", "on", "npx"], false).await;
+    assert_eq!(code, 1);
+    assert!(said.contains("run it at a terminal"), "{said}");
+    let (code, said) = cli(&world, &["stdio", "runners", "on", "npx"], true).await;
+    assert_eq!(code, 1);
+    assert!(said.contains("outside a helper run"), "{said}");
+    assert!(!enrolment.join("stdio.json").exists());
+    // A person approves at the machine: the same library functions the command calls.
+    bma_mcphost::local::set_runner(&enrolment, Runner::Npx, true).unwrap();
+    let mut approval = Approval::new(
+        CONNECTION.parse().unwrap(),
+        Runner::Npx,
         "example-server",
         "1.0.0",
         &integrity,
-    ];
-    assert_eq!(cli(&world, &add).await, 0);
+    );
+    approval.lock = Some("ab".repeat(32));
+    bma_mcphost::local::add_pin(&enrolment, &approval).unwrap();
     let file = world.config().join("enrolments/acme/stdio.json");
     let before = std::fs::read(&file).unwrap();
 

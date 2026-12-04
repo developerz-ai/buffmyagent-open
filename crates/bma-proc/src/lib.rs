@@ -11,7 +11,7 @@
 //! | [`Slots`]: caps per helper and project, fair by owner | [`slots`] |
 //! | [`spawn_with_handle`]: a run with its slice 08 handle | [`handle_socket`] |
 //! | [`Records`]: crash recovery | [`records`] |
-//! | [`trampoline`]: the run's first process, the helper under a hidden command | [`trampoline`] |
+//! | [`trampoline`]: the run's first process and its parent for life, the helper under a hidden command | [`trampoline`], [`supervise`] |
 //!
 //! Review rule: no field of a tunnel frame may reach a spawned program's path, its first argument
 //! or its working directory. This crate registers no message type and derives no `Deserialize`
@@ -39,9 +39,13 @@ mod procfs;
 #[cfg(unix)]
 mod reaper;
 pub mod records;
+#[cfg(unix)]
+mod signal;
 pub mod slots;
 pub mod spawn;
 pub mod stop;
+#[cfg(unix)]
+pub mod supervise;
 pub mod trampoline;
 pub mod tree;
 pub mod workspace;

@@ -18,8 +18,10 @@ use serde_json::Value;
 
 use super::npx::COMMAND_TIMEOUT;
 use super::{Ctx, Launch, Resolved, discard, failed, finish, os_args, prepare_dir};
+use crate::command::{Commands, How};
 use crate::command::{fresh_dir, run};
 use crate::config::Config;
+use crate::local::LockRule;
 use crate::pin::{Pin, Runner, package_version};
 use crate::secret_env::base;
 
@@ -60,7 +62,7 @@ pub async fn resolve(ctx: &Ctx<'_>, image: &str, tag: &str) -> Result<Resolved, 
     let result = async {
         let env = || base(ctx.config, work.path());
         let ran = run(
-            ctx.spawner,
+            &ctx.how(),
             docker.clone(),
             os_args(["pull", "--quiet", &reference]),
             env()?,
@@ -72,7 +74,7 @@ pub async fn resolve(ctx: &Ctx<'_>, image: &str, tag: &str) -> Result<Resolved, 
             return Err(failed("docker_pull"));
         }
         let ran = run(
-            ctx.spawner,
+            &ctx.how(),
             docker,
             os_args([
                 "image",
@@ -96,6 +98,7 @@ pub async fn resolve(ctx: &Ctx<'_>, image: &str, tag: &str) -> Result<Resolved, 
             integrity: integrity.clone(),
             integrities: vec![integrity],
             bins: Vec::new(),
+            lock: String::new(),
         })
     }
     .await;
@@ -114,12 +117,12 @@ fn by_digest(pin: &Pin) -> String {
 /// `X_HELPER_UNSUPPORTED` when `docker` is missing or the pull fails.
 pub async fn install(ctx: &Ctx<'_>, pin: &Pin) -> Result<PathBuf, Refusal> {
     let dir = ctx.install_dir(pin);
-    let Some(work) = prepare_dir(ctx, pin)? else {
+    let Some(work) = prepare_dir(ctx, pin, &LockRule::Any)? else {
         return Ok(dir);
     };
     let result = async {
         let ran = run(
-            ctx.spawner,
+            &ctx.how(),
             ctx.tool("docker")?,
             os_args(["pull".to_owned(), "--quiet".to_owned(), by_digest(pin)]),
             base(ctx.config, &dir)?,
@@ -130,7 +133,7 @@ pub async fn install(ctx: &Ctx<'_>, pin: &Pin) -> Result<PathBuf, Refusal> {
         if !ran.ok() {
             return Err(failed("docker_pull"));
         }
-        finish(&dir)
+        finish(&dir, "")
     }
     .await;
     if result.is_err() {
@@ -177,8 +180,15 @@ pub async fn remove(spawner: Spawner, config: Config, scratch: PathBuf, containe
     let removed = async {
         let docker = probe::find("docker", &config.runner_dirs)?;
         let work = fresh_dir(&scratch, "rm")?;
+        // Untracked and never cancelled: it runs from a server's stop, which a kill awaits.
+        let commands = Commands::default();
+        let how = How {
+            spawner: &spawner,
+            commands: &commands,
+            cancel: bma_capability::Cancel::never(),
+        };
         let ran = run(
-            &spawner,
+            &how,
             docker,
             os_args(["rm", "-f", container.as_str()]),
             base(&config, work.path())?,

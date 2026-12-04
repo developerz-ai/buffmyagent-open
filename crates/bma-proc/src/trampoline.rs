@@ -1,22 +1,33 @@
 //! The trampoline: the first process of every run, the helper binary itself under a hidden
-//! command. `unsafe` is forbidden in this workspace, so there is no `pre_exec` hook: the
-//! child-side setup is done here, in a process of its own, which then becomes the program.
+//! command, and the run's parent for its whole life. `unsafe` is forbidden in this workspace, so
+//! there is no `pre_exec` hook: the setup is done here, in a process of its own.
 //!
 //! ```text
 //! <helper> __bma-run-trampoline --cwd <dir> --sandbox off -- <program> [args...]
 //! ```
 //!
-//! 1. `setsid()`: the run leads a new session and group (the run-handle gate of slice 08
-//!    requires it, and the stop signals that group and session).
-//! 2. Linux: become a child subreaper, kept across `exec`: a descendant that double-forks to
-//!    escape stays a descendant of the run.
+//! 1. `setsid()`: the run leads a new session (the run-handle gate of slice 08 requires it).
+//! 2. Linux: become a child subreaper: every descendant that loses its parent, an escapee that
+//!    calls `setsid()` included, is re-parented here, so every process of the run stays a
+//!    descendant of this run's trampoline and of no other.
 //! 3. `chdir(<dir>)`, then `getcwd()` must equal `<dir>`: a directory swapped for a link
 //!    between the daemon's check and here is refused.
 //! 4. The sandbox hook (`105/12` applies its mode here; `off` does nothing).
-//! 5. `exec` the program, with the environment the daemon built (already cleared).
+//! 5. Spawn the program as its child, with the environment and the standard streams it was
+//!    given. On Linux the program leads its own process group, so its `kill 0` never reaches
+//!    the trampoline. The trampoline then names itself `bmaP<pid>` and swaps its own standard
+//!    streams for `/dev/null`: the run's pipes end once the program and its descendants are gone.
+//! 6. Reap every child, the program and whatever it adopts, until none is left. When the program
+//!    ends the name becomes `bmaX<code>` or `bmaS<signal>`: the daemon reads the program's real
+//!    end from it ([`crate::supervise::program_end`]), since no other process can change it. The trampoline exits
+//!    last, with the program's status (an exit code, or 128 plus the signal).
 //!
-//! Returns only on failure, with the exit status to use: [`REFUSED`] for a refused step,
-//! [`EXEC_FAILED`] when the program could not be executed. Nothing it was given is printed.
+//! The stop ladder never sends the trampoline `SIGINT` or `SIGTERM` (it holds no handlers, and
+//! `std` cannot set any without `unsafe`): it signals the other members, and the trampoline
+//! exits by itself once they are gone; only a last `SIGKILL` reaches it, after the others.
+//!
+//! Returns the exit status: [`REFUSED`] for a refused step, [`EXEC_FAILED`] when the program
+//! could not be started, else the program's. Nothing it was given is printed.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -25,7 +36,7 @@ use std::path::Path;
 pub const COMMAND: &str = "__bma-run-trampoline";
 /// Exit status: a step before `exec` was refused (session, directory, sandbox, arguments).
 pub const REFUSED: i32 = 121;
-/// Exit status: the program could not be executed.
+/// Exit status: the program could not be started.
 pub const EXEC_FAILED: i32 = 127;
 
 /// The sandbox a run starts under. `105/12` adds its modes and applies them at the hook in
@@ -69,8 +80,8 @@ pub(crate) fn args(
     out
 }
 
-/// Runs the trampoline over `args` (everything after the executable's own name). Never returns
-/// when the program starts.
+/// Runs the trampoline over `args` (everything after the executable's own name): returns once
+/// the program and everything it started are gone.
 #[must_use]
 pub fn run(args: &[OsString]) -> i32 {
     match parse(args) {
@@ -115,7 +126,6 @@ fn refuse(why: &str) -> i32 {
 #[cfg(unix)]
 fn start(cwd: &Path, sandbox: Sandbox, program: &Path, rest: &[OsString]) -> i32 {
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::process::CommandExt;
 
     if rustix::process::setsid().is_err() {
         return refuse("a new session could not be made");
@@ -135,12 +145,28 @@ fn start(cwd: &Path, sandbox: Sandbox, program: &Path, rest: &[OsString]) -> i32
         // 105/12: apply the sandbox mode here.
         Sandbox::Off => {}
     }
-    let error = std::process::Command::new(program).args(rest).exec();
-    eprintln!(
-        "buffmyagent: the run's program could not be started ({:?})",
-        error.kind()
-    );
-    EXEC_FAILED
+    let mut command = std::process::Command::new(program);
+    command.args(rest);
+    #[cfg(target_os = "linux")]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            eprintln!(
+                "buffmyagent: the run's program could not be started ({:?})",
+                error.kind()
+            );
+            return EXEC_FAILED;
+        }
+    };
+    let Ok(pid) = i32::try_from(child.id()) else {
+        return EXEC_FAILED;
+    };
+    // The handle is never waited on: `supervise` reaps every child by pid.
+    drop(child);
+    crate::supervise::name(&format!("bmaP{pid}"));
+    crate::supervise::quiet_streams();
+    crate::supervise::supervise(pid)
 }
 
 #[cfg(not(unix))]

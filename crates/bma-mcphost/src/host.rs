@@ -15,11 +15,12 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use bma_broker::Refusal;
-use bma_capability::Scope;
+use bma_capability::{Cancel, KillScope, Scope, Stopped};
 use bma_proc::{Ladder, OutputLimits, Records, Spawner, StopMode};
 use bma_resolve::resolver::EXPIRY_SKEW_SECONDS;
 use bma_types::{Code, ConnectionId};
 
+use crate::command::Commands;
 use crate::config::Config;
 use crate::ledger::Ledger;
 use crate::local::Local;
@@ -40,6 +41,7 @@ pub(crate) struct Inner {
     pub(crate) work: PathBuf,
     pub(crate) homes: PathBuf,
     pub(crate) installs: tokio::sync::Mutex<()>,
+    pub(crate) commands: Commands,
     pub(crate) runners: Mutex<Vec<String>>,
     sweeping: AtomicBool,
     pub(crate) detecting: AtomicBool,
@@ -78,6 +80,7 @@ impl McpHost {
                 work: base.join("work"),
                 homes: base.join("home"),
                 installs: tokio::sync::Mutex::new(()),
+                commands: Commands::default(),
                 runners: Mutex::new(Vec::new()),
                 sweeping: AtomicBool::new(false),
                 detecting: AtomicBool::new(false),
@@ -116,7 +119,7 @@ impl McpHost {
 }
 
 impl Inner {
-    pub(crate) fn ctx<'a>(&'a self, local: &'a Local) -> Ctx<'a> {
+    pub(crate) fn ctx<'a>(&'a self, local: &'a Local, cancel: &Cancel) -> Ctx<'a> {
         Ctx {
             spawner: &self.spawner,
             config: &self.config,
@@ -124,7 +127,20 @@ impl Inner {
             scratch: &self.scratch,
             ledger: &self.ledger,
             binary_dirs: local.binary_dirs(),
+            commands: &self.commands,
+            cancel: cancel.clone(),
         }
+    }
+
+    /// The kill switch: the servers of `scope`; for everything, the runner commands too.
+    pub(crate) async fn kill(&self, scope: &KillScope) -> Stopped {
+        let mut total = self.pool.kill(scope).await;
+        if *scope == KillScope::All {
+            let commands = self.commands.stop_all().await;
+            total.stopped = total.stopped.saturating_add(commands.stopped);
+            total.survivors = total.survivors.saturating_add(commands.survivors);
+        }
+        total
     }
 
     /// After a list or a call: records the use, and stops a server that broke while serving it

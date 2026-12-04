@@ -87,7 +87,7 @@ fn the_trampoline_refuses_a_directory_that_is_not_what_it_was_told() {
 fn the_trampoline_runs_the_program_in_a_new_session_in_the_directory() {
     let dir = scratch();
     let real = std::fs::canonicalize(dir.path()).unwrap();
-    let output = std::process::Command::new(support::trampoline())
+    let child = std::process::Command::new(support::trampoline())
         .env_clear()
         .args([
             OsString::from(trampoline::COMMAND),
@@ -100,12 +100,19 @@ fn the_trampoline_runs_the_program_in_a_new_session_in_the_directory() {
             "-c".into(),
             "echo $$ $(cut -d' ' -f6 /proc/$$/stat); pwd".into(),
         ])
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    let trampoline = child.id().to_string();
+    let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
     let mut lines = text.lines();
     let ids: Vec<&str> = lines.next().unwrap().split(' ').collect();
-    assert_eq!(ids[0], ids[1], "the program leads its own session");
+    assert_eq!(
+        ids[1], trampoline,
+        "the program is in the session its trampoline leads"
+    );
+    assert_ne!(ids[0], trampoline, "the program is the trampoline's child");
     assert_eq!(lines.next().unwrap(), real.to_str().unwrap());
 }

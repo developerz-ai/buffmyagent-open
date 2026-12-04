@@ -100,23 +100,74 @@ mod unix;
 /// `X_HELPER_OFFLINE` when no daemon answers.
 #[cfg(unix)]
 pub async fn ask(socket: &std::path::Path, cmd: &str) -> Result<serde_json::Value, Code> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let mut stream = tokio::net::UnixStream::connect(socket)
+    ask_control(socket, cmd)
         .await
-        .map_err(|_| Code::HelperOffline)?;
+        .map_err(|_| Code::HelperOffline)
+}
+
+/// Why a control line got no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unanswered {
+    /// No socket there, nobody listens on it, or no socket can be at that path: the daemon is
+    /// not running.
+    NotRunning,
+    /// A daemon may be running: the connect failed otherwise, or the line went out and no
+    /// answer came back. What it did is not confirmed.
+    Unconfirmed,
+}
+
+/// As [`ask`], telling a daemon that is down from one that did not answer.
+///
+/// # Errors
+///
+/// [`Unanswered`].
+#[cfg(unix)]
+pub async fn ask_control(
+    socket: &std::path::Path,
+    cmd: &str,
+) -> Result<serde_json::Value, Unanswered> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mut stream = match tokio::net::UnixStream::connect(socket).await {
+        Ok(stream) => stream,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::ConnectionRefused
+                    // A path no socket can have (too long): nothing ever listened there.
+                    | std::io::ErrorKind::InvalidInput
+            ) =>
+        {
+            return Err(Unanswered::NotRunning);
+        }
+        Err(_) => return Err(Unanswered::Unconfirmed),
+    };
     let line = serde_json::json!({ "cmd": cmd }).to_string();
     stream
         .write_all(format!("{line}\n").as_bytes())
         .await
-        .map_err(|_| Code::HelperOffline)?;
+        .map_err(|_| Unanswered::Unconfirmed)?;
     let mut answer = String::new();
     let mut reader = BufReader::new(stream);
     let read = reader.read_line(&mut answer);
     tokio::time::timeout(std::time::Duration::from_secs(10), read)
         .await
-        .map_err(|_| Code::HelperOffline)?
-        .map_err(|_| Code::HelperOffline)?;
-    serde_json::from_str(&answer).map_err(|_| Code::HelperOffline)
+        .map_err(|_| Unanswered::Unconfirmed)?
+        .map_err(|_| Unanswered::Unconfirmed)?;
+    serde_json::from_str(&answer).map_err(|_| Unanswered::Unconfirmed)
+}
+
+/// Windows: not built.
+///
+/// # Errors
+///
+/// Always [`Unanswered::NotRunning`].
+#[cfg(not(unix))]
+pub async fn ask_control(
+    _socket: &std::path::Path,
+    _cmd: &str,
+) -> Result<serde_json::Value, Unanswered> {
+    Err(Unanswered::NotRunning)
 }
 
 /// Windows: not built.

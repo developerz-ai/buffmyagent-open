@@ -24,7 +24,9 @@ pub fn call_of(request: &ExecRequest) -> Call<'_> {
         person: request.actor.person.as_deref(),
         connection: connection.id,
         open: connection.open || (connection.hosts.is_empty() && connection.secret.is_none()),
-        has_secret: connection.secret.is_some(),
+        // With no row hosts the resolver compares nothing with the sealed binding, so the frame
+        // could pick any item of the org: that is no binding for anyone but the owner.
+        has_secret: connection.secret.is_some() && !connection.hosts.is_empty(),
     }
 }
 

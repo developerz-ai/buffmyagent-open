@@ -73,6 +73,8 @@ async fn an_approval_is_not_spent_when_the_server_fails_to_start() {
     let mut world = World::with(limits, |_| {});
     let mut body = call_body(CONNECTION, world.binary("never"), "hello");
     body["approval"] = json!({ "kind": "test" });
+    // Past the clock the other test of this binary moves, which runs at the same time.
+    body["exp"] = json!(NOW + 10_000);
     let nonce = body["nonce"].as_str().unwrap().to_owned();
     let refused = world.send("mcp.call", body).await.unwrap_err();
     assert_eq!(refused.code, Code::HelperTimeout);
@@ -82,6 +84,6 @@ async fn an_approval_is_not_spent_when_the_server_fails_to_start() {
         .exec
         .parts()
         .approvals
-        .consume(org(), &nonce, NOW + 300)
+        .consume(org(), &nonce, NOW + 10_000)
         .unwrap();
 }

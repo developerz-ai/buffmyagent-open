@@ -35,7 +35,8 @@ pub struct Call<'a> {
     pub connection: ConnectionId,
     /// `connection.open`, or no hosts at all: an open fetch (plan 109).
     pub open: bool,
-    /// The connection has a secret, so a sealed binding names its hosts.
+    /// The connection has a secret whose sealed binding the resolver compares with hosts the row
+    /// names (an `exec` with an empty row has none), or a stdio server takes a sealed variable.
     pub has_secret: bool,
 }
 

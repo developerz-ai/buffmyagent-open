@@ -67,11 +67,10 @@ async fn helper_cross_user_served_only_with_the_switch_on_and_bound_hosts() {
     assert_eq!(code, None, "{reply}");
     assert_eq!(served.load(Ordering::SeqCst), 1);
 
-    // The person turns the switch on at the machine; the daemon reads it on the next call.
-    let (status, _) = world
-        .cli(&["egress", "grants", "on", CONNECTION, "--org", "acme"])
-        .await;
-    assert_eq!(status, 0);
+    // The person turns the switch on at the machine (what `egress grants on` writes once they
+    // confirm it on the terminal; a test has none); the daemon reads it on the next call.
+    let id = CONNECTION.parse().unwrap();
+    bma_egress::grants::set(&world.enrolment("acme"), id, true).unwrap();
     let (code, reply) = exec(&mut device, bound(MATE)).await;
     assert_eq!(code, None, "{reply}");
     assert_eq!(reply["body"]["http"]["status"], 200, "{reply}");

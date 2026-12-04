@@ -19,7 +19,7 @@ use super::frame;
 
 const SERVER: &str = r#"#!/bin/sh
 trap '' INT TERM
-echo $$ > pid
+read -r _ _ _ _ _ sid _ < /proc/$$/stat; echo $sid > pid
 sleep 600 &
 while IFS= read -r line; do
   id=$(printf '%s\n' "$line" | sed -n 's/^{"jsonrpc":"2.0","id":\([0-9]*\),.*/\1/p')
@@ -55,7 +55,7 @@ async fn ask(ctx: &std::sync::Arc<EnrolmentCtx>, t: &str, body: Value) -> Value 
 }
 
 /// Starts `n` servers on `ctx`, one per connection, through `mcp.resolve` and `mcp.list` frames.
-/// Returns each server's session (its leader's pid, which the script writes).
+/// Returns each server's session (its trampoline's pid; the script writes its session id).
 pub async fn servers(ctx: &std::sync::Arc<EnrolmentCtx>, dir: &Path, n: usize) -> Vec<i32> {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("stdio-bin");

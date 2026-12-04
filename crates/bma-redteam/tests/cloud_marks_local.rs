@@ -42,20 +42,11 @@ async fn cloud_marks_local_is_refused_and_leaves_the_files() {
         ORG_A,
         vec![pin(&passkey, "passkey-1", Tier::High)],
     );
-    // The person marked another connection local at the machine, for one host, with the real
-    // command.
-    let (status, _) = world
-        .cli(&[
-            "local",
-            "add",
-            "0192f0c0-3333-7000-8000-0000000000ff",
-            "--host",
-            "nas.example.com",
-            "--org",
-            "acme",
-        ])
-        .await;
-    assert_eq!(status, 0);
+    // The person marked another connection local at the machine, for one host: what `local add`
+    // writes once they confirm it on the terminal (a test has none, so the library writes it).
+    let other = "0192f0c0-3333-7000-8000-0000000000ff".parse().unwrap();
+    let nas = ["nas.example.com".to_owned()];
+    bma_egress::local::add(&world.enrolment("acme"), other, &nas).unwrap();
     let local = world.enrolment("acme").join("local.json");
     let grants = world.enrolment("acme").join("grants.json");
     let before = (bytes(&local), bytes(&grants));

@@ -1,8 +1,9 @@
 //! `buffmyagent db discover|test <connection>|role postgres|mysql` (`105/07`, `bma_dbbridge`).
 //!
 //! - `discover` lists the databases listening on this machine. It prints and sends nothing.
-//! - `role` prints the least-privilege statements with new passwords, once, to stdout only: the
-//!   helper never creates a role and never stores or logs the passwords.
+//! - `role` prints the least-privilege statements to stdout and their new passwords, once, to
+//!   stderr: a pipe into `psql` or `mysql` never sends a password. The helper never creates a
+//!   role and never stores or logs the passwords.
 //! - `test` prints what this machine decides for a connection: the local mark, the no-TLS tick,
 //!   the team switch, the owner. The probe itself (server version, `is_superuser`, `can_create`,
 //!   `can_write_any`) needs the sealed login, which only the app holds: it runs as `db.probe`
@@ -73,17 +74,19 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             } else {
                 Dialect::Postgres
             };
-            match bma_dbbridge::roles::statements(dialect) {
-                Ok(text) => {
-                    // Straight from the zeroized buffer: no copy of the passwords is made here.
-                    let mut stdout = std::io::stdout().lock();
-                    if stdout.write_all(text.as_bytes()).is_err() {
-                        return refused("stdout could not be written", Code::HelperBusy);
+            match bma_dbbridge::roles::roles(dialect) {
+                Ok(roles) => {
+                    // Straight from the zeroized buffers, no copy made here: the statements to
+                    // stdout (safe to pipe into the client), the passwords to stderr.
+                    let statements = std::io::stdout()
+                        .lock()
+                        .write_all(roles.statements.as_bytes());
+                    let passwords = std::io::stderr()
+                        .lock()
+                        .write_all(roles.passwords.as_bytes());
+                    if statements.is_err() || passwords.is_err() {
+                        return refused("the roles could not be written", Code::HelperBusy);
                     }
-                    drop(stdout);
-                    out(
-                        "-- These passwords are shown once and kept nowhere: save them in your vault.",
-                    );
                     exit::OK
                 }
                 Err(code) => refused("no random source", code),

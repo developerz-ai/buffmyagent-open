@@ -9,8 +9,11 @@
 //!
 //! | Dialect | In the statement | The password |
 //! |---|---|---|
-//! | Postgres | its SCRAM-SHA-256 verifier ([`crate::scram`]), which Postgres stores as is | on its own line, after the statements |
-//! | MySQL | a placeholder (a verifier for `caching_sha2_password` depends on the server's build) | on its own line, typed in place of the placeholder at the prompt |
+//! | Postgres | its SCRAM-SHA-256 verifier ([`crate::scram`]), which Postgres stores as is | on stderr |
+//! | MySQL | a placeholder that is not valid SQL, so an unedited run fails (a verifier for `caching_sha2_password` depends on the server's build) | on stderr, typed in place of the placeholder |
+//!
+//! The statements go to stdout and may be piped into `psql` or `mysql`; the passwords go to
+//! stderr, so a pipe never sends one to the server.
 
 use bma_exec::message::Dialect;
 use bma_types::Code;
@@ -55,23 +58,25 @@ const PG: &[&str] = &[
     "GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO agent_write;\n\n",
     "-- Never grant CREATE on the schema, TRUNCATE, ownership of a table, pg_read_server_files,\n",
     "-- pg_write_server_files, pg_execute_server_program or membership in another role.\n\n",
-    "-- The statements hold SCRAM-SHA-256 verifiers only. The passwords, for the connections in\n",
-    "-- the app, shown once:\n",
-    "-- agent_read:\n{read-plain}\n",
-    "-- agent_write:\n{write-plain}\n",
+    "-- The statements hold SCRAM-SHA-256 verifiers only: the passwords went to stderr, once.\n",
 ];
 
 const MYSQL: &[&str] = &[
     "-- Run as the server's admin. Replace app with your database; narrow '%' when you can.\n",
-    "-- Type each password, from the lines at the end, in place of its placeholder at the prompt.\n",
-    "CREATE USER 'agent_read'@'%' IDENTIFIED BY '<agent_read password>';\n",
+    "-- Not runnable as printed: type each password from stderr, in quotes, where its\n",
+    "-- placeholder is. An unedited run fails on the placeholder and creates no user.\n",
+    "CREATE USER 'agent_read'@'%' IDENTIFIED BY <agent_read password>;\n",
     "GRANT SELECT ON app.* TO 'agent_read'@'%';\n\n",
-    "CREATE USER 'agent_write'@'%' IDENTIFIED BY '<agent_write password>';\n",
+    "CREATE USER 'agent_write'@'%' IDENTIFIED BY <agent_write password>;\n",
     "GRANT SELECT, INSERT, UPDATE, DELETE ON app.* TO 'agent_write'@'%';\n\n",
-    "-- Never grant FILE, SUPER, PROCESS, CREATE USER, GRANT OPTION, DROP or ALTER.\n\n",
-    "-- The passwords, shown once:\n",
-    "-- agent_read:\n{read-plain}\n",
-    "-- agent_write:\n{write-plain}\n",
+    "-- Never grant FILE, SUPER, PROCESS, CREATE USER, GRANT OPTION, DROP or ALTER.\n",
+];
+
+/// What goes to stderr, never into a pipe to the database's client.
+const PASSWORDS: &[&str] = &[
+    "The passwords, shown once and kept nowhere: save each in your vault for its connection.\n",
+    "agent_read: {read-plain}\n",
+    "agent_write: {write-plain}\n",
 ];
 
 /// Appends `line` to `out`, its placeholders filled from `values` (name, text).
@@ -94,13 +99,31 @@ fn fill(out: &mut String, line: &str, values: &[(&str, &str)]) {
     out.push_str(rest);
 }
 
-/// The statements for `dialect`, each role with its own new password. Shown once: the caller
-/// writes the bytes out and drops them.
+/// What `db role` prints: the statements (stdout: safe to pipe into the database's client) and
+/// the passwords (stderr, so a pipe never sends them to the server, whose log keeps a failed
+/// statement). Both live in zeroized buffers sized up front.
+pub struct Roles {
+    /// The statements: Postgres with verifiers, MySQL with placeholders that do not run.
+    pub statements: Zeroizing<String>,
+    /// The two passwords, one per line.
+    pub passwords: Zeroizing<String>,
+}
+
+fn filled(lines: &[&str], values: &[(&str, &str)]) -> Zeroizing<String> {
+    let mut text = Zeroizing::new(String::with_capacity(CAPACITY));
+    for line in lines {
+        fill(&mut text, line, values);
+    }
+    text
+}
+
+/// The roles for `dialect`, each with its own new password. Shown once: the caller writes the
+/// bytes out and drops them.
 ///
 /// # Errors
 ///
 /// No random source.
-pub fn statements(dialect: Dialect) -> Result<Zeroizing<String>, Code> {
+pub fn roles(dialect: Dialect) -> Result<Roles, Code> {
     let (read, write) = (password()?, password()?);
     let (lines, read_in, write_in) = match dialect {
         Dialect::Postgres => (
@@ -116,11 +139,10 @@ pub fn statements(dialect: Dialect) -> Result<Zeroizing<String>, Code> {
         ("read-plain", read.as_str()),
         ("write-plain", write.as_str()),
     ];
-    let mut text = Zeroizing::new(String::with_capacity(CAPACITY));
-    for line in lines {
-        fill(&mut text, line, &values);
-    }
-    Ok(text)
+    Ok(Roles {
+        statements: filled(lines, &values),
+        passwords: filled(PASSWORDS, &values),
+    })
 }
 
 #[cfg(test)]
@@ -140,6 +162,17 @@ mod tests {
         );
     }
 
+    /// The two passwords of `roles`, from its stderr text.
+    fn passwords(roles: &Roles) -> Vec<String> {
+        ["agent_read: ", "agent_write: "]
+            .iter()
+            .map(|at| {
+                let line = roles.passwords.lines().find(|l| l.starts_with(at)).unwrap();
+                line.trim_start_matches(at).to_owned()
+            })
+            .collect()
+    }
+
     #[test]
     fn the_statements_are_the_documented_roles_and_hold_no_password() {
         for (dialect, read_grant) in [
@@ -149,37 +182,34 @@ mod tests {
             ),
             (Dialect::Mysql, "GRANT SELECT ON app.* TO 'agent_read'@'%';"),
         ] {
-            let text = statements(dialect).unwrap();
+            let roles = roles(dialect).unwrap();
+            let text = &roles.statements;
             assert!(text.contains(read_grant));
-            assert!(!text.contains('{'), "{dialect:?}: a placeholder was left");
+            assert!(!text.contains('{') && !roles.passwords.contains('{'));
             assert!(!text.contains("SUPERUSER") && !text.contains("GRANT ALL"));
             assert!(text.capacity() == CAPACITY, "the buffer moved");
-            // The two passwords: each alone on its line, once, and in no statement.
-            let lines: Vec<&str> = text.lines().collect();
-            let passwords: Vec<&str> = lines
-                .iter()
-                .copied()
-                .filter(|line| line.len() == 32 && !line.starts_with("--"))
-                .collect();
-            assert_eq!(passwords.len(), 2, "{dialect:?}");
+            assert!(roles.passwords.capacity() == CAPACITY, "the buffer moved");
+            let passwords = passwords(&roles);
             assert_ne!(passwords[0], passwords[1]);
             for password in &passwords {
-                assert_eq!(text.matches(password).count(), 1, "{dialect:?}");
+                assert_eq!(password.len(), 32);
+                assert!(!text.contains(password.as_str()), "{dialect:?}");
+            }
+            if dialect == Dialect::Mysql {
+                // An unedited run fails on the placeholder: no quoted password is published.
+                assert!(text.contains("IDENTIFIED BY <agent_read password>;"));
+                assert!(!text.contains("IDENTIFIED BY '"));
             }
             if dialect == Dialect::Postgres {
                 assert!(text.contains("REVOKE CREATE ON SCHEMA public FROM PUBLIC;"));
                 // Each statement's verifier is the one of the password printed for it.
+                let lines: Vec<&str> = text.lines().collect();
                 for (role, password) in ["agent_read", "agent_write"].iter().zip(&passwords) {
                     let at = format!("CREATE ROLE {role} LOGIN PASSWORD '");
                     let line = lines.iter().find(|line| line.starts_with(&at)).unwrap();
                     let verifier = line.trim_start_matches(&at).trim_end_matches("';");
-                    let salt = verifier
-                        .split('$')
-                        .nth(1)
-                        .unwrap()
-                        .split(':')
-                        .nth(1)
-                        .unwrap();
+                    let salt = verifier.split('$').nth(1).unwrap();
+                    let salt = salt.split(':').nth(1).unwrap();
                     use base64::Engine;
                     let salt = base64::engine::general_purpose::STANDARD
                         .decode(salt)
@@ -194,6 +224,17 @@ mod tests {
         let doc = include_str!("../../../docs/sql-roles.md");
         assert!(doc.contains("GRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_read;"));
         assert!(doc.contains("GRANT SELECT ON app.* TO 'agent_read'@'%';"));
+    }
+
+    #[test]
+    fn what_goes_to_stdout_is_only_statements_and_comments() {
+        for dialect in [Dialect::Postgres, Dialect::Mysql] {
+            let roles = roles(dialect).unwrap();
+            for line in roles.statements.lines() {
+                let ok = line.is_empty() || line.starts_with("--") || line.ends_with(';');
+                assert!(ok, "{dialect:?}: piped into a client, this runs: {line}");
+            }
+        }
     }
 
     #[test]

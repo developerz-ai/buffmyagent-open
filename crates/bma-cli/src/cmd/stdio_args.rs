@@ -1,0 +1,207 @@
+//! The command lines of `buffmyagent stdio`, parsed, and the lines a person confirms before one
+//! that widens what the helper may do is written.
+
+use std::str::FromStr;
+
+use bma_mcphost::local::Approval;
+use bma_mcphost::pin::Runner;
+use bma_mcphost::var::Var;
+use bma_types::{ConnectionId, ItemId};
+
+/// One command line.
+pub enum Action {
+    /// Print the runners on.
+    Runners,
+    /// Turn a runner on or off.
+    Runner(Runner, bool),
+    /// Print the `binary` directories.
+    Dirs,
+    /// List or unlist a `binary` directory.
+    Dir(String, bool),
+    /// Print the registries on the person's network.
+    Registries,
+    /// List or unlist a registry.
+    Registry(String, bool),
+    /// Print the approved pins.
+    Pins,
+    /// Approve a pin.
+    Add(Approval),
+    /// Forget a connection's pins.
+    Remove(ConnectionId),
+}
+
+/// `NAME` (a secret), `NAME@<item uuid>` (that sealed item), `NAME=value` (a literal).
+fn var(word: &str) -> Option<Var> {
+    if let Some((name, value)) = word.split_once('=') {
+        return Some(Var::literal(name, value));
+    }
+    match word.split_once('@') {
+        Some((name, item)) => Some(Var::secret(name, Some(ItemId::from_str(item).ok()?))),
+        None => Some(Var::secret(word, None)),
+    }
+}
+
+impl Action {
+    /// Reads `words` (after `stdio`); `None` for anything else.
+    #[must_use]
+    pub fn parse(words: &[&str]) -> Option<Self> {
+        Some(match words {
+            ["runners"] => Self::Runners,
+            ["runners", word @ ("on" | "off"), runner] => {
+                Self::Runner(Runner::from_name(runner)?, *word == "on")
+            }
+            ["dirs"] => Self::Dirs,
+            ["dirs", word @ ("add" | "remove"), path] => {
+                Self::Dir((*path).to_owned(), *word == "add")
+            }
+            ["registries"] => Self::Registries,
+            ["registries", word @ ("add" | "remove"), registry] => {
+                Self::Registry((*registry).to_owned(), *word == "add")
+            }
+            ["pins"] => Self::Pins,
+            ["pins", "remove", connection] => {
+                Self::Remove(ConnectionId::from_str(connection).ok()?)
+            }
+            [
+                "pins",
+                "add",
+                connection,
+                runner,
+                package,
+                version,
+                integrity,
+                flags @ ..,
+            ] => {
+                let mut approval = Approval::new(
+                    ConnectionId::from_str(connection).ok()?,
+                    Runner::from_name(runner)?,
+                    package,
+                    version,
+                    integrity,
+                );
+                let mut flags = flags.iter();
+                while let Some(flag) = flags.next() {
+                    match *flag {
+                        "--arg" => approval.args.push((*flags.next()?).to_owned()),
+                        "--env" => approval.env.push(var(flags.next()?)?),
+                        "--lock" => approval.lock = Some((*flags.next()?).to_owned()),
+                        "--install-scripts" => approval.install_scripts = true,
+                        _ => return None,
+                    }
+                }
+                Self::Add(approval)
+            }
+            _ => return None,
+        })
+    }
+
+    /// What a person confirms before this is written; `None` for a line that only prints or
+    /// narrows.
+    #[must_use]
+    pub fn widens(&self, org: &str) -> Option<Vec<String>> {
+        let lines = match self {
+            Self::Runner(runner, true) => {
+                vec![format!(
+                    "{org}: stdio MCP servers may run with {}",
+                    runner.name()
+                )]
+            }
+            Self::Dir(path, true) => vec![format!("{org}: a binary server may sit under {path}")],
+            Self::Registry(registry, true) => {
+                vec![format!(
+                    "{org}: docker may pull from {registry} on your network"
+                )]
+            }
+            Self::Add(approval) => approval_lines(org, approval),
+            _ => return None,
+        };
+        Some(lines)
+    }
+}
+
+fn approval_lines(org: &str, approval: &Approval) -> Vec<String> {
+    let mut lines = vec![
+        format!("{org}: connection {} may run", approval.connection),
+        format!(
+            "  {} {} {} {}",
+            approval.runner.name(),
+            approval.package,
+            approval.version,
+            approval.integrity
+        ),
+        format!("  arguments {:?}", approval.args),
+        format!(
+            "  install scripts {}",
+            if approval.install_scripts {
+                "RUN"
+            } else {
+                "off"
+            }
+        ),
+    ];
+    for var in &approval.env {
+        lines.push(match (&var.value_sha256, var.item) {
+            (Some(hash), _) => format!("  variable {} = a value with sha256 {hash}", var.name),
+            (None, Some(item)) => format!("  variable {} = secret item {item}", var.name),
+            (None, None) => format!("  variable {} = a secret sealed for it", var.name),
+        });
+    }
+    if let Some(lock) = &approval.lock {
+        lines.push(format!("  dependencies: the lock with digest {lock}"));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_exact_command_lines_parse_and_widening_ones_say_what_they_write() {
+        let id = "0192f0c0-3333-7000-8000-000000000003";
+        assert!(Action::parse(&["runners", "on", "npx"]).is_some());
+        assert!(Action::parse(&["runners", "on", "bash"]).is_none());
+        assert!(Action::parse(&["pins", "remove", "not-a-uuid"]).is_none());
+        let add = [
+            "pins",
+            "add",
+            id,
+            "npx",
+            "example-server",
+            "1.0.0",
+            "sha512-x",
+        ];
+        let mut flagged = add.to_vec();
+        flagged.extend([
+            "--arg",
+            "--stdio",
+            "--env",
+            "API_TOKEN",
+            "--env",
+            "HOST=api.example.com",
+        ]);
+        flagged.extend(["--lock", "ab", "--install-scripts"]);
+        let Some(Action::Add(approval)) = Action::parse(&flagged) else {
+            panic!("did not parse")
+        };
+        assert_eq!(approval.args, ["--stdio"]);
+        assert_eq!(approval.env[0], Var::secret("API_TOKEN", None));
+        assert_eq!(approval.env[1], Var::literal("HOST", "api.example.com"));
+        assert_eq!(approval.lock.as_deref(), Some("ab"));
+        let shown = Action::Add(approval).widens("acme").unwrap().join("\n");
+        assert!(shown.contains("install scripts RUN") && shown.contains("HOST = a value"));
+        for line in [
+            ["runners", "off", "npx"].as_slice(),
+            &["pins", "remove", id],
+            &["pins"],
+        ] {
+            assert!(Action::parse(line).unwrap().widens("acme").is_none());
+        }
+        let mut dangling = add.to_vec();
+        dangling.push("--arg");
+        assert!(Action::parse(&dangling).is_none());
+        dangling.pop();
+        dangling.push("--shell");
+        assert!(Action::parse(&dangling).is_none());
+    }
+}

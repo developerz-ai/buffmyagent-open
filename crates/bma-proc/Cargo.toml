@@ -20,7 +20,7 @@ tokio = { workspace = true, features = ["io-util", "process", "rt", "sync", "tim
 tracing = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["event", "fs", "param"] }
+rustix = { workspace = true, features = ["event", "fs", "param", "stdio", "thread"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

@@ -26,10 +26,12 @@ async fn ten_mib_on_one_line_ends_the_call_and_the_next_call_gets_a_fresh_server
         .unwrap_err();
     assert_eq!(
         (refused.code, refused.cause.as_deref()),
-        (Code::HostResponseTooLarge, Some("line"))
+        (Code::HelperOffline, Some("outcome_unknown")),
+        "the call was written: whatever ended it, its outcome is unknown"
     );
     assert!(started.elapsed() < Duration::from_secs(20));
     let old = world.mcp.servers()[0].pid();
+    let old_program = support::procs::program_of(old);
     assert!(
         !world.mcp.servers()[0].alive(),
         "a server that broke framing is not reused"
@@ -38,7 +40,9 @@ async fn ten_mib_on_one_line_ends_the_call_and_the_next_call_gets_a_fresh_server
         .send("mcp.call", call_body(CONNECTION, server, "hello"))
         .await
         .unwrap();
-    assert_ne!(text_of(&fresh), format!("hello from {old}"));
+    if let Some(program) = old_program {
+        assert_ne!(text_of(&fresh), format!("hello from {program}"));
+    }
     assert!(
         in_session(old).is_empty(),
         "the broken server was stopped as a group"

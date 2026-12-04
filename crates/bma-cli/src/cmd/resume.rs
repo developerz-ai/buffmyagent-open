@@ -30,7 +30,7 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
         return refused("no such enrolment", bma_types::Code::HelperEnrolmentInvalid);
     }
     let cmd = org.map_or_else(|| "resume".to_owned(), |org| format!("resume {org}"));
-    match bma_daemon::ipc::ask(&env.daemon_socket, &cmd).await {
+    match bma_daemon::ipc::ask_control(&env.daemon_socket, &cmd).await {
         Ok(answer) if answer["ok"] == true => {
             let resumed = answer["resumed"].as_array().cloned().unwrap_or_default();
             if resumed.is_empty() {
@@ -45,7 +45,11 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             let code = answer["code"].as_str().and_then(|code| code.parse().ok());
             refused("not resumed", code.unwrap_or(bma_types::Code::HelperBusy))
         }
-        Err(_) => {
+        Err(bma_daemon::ipc::Unanswered::Unconfirmed) => refused(
+            "the helper daemon took the request and did not answer: not confirmed",
+            bma_types::Code::HelperOffline,
+        ),
+        Err(bma_daemon::ipc::Unanswered::NotRunning) => {
             let mut any = false;
             for slug in enrolled
                 .iter()

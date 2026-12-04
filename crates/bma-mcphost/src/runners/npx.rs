@@ -1,13 +1,16 @@
 //! The `npx` runner: an npm package at an exact version with the registry's sha512 integrity,
 //! run by `node` (never by `npx`, which would resolve a version of its own).
 //!
-//! - resolve: `npm pack <name>@<version> --ignore-scripts` into scratch; the tarball's sha512 is
-//!   computed here and its `package.json` read here, as data.
-//! - install: a lock is generated with `npm install --package-lock-only --ignore-scripts`, its
-//!   root entry must carry the pin's version and integrity, then `npm ci --ignore-scripts` (the
-//!   flag dropped only when the pin allows install scripts) checks every tarball against it. The
-//!   lock is made at install time, on this machine: transitive versions are the registry's
-//!   answer at that moment, each one checked against its own lock integrity.
+//! - resolve: `npm pack <name>@<version>` into scratch; the tarball's sha512 is computed here and
+//!   its `package.json` read here, as data; then the full lock is generated
+//!   (`npm install --package-lock-only`) and its digest answered ([`crate::lock`]).
+//! - install: the lock is generated again, its root entry must carry the pin's version and
+//!   integrity and its digest must be the one approved at the machine (so every transitive
+//!   version is the one the person saw), then `npm ci` checks every tarball against it.
+//!
+//! Every npm invocation carries `--ignore-scripts` (dropped only for the `ci` of a pin that
+//! allows install scripts) and `--prefix <its own directory>`, so no project `.npmrc` of a parent
+//! directory is read; the user and global config files are empty files in the private `HOME`.
 
 use std::path::Path;
 use std::time::Duration;
@@ -20,8 +23,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha512};
 
 use super::tarball::{self, Manifest};
-use super::{Ctx, Launch, Resolved, discard, failed, finish, os_args, prepare_dir, read_capped};
+use super::{
+    Ctx, Launch, Resolved, check_lock, discard, failed, finish, os_args, prepare_dir, read_capped,
+};
 use crate::command::{fresh_dir, run};
+use crate::local::LockRule;
 use crate::pin::{Pin, Runner, package_version, unpinned};
 use crate::secret_env::base;
 
@@ -43,8 +49,8 @@ pub async fn resolve(ctx: &Ctx<'_>, package: &str, version: &str) -> Result<Reso
     let dir = work.path().to_path_buf();
     let result = async {
         let ran = run(
-            ctx.spawner,
-            npm,
+            &ctx.how(),
+            npm.clone(),
             os_args([
                 "pack".into(),
                 format!("{name}@{version}"),
@@ -52,8 +58,10 @@ pub async fn resolve(ctx: &Ctx<'_>, package: &str, version: &str) -> Result<Reso
                 dir.to_string_lossy().into_owned(),
                 "--ignore-scripts".into(),
                 "--json".into(),
+                "--prefix".into(),
+                dir.to_string_lossy().into_owned(),
             ]),
-            base(ctx.config, &dir)?,
+            npm_env(ctx, &dir, false)?,
             work.clone(),
             COMMAND_TIMEOUT,
         )
@@ -73,7 +81,9 @@ pub async fn resolve(ctx: &Ctx<'_>, package: &str, version: &str) -> Result<Reso
             &version,
             std::slice::from_ref(&integrity),
         )?;
+        let lock = full_lock(ctx, &npm, &work, &name, &version).await?;
         Ok(Resolved {
+            lock,
             name,
             version,
             integrity: integrity.clone(),
@@ -112,50 +122,32 @@ fn only_tarball(dir: &Path) -> Result<std::path::PathBuf, Refusal> {
 ///
 /// `X_HELPER_MCP_UNPINNED` with cause `integrity_changed` when the lock's root entry is not the
 /// pin; `X_HELPER_UNSUPPORTED` when a command fails.
-pub async fn install(ctx: &Ctx<'_>, pin: &Pin) -> Result<std::path::PathBuf, Refusal> {
+pub async fn install(
+    ctx: &Ctx<'_>,
+    pin: &Pin,
+    rule: &LockRule,
+) -> Result<std::path::PathBuf, Refusal> {
     let dir = ctx.install_dir(pin);
-    let Some(work) = prepare_dir(ctx, pin)? else {
+    let Some(work) = prepare_dir(ctx, pin, rule)? else {
         return Ok(dir);
     };
     let result = async {
         let npm = ctx.tool("npm")?;
+        let digest = full_lock(ctx, &npm, &work, &pin.package, &pin.version).await?;
+        check_root(&dir, pin)?;
+        check_lock(rule, &digest)?;
         let home = dir.join(".home");
-        crate::command::private_dir(&home)?;
-        let manifest = json!({
-            "name": "bma-mcp-server",
-            "private": true,
-            "dependencies": { pin.package.as_str(): pin.version.as_str() },
-        });
-        let bytes = serde_json::to_vec(&manifest).map_err(|_| failed("npm_lock"))?;
-        std::fs::write(dir.join("package.json"), bytes).map_err(|_| Code::HelperPathRefused)?;
-        let env = || base(ctx.config, &home);
-        let common = ["--ignore-scripts", "--no-audit", "--no-fund"];
-        let mut lock_args = vec!["install", "--package-lock-only"];
-        lock_args.extend(common);
-        let ran = run(
-            ctx.spawner,
-            npm.clone(),
-            os_args(lock_args),
-            env()?,
-            work.clone(),
-            COMMAND_TIMEOUT,
-        )
-        .await?;
-        if !ran.ok() {
-            return Err(failed("npm_lock"));
+        let mut ci_args = vec!["ci", "--no-audit", "--no-fund"];
+        if !pin.install_scripts {
+            ci_args.push("--ignore-scripts");
         }
-        check_lock(&dir, pin)?;
-        let mut ci_args = vec!["ci"];
-        ci_args.extend(
-            common
-                .iter()
-                .filter(|flag| !(pin.install_scripts && **flag == "--ignore-scripts")),
-        );
+        let mut args = os_args(ci_args);
+        args.extend(os_args(["--prefix".into(), dir.clone().into_os_string()]));
         let ran = run(
-            ctx.spawner,
+            &ctx.how(),
             npm,
-            os_args(ci_args),
-            env()?,
+            args,
+            npm_env(ctx, &home, pin.install_scripts)?,
             work.clone(),
             COMMAND_TIMEOUT,
         )
@@ -173,7 +165,7 @@ pub async fn install(ctx: &Ctx<'_>, pin: &Pin) -> Result<std::path::PathBuf, Ref
             &pin.version,
             &[pin.integrity.text()],
         )?;
-        finish(&dir)
+        finish(&dir, &digest)
     }
     .await;
     if result.is_err() {
@@ -182,7 +174,65 @@ pub async fn install(ctx: &Ctx<'_>, pin: &Pin) -> Result<std::path::PathBuf, Ref
     result.map(|()| dir)
 }
 
-fn check_lock(dir: &Path, pin: &Pin) -> Result<(), Refusal> {
+/// The environment of an npm command: the base, with empty user and global config files in the
+/// private `home` and, unless `scripts`, `npm_config_ignore_scripts` too.
+fn npm_env(ctx: &Ctx<'_>, home: &Path, scripts: bool) -> Result<bma_proc::ChildEnv, Refusal> {
+    crate::command::private_dir(home)?;
+    let npmrc = home.join("npmrc");
+    std::fs::write(&npmrc, b"").map_err(|_| Code::HelperPathRefused)?;
+    let mut env = base(ctx.config, home)?
+        .listed("npm_config_userconfig", &npmrc)?
+        .listed("npm_config_globalconfig", &npmrc)?;
+    if !scripts {
+        env = env.listed("npm_config_ignore_scripts", "true")?;
+    }
+    Ok(env)
+}
+
+/// Generates the full lock of `name@version` in `work` (scripts off) and answers its digest.
+async fn full_lock(
+    ctx: &Ctx<'_>,
+    npm: &bma_proc::Program,
+    work: &bma_proc::WorkDir,
+    name: &str,
+    version: &str,
+) -> Result<String, Refusal> {
+    let dir = work.path();
+    let manifest = json!({
+        "name": "bma-mcp-server",
+        "private": true,
+        "dependencies": { name: version },
+    });
+    let bytes = serde_json::to_vec(&manifest).map_err(|_| failed("npm_lock"))?;
+    std::fs::write(dir.join("package.json"), bytes).map_err(|_| Code::HelperPathRefused)?;
+    let mut args = os_args([
+        "install",
+        "--package-lock-only",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        "--prefix",
+    ]);
+    args.push(dir.as_os_str().to_owned());
+    let ran = run(
+        &ctx.how(),
+        npm.clone(),
+        args,
+        npm_env(ctx, &dir.join(".home"), false)?,
+        work.clone(),
+        COMMAND_TIMEOUT,
+    )
+    .await?;
+    if !ran.ok() {
+        return Err(failed("npm_lock"));
+    }
+    let lock: Value =
+        serde_json::from_slice(&read_capped(&dir.join("package-lock.json"), LOCK_MAX)?)
+            .map_err(|_| failed("npm_lock"))?;
+    crate::lock::npm(&lock).ok_or_else(|| failed("npm_lock"))
+}
+
+fn check_root(dir: &Path, pin: &Pin) -> Result<(), Refusal> {
     let lock: Value =
         serde_json::from_slice(&read_capped(&dir.join("package-lock.json"), LOCK_MAX)?)
             .map_err(|_| failed("npm_lock"))?;

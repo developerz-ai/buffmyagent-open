@@ -12,8 +12,9 @@
 //! | exits | every call in flight ends `X_HOST_UNREACHABLE` |
 //! | writes to stderr | kept in its [`Ring`] |
 //!
-//! [`Rpc::call`] is for a request that may act (`tools/call`): once its line was written, an end
-//! without a reply (deadline, cancel, exit) is `X_HELPER_OFFLINE` cause `outcome_unknown`, as a
+//! [`Rpc::call`] is for a request that may act (`tools/call`): once its line was written, any end
+//! without a reply (deadline, cancel, exit, an over-long line, a flood) is `X_HELPER_OFFLINE`
+//! cause `outcome_unknown`, as a
 //! dropped `exec` is: the server may have acted.
 //!
 //! Every line arrives already scrubbed of the server's own secrets: the spawn's redactor
@@ -126,8 +127,8 @@ impl Rpc {
         self.exchange(method, params, timeout, cancel).await.0
     }
 
-    /// As [`Rpc::request`], for a request that may act: once its line was written, an end
-    /// without a reply (deadline, cancel, exit) is [`Fault::Unknown`].
+    /// As [`Rpc::request`], for a request that may act: once its line was written, any end
+    /// without a reply (deadline, cancel, exit, an over-long line, a flood) is [`Fault::Unknown`].
     ///
     /// # Errors
     ///
@@ -140,7 +141,7 @@ impl Rpc {
         cancel: Cancel,
     ) -> Result<Reply, Fault> {
         match self.exchange(method, params, timeout, cancel).await {
-            (Err(Fault::Timeout | Fault::Cancelled | Fault::Exited), true) => Err(Fault::Unknown),
+            (Err(_), true) => Err(Fault::Unknown),
             (outcome, _) => outcome,
         }
     }

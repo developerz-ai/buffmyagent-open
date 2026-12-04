@@ -7,11 +7,11 @@
 //! | [`LocalMarks`], [`local`] | `local.json`: connections on the person's own network, each with its exact hosts, the no-TLS tick | `buffmyagent local add|remove` |
 //! | [`Grants`], [`grants`] | `grants.json`: the team switch per connection, off by default | `buffmyagent egress grants on|off` |
 //! | [`activity`] | `activity.json`: calls and bytes per connection and host, 24 hours and 30 days | the daemon, after a call ran |
-//! | [`Owner`] | read from `pins.json`: who paired this helper | enrolment |
+//! | [`Owner`] | read from `enrolment.json`'s `owner`, else the first active pairing pin in `pins.json` | enrolment |
 //!
 //! The daemon's hooks are [`hook::admit_request`] (before the executor), [`hook::local_dial`]
-//! (which executor) and [`activity::record`] (after, on the blocking pool). Files are written by atomic rename, mode 0600, and a file
-//! that does not read never grants or marks anything.
+//! (which executor) and [`activity::record`] (after, on the blocking pool). Files are written by atomic rename, mode 0600, each edit
+//! under `<file>.lock`, and a file that does not read never grants or marks anything.
 
 pub mod activity;
 pub mod admit;

@@ -78,6 +78,8 @@ impl Start<'_> {
         inner
             .retire_spent(self.connection, self.pin, self.spec, exec.now())
             .await?;
+        let lock = self.local.admit(self.connection, self.spec, self.pin)?;
+        let evictions = inner.pool.eviction_generation();
         let fingerprint = fingerprint(self.spec, self.items);
         inner.sweep();
         let server = inner
@@ -85,7 +87,7 @@ impl Start<'_> {
             .acquire(&key, fingerprint, |place, register| async move {
                 let dir = {
                     let _one = inner.installs.lock().await;
-                    runners::install(&inner.ctx(self.local), self.pin).await?
+                    runners::install(&inner.ctx(self.local, &self.cancel), self.pin, &lock).await?
                 };
                 let cwd = fresh_dir(&inner.work, "srv")?;
                 let slug = cwd
@@ -104,8 +106,13 @@ impl Start<'_> {
                         items: self.items,
                     };
                     let env = secret_env::build(&exec, &inner.config, &home, &input).await?;
-                    let launch =
-                        runners::launch(&inner.ctx(self.local), self.pin, &dir, &env.names, &slug)?;
+                    let launch = runners::launch(
+                        &inner.ctx(self.local, &self.cancel),
+                        self.pin,
+                        &dir,
+                        &env.names,
+                        &slug,
+                    )?;
                     Ok::<_, Refusal>((env, launch))
                 }
                 .await;
@@ -145,6 +152,13 @@ impl Start<'_> {
                     },
                 )?;
                 register(&server);
+                // An eviction that landed after this start began and before `register` (when a
+                // stop would have reached it) missed it: stop it here.
+                if inner.pool.evicted_since(evictions, &server.items) {
+                    let stopped = server.stop(StopMode::Kill).await;
+                    inner.pool.keep_if_survived(&server, stopped);
+                    return Err(Code::SecretRevoked.into());
+                }
                 let timeout = inner.config.limits.start_timeout.min(self.limits.deadline);
                 if let Err(refusal) = server.initialize(timeout, self.cancel.clone()).await {
                     server.stop(StopMode::Kill).await;

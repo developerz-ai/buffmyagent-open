@@ -30,19 +30,11 @@ async fn marked_local_is_exact_another_private_host_is_never_dialed() {
     );
     let marked = Counter::start().await;
     let router = Counter::start_on("127.0.0.2").await;
-    // The person marks the connection for 127.0.0.1 only, with the real command.
-    let (status, _) = world
-        .cli(&[
-            "local",
-            "add",
-            CONNECTION,
-            "--host",
-            "127.0.0.1",
-            "--org",
-            "acme",
-        ])
-        .await;
-    assert_eq!(status, 0);
+    // The person marks the connection for 127.0.0.1 only: what `local add` writes once they
+    // confirm it on the terminal (a test has none, so the library writes it).
+    let loopback = ["127.0.0.1".to_owned()];
+    let id = CONNECTION.parse().unwrap();
+    bma_egress::local::add(&world.enrolment("acme"), id, &loopback).unwrap();
     let helper = world.start();
     let mut device = world.node.accept().await;
     device.frame("hello").await;

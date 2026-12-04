@@ -81,37 +81,86 @@ pub fn at(path: &Path) -> Result<Program, Code> {
     if !path.is_absolute() {
         return Err(Code::HelperPathRefused);
     }
+    let named = path;
     let path = std::fs::canonicalize(path).map_err(|_| Code::HelperUnsupported)?;
     let meta = std::fs::metadata(&path).map_err(|_| Code::HelperUnsupported)?;
     if !meta.is_file() || !executable(&meta) {
         return Err(Code::HelperUnsupported);
     }
-    trusted(&path)?;
+    trusted(named)?;
     Ok(Program { path })
 }
 
-/// The canonical `path` and every directory above it are owned by this user or root and
-/// writable by no one else (module docs). Shared with `bma-mcphost`'s runners and pinned
-/// binaries, which make their [`Program`] through [`at`] and [`find`].
+/// `path`, as named, and everything it resolves through are owned by this user or root and
+/// writable by no one else (module docs). The walk is done here, one component at a time: the
+/// directory the name sits in (a `PATH` entry), every link on the way (owned by this user or
+/// root; a link's own mode means nothing) and every directory a link leads to are checked, not
+/// only the final file. Shared with `bma-mcphost`'s runners and pinned binaries, which make
+/// their [`Program`] through [`at`] and [`find`].
 ///
 /// # Errors
 ///
-/// [`Code::HelperPathRefused`] for a link, a file or directory another user could change, or
+/// [`Code::HelperPathRefused`] for an entry another user could change, more than 40 links, or
 /// one that cannot be read.
 #[cfg(unix)]
 pub fn trusted(path: &Path) -> Result<(), Code> {
+    use std::ffi::OsString;
+    use std::path::Component;
+    let refused = |_| Code::HelperPathRefused;
+    let mut pending: Vec<OsString> = Vec::new();
+    let push = |pending: &mut Vec<OsString>, path: &Path| {
+        let names: Vec<OsString> = path
+            .components()
+            .filter_map(|part| match part {
+                Component::Normal(name) => Some(name.to_owned()),
+                Component::ParentDir => Some("..".into()),
+                _ => None,
+            })
+            .collect();
+        pending.extend(names.into_iter().rev());
+    };
+    push(&mut pending, path);
+    let mut current = PathBuf::from("/");
+    check_entry(&std::fs::symlink_metadata(&current).map_err(refused)?)?;
+    let mut links = 0;
+    while let Some(name) = pending.pop() {
+        if name == ".." {
+            current.pop();
+            continue;
+        }
+        let next = current.join(&name);
+        let meta = std::fs::symlink_metadata(&next).map_err(refused)?;
+        check_entry(&meta)?;
+        if meta.file_type().is_symlink() {
+            links += 1;
+            if links > 40 {
+                return Err(Code::HelperPathRefused);
+            }
+            let target = std::fs::read_link(&next).map_err(refused)?;
+            if target.is_absolute() {
+                current = PathBuf::from("/");
+            }
+            push(&mut pending, &target);
+        } else {
+            current = next;
+        }
+    }
+    Ok(())
+}
+
+/// One entry: owned by this user or root; unless it is a link, writable by no one else (a group
+/// other than this user's primary group included).
+#[cfg(unix)]
+fn check_entry(meta: &std::fs::Metadata) -> Result<(), Code> {
     use std::os::unix::fs::MetadataExt;
     let uid = rustix::process::getuid().as_raw();
     let gid = rustix::process::getgid().as_raw();
-    for step in path.ancestors() {
-        let meta = std::fs::symlink_metadata(step).map_err(|_| Code::HelperPathRefused)?;
-        let mode = meta.mode();
-        let owner_ok = meta.uid() == uid || meta.uid() == 0;
-        let others_write = mode & 0o002 != 0;
-        let group_write = mode & 0o020 != 0 && meta.gid() != gid;
-        if meta.file_type().is_symlink() || !owner_ok || others_write || group_write {
-            return Err(Code::HelperPathRefused);
-        }
+    let owner_ok = meta.uid() == uid || meta.uid() == 0;
+    let link = meta.file_type().is_symlink();
+    let others_write = meta.mode() & 0o002 != 0;
+    let group_write = meta.mode() & 0o020 != 0 && meta.gid() != gid;
+    if !owner_ok || (!link && (others_write || group_write)) {
+        return Err(Code::HelperPathRefused);
     }
     Ok(())
 }
@@ -134,106 +183,5 @@ fn executable(_meta: &std::fs::Metadata) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_name_with_a_path_in_it_is_refused() {
-        let dirs = [PathBuf::from("/bin"), PathBuf::from("/usr/bin")];
-        for name in ["", ".", "..", "../sh", "/bin/sh", "a/b", "sh\0x"] {
-            assert_eq!(find(name, &dirs), Err(Code::HelperPathRefused), "{name:?}");
-        }
-    }
-
-    #[test]
-    fn a_relative_location_is_refused_and_a_missing_one_unsupported() {
-        assert_eq!(at(Path::new("bin/sh")), Err(Code::HelperPathRefused));
-        assert_eq!(
-            at(Path::new("/nonexistent/example/tool")),
-            Err(Code::HelperUnsupported)
-        );
-        assert_eq!(
-            find("sh", &[PathBuf::from("relative/bin")]),
-            Err(Code::HelperUnsupported)
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_directory_or_a_plain_file_is_not_a_program() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(at(dir.path()), Err(Code::HelperUnsupported));
-        let file = dir.path().join("notes.txt");
-        std::fs::write(&file, "plain").unwrap();
-        assert_eq!(at(&file), Err(Code::HelperUnsupported));
-    }
-
-    /// A directory under the worktree's `tmp/` (never `/tmp`, which is others-writable).
-    #[cfg(unix)]
-    fn private_dir() -> tempfile::TempDir {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp/11");
-        std::fs::create_dir_all(&root).unwrap();
-        tempfile::Builder::new()
-            .prefix("probe-")
-            .tempdir_in(std::fs::canonicalize(root).unwrap())
-            .unwrap()
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_program_another_user_could_change_is_refused() {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = |path: &Path, mode: u32| {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        let dir = private_dir();
-        let bin = dir.path().join("bin");
-        std::fs::create_dir(&bin).unwrap();
-        let tool = bin.join("tool");
-        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
-        mode(&tool, 0o755);
-        mode(&bin, 0o755);
-        assert!(at(&tool).is_ok());
-        for (file, dir, why) in [
-            (0o757, 0o755, "file writable by others"),
-            (0o755, 0o757, "directory writable by others"),
-            (0o755, 0o1777, "sticky directory writable by others"),
-        ] {
-            mode(&tool, file);
-            mode(&bin, dir);
-            assert_eq!(at(&tool), Err(Code::HelperPathRefused), "{why}");
-            assert_eq!(
-                find("tool", std::slice::from_ref(&bin)),
-                Err(Code::HelperPathRefused),
-                "{why}"
-            );
-        }
-        mode(&bin, 0o775);
-        mode(&tool, 0o755);
-        // Group-writable by the user's own primary group (umask 002) is fine; by another group of
-        // theirs it is not, when there is one to test with.
-        assert!(at(&tool).is_ok());
-        let me = rustix::process::getgid().as_raw();
-        if let Some(other) = rustix::process::getgroups()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|gid| gid.as_raw())
-            .find(|gid| *gid != me)
-        {
-            std::os::unix::fs::chown(&bin, None, Some(other)).unwrap();
-            assert_eq!(at(&tool), Err(Code::HelperPathRefused), "group {other}");
-        }
-        mode(&bin, 0o755);
-        // Anything under the shared `/tmp` is refused as well.
-        assert!(trusted(Path::new("/tmp")).is_err());
-        // Root's system directories are fine.
-        assert!(trusted(Path::new("/usr/bin")).is_ok());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn sh_is_found_on_the_listed_dirs() {
-        let program = find("sh", &[PathBuf::from("/bin"), PathBuf::from("/usr/bin")]).unwrap();
-        assert!(program.path().is_absolute());
-    }
-}
+#[path = "probe_tests.rs"]
+mod tests;
