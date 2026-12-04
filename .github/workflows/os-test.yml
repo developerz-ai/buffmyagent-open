@@ -1,0 +1,80 @@
+name: os-test
+
+# One system, a few packages, any branch: the short loop for platform code. A pull request runs
+# Linux only unless it carries the `all-os` label, and the full gate takes a while on macOS and
+# Windows. This run answers "do these crates build and pass on that system" for a branch:
+#
+#   gh workflow run os-test.yml --ref <branch> -f os=windows-latest -f packages='bma-proc bma-daemon'
+#
+# It is never a verdict: the gate is `ci`. It can only be started by someone who may push here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: The runner
+        required: true
+        type: choice
+        options: [ubuntu-latest, macos-latest, windows-latest]
+      packages:
+        description: Package names, separated by spaces
+        required: true
+        type: string
+      test_args:
+        description: Arguments after `--` (a test name filter, --nocapture)
+        required: false
+        type: string
+        default: ""
+      repeat:
+        description: Times to run the tests (a soak when timing is involved)
+        required: false
+        type: number
+        default: 1
+
+concurrency:
+  group: os-test-${{ github.ref }}-${{ inputs.os }}-${{ inputs.packages }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  test:
+    name: test (${{ inputs.os }})
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The inputs reach the shell as environment values, never as script text. A package name is
+      # letters, digits, `-` and `_`; a test argument has no shell meaning here because the words
+      # are passed as an array.
+      - env:
+          PACKAGES: ${{ inputs.packages }}
+          TEST_ARGS: ${{ inputs.test_args }}
+          REPEAT: ${{ inputs.repeat }}
+        run: |
+          set -euo pipefail
+          packages=()
+          for name in $PACKAGES; do
+            [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "not a package name: refused" >&2; exit 2; }
+            packages+=(-p "$name")
+          done
+          [ "${#packages[@]}" -gt 0 ] || { echo 'no package named' >&2; exit 2; }
+          [[ "$REPEAT" =~ ^[0-9]+$ ]] && [ "$REPEAT" -ge 1 ] && [ "$REPEAT" -le 50 ] || { echo 'repeat is 1 to 50' >&2; exit 2; }
+          read -r -a extra <<<"$TEST_ARGS"
+          cargo clippy --locked --all-targets "${packages[@]}" -- -D warnings
+          for round in $(seq 1 "$REPEAT"); do
+            echo "→ round $round of $REPEAT"
+            cargo test --locked "${packages[@]}" -- "${extra[@]}"
+          done
