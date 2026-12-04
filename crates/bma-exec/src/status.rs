@@ -35,6 +35,7 @@ impl Status {
             | HelperTimeout
             | HelperBusy
             | HelperKeystoreUnavailable
+            | EgressLimited
             | BrokerDraining => Self::Error,
             CanonicalInvalid
             | HostUrlInvalid

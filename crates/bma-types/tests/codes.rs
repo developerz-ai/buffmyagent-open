@@ -63,7 +63,8 @@ fn the_list_holds_every_family() {
     assert_eq!(count("X_HELPER_"), 23);
     assert_eq!(count("X_CANONICAL_"), 1);
     assert_eq!(count("X_BROKER_"), 7);
-    assert_eq!(Code::ALL.len(), 66);
+    assert_eq!(count("X_EGRESS_"), 1);
+    assert_eq!(Code::ALL.len(), 67);
 }
 
 #[test]

@@ -56,6 +56,9 @@ codes! {
     HostProxyRefused => "X_HOST_PROXY_REFUSED",
     HostProxyUnreachable => "X_HOST_PROXY_UNREACHABLE",
 
+    // Egress: the cloud's shared way out, its budgets and an upstream's own limits (104/22).
+    EgressLimited => "X_EGRESS_LIMITED",
+
     // Secret: finding, opening and attaching a credential.
     SecretNotFound => "X_SECRET_NOT_FOUND",
     SecretLocked => "X_SECRET_LOCKED",
