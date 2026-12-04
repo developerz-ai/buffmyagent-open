@@ -13,7 +13,7 @@ use bma_types::Code;
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
@@ -48,6 +48,15 @@ pub type Connecting = Pin<Box<dyn Future<Output = io::Result<TcpStream>> + Send>
 pub trait Connect: Send + Sync {
     /// Connects to `addr`. Never resolves a name and never goes through a proxy.
     fn connect(&self, addr: SocketAddr) -> Connecting;
+
+    /// Connects to `addr` from the local address `source` (slice 22: the org's pinned egress
+    /// address). A test network keeps routing through [`Connect::connect`] unless it records the
+    /// source itself; [`Direct`] binds it, and a bind that fails fails the dial: never another
+    /// address.
+    fn connect_from(&self, addr: SocketAddr, source: IpAddr) -> Connecting {
+        let _ = source;
+        self.connect(addr)
+    }
 }
 
 /// The production [`Connect`]: a plain TCP connection to the address.
@@ -56,6 +65,17 @@ pub struct Direct;
 impl Connect for Direct {
     fn connect(&self, addr: SocketAddr) -> Connecting {
         Box::pin(TcpStream::connect(addr))
+    }
+
+    fn connect_from(&self, addr: SocketAddr, source: IpAddr) -> Connecting {
+        Box::pin(async move {
+            let socket = match addr {
+                SocketAddr::V4(_) => TcpSocket::new_v4()?,
+                SocketAddr::V6(_) => TcpSocket::new_v6()?,
+            };
+            socket.bind(SocketAddr::new(source, 0))?;
+            socket.connect(addr).await
+        })
     }
 }
 
