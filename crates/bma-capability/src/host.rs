@@ -64,4 +64,12 @@ pub trait Host: Send + Sync {
     ///
     /// The flag could not be stored: the enrolment stays as it was.
     fn set_paused(&self, pause: Option<String>) -> Result<(), Code>;
+
+    /// Sets or clears the pause in memory now and stores it without blocking the caller's
+    /// thread: the future resolves once it is stored. The kill switch uses it, so a slow disk
+    /// never holds back its stop or its answer (`105/14`). The default is [`Host::set_paused`].
+    fn pause_now<'a>(&'a self, pause: Option<String>) -> BoxFuture<'a, Result<(), Code>> {
+        let stored = self.set_paused(pause);
+        Box::pin(async move { stored })
+    }
 }

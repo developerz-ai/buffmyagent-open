@@ -28,6 +28,7 @@ pub mod bulk;
 pub mod check;
 pub mod egress;
 mod executor;
+mod executor_stop;
 mod fair;
 mod flags;
 pub mod handle;
@@ -40,6 +41,7 @@ pub mod mcp_session;
 pub mod message;
 pub mod oauth;
 pub mod output;
+mod owner;
 pub mod placeholder_ref;
 pub mod pointer;
 mod pointer_url;
@@ -54,7 +56,7 @@ pub mod work;
 
 pub use batch_message::{BatchResult, ExecBatch, Outcome, StepResult};
 pub use executor::{Executor, Parts, parse};
-pub use handle::{HandleOwner, HandleSink, MemoryHandles, Stored};
+pub use handle::{HandleOwner, HandleSession, HandleSink, MemoryHandles, Stored};
 pub use hooks::{
     Admission, AllowAll, ApprovalStore, GateCheck, GateInput, GateOutcome, MemoryApprovals,
 };

@@ -20,7 +20,8 @@ use crate::encoding::{hex, sha256_hex};
 
 const HEADER: &str = "bma-sealed v1 ";
 
-/// The MAC key. Its bytes never print.
+/// The MAC key. Its bytes never print; a clone is zeroed on drop like the original.
+#[derive(Clone)]
 pub struct MacKey(Zeroizing<[u8; 32]>);
 
 impl MacKey {

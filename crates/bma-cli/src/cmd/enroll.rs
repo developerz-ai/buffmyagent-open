@@ -25,7 +25,7 @@ use bma_types::Code;
 use bma_vault::hpke::Decapsulator;
 use std::sync::Arc;
 
-use crate::cmd::local::{layout, refused};
+use crate::cmd::common::{layout, refused};
 use crate::cmd::origin::same_origin;
 use crate::cmd::printable::say;
 use crate::cmd::prompt::yes;
@@ -253,6 +253,8 @@ async fn write(
         identity_key: material.keys()?.identity.id(),
         pairing_digest: checked.digest.clone(),
         phrase_confirmed: checked.phrase_confirmed,
+        // The person whose passkey approved: the helper's owner (`bma_egress::Owner`).
+        owner: EnrolmentRecord::owner_of(&checked),
     };
     let dir = env.config_dir.clone();
     let layout = layout(env);

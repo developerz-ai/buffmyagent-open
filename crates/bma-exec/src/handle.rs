@@ -1,13 +1,18 @@
 //! Result bodies too large to answer inline: [`HandleSink`] and [`MemoryHandles`], the sidecar's.
 //!
-//! A handle is readable only by the org and project that made it; any other caller gets the same
-//! answer as an unknown handle (`X_BROKER_HANDLE_NOT_FOUND`). Memory only: a replica that is gone
-//! has lost its bodies, and the app answers from the audit row (slice 13).
+//! A handle is readable only by the org and project that made it, and on the helper only by the
+//! run or client session that made it too (`105/10`); any other caller gets the same answer as an
+//! unknown handle (`X_BROKER_HANDLE_NOT_FOUND`). The sidecar's read (`POST /v1/handles/read`,
+//! `104/12`) carries org and project only, so [`MemoryHandles`] matches on those two. Memory
+//! only: a replica that is gone has lost its bodies, and the app answers from the audit row
+//! (slice 13).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 
 use bma_types::{Code, OrgId};
+
+pub use crate::owner::{HandleOwner, HandleSession};
 use bma_vault::{OsRandom, Random};
 use bytes::Bytes;
 
@@ -19,15 +24,6 @@ pub const ORG_BYTES: u64 = 64 * 1024 * 1024;
 pub const PROCESS_BYTES: u64 = 512 * 1024 * 1024;
 /// The most bytes one read returns.
 pub const READ_MAX: u64 = 128 * 1024;
-
-/// Who may read a handle: the org and project of the call that made it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct HandleOwner {
-    /// The org.
-    pub org: OrgId,
-    /// The project's UUID.
-    pub project: String,
-}
 
 /// A stored body.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,7 +189,7 @@ impl HandleSink for MemoryHandles {
         expire(&mut entries, now);
         let entry = entries
             .iter()
-            .find(|entry| entry.id == id && entry.owner == *owner)
+            .find(|entry| entry.id == id && entry.owner.same_tenant(owner))
             .ok_or(Code::BrokerHandleNotFound)?;
         let size = entry.body.len() as u64;
         let start = offset.min(size);
@@ -208,7 +204,7 @@ impl HandleSink for MemoryHandles {
     fn drop_handle(&self, owner: &HandleOwner, id: &str) -> bool {
         self.entries.lock().is_ok_and(|mut entries| {
             let before = entries.len();
-            entries.retain(|entry| !(entry.id == id && entry.owner == *owner));
+            entries.retain(|entry| !(entry.id == id && entry.owner.same_tenant(owner)));
             entries.len() != before
         })
     }
@@ -232,6 +228,7 @@ mod tests {
         HandleOwner {
             org: OrgId::from_u128(org),
             project: "p".into(),
+            session: None,
         }
     }
 

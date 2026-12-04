@@ -1,6 +1,6 @@
 //! `buffmyagent version`: the helper's version.
 
-use crate::cmd::local::out;
+use crate::cmd::common::out;
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {

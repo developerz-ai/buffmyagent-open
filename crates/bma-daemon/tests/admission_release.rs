@@ -69,8 +69,9 @@ async fn a_call_the_breaker_refused_is_released_and_its_retry_is_admitted() {
     let material = world.seed("acme", ORG_A, Vec::new(), Some(&writers()));
     let vault = *material.keys().unwrap().vault.public_key();
     let ctx = world.open("acme");
-    let marks = format!(r#"{{"connections":["{CONNECTION}"]}}"#);
-    std::fs::write(ctx.dirs.enrolment.join("local.json"), marks).unwrap();
+    // The person's mark, sealed with the enrolment's key through the daemon's trust files.
+    let id = CONNECTION.parse().unwrap();
+    bma_egress::local::add(&ctx.dirs.enrolment, id, &["127.0.0.1".to_owned()]).unwrap();
     // A port nothing listens on: every dial is refused, and nothing is written.
     let port = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

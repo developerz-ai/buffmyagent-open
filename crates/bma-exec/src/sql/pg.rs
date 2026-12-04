@@ -11,6 +11,11 @@
 //! `statement_timeout` fires first for the statement. It never covers `COMMIT` (Postgres turns
 //! the timer off while it commits, deferred triggers included), so `COMMIT` has only what is
 //! left of that client deadline, and a cancel rolls it back.
+//!
+//! A call dropped mid-statement (a kill, a cancelled request) closes its socket and hands the
+//! cancel to the runtime. On Postgres 14 and later the session also checks its client every
+//! [`CONNECTION_CHECK`] (`client_connection_check_interval`), so the server ends a statement
+//! whose client is gone even if the cancel never arrives.
 
 use std::time::Duration;
 
@@ -26,6 +31,7 @@ use sqlx::{
 use super::collect::{Budget, Collected};
 use super::errors;
 use super::guard::{CancelGuard, left, left_ms};
+use super::pg_cancel::cancel;
 use super::pg_codec::{self, PgParam};
 use super::pg_options::options;
 use super::target::Session;
@@ -34,6 +40,12 @@ use crate::result::SqlColumn;
 /// The server's own statement timeout fires first; the client's timer is this much later, a
 /// backstop that cancels from a second connection.
 pub const GRACE: Duration = Duration::from_millis(1500);
+
+/// How often a Postgres 14+ session checks that its client is still there.
+pub const CONNECTION_CHECK: &str = "500ms";
+
+/// The first server version with `client_connection_check_interval`.
+const CONNECTION_CHECK_SINCE: u32 = 140_000;
 
 /// Opens a session at the first screened address that answers.
 ///
@@ -61,25 +73,34 @@ pub async fn connect(session: &Session<'_>) -> Result<(PgConnection, PgConnectOp
 }
 
 /// A session the pool holds: the connection, its options (a cancel dials a second connection
-/// with them) and its backend pid.
+/// with them), its backend pid and when that backend started: a pid is reused once the session
+/// ends, so a cancel names both.
 pub struct PgSession {
     conn: PgConnection,
     options: PgConnectOptions,
     pid: i32,
+    started: String,
 }
 
-/// Opens a session and reads its pid.
+/// Opens a session and reads its pid and start.
 ///
 /// # Errors
 ///
 /// The connect refusals, or the mapped error of the pid query.
 pub async fn open(session: &Session<'_>) -> Result<PgSession, Refusal> {
     let (mut conn, options) = connect(session).await?;
-    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut conn)
-        .await
-        .map_err(|error| errors::statement(&error))?;
-    Ok(PgSession { conn, options, pid })
+    let (pid, started): (i32, String) = sqlx::query_as(
+        "SELECT pid, backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .map_err(|error| errors::statement(&error))?;
+    Ok(PgSession {
+        conn,
+        options,
+        pid,
+        started,
+    })
 }
 
 /// `DISCARD ALL` before reuse: session settings, prepared statements, temporary tables, locks
@@ -110,7 +131,10 @@ pub async fn run(
         .enumerate()
         .map(|(index, param)| pg_codec::param(index, param))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut guard = Some(CancelGuard::new(cancel(pg.options.clone(), pg.pid)));
+    let mut guard = Some(CancelGuard::new(
+        cancel(pg.options.clone(), pg.pid, pg.started.clone()),
+        &session.cancels,
+    ));
     let work = transaction(&mut pg.conn, session, sql, bound, budget, &mut guard);
     match tokio::time::timeout(left(session.until) + GRACE, work).await {
         Ok(outcome) => outcome,
@@ -135,9 +159,17 @@ async fn transaction(
 ) -> Result<Collected, Refusal> {
     let failed = |error: sqlx::Error| errors::statement(&error);
     let ms = left_ms(session.until);
+    let check = if connection
+        .server_version_num()
+        .is_some_and(|version| version >= CONNECTION_CHECK_SINCE)
+    {
+        format!("; SET LOCAL client_connection_check_interval = '{CONNECTION_CHECK}'")
+    } else {
+        String::new()
+    };
     let begin = format!(
         "{}; SET LOCAL statement_timeout = {ms}; SET LOCAL lock_timeout = '5s'; \
-         SET LOCAL idle_in_transaction_session_timeout = {}",
+         SET LOCAL idle_in_transaction_session_timeout = {}{check}",
         if session.read_only {
             "BEGIN READ ONLY"
         } else {
@@ -217,15 +249,4 @@ async fn execute(
         }
     }
     Ok(collected)
-}
-
-/// Cancels the statement of session `pid` from a second connection with the same options.
-async fn cancel(options: PgConnectOptions, pid: i32) {
-    if let Ok(mut connection) = PgConnection::connect_with(&options).await {
-        let _ = sqlx::query("SELECT pg_cancel_backend($1)")
-            .bind(pid)
-            .execute(&mut connection)
-            .await;
-        let _ = connection.close().await;
-    }
 }

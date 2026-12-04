@@ -24,6 +24,7 @@ pub mod consumed;
 pub mod encoding;
 mod eval;
 pub mod facts;
+pub mod file_keys;
 pub mod gates;
 pub mod glob;
 pub mod ledger;

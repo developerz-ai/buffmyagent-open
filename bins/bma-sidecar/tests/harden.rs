@@ -199,10 +199,11 @@ fn config_takes_the_tokens_out_and_checks_every_value() {
 async fn the_probe_fails_closed() {
     let open = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let open_addr = open.local_addr().unwrap().to_string();
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().to_string()
-    };
+    // Bound and never listening, held for the whole test: a connect is refused, and no other
+    // process can take the port meanwhile (a port bound and released could be reused).
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let closed = held.local_addr().unwrap().to_string();
     let timeout = Duration::from_millis(500);
     assert_eq!(probe::reach(&open_addr, timeout).await, Reach::Connected);
     assert_eq!(probe::reach(&closed, timeout).await, Reach::Blocked);

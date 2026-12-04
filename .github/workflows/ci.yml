@@ -138,9 +138,14 @@ jobs:
       - run: cargo test --locked -p bma-exec --test sql_pg --test sql_mysql --test prop_classify
       # Slice 19's red-team case: no pooled session crosses a role, and no SET reaches the next caller.
       - run: cargo test --locked -p bma-redteam --test pool_never_crosses
+      # The cancel names a session by pid and start: a library test that needs a real server.
+      - run: "cargo test --locked -p bma-exec --lib sql::"
       # The helper's promise needs a real database to stay unchanged: a forged or missing approval
       # runs nothing (105/06).
       - run: cargo test --locked -p bma-helper --test forged_approval_does_not_run --test no_approval_refuses
+      # The helper's local database bridge (105/07) and the kill switch's SQL case (105/14).
+      - run: cargo test --locked -p bma-dbbridge --test local_pg --test local_mysql --test cancel --test probe --test roles_pg --test roles_mysql
+      - run: cargo test --locked -p bma-control --test kill_sql
 
   # THE REQUIRED CHECK. Green only when every job above succeeded: a skipped or cancelled job is
   # not a pass. It runs when a job is red, because a skipped verdict reads as no verdict.

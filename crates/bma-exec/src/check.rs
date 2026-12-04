@@ -49,13 +49,19 @@ fn invalid(cause: &'static str) -> Refusal {
 /// recorded last, so a request refused here can be corrected and sent again under its id.
 pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusal> {
     validate(exec, request)?;
-    exec.seen.record(&request.id, request.exp, exec.now())?;
+    record(exec, &request.id, request.exp, exec.now())
+}
+
+/// The replay record, then the host's [`crate::Admission`]: shared by an `exec` and by a call a
+/// capability runs through [`Executor::admit_call`].
+pub(crate) fn record(exec: &Executor, id: &str, exp: u64, now: u64) -> Result<(), Refusal> {
+    exec.seen.record(id, exp, now)?;
     if let Some(admission) = &exec.admission
-        && let Err(refusal) = admission.admitted(&request.id, request.exp)
+        && let Err(refusal) = admission.admitted(id, exp)
     {
         // Refused by the admission (a ledger that failed, or a replay it knows of): the id
         // is not taken in memory, so the retry a busy answer asks for is not a replay here.
-        exec.seen.forget(&request.id);
+        exec.seen.forget(id);
         return Err(refusal);
     }
     Ok(())

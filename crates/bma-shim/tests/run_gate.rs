@@ -155,3 +155,31 @@ fn a_handle_is_admitted_only_from_its_own_runs_tree_by_the_owner_while_it_runs()
     );
     assert_eq!(format!("{a:?}"), "RunHandle(<redacted>)");
 }
+
+#[test]
+fn a_peer_in_a_runs_session_is_inside_a_run_and_one_the_daemon_cannot_read_counts_as_inside() {
+    let table = Arc::new(Table::default());
+    let other = RunTree {
+        session: 900,
+        group: 900,
+    };
+    table.0.lock().unwrap().extend([(101, A), (901, other)]);
+    let handles = RunHandles::new(ME, None, table.clone());
+    let seen = |pid| {
+        handles.observe(Peer {
+            pid: Some(pid),
+            uid: ME,
+        })
+    };
+    // No run yet: a terminal is not inside one.
+    assert!(!handles.inside_a_run(seen(101)));
+    let _handle = handles.issue("run-a").unwrap();
+    handles.attach("run-a", A).unwrap();
+    assert!(handles.inside_a_run(seen(101)));
+    assert!(!handles.inside_a_run(seen(901)));
+    // Gone, or no pid: nothing proves it is outside.
+    assert!(handles.inside_a_run(seen(555)));
+    assert!(handles.inside_a_run(handles.observe(Peer { pid: None, uid: ME })));
+    handles.end("run-a");
+    assert!(!handles.inside_a_run(seen(101)));
+}

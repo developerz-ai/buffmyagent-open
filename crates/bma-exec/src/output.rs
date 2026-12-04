@@ -10,7 +10,7 @@ use bma_broker::{Fetched, Limits, Refusal};
 use bytes::{Bytes, BytesMut};
 
 use crate::executor::{Executor, elapsed_ms};
-use crate::handle::HandleOwner;
+use crate::handle::{HandleOwner, HandleSession};
 use crate::http::Prepared;
 use crate::message::ExecRequest;
 use crate::result::{BodyResult, ExecResult, ExecWarning, HttpResult};
@@ -26,12 +26,13 @@ pub fn refused(request: &ExecRequest, refusal: &Refusal, hash: Option<String>) -
     result
 }
 
-/// The owner of the handles a request makes.
+/// The owner of the handles a request makes: its org, project, and run or client session.
 #[must_use]
 pub fn owner(request: &ExecRequest) -> HandleOwner {
     HandleOwner {
         org: request.org,
         project: request.project.id.clone(),
+        session: HandleSession::of(&request.actor),
     }
 }
 

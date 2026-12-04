@@ -202,6 +202,8 @@ mod tests {
             config_dir: "target/bma-cli-test/config".into(),
             state_dir: "target/bma-cli-test".into(),
             daemon_socket: "target/bma-cli-test/none.sock".into(),
+            home: None,
+            in_run: false,
         }
     }
 

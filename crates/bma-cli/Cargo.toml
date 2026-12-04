@@ -11,7 +11,12 @@ publish.workspace = true
 [dependencies]
 bma-approval = { workspace = true }
 bma-broker = { workspace = true }
+bma-control = { workspace = true }
 bma-daemon = { workspace = true }
+bma-dbbridge = { workspace = true }
+bma-egress = { workspace = true }
+bma-exec = { workspace = true }
+bma-mcphost = { workspace = true }
 bma-pairing = { workspace = true }
 bma-resolve = { workspace = true }
 bma-types = { workspace = true }
@@ -19,9 +24,13 @@ bma-shim = { workspace = true }
 bma-vault = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+bma-proc = { workspace = true }
 inventory = { workspace = true }
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt", "time"] }
 tracing = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["termios"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }

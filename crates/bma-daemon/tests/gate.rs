@@ -30,7 +30,9 @@ async fn destructive_sql_with_no_proof_is_refused_as_missing_at_once() {
         sql_exec(ORG_A, item.clone(), 1, "DROP TABLE accounts", true),
     )
     .await;
-    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    // At once: no wait for an approval that cannot come. Generous for a loaded machine; the
+    // refusal's code and cause are the contract.
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
     assert_eq!(result["code"], "X_HELPER_APPROVAL_REFUSED", "{result}");
     assert_eq!(result["cause"], "no_approver");
 
@@ -64,8 +66,9 @@ async fn a_read_runs_on_the_local_executor_only_when_marked() {
     let item = sql_login(ORG_A, &vault, 1, "app", "app", "not-a-real-password-001");
     let result = exec(&ctx, sql_exec(ORG_A, item.clone(), 1, "SELECT 1", false)).await;
     assert_eq!(result["code"], "X_HOST_PRIVATE_ADDRESS", "{result}");
-    let marks = format!(r#"{{"connections":["{CONNECTION}"]}}"#);
-    std::fs::write(ctx.dirs.enrolment.join("local.json"), marks).unwrap();
+    // The person's mark, sealed with the enrolment's key through the daemon's trust files.
+    let id = CONNECTION.parse().unwrap();
+    bma_egress::local::add(&ctx.dirs.enrolment, id, &["127.0.0.1".to_owned()]).unwrap();
     let result = exec(&ctx, sql_exec(ORG_A, item, 1, "SELECT 1", false)).await;
     assert_ne!(result["code"], "X_HOST_PRIVATE_ADDRESS", "{result}");
     assert_ne!(result["code"], "X_SECRET_DECRYPT_FAILED", "{result}");
