@@ -249,8 +249,12 @@ async fn an_idle_body_and_a_late_head_time_out() {
         if request.target == "/late" {
             return [vec![Vec::new()], reply(200, &[], b"late")].concat();
         }
+        // The head and the first chunk go out in one write, so the 150 ms idle bound times only
+        // the pause before the second: a stalled test thread cannot see the first chunk late.
         let mut parts = chunked(200, &[], &[b"first", b"second"]);
-        parts.insert(2, Vec::new());
+        let first = parts.remove(1);
+        parts[0].extend(first);
+        parts.insert(1, Vec::new());
         parts
     }))
     .await;

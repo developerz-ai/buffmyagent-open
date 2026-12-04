@@ -65,6 +65,15 @@ impl Admission {
         }
     }
 
+    /// The calls and the body bytes still free.
+    #[must_use]
+    pub fn free(&self) -> (usize, usize) {
+        (
+            self.calls.available_permits(),
+            self.bytes.available_permits(),
+        )
+    }
+
     /// One call with a body of `headers`' length.
     ///
     /// # Errors

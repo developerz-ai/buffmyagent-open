@@ -100,8 +100,8 @@ impl HttpPool {
     }
 
     /// Waits until a connection is released or closed, or `until` passes.
-    pub async fn changed(&self, until: Instant) {
-        self.pool.changed(until).await;
+    pub fn changed(&self, until: Instant) -> impl Future<Output = ()> + '_ {
+        self.pool.changed(until)
     }
 
     /// The pool's numbers.

@@ -198,12 +198,23 @@ impl Pools {
                 + self.mcp.in_use(scope, mcp.mark)
                 + self.works.running_before(scope, works)
         };
-        while waiting() > 0 && Instant::now() < until {
+        loop {
+            // The waits are taken before the count is read: a release or a call leaving between
+            // the two wakes this loop instead of being lost until the hard stop.
+            let (http, sql, mcp, left) = (
+                self.http.changed(until),
+                self.sql.changed(until),
+                self.mcp.changed(until),
+                self.works.changed(until),
+            );
+            if waiting() == 0 || Instant::now() >= until {
+                break;
+            }
             tokio::select! {
-                () = self.http.changed(until) => {}
-                () = self.sql.changed(until) => {}
-                () = self.mcp.changed(until) => {}
-                () = self.works.changed(until) => {}
+                () = http => {}
+                () = sql => {}
+                () = mcp => {}
+                _ = left => {}
             }
         }
         let stopped = self.works.stop(scope, works);

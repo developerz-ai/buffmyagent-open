@@ -86,6 +86,12 @@ impl AppState {
         self.draining.store(true, Ordering::SeqCst);
     }
 
+    /// The permits behind the limits, for a reader of what is held now.
+    #[must_use]
+    pub fn admission(&self) -> &Admission {
+        &self.admission
+    }
+
     /// Whether the key service answers, for `/readyz`. `Ok` without a vault: a secretless
     /// replica needs none. An answer is reused for [`READY_REUSE`]; a key service that does not
     /// answer within [`READY_WAIT`] is not ready. One probe asks at a time: `/readyz` needs no

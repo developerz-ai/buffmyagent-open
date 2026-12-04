@@ -32,7 +32,7 @@ bma-resolve = { workspace = true }
 bma-vault = { workspace = true }
 sqlx = { workspace = true, features = ["postgres", "mysql", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "time"] }
 
 [lints]
 workspace = true

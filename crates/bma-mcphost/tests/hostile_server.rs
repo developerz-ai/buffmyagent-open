@@ -58,6 +58,10 @@ async fn ten_mib_on_one_line_ends_the_call_and_the_next_call_gets_a_fresh_server
 async fn a_server_that_never_answers_is_bounded_by_the_deadline_and_by_cancel() {
     let mut world = World::new();
     let server = world.binary("normal");
+    world.warm(&server).await;
+    let seen = world
+        .workdir_of(world.mcp.servers()[0].pid())
+        .join("seen.log");
     let mut body = call_body(CONNECTION, server.clone(), "silent");
     body["limits"] = json!({ "deadline_ms": 500 });
     let started = Instant::now();
@@ -68,8 +72,14 @@ async fn a_server_that_never_answers_is_bounded_by_the_deadline_and_by_cancel() 
     );
     assert!(started.elapsed() < Duration::from_secs(3));
     let (source, cancel) = Cancel::pair();
+    // Cancelled once the server has read the call: before that, the call was never written.
+    let read = seen.clone();
     let fire = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let silent = || {
+            let log = std::fs::read_to_string(&read).unwrap_or_default();
+            log.matches(r#""name":"silent""#).count() == 2
+        };
+        assert!(support::procs::until(Duration::from_secs(30), silent).await);
         source.cancel();
     });
     let cancelled = world
@@ -85,14 +95,14 @@ async fn a_server_that_never_answers_is_bounded_by_the_deadline_and_by_cancel() 
         (cancelled.code, cancelled.cause.as_deref()),
         (Code::HelperOffline, Some("outcome_unknown"))
     );
-    // The server was told, and still serves.
-    let pid = world.mcp.servers()[0].pid();
-    let seen = std::fs::read_to_string(world.workdir_of(pid).join("seen.log")).unwrap();
-    assert!(seen.contains("notifications/cancelled"));
+    // The server still serves, and was told: it reads its lines in order, so the notice is
+    // logged before this call's answer.
     world
         .send("mcp.call", call_body(CONNECTION, server, "hello"))
         .await
         .unwrap();
+    let seen = std::fs::read_to_string(seen).unwrap();
+    assert!(seen.contains("notifications/cancelled"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -174,6 +184,7 @@ async fn tool_descriptions_are_returned_as_data_with_their_hash() {
 async fn an_answer_to_an_id_we_did_not_send_is_dropped() {
     let mut world = World::new();
     let server = world.binary("normal");
+    world.warm(&server).await;
     let mut body = call_body(CONNECTION, server.clone(), "wrong_id");
     body["limits"] = json!({ "deadline_ms": 500 });
     let refused = world.send("mcp.call", body).await.unwrap_err();

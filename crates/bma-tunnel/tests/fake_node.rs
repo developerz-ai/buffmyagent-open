@@ -34,12 +34,14 @@ async fn a_node_on_a_newer_wire_is_closed_with_version_skew() {
 #[tokio::test]
 async fn junk_is_dropped_and_counted_and_the_socket_lives_on() {
     let (listener, link) = listen().await;
+    // Taken before the client exists: a true lower bound on when its beat clock starts.
+    let sent = Instant::now();
     let device = connect(link, "device-y");
     let mut node = accept(&listener).await;
-    let hello = json!({ "type": "hello", "v": 1, "heartbeatMs": 1000, "maxFrameBytes": 100_000 });
+    // 5 s: the 20% the client beats ahead of the interval is 1 s, room for a slow runner.
+    let hello = json!({ "type": "hello", "v": 1, "heartbeatMs": 5000, "maxFrameBytes": 100_000 });
     node.send(Message::text(hello.to_string())).await.unwrap();
     until(&device.handle, UP, online).await;
-    let sent = Instant::now();
 
     node.send(Message::binary(vec![1, 2, 3])).await.unwrap();
     node.send(Message::text("{not json")).await.unwrap();
@@ -57,11 +59,11 @@ async fn junk_is_dropped_and_counted_and_the_socket_lives_on() {
     .await
     .unwrap();
 
-    // Before the answer, a beat may come: the interval is 1 s and beats start at 0.8 of it.
+    // Before the answer, a beat may come: the interval is 5 s and beats start at 0.8 of it.
     let mut answer = next_json(&mut node).await;
     while answer["type"] == "beat" {
         assert!(
-            sent.elapsed() >= Duration::from_millis(700),
+            sent.elapsed() >= Duration::from_millis(4000),
             "beat too early"
         );
         answer = next_json(&mut node).await;
@@ -79,11 +81,11 @@ async fn junk_is_dropped_and_counted_and_the_socket_lives_on() {
         Err(bma_types::Code::HelperFrameTooLarge)
     );
 
-    // Silent on our side, the client beats before 1 s passes.
+    // Silent on our side, the client beats before the interval passes.
     let quiet = Instant::now();
     assert_eq!(next_json(&mut node).await, json!({ "type": "beat" }));
     assert!(
-        quiet.elapsed() < Duration::from_millis(1_000),
+        quiet.elapsed() < Duration::from_millis(5_000),
         "{:?}",
         quiet.elapsed()
     );

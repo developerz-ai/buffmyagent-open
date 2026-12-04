@@ -48,10 +48,10 @@ fn listeners_are_told_apart_by_what_they_answer() {
     let mysql = TcpListener::bind("127.0.0.1:0").unwrap();
     let pg = TcpListener::bind("127.0.0.1:0").unwrap();
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
-    let dead = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    // Bound and never listened on, held for the test: refused, and no other socket can take it.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let dead = held.local_addr().unwrap();
     let (my_addr, pg_addr) = (mysql.local_addr().unwrap(), pg.local_addr().unwrap());
     let silent_addr = silent.local_addr().unwrap();
     thread::spawn(move || {

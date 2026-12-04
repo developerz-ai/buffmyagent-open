@@ -32,8 +32,18 @@ async fn a_call_cancelled_mid_write_is_an_unknown_outcome() {
     let call = world
         .mcp
         .handle(&ctx, "mcp.call", body.as_object().unwrap().clone());
+    // Cancelled once the server answered initialize and stopped reading (it is `sleep` now): the
+    // call's line then goes into a pipe nobody drains. The pause after is for the write to start.
+    let deaf = || {
+        world.mcp.servers().first().is_some_and(|server| {
+            let program = support::procs::program_of(server.pid()).unwrap_or(server.pid());
+            std::fs::read_to_string(format!("/proc/{program}/comm"))
+                .is_ok_and(|comm| comm.trim() == "sleep")
+        })
+    };
     let fire = async {
-        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(support::procs::until(Duration::from_secs(30), deaf).await);
+        tokio::time::sleep(Duration::from_millis(300)).await;
         source.cancel();
     };
     let (called, ()) = tokio::join!(call, fire);
