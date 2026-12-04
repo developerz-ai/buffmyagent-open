@@ -21,7 +21,7 @@ use crate::KeyService;
 use crate::error::KeyError;
 use crate::name::ObjectName;
 use crate::types::{
-    Clock, Fetched, Generation, Listed, Object, Precondition, RootVersion, Wrapped,
+    Clock, DeleteIf, Fetched, Generation, ListPage, Object, Precondition, RootVersion, Wrapped,
 };
 use hooks::Hooks;
 
@@ -151,22 +151,58 @@ impl KeyService for FakeKeyService {
         Ok(generation)
     }
 
-    fn delete(&self, name: &ObjectName) -> Result<(), KeyError> {
+    fn delete(&self, name: &ObjectName, pre: DeleteIf) -> Result<(), KeyError> {
         self.hooks.enter(Op::Delete, name.as_str())?;
         let _held = disk::lock(&self.dir, true)?;
-        match std::fs::remove_file(disk::object_path(&self.dir, name)) {
+        let path = disk::object_path(&self.dir, name);
+        // Compared under the exclusive lock: no write lands between the check and the remove.
+        if let DeleteIf::Matches(generation) = pre {
+            match disk::read_object(&path)? {
+                Some(object) if object.generation != generation => {
+                    return Err(KeyError::Conflict);
+                }
+                _ => {}
+            }
+        }
+        match std::fs::remove_file(path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(disk::io(error)),
         }
     }
 
-    fn list(&self, prefix: &str) -> Result<Vec<Listed>, KeyError> {
+    fn list_page(
+        &self,
+        prefix: &str,
+        token: Option<&str>,
+        max: usize,
+    ) -> Result<ListPage, KeyError> {
         self.hooks.enter(Op::List, prefix)?;
+        if !(1..=crate::MAX_PAGE).contains(&max) {
+            return Err(KeyError::Invalid);
+        }
         let _held = disk::lock(&self.dir, false)?;
-        let mut all = disk::walk(&self.dir)?;
-        all.retain(|listed| listed.name.as_str().starts_with(prefix));
-        Ok(all)
+        let (all, foreign) = disk::walk(&self.dir)?;
+        let after = |name: &str| token.is_none_or(|token| name > token);
+        let mut rest = all.into_iter().filter(|listed| {
+            listed.name.as_str().starts_with(prefix) && after(listed.name.as_str())
+        });
+        let items: Vec<_> = rest.by_ref().take(max).collect();
+        let next = match (rest.next(), items.last()) {
+            (Some(_), Some(last)) => Some(last.name.as_str().to_owned()),
+            _ => None,
+        };
+        // Counted once: on the page whose range of names holds them.
+        let skipped = foreign
+            .iter()
+            .filter(|name| name.starts_with(prefix) && after(name))
+            .filter(|name| next.as_deref().is_none_or(|last| name.as_str() <= last))
+            .count();
+        Ok(ListPage {
+            items,
+            skipped: skipped as u64,
+            next,
+        })
     }
 
     fn ready(&self) -> Result<(), KeyError> {

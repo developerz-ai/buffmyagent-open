@@ -19,7 +19,12 @@ fn key_objects(world: &World) -> Vec<String> {
 #[test]
 fn a_warm_replica_refuses_the_old_envelope_within_five_seconds_and_at_once_after_evict() {
     let dir = tempfile::tempdir().unwrap();
-    let world = World::open(dir.path());
+    // The spec's allowance, which an embedder asks for: the default reads on every call.
+    let limits = Limits {
+        pointer_reuse_secs: 5,
+        ..Limits::default()
+    };
+    let world = World::with_limits(dir.path(), limits);
     let now = world.clock.now();
     let v1 = address(1, 7, 1);
     let v2 = address(1, 7, 2);
@@ -62,13 +67,10 @@ fn a_warm_replica_refuses_the_old_envelope_within_five_seconds_and_at_once_after
 }
 
 #[test]
-fn with_a_reuse_window_of_zero_every_replica_refuses_at_once() {
+fn by_default_every_replica_refuses_at_once() {
     let dir = tempfile::tempdir().unwrap();
-    let limits = Limits {
-        pointer_reuse_secs: 0,
-        ..Limits::default()
-    };
-    let world = World::with_limits(dir.path(), limits);
+    assert_eq!(Limits::default().pointer_reuse_secs, 0);
+    let world = World::open(dir.path());
     let now = world.clock.now();
     let v1 = address(1, 7, 1);
     let old = world.seal_active(&world.a, v1, &plain(VALUE, now));
@@ -123,9 +125,10 @@ fn a_withheld_activation_keeps_the_old_version_and_the_candidate_is_swept() {
     assert_eq!(left.len(), 1);
     assert!(left[0].ends_with(&old.dk_id.to_hex()));
     assert_eq!(world.a.vault.active(v1.org, v1.secret).unwrap(), pointer);
+    // The sweep fenced the candidate before it deleted it: an activation reads a loss.
     assert_eq!(
         world.a.vault.activate(&activation(v2, &new)).unwrap_err(),
-        Code::SecretDecryptFailed
+        Code::SecretVersionConflict
     );
     assert!(world.b.vault.open_managed(&item(v1, &old.envelope)).is_ok());
     assert_eq!(world.b.vault.metrics().swept, 1);

@@ -20,7 +20,7 @@
         }
       },
       "ExecRequest": {
-        "description": "ExecRequest v1, proto/exec.v1.schema.json (bma-exec).",
+        "description": "ExecRequest v1, proto/exec.v1.schema.json (bma-exec). On this sidecar approval may carry one member beside the proof, keys: the approvers' P-256 public keys, each SPKI DER in base64url without padding, at most one per signature a proof may hold. A managed secret with signed gates lists its approvers by the SHA-256 of that DER; a signature counts only when its key is in keys and hashes to a listed fingerprint.",
         "type": "object"
       },
       "ExecResult": {
@@ -145,7 +145,7 @@
         }
       },
       "VaultSeal": {
-        "description": "An entry sealed in the person's browser or phone to the entry key of GET /v1/key. result: { version, envelope, dk_id, aad_sha256 }, a candidate that opens nothing until activate. carry is slice 27's: a seal that names it is refused with X_HELPER_UNSUPPORTED.",
+        "description": "An entry sealed in the person's browser or phone to the entry key of GET /v1/key. result: { version, envelope, dk_id, aad_sha256 }, a candidate that opens nothing until activate. carry is slice 27's: a seal that names it is refused with X_HELPER_UNSUPPORTED. X_SECRET_VALUE_INVALID with a cause when the entry's signed gates list a class that could never match the secret (payment needs the tag payments, production_deploy the tag production); without a cause for an entry that has both signed gates and extension keys.",
         "type": "object",
         "required": ["org", "secret", "version", "key_id", "entry"],
         "additionalProperties": false,
@@ -185,14 +185,15 @@
         }
       },
       "VaultDestroy": {
-        "description": "Exactly one of secrets (at most 1000) or org_deleted true (every secret, then the org key). result: { destroyed }.",
+        "description": "Exactly one of secrets (at most 1000) or org_deleted true (every secret, then the org key). The call works for at most 20 seconds and answers what it did. result: { destroyed, processed, complete, next }: processed secrets were gone through (for a list, the first that many), destroyed of them had an active version. complete false: time ran out, or a secret after the first failed; send the rest again. For an org, send next back as after; the org key is deleted only by the call that answers complete true. after is refused with secrets.",
         "type": "object",
         "required": ["org"],
         "additionalProperties": false,
         "properties": {
           "org": { "type": "string", "format": "uuid" },
           "secrets": { "type": ["array", "null"], "items": { "type": "string", "format": "uuid" }, "maxItems": 1000},
-          "org_deleted": { "type": "boolean" }
+          "org_deleted": { "type": "boolean" },
+          "after": { "type": ["string", "null"] }
         }
       },
       "VaultOrg": {
@@ -205,16 +206,16 @@
         }
       },
       "VaultSweep": {
-        "description": "One org, or every org when org is null or absent. result: { data_keys, token_envelopes, markers }.",
+        "description": "One org. org is required: every org at once is swept by the replicas themselves, one at a time under a lease, about once a minute. result: { data_keys, token_envelopes, markers }.",
         "type": "object",
-        "required": [],
+        "required": ["org"],
         "additionalProperties": false,
         "properties": {
-          "org": { "type": ["string", "null"], "format": "uuid" }
+          "org": { "type": "string", "format": "uuid" }
         }
       },
       "VaultRegate": {
-        "description": "Seals the active envelope again with the gates of a bma.managed-gate-change.v1 statement, as a candidate of version + 1. signature is required when the secret has signed gates now, by a key of that set. result as seal's.",
+        "description": "Seals the active envelope again with the gates of a bma.managed-gate-change.v1 statement, as a candidate of version + 1. signature is required when the secret has signed gates now, by a key of that set. result as seal's. X_SECRET_VALUE_INVALID as seal's: a class that could never match the secret (with a cause), or gates for a secret that has extension keys.",
         "type": "object",
         "required": ["org", "secret", "version", "envelope", "statement"],
         "additionalProperties": false,
@@ -228,7 +229,7 @@
         }
       },
       "VaultRelease": {
-        "description": "Wraps the active value with HPKE to an extension device key the person listed at entry, once per call_id. result: { ciphertext }. X_SECRET_NOT_GRANTED for a secret without the switch, a key not listed, or a prod, payments or deploy tag.",
+        "description": "Wraps the active value with HPKE to an extension device key the person listed at entry, once per call_id. result: { ciphertext }. X_SECRET_NOT_GRANTED for a secret without the switch, a key not listed, a secret with signed gates, or a prod, production, payments or deploy tag.",
         "type": "object",
         "required": ["org", "secret", "version", "envelope", "device_public_key", "call_id"],
         "additionalProperties": false,
@@ -504,7 +505,7 @@
     },
     "/v1/vault/destroy": {
       "post": {
-        "summary": "Destroys secrets, or a whole org and its key. Idempotent.",
+        "summary": "Destroys secrets, or a whole org and its key, within 20 seconds per call. Idempotent.",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VaultDestroy" } } } },
         "responses": {
@@ -564,7 +565,7 @@
     },
     "/v1/vault/sweep": {
       "post": {
-        "summary": "Deletes what no pointer names any more. Also run by every replica once a minute.",
+        "summary": "Deletes what no pointer names any more in one org. Every org is swept by the replicas themselves, one at a time, about once a minute.",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VaultSweep" } } } },
         "responses": {

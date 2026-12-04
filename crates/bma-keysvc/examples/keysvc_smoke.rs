@@ -8,7 +8,9 @@
 //!     --audience A --token-file F [--impersonate SA] [--object-prefix X/] --prefix <smoke/x/>
 //! ```
 //!
-//! Exit 0 when every check passed, 1 when one did not, 2 on bad usage.
+//! Exit 0 when every check passed, 1 when one did not, 2 on bad usage (settings missing or
+//! invalid), 75 when this machine cannot run the check (no DNS resolver, no trust store, no
+//! runtime): a network fault never reads as a typo.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -50,8 +52,19 @@ fn parse(args: &[String]) -> Option<(bool, HashMap<&str, String>)> {
     Some((gcp, values))
 }
 
-fn gcp(values: &HashMap<&str, String>, runtime: &tokio::runtime::Runtime) -> Option<GcpKeyService> {
-    let get = |flag: &str| values.get(flag).cloned();
+/// Why the Google adapter did not start.
+enum Startup {
+    /// A setting is missing or invalid: usage, exit 2.
+    Settings,
+    /// The machine cannot run it: exit 75.
+    Environment(&'static str),
+}
+
+fn gcp(
+    values: &HashMap<&str, String>,
+    runtime: &tokio::runtime::Runtime,
+) -> Result<GcpKeyService, Startup> {
+    let get = |flag: &str| values.get(flag).cloned().ok_or(Startup::Settings);
     let config = GcpConfig {
         project: get("--project")?,
         location: get("--location")?,
@@ -60,17 +73,22 @@ fn gcp(values: &HashMap<&str, String>, runtime: &tokio::runtime::Runtime) -> Opt
         bucket: get("--bucket")?,
         audience: get("--audience")?,
         token_file: PathBuf::from(get("--token-file")?),
-        impersonate: get("--impersonate"),
-        object_prefix: get("--object-prefix").unwrap_or_default(),
+        impersonate: values.get("--impersonate").cloned(),
+        object_prefix: values.get("--object-prefix").cloned().unwrap_or_default(),
     };
+    let resolver = HickoryResolve::from_system()
+        .map_err(|_| Startup::Environment("the system DNS resolver could not be read"))?;
+    let trust =
+        Trust::bundled().map_err(|_| Startup::Environment("the trust store did not load"))?;
     let broker = Broker {
-        resolver: Arc::new(HickoryResolve::from_system().ok()?),
+        resolver: Arc::new(resolver),
         connect: Arc::new(Direct),
-        trust: Trust::bundled().ok()?,
+        trust,
         profile: Profile::Cloud { deny: Vec::new() },
     };
-    let http = BrokerHttp::new(broker, runtime.handle().clone()).ok()?;
-    GcpKeyService::new(config, Arc::new(http), system_clock()).ok()
+    let http = BrokerHttp::new(broker, runtime.handle().clone(), &config)
+        .map_err(|_| Startup::Settings)?;
+    GcpKeyService::new(config, Arc::new(http), system_clock()).map_err(|_| Startup::Settings)
 }
 
 fn main() -> ExitCode {
@@ -93,17 +111,24 @@ fn main() -> ExitCode {
         .build()
     {
         Ok(runtime) => runtime,
-        Err(_) => return ExitCode::from(1),
+        Err(_) => {
+            let _ = writeln!(err, "keysvc_smoke: the async runtime did not start");
+            return ExitCode::from(75);
+        }
     };
     let service: Box<dyn KeyService> = match (use_gcp, values.get("--fake")) {
         (true, None) => match gcp(&values, &runtime) {
-            Some(service) => Box::new(service),
-            None => {
+            Ok(service) => Box::new(service),
+            Err(Startup::Settings) => {
                 let _ = writeln!(
                     err,
                     "keysvc_smoke: the Google adapter's settings are incomplete or invalid\n{usage}"
                 );
                 return ExitCode::from(2);
+            }
+            Err(Startup::Environment(what)) => {
+                let _ = writeln!(err, "keysvc_smoke: {what}");
+                return ExitCode::from(75);
             }
         },
         (false, Some(dir)) => match FakeKeyService::open(&PathBuf::from(dir), system_clock()) {

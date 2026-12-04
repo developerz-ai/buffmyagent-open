@@ -118,7 +118,19 @@ impl ManagedVault {
             if self.store.get(&abandoned)?.is_some() {
                 return Err(Code::SecretVersionConflict);
             }
-            self.authenticate_candidate(address, &request.dk_id, request.envelope)?;
+            match self.authenticate_candidate(address, &request.dk_id, request.envelope) {
+                // An `abandon` or the sweep on another replica wrote its tombstone and deleted
+                // the key after the check above: the candidate lost, which the caller must read
+                // as a loss.
+                Err(Code::SecretDecryptFailed) if self.store.get(&abandoned)?.is_some() => {
+                    return Err(Code::SecretVersionConflict);
+                }
+                // Another candidate won since the pointer was read, and its `retire` deleted
+                // this one's key: the next turn reads the pointer again and answers the loss
+                // (or, for the twin of this very call, the same success).
+                Err(Code::SecretDecryptFailed) if self.reached(address, &target)? => continue,
+                checked => checked?,
+            }
             if let Put::Done(_) = self.store.put(&name, &target.to_bytes()?, precondition)? {
                 bump(&self.metrics.activations);
                 return self.retire(address, &target);
@@ -126,6 +138,13 @@ impl ManagedVault {
             // Lost: another candidate won, or an `abandon` moved the generation. Read again.
         }
         Err(Code::SecretVersionConflict)
+    }
+
+    /// Whether the pointer is at or past the target's version now.
+    fn reached(&self, address: &ManagedAddress, target: &Pointer) -> Result<bool, Code> {
+        Ok(self
+            .read_pointer(address.org, address.secret)?
+            .is_some_and(|(pointer, _)| pointer.version >= target.version))
     }
 
     /// The envelope must open under the candidate key the key store holds: only a sidecar writes

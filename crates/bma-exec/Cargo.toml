@@ -35,7 +35,7 @@ sqlparser = { workspace = true, features = ["visitor"] }
 futures-util = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["net", "time", "rt", "rt-multi-thread", "macros", "io-util", "sync"] }
+tokio = { workspace = true, features = ["net", "time", "rt", "rt-multi-thread", "macros", "io-util", "sync", "test-util"] }
 hyper = { workspace = true, features = ["server", "http1", "http2"] }
 hyper-util = { workspace = true, features = ["tokio"] }
 http-body-util = { workspace = true }

@@ -21,12 +21,13 @@ mod errors;
 pub(crate) mod facts;
 #[cfg(test)]
 mod fixture;
-mod guard;
+pub(crate) mod guard;
 mod lex;
 mod mysql;
 mod mysql_codec;
 mod params;
 mod pg;
+mod pg_cancel;
 mod pg_codec;
 mod pg_options;
 pub mod pool;
@@ -48,15 +49,17 @@ use serde::Serialize;
 
 pub use calls::PURE_FUNCTIONS;
 pub use classify::{Class, EXPLAIN_PLAN_ONLY, MAX_OBJECTS, classify_for};
+pub use guard::Tag as CancelTag;
 pub use params::{MAX_PARAMS, Param};
 pub use probe::WRITE_WARNING;
 pub use rows::{BYTES_HINT, DEFAULT_ROWS, MAX_ROWS, NEXT_HINT, PREVIEW_ROWS};
+pub use target::Tls;
 
 use crate::executor::{Executor, elapsed_ms};
 use crate::hooks::GateInput;
 use crate::message::{Dialect, ExecRequest, SqlRequest};
+use crate::output;
 use crate::result::{ExecFlag, ExecResult};
-use crate::{check, output, secret};
 use credential::Login;
 use target::{Session, Target};
 
@@ -125,6 +128,7 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
         // Step 4: a `read` runs in a read-only transaction on a write connection too.
         read_only: request.connection.scope.mode == Mode::Read || prepared.class == Class::Read,
         until,
+        cancels: exec.cancels.tagged(guard::tag_of(request)),
     };
     let (sql, params) = (&prepared.sql.sql, &prepared.params);
     let budget = collect::budget(request, prepared.max_rows);
@@ -240,25 +244,21 @@ async fn prepare(
 ///
 /// The admission, secret, binding and screening refusals, or the connection's.
 pub async fn probe(exec: &Executor, request: &ExecRequest) -> Result<ProbeReport, Refusal> {
-    check::admit(exec, request)?;
-    let dialect = probe::dialect(request)?;
-    let until = Instant::now() + Limits::from(request.limits).deadline;
-    let resolved = secret::resolve(exec, request)
-        .await?
-        .ok_or_else(|| Refusal::from(Code::SecretNotFound).with_cause("sql needs a secret"))?;
-    let login = credential::read(&resolved)?;
-    let place = target::place(request, &resolved)?;
-    let target = target::screened(exec, place, &resolved.binding).await?;
-    let session = Session {
-        target: &target,
-        login: &login,
-        read_only: true,
-        until,
-    };
-    probe::run(
-        dialect,
-        &session,
-        request.connection.scope.mode == Mode::Read,
-    )
-    .await
+    probe::checked(exec, request)
+        .await
+        .map(|(report, _)| report)
+}
+
+/// [`probe`], and the TLS the dial used: the weakest of the screened addresses' modes
+/// ([`Tls::Loopback`] < [`Tls::Private`] < [`Tls::VerifyFull`]), so a caller reports what was
+/// enforced, not what the binding host looks like.
+///
+/// # Errors
+///
+/// [`probe`]'s.
+pub async fn probe_tls(
+    exec: &Executor,
+    request: &ExecRequest,
+) -> Result<(ProbeReport, Tls), Refusal> {
+    probe::checked(exec, request).await
 }

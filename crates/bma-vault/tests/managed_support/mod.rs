@@ -104,7 +104,8 @@ pub fn extension_key() -> String {
     sha256_hex(b"extension-device-1")
 }
 
-/// The sample plaintext: signed gates on, the extension switch on, no guarded tag.
+/// The sample plaintext: signed gates on, tagged for its `payment` class, no extension switch
+/// (a secret under signed gates is never released).
 pub fn plain(value: &[u8]) -> ManagedPlain {
     ManagedPlain {
         content: ManagedContent::Value(SecretValue::new(Zeroizing::new(value.to_vec())).unwrap()),
@@ -118,12 +119,22 @@ pub fn plain(value: &[u8]) -> ManagedPlain {
             name: "x-api-key".into(),
             prefix: String::new(),
         },
-        tags: vec!["billing-api".into()],
+        tags: vec!["billing-api".into(), "payments".into()],
         signed_gates: Some(gates()),
-        extension_keys_sha256: vec![extension_key()],
+        extension_keys_sha256: vec![],
         entry_nonce: ENTRY_NONCE.into(),
         entered_by: USER.into(),
         entered_at: NOW,
+    }
+}
+
+/// The sample with the extension switch on: no gates, no guarded tag.
+pub fn released(value: &[u8]) -> ManagedPlain {
+    ManagedPlain {
+        tags: vec!["billing-api".into()],
+        signed_gates: None,
+        extension_keys_sha256: vec![extension_key()],
+        ..plain(value)
     }
 }
 
@@ -131,7 +142,6 @@ pub fn plain(value: &[u8]) -> ManagedPlain {
 pub fn bare(value: &[u8]) -> ManagedPlain {
     ManagedPlain {
         signed_gates: None,
-        extension_keys_sha256: vec![],
         ..plain(value)
     }
 }

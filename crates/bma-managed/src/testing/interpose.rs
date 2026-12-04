@@ -1,20 +1,31 @@
-//! A key service that runs a step of the test right before one write of the vault: how a race
-//! between two replicas is played out in a fixed order, without sleeping.
+//! A key service that runs a step of the test right before one call of the vault: how a race
+//! between two replicas is played out in a fixed order, without sleeping. It can also answer one
+//! write with an error after the write landed, as a timeout after the commit does.
 
 use std::sync::{Arc, Mutex};
 
 use bma_keysvc::{
-    Fetched, Generation, KeyError, KeyService, Listed, Object, ObjectName, Precondition,
-    RootVersion, Wrapped,
+    DeleteIf, Fetched, Generation, KeyError, KeyService, ListPage, Object, ObjectName,
+    Precondition, RootVersion, Wrapped,
 };
 use zeroize::Zeroizing;
 
 type Step = Box<dyn FnOnce() + Send>;
 
-/// Wraps a key service. See [`Interposed::before_put`].
+/// The call a step waits for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Call {
+    Get,
+    Put,
+    Delete,
+    Unwrap,
+}
+
+/// Wraps a key service. See [`Interposed::before_put`] and [`Interposed::before_delete`].
 pub struct Interposed {
     inner: Arc<dyn KeyService>,
-    waiting: Mutex<Option<(String, Step)>>,
+    waiting: Mutex<Option<(Call, String, Step)>>,
+    lost_answer: Mutex<Option<String>>,
 }
 
 impl Interposed {
@@ -24,22 +35,46 @@ impl Interposed {
         Arc::new(Self {
             inner,
             waiting: Mutex::new(None),
+            lost_answer: Mutex::new(None),
         })
     }
 
     /// Runs `step` once, right before the next `put` to an object whose name starts with
     /// `prefix`. The step may write to the store, block on a channel, or set the next step.
     pub fn before_put(&self, prefix: &str, step: impl FnOnce() + Send + 'static) {
-        *self.waiting.lock().unwrap() = Some((prefix.to_owned(), Box::new(step)));
+        *self.waiting.lock().unwrap() = Some((Call::Put, prefix.to_owned(), Box::new(step)));
     }
 
-    fn due(&self, name: &ObjectName) -> Option<Step> {
+    /// Runs `step` once, right before the next `delete` of an object whose name starts with
+    /// `prefix`: the store changes between the vault's last read and its delete.
+    pub fn before_delete(&self, prefix: &str, step: impl FnOnce() + Send + 'static) {
+        *self.waiting.lock().unwrap() = Some((Call::Delete, prefix.to_owned(), Box::new(step)));
+    }
+
+    /// Runs `step` once, right before the next `get` of an object whose name starts with
+    /// `prefix`: the store changes between two reads of the vault.
+    pub fn before_get(&self, prefix: &str, step: impl FnOnce() + Send + 'static) {
+        *self.waiting.lock().unwrap() = Some((Call::Get, prefix.to_owned(), Box::new(step)));
+    }
+
+    /// Runs `step` once, right before the next root unwrap: while one thread loads an org key.
+    pub fn before_unwrap(&self, step: impl FnOnce() + Send + 'static) {
+        *self.waiting.lock().unwrap() = Some((Call::Unwrap, String::new(), Box::new(step)));
+    }
+
+    /// The next `put` to an object whose name starts with `prefix` is written, and answered with
+    /// [`KeyError::Unavailable`]: the store took the write and the answer was lost.
+    pub fn lose_answer_of_put(&self, prefix: &str) {
+        *self.lost_answer.lock().unwrap() = Some(prefix.to_owned());
+    }
+
+    fn due(&self, call: Call, name: &str) -> Option<Step> {
         let mut waiting = self.waiting.lock().unwrap();
         let matches = waiting
             .as_ref()
-            .is_some_and(|(prefix, _)| name.as_str().starts_with(prefix.as_str()));
+            .is_some_and(|(kind, prefix, _)| *kind == call && name.starts_with(prefix.as_str()));
         if matches {
-            waiting.take().map(|(_, step)| step)
+            waiting.take().map(|(_, _, step)| step)
         } else {
             None
         }
@@ -52,6 +87,9 @@ impl KeyService for Interposed {
     }
 
     fn unwrap(&self, wrapped: &Wrapped, aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyError> {
+        if let Some(step) = self.due(Call::Unwrap, "") {
+            step();
+        }
         self.inner.unwrap(wrapped, aad)
     }
 
@@ -60,6 +98,9 @@ impl KeyService for Interposed {
     }
 
     fn get(&self, name: &ObjectName) -> Result<Option<Object>, KeyError> {
+        if let Some(step) = self.due(Call::Get, name.as_str()) {
+            step();
+        }
         self.inner.get(name)
     }
 
@@ -74,18 +115,35 @@ impl KeyService for Interposed {
         pre: Precondition,
     ) -> Result<Generation, KeyError> {
         // The lock is released before the step runs: the step may set the next one.
-        if let Some(step) = self.due(name) {
+        if let Some(step) = self.due(Call::Put, name.as_str()) {
             step();
         }
-        self.inner.put(name, bytes, pre)
+        let written = self.inner.put(name, bytes, pre)?;
+        let mut lost = self.lost_answer.lock().unwrap();
+        if lost
+            .as_ref()
+            .is_some_and(|prefix| name.as_str().starts_with(prefix.as_str()))
+        {
+            *lost = None;
+            return Err(KeyError::Unavailable);
+        }
+        Ok(written)
     }
 
-    fn delete(&self, name: &ObjectName) -> Result<(), KeyError> {
-        self.inner.delete(name)
+    fn delete(&self, name: &ObjectName, pre: DeleteIf) -> Result<(), KeyError> {
+        if let Some(step) = self.due(Call::Delete, name.as_str()) {
+            step();
+        }
+        self.inner.delete(name, pre)
     }
 
-    fn list(&self, prefix: &str) -> Result<Vec<Listed>, KeyError> {
-        self.inner.list(prefix)
+    fn list_page(
+        &self,
+        prefix: &str,
+        token: Option<&str>,
+        max: usize,
+    ) -> Result<ListPage, KeyError> {
+        self.inner.list_page(prefix, token, max)
     }
 
     fn ready(&self) -> Result<(), KeyError> {

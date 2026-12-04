@@ -1,0 +1,146 @@
+//! The canary: a plain-word value sealed as a secret, and the scanner that proves it never comes
+//! back out, in any encoding an app could undo.
+//!
+//! [`assert_absent`] looks for the value plain, in base64 (standard and URL alphabets, padded or
+//! not, at every byte alignment inside a longer encoded run), in hex (lower and upper case),
+//! fully percent-encoded (lower and upper case) and as JSON `\u00XX` escapes. Splitting the value
+//! across chunks is the caller's concern: scan the joined bytes.
+
+// Test support compiled as a library module: finding the canary panics, as a failing test does.
+#![allow(clippy::panic)]
+
+use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+
+/// The `n`th canary: plain words, obviously not a secret, distinct per `n`.
+#[must_use]
+pub fn canary(n: u32) -> Vec<u8> {
+    format!("canary-value-not-a-secret-{n:04}").into_bytes()
+}
+
+/// Every form of `canary` the scanner looks for, each named.
+#[must_use]
+pub fn encodings(canary: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut out = vec![("plain".to_owned(), canary.to_vec())];
+    for (name, engine) in [("base64", STANDARD_NO_PAD), ("base64url", URL_SAFE_NO_PAD)] {
+        for shift in 0..3 {
+            out.push((
+                format!("{name}@{shift}"),
+                base64_core(&engine, canary, shift),
+            ));
+        }
+    }
+    let lower = hex::encode(canary);
+    out.push(("hex".to_owned(), lower.clone().into_bytes()));
+    out.push(("HEX".to_owned(), lower.to_uppercase().into_bytes()));
+    let percent: String = canary.iter().map(|b| format!("%{b:02x}")).collect();
+    out.push(("percent".to_owned(), percent.clone().into_bytes()));
+    out.push(("PERCENT".to_owned(), percent.to_uppercase().into_bytes()));
+    let json: String = canary.iter().map(|b| format!("\\u{b:04x}")).collect();
+    out.push(("json-escaped".to_owned(), json.into_bytes()));
+    let json_upper: String = canary.iter().map(|b| format!("\\u{b:04X}")).collect();
+    out.push(("JSON-ESCAPED".to_owned(), json_upper.into_bytes()));
+    out
+}
+
+/// The base64 characters that encode only `canary`'s bits when it starts `shift` bytes into an
+/// encoded run: they are the same whatever surrounds it, so a longer blob carrying the canary
+/// contains them.
+fn base64_core(engine: &impl base64::Engine, canary: &[u8], shift: usize) -> Vec<u8> {
+    let mut input = vec![0_u8; shift];
+    input.extend_from_slice(canary);
+    let encoded = engine.encode(&input).into_bytes();
+    let first = (8 * shift).div_ceil(6);
+    let last = (8 * (shift + canary.len())) / 6;
+    encoded
+        .get(first..last)
+        .map(<[u8]>::to_vec)
+        .unwrap_or_default()
+}
+
+/// The name of the first encoding of `canary` found in `haystack`, if any.
+#[must_use]
+pub fn find(haystack: &[u8], canary: &[u8]) -> Option<String> {
+    encodings(canary)
+        .into_iter()
+        .find(|(_, needle)| !needle.is_empty() && contains(haystack, needle))
+        .map(|(name, _)| name)
+}
+
+/// Panics, naming the encoding and `context`, when `haystack` carries `canary` in any form.
+///
+/// # Panics
+///
+/// When the canary is found: that is the case failing.
+pub fn assert_absent(haystack: &[u8], canary: &[u8]) {
+    if let Some(name) = find(haystack, canary) {
+        panic!(
+            "the canary {:?} came back out ({name}) in {} bytes: {}",
+            String::from_utf8_lossy(canary),
+            haystack.len(),
+            String::from_utf8_lossy(haystack)
+        );
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE};
+
+    use super::*;
+
+    fn wrapped(prefix: &[u8], value: &[u8]) -> Vec<u8> {
+        let mut v = prefix.to_vec();
+        v.extend_from_slice(value);
+        v.extend_from_slice(b"-tail");
+        v
+    }
+
+    #[test]
+    fn finds_every_encoding_at_every_alignment() {
+        let c = canary(7);
+        for prefix in [&b""[..], b"a", b"ab", b"abc", b"Bearer "] {
+            let raw = wrapped(prefix, &c);
+            for blob in [
+                raw.clone(),
+                STANDARD.encode(&raw).into_bytes(),
+                STANDARD_NO_PAD.encode(&raw).into_bytes(),
+                URL_SAFE.encode(&raw).into_bytes(),
+                URL_SAFE_NO_PAD.encode(&raw).into_bytes(),
+                hex::encode(&raw).into_bytes(),
+                hex::encode_upper(&raw).into_bytes(),
+                raw.iter()
+                    .map(|b| format!("%{b:02X}"))
+                    .collect::<String>()
+                    .into_bytes(),
+                raw.iter()
+                    .map(|b| format!("\\u{b:04x}"))
+                    .collect::<String>()
+                    .into_bytes(),
+                serde_json::to_vec(&String::from_utf8_lossy(&raw)).unwrap(),
+            ] {
+                assert!(
+                    find(&blob, &c).is_some(),
+                    "missed {}",
+                    String::from_utf8_lossy(&blob)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_clean_body_and_another_canary_pass() {
+        assert_absent(b"{\"ok\":true,\"value\":\"[redacted]\"}", &canary(1));
+        assert_absent(&canary(2), &canary(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "came back out")]
+    fn a_found_canary_panics() {
+        assert_absent(STANDARD.encode(canary(3)).as_bytes(), &canary(3));
+    }
+}

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 use http::Method;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::http::{AccessToken, Http, HttpRequest};
@@ -29,6 +29,17 @@ pub(crate) struct TokenSource {
     pub(crate) impersonate: Option<String>,
     pub(crate) clock: Clock,
     cached: Mutex<Option<(AccessToken, u64)>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StsRequest<'a> {
+    grant_type: &'a str,
+    audience: &'a str,
+    scope: &'a str,
+    requested_token_type: &'a str,
+    subject_token: &'a str,
+    subject_token_type: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -92,16 +103,19 @@ impl TokenSource {
         if subject.trim().is_empty() {
             return Err(KeyError::Unavailable);
         }
-        let body = serde_json::json!({
-            "grantType": "urn:ietf:params:oauth:grant-type:token-exchange",
-            "audience": self.audience,
-            "scope": SCOPE,
-            "requestedTokenType": "urn:ietf:params:oauth:token-type:access_token",
-            "subjectToken": subject.trim(),
-            "subjectTokenType": "urn:ietf:params:oauth:token-type:jwt",
-        });
-        let body = Zeroizing::new(serde_json::to_vec(&body).map_err(|_| KeyError::Invalid)?);
-        let answer = http.send(post(STS_URL, body.to_vec(), None))?;
+        let request = StsRequest {
+            grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+            audience: &self.audience,
+            scope: SCOPE,
+            requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+            subject_token: subject.trim(),
+            subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+        };
+        // Reserved for the worst escaping up front: no growth leaves a copy of the token behind.
+        let room = subject.len() * 6 + self.audience.len() * 6 + 512;
+        let mut body = Zeroizing::new(Vec::with_capacity(room));
+        serde_json::to_writer(&mut *body, &request).map_err(|_| KeyError::Invalid)?;
+        let answer = http.send(post(STS_URL, body, None))?;
         let sts: StsAnswer = parse(answer.status, &answer.body)?;
         let federated = AccessToken::new(sts.access_token);
         let Some(account) = &self.impersonate else {
@@ -113,14 +127,14 @@ impl TokenSource {
         );
         let body = serde_json::json!({ "scope": [SCOPE], "lifetime": "3600s" });
         let body = serde_json::to_vec(&body).map_err(|_| KeyError::Invalid)?;
-        let answer = http.send(post(&url, body, Some(federated)))?;
+        let answer = http.send(post(&url, Zeroizing::new(body), Some(federated)))?;
         let iam: IamAnswer = parse(answer.status, &answer.body)?;
         let expires = unix_seconds(&iam.expire_time)?;
         Ok((AccessToken::new(iam.access_token), expires))
     }
 }
 
-fn post(url: &str, body: Vec<u8>, bearer: Option<AccessToken>) -> HttpRequest {
+fn post(url: &str, body: Zeroizing<Vec<u8>>, bearer: Option<AccessToken>) -> HttpRequest {
     HttpRequest {
         method: Method::POST,
         url: url.to_owned(),

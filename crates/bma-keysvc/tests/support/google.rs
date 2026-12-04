@@ -6,8 +6,6 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
 pub const KEY: &str = "projects/p/locations/l/keyRings/r/cryptoKeys/k";
@@ -71,7 +69,7 @@ impl Google {
             "sts.googleapis.com" => sts(&mut state, &seen),
             "iamcredentials.googleapis.com" => iam(&seen),
             host if !authorized(&state, &seen) => (401, json!({ "host": host })),
-            "cloudkms.googleapis.com" => kms(&state, path, &seen),
+            "cloudkms.googleapis.com" => super::kms::kms(&state, path, &seen),
             "storage.googleapis.com" => {
                 return storage(&mut state, &seen.method, path, &query, &seen.body);
             }
@@ -134,49 +132,6 @@ fn iam(seen: &Seen) -> (u16, Value) {
     )
 }
 
-fn kms(state: &State, path: &str, seen: &Seen) -> (u16, Value) {
-    let body = seen.json();
-    let aad = body["additionalAuthenticatedData"]
-        .as_str()
-        .unwrap_or("")
-        .to_owned();
-    if path == format!("/v1/{KEY}:encrypt") {
-        let plain = STANDARD
-            .decode(body["plaintext"].as_str().unwrap())
-            .unwrap();
-        // Not encryption: a record the decrypt can check. The plaintext is reversed so a test
-        // that looks for it in a ciphertext does not find it by accident.
-        let sealed = json!({ "v": state.primary, "aad": aad, "p": STANDARD.encode(plain.iter().rev().copied().collect::<Vec<_>>()) });
-        let name = format!("{KEY}/cryptoKeyVersions/{}", state.primary);
-        return (
-            200,
-            json!({ "name": name, "ciphertext": STANDARD.encode(sealed.to_string()) }),
-        );
-    }
-    if path == format!("/v1/{KEY}:decrypt") {
-        let raw = STANDARD
-            .decode(body["ciphertext"].as_str().unwrap_or(""))
-            .unwrap_or_default();
-        let Ok(sealed) = serde_json::from_slice::<Value>(&raw) else {
-            return (400, json!({ "error": "Decryption failed" }));
-        };
-        if sealed["aad"] != aad.as_str() {
-            return (400, json!({ "error": "Decryption failed" }));
-        }
-        let plain: Vec<u8> = STANDARD
-            .decode(sealed["p"].as_str().unwrap())
-            .unwrap()
-            .into_iter()
-            .rev()
-            .collect();
-        return (
-            200,
-            json!({ "plaintext": STANDARD.encode(plain), "usedPrimary": true }),
-        );
-    }
-    (404, Value::Null)
-}
-
 fn meta(name: &str, generation: u64) -> Value {
     json!({ "name": name, "generation": generation.to_string(), "timeCreated": "2026-11-23T10:11:12.345Z" })
 }
@@ -215,18 +170,21 @@ fn storage(
     }
     if path == "/storage/v1/b/bucket/o" && method == "GET" {
         let prefix = query.get("prefix").cloned().unwrap_or_default();
+        let page_size = query.get("maxResults").map_or(state.page_size, |m| {
+            m.parse::<usize>().unwrap().min(state.page_size)
+        });
         let after = query.get("pageToken").cloned();
         let mut matching = state.objects.iter().filter(|(n, _)| n.starts_with(&prefix));
         let page: Vec<_> = match &after {
             Some(token) => matching
                 .by_ref()
                 .filter(|(n, _)| n.as_str() > token.as_str())
-                .take(state.page_size)
+                .take(page_size)
                 .collect(),
-            None => matching.by_ref().take(state.page_size).collect(),
+            None => matching.by_ref().take(page_size).collect(),
         };
         let items: Vec<Value> = page.iter().map(|(n, (g, _))| meta(n, *g)).collect();
-        let more = page.len() == state.page_size
+        let more = page.len() == page_size
             && state
                 .objects
                 .keys()
@@ -243,7 +201,10 @@ fn storage(
     let name = decode(encoded);
     let found = state.objects.get(&name).cloned();
     match (method, found) {
-        ("DELETE", Some(_)) => {
+        ("DELETE", Some((generation, _))) => {
+            if !precondition(Some(generation)) {
+                return json_answer(412, json!({ "error": "conditionNotMet" }));
+            }
             state.objects.remove(&name);
             (204, Vec::new())
         }

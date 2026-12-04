@@ -8,9 +8,7 @@ use bma_keysvc::KeyService;
 use bma_managed::testing::KEY_ID;
 use bma_sidecar::metrics_router;
 use bma_sidecar::testing::*;
-use bma_vault::hpke::{Decapsulator, KeyPair};
 use bma_vault::managed::{DkId, SignedCertificate};
-use bma_vault::{OsRandom, format::sha256_hex};
 use http::{Request, StatusCode};
 use serde_json::{Value, json};
 
@@ -155,7 +153,16 @@ async fn destroy_rotate_and_sweep() {
     two.seal(&two.a, address(1, 7, 2), &plain(NEXT, two.now()))
         .await;
     two.world.clock.advance(601);
-    let swept = two.b.outcome("/v1/vault/sweep", &json!({})).await.unwrap();
+    // A sweep names its org: every org at once is the timer's, under its lease.
+    for unnamed in [json!({}), json!({ "org": null })] {
+        let (status, answer) = two.b.post("/v1/vault/sweep", &unnamed).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(answer["cause"], "shape");
+    }
+    let elsewhere = json!({ "org": address(9, 1, 1).org });
+    let none = two.b.outcome("/v1/vault/sweep", &elsewhere).await.unwrap();
+    assert_eq!(none["data_keys"], 0, "another org's sweep");
+    let swept = two.b.outcome("/v1/vault/sweep", &org).await.unwrap();
     assert_eq!(swept["data_keys"], 1, "{swept}");
     let again = two.a.outcome("/v1/vault/sweep", &org).await.unwrap();
     assert_eq!(again["data_keys"], 0);
@@ -163,7 +170,10 @@ async fn destroy_rotate_and_sweep() {
     let one = json!({ "org": first.org, "secrets": [first.secret] });
     for expected in [1, 0] {
         let destroyed = two.a.outcome("/v1/vault/destroy", &one).await.unwrap();
-        assert_eq!(destroyed, json!({ "destroyed": expected }), "idempotent");
+        let answer = json!({
+            "destroyed": expected, "processed": 1, "complete": true, "next": null
+        });
+        assert_eq!(destroyed, answer, "idempotent");
     }
     let path = format!("/v1/vault/active?org={}&secret={}", first.org, first.secret);
     assert_eq!(
@@ -173,89 +183,17 @@ async fn destroy_rotate_and_sweep() {
     for both in [
         json!({ "org": first.org, "secrets": [first.secret], "org_deleted": true }),
         json!({ "org": first.org }),
+        json!({ "org": first.org, "secrets": [first.secret], "after": "x" }),
     ] {
         let refused = two.a.outcome("/v1/vault/destroy", &both).await;
         assert_eq!(code(refused), "X_BROKER_REQUEST_INVALID");
     }
     let whole = json!({ "org": first.org, "org_deleted": true });
     let destroyed = two.b.outcome("/v1/vault/destroy", &whole).await.unwrap();
-    assert_eq!(destroyed, json!({ "destroyed": 1 }));
+    let answer = json!({ "destroyed": 1, "processed": 2, "complete": true, "next": null });
+    assert_eq!(destroyed, answer);
     let org_keys = KeyService::list(two.a.keys.as_ref(), "orgkeys/").unwrap();
     assert!(org_keys.is_empty(), "the org key is gone");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn regate_needs_a_key_of_the_old_set_and_release_a_listed_device() {
-    let two = TwoReplicas::new();
-    let approver = Approver::new(3);
-    let v1 = address(1, 7, 1);
-    let device = KeyPair::generate(&mut OsRandom).unwrap();
-    let mut entered = plain(VALUE, two.now());
-    entered.extension_keys_sha256 = vec![sha256_hex(device.public_key())];
-    let first = two.seal_active(&two.a, v1, &entered).await;
-
-    // Release: to the listed key, once per call id, as ciphertext.
-    let release = |key: &[u8], call: &str| {
-        json!({
-            "org": v1.org, "secret": v1.secret, "version": 1, "envelope": b64(&first.envelope),
-            "device_public_key": b64(key), "call_id": call,
-        })
-    };
-    let body = release(device.public_key(), "call-1");
-    let released = two.b.outcome("/v1/vault/release", &body).await.unwrap();
-    assert!(released["ciphertext"].as_str().unwrap().len() > 40);
-    assert!(!released.to_string().contains("not-a-real"));
-    let replayed = two.a.outcome("/v1/vault/release", &body).await;
-    assert_eq!(code(replayed), "X_BROKER_REQUEST_REPLAYED");
-    let other = KeyPair::generate(&mut OsRandom).unwrap();
-    let refused = two
-        .a
-        .outcome("/v1/vault/release", &release(other.public_key(), "call-2"))
-        .await;
-    assert_eq!(code(refused), "X_SECRET_NOT_GRANTED");
-
-    // Turning signed gates on for a secret without them needs no signature; lowering them does.
-    let regate = |version: u64, envelope: &[u8], statement: &[u8], signed: Value| {
-        json!({
-            "org": v1.org, "secret": v1.secret, "version": version, "envelope": b64(envelope),
-            "statement": b64(statement), "signature": signed,
-        })
-    };
-    let on = gate_change(v1, Some(approver.gates(&["payment"])));
-    let body = regate(1, &first.envelope, &on, Value::Null);
-    let gated = two.a.outcome("/v1/vault/regate", &body).await.unwrap();
-    assert_eq!(gated["version"], 2);
-    let gated = sealed_of(&gated);
-    let v2 = address(1, 7, 2);
-    let won = two
-        .b
-        .outcome("/v1/vault/activate", &activate_body(v2, &gated))
-        .await;
-    assert_eq!(won.unwrap()["active"], true);
-    let off = gate_change(v2, None);
-    let unsigned = regate(2, &gated.envelope, &off, Value::Null);
-    let refused = two.a.outcome("/v1/vault/regate", &unsigned).await;
-    assert_eq!(code(refused), "X_HELPER_GATE_SIGNATURE");
-    let stranger = Approver::new(9);
-    for (signer, accepted) in [(&stranger, false), (&approver, true)] {
-        let signed = json!({
-            "signer_spki": b64(&signer.spki), "signature": b64(&signer.sign(&off)),
-        });
-        let answer = two
-            .b
-            .outcome(
-                "/v1/vault/regate",
-                &regate(2, &gated.envelope, &off, signed),
-            )
-            .await;
-        assert_eq!(answer.is_ok(), accepted, "{answer:?}");
-    }
-    // The retired envelope regates nowhere.
-    let stale = regate(1, &first.envelope, &on, Value::Null);
-    assert_eq!(
-        code(two.b.outcome("/v1/vault/regate", &stale).await),
-        "X_SECRET_REVOKED"
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -275,7 +213,8 @@ async fn readyz_follows_the_key_service_and_metrics_count_the_vault() {
         body,
         json!({ "code": "X_SECRET_SOURCE_UNAVAILABLE", "cause": "key service" })
     );
-    let down = two.b.outcome("/v1/vault/sweep", &json!({})).await;
+    let org = json!({ "org": address(1, 7, 1).org });
+    let down = two.b.outcome("/v1/vault/sweep", &org).await;
     assert_eq!(code(down), "X_SECRET_SOURCE_UNAVAILABLE");
 
     let scrape = Request::get("/metrics").body(Body::empty()).unwrap();

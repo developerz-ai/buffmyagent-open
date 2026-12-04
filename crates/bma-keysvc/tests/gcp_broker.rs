@@ -24,8 +24,9 @@ fn runtime() -> tokio::runtime::Runtime {
 fn smoke_passes_through_the_broker() {
     let rt = runtime();
     let google = TlsGoogle::start(&rt);
-    let http = Arc::new(BrokerHttp::new(google.broker(), rt.handle().clone()).unwrap());
     let dir = tempfile::tempdir().unwrap();
+    let config = support::config(dir.path());
+    let http = Arc::new(BrokerHttp::new(google.broker(), rt.handle().clone(), &config).unwrap());
     let (keys, _) = support::service(dir.path(), http);
     let report = smoke(&keys, "smoke/tls/").unwrap();
     assert!(report.passed(), "{report:?}");
@@ -52,7 +53,9 @@ fn smoke_passes_through_the_broker() {
 fn a_host_outside_the_four_is_never_dialed() {
     let rt = runtime();
     let google = TlsGoogle::start(&rt);
-    let http = BrokerHttp::new(google.broker(), rt.handle().clone()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config = support::config(dir.path());
+    let http = BrokerHttp::new(google.broker(), rt.handle().clone(), &config).unwrap();
     for url in [
         "https://example.com/v1/token",
         "https://storage.googleapis.com:8443/x",
@@ -64,7 +67,7 @@ fn a_host_outside_the_four_is_never_dialed() {
             method: Method::GET,
             url: url.to_owned(),
             content_type: None,
-            body: Vec::new(),
+            body: Default::default(),
             bearer: None,
         };
         assert_eq!(http.send(request), Err(KeyError::Invalid), "{url}");
@@ -77,14 +80,71 @@ fn a_host_outside_the_four_is_never_dialed() {
 fn a_method_outside_the_three_is_refused() {
     let rt = runtime();
     let google = TlsGoogle::start(&rt);
-    let http = BrokerHttp::new(google.broker(), rt.handle().clone()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config = support::config(dir.path());
+    let http = BrokerHttp::new(google.broker(), rt.handle().clone(), &config).unwrap();
     let request = HttpRequest {
         method: Method::PUT,
         url: "https://storage.googleapis.com/x".to_owned(),
         content_type: None,
-        body: Vec::new(),
+        body: Default::default(),
         bearer: None,
     };
     assert_eq!(http.send(request), Err(KeyError::Invalid));
     assert!(google.google.seen().is_empty());
+}
+
+#[test]
+fn the_bearer_reaches_only_this_bucket_and_this_key() {
+    let rt = runtime();
+    let google = TlsGoogle::start(&rt);
+    let dir = tempfile::tempdir().unwrap();
+    let config = support::config(dir.path());
+    let http = BrokerHttp::new(google.broker(), rt.handle().clone(), &config).unwrap();
+    for (method, url) in [
+        (
+            Method::GET,
+            "https://storage.googleapis.com/storage/v1/b/other/o/x",
+        ),
+        (
+            Method::GET,
+            "https://storage.googleapis.com/storage/v1/b/bucket2/o",
+        ),
+        (
+            Method::POST,
+            "https://storage.googleapis.com/upload/storage/v1/b/other/o",
+        ),
+        (
+            Method::DELETE,
+            "https://storage.googleapis.com/storage/v1/b",
+        ),
+        (
+            Method::POST,
+            "https://cloudkms.googleapis.com/v1/projects/p/locations/l/keyRings/r/cryptoKeys/other:decrypt",
+        ),
+        (
+            Method::POST,
+            "https://cloudkms.googleapis.com/v1/projects/p/locations/l/keyRings/r/cryptoKeys/k:asymmetricSign",
+        ),
+        (
+            Method::POST,
+            "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/x:generateAccessToken",
+        ),
+    ] {
+        let request = HttpRequest {
+            method,
+            url: url.to_owned(),
+            content_type: None,
+            body: Default::default(),
+            bearer: None,
+        };
+        assert_eq!(http.send(request), Err(KeyError::Invalid), "{url}");
+    }
+    assert!(google.dialed.lock().unwrap().is_empty());
+    let mut bad = config.clone();
+    bad.bucket = "..".into();
+    assert!(matches!(
+        BrokerHttp::new(google.broker(), rt.handle().clone(), &bad),
+        Err(KeyError::Invalid)
+    ));
 }

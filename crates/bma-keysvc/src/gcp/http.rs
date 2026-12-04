@@ -15,8 +15,10 @@ use bytes::Bytes;
 use http::Method;
 use subtle::ConstantTimeEq;
 use tokio::runtime::Handle;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
+use super::GcpConfig;
+use super::config::{Paths, config_valid};
 use crate::error::KeyError;
 
 /// The hosts the adapter calls, and nothing else.
@@ -59,8 +61,9 @@ impl fmt::Debug for AccessToken {
     }
 }
 
-/// One request.
-#[derive(Clone, Debug)]
+/// One request. The body may hold an org key in base64 or the projected service account token:
+/// it is wiped on drop, and `Debug` prints only its length. Not `Clone`: a retry builds the
+/// request again instead of keeping a copy.
 pub struct HttpRequest {
     /// `GET`, `POST` or `DELETE`.
     pub method: Method,
@@ -69,18 +72,40 @@ pub struct HttpRequest {
     /// The body's media type, if it has a body.
     pub content_type: Option<&'static str>,
     /// The body.
-    pub body: Vec<u8>,
+    pub body: Zeroizing<Vec<u8>>,
     /// The bearer the broker injects.
     pub bearer: Option<AccessToken>,
 }
 
-/// One answer: the status and the whole body.
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("content_type", &self.content_type)
+            .field("body", &format_args!("<{} bytes>", self.body.len()))
+            .field("bearer", &self.bearer)
+            .finish()
+    }
+}
+
+/// One answer: the status and the whole body. The body may hold an unwrapped org key (a KMS
+/// decrypt answer) or an access token: it is wiped on drop, and `Debug` prints only its length.
+#[derive(PartialEq, Eq)]
 pub struct HttpResponse {
     /// The status code.
     pub status: u16,
     /// The body.
-    pub body: Vec<u8>,
+    pub body: Zeroizing<Vec<u8>>,
+}
+
+impl fmt::Debug for HttpResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpResponse")
+            .field("status", &self.status)
+            .field("body", &format_args!("<{} bytes>", self.body.len()))
+            .finish()
+    }
 }
 
 /// Sends a request. A transport failure is [`KeyError::Unavailable`]; any status is an answer.
@@ -89,7 +114,10 @@ pub trait Http: Send + Sync {
     fn send(&self, request: HttpRequest) -> Result<HttpResponse, KeyError>;
 }
 
-/// The production [`Http`]: `bma-broker`'s client, bound to [`GOOGLE_HOSTS`] on port 443.
+/// The production [`Http`]: `bma-broker`'s client, bound to [`GOOGLE_HOSTS`] on port 443 and
+/// to the paths of one configuration: the bucket, the root key's `encrypt` and `decrypt`, the
+/// token exchange and, with impersonation, that one account. Any other path is
+/// [`KeyError::Invalid`] and never dialed.
 ///
 /// [`Http::send`] blocks on `handle`. Call it off the async worker threads (from
 /// `tokio::task::spawn_blocking` or a plain thread): blocking a worker thread on its own runtime
@@ -99,11 +127,17 @@ pub struct BrokerHttp {
     handle: Handle,
     binding: Binding,
     scope: Scope,
+    paths: Paths,
 }
 
 impl BrokerHttp {
-    /// Calls through `broker`, on the runtime behind `handle`.
-    pub fn new(broker: Broker, handle: Handle) -> Result<Self, KeyError> {
+    /// Calls through `broker`, on the runtime behind `handle`, for the bucket and key of
+    /// `config`. A config [`GcpKeyService::new`](super::GcpKeyService::new) refuses is refused
+    /// here too.
+    pub fn new(broker: Broker, handle: Handle, config: &GcpConfig) -> Result<Self, KeyError> {
+        if !config_valid(config) {
+            return Err(KeyError::Invalid);
+        }
         let hosts = GOOGLE_HOSTS
             .iter()
             .map(|host| HostPattern::parse(host).map_err(|_| KeyError::Invalid))
@@ -117,6 +151,7 @@ impl BrokerHttp {
                 path_prefixes: Vec::new(),
                 mode: Mode::Write,
             },
+            paths: Paths::new(config),
         })
     }
 }
@@ -125,6 +160,9 @@ impl Http for BrokerHttp {
     fn send(&self, request: HttpRequest) -> Result<HttpResponse, KeyError> {
         let url = BoundUrl::parse(&request.url).map_err(|_| KeyError::Invalid)?;
         self.binding.check(&url).map_err(|_| KeyError::Invalid)?;
+        if !self.paths.admits(url.path()) {
+            return Err(KeyError::Invalid);
+        }
         let secret = request.bearer.as_ref().map(AccessToken::secret);
         let injection = Injection::Bearer;
         let headers = request
@@ -135,7 +173,8 @@ impl Http for BrokerHttp {
             method: request.method,
             url,
             headers,
-            body: Bytes::from(request.body),
+            // The last reference to drop wipes it: the broker's copies are references to it.
+            body: Bytes::from_owner(request.body),
             binding: &self.binding,
             scope: &self.scope,
             credential: secret.as_ref().map(|secret| Credential {
@@ -154,17 +193,27 @@ impl Http for BrokerHttp {
         self.handle.block_on(async {
             let fetched = self.broker.fetch(call).await.map_err(|r| refused(r.code))?;
             let status = fetched.status;
-            let body = fetched
+            let collected = fetched
                 .body
                 .collect()
                 .await
                 .map_err(|_| KeyError::Unavailable)?;
             Ok(HttpResponse {
                 status,
-                body: body.to_vec(),
+                body: wiped_copy(collected),
             })
         })
     }
+}
+
+/// The bytes in a buffer wiped on drop; the original is wiped too when nothing else holds it
+/// (the collected body is this call's own).
+fn wiped_copy(collected: Bytes) -> Zeroizing<Vec<u8>> {
+    let copy = Zeroizing::new(collected.to_vec());
+    if let Ok(mut original) = collected.try_into_mut() {
+        original.as_mut().zeroize();
+    }
+    copy
 }
 
 /// A broker refusal: one about the request itself (host, port, method, path) is

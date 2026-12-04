@@ -18,7 +18,20 @@ use wasm_bindgen_test::wasm_bindgen_test;
 
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
+const GATES: &str = r#"{"classes":["payment"],"approver_keys_sha256":["0000000000000000000000000000000000000000000000000000000000000000"]}"#;
+
+/// Seals with the extension switch on and no gates.
 fn seal(certificate_json: &str, value: &[u8], tags: Vec<String>) -> Option<Vec<u8>> {
+    seal_with(certificate_json, value, tags, "null", vec![extension_key()])
+}
+
+fn seal_with(
+    certificate_json: &str,
+    value: &[u8],
+    tags: Vec<String>,
+    gates: &str,
+    extension_keys: Vec<String>,
+) -> Option<Vec<u8>> {
     seal_managed_entry(
         certificate_json,
         &root().public_key(),
@@ -33,8 +46,8 @@ fn seal(certificate_json: &str, value: &[u8], tags: Vec<String>) -> Option<Vec<u
         None,
         r#"{"kind":"bearer"}"#,
         tags,
-        r#"{"classes":["payment"],"approver_keys_sha256":["0000000000000000000000000000000000000000000000000000000000000000"]}"#,
-        vec![extension_key()],
+        gates,
+        extension_keys,
         USER,
         NOW,
     )
@@ -77,4 +90,10 @@ fn managed_wasm_refuses_a_foreign_or_stale_key_and_bad_fields() {
         seal(&wire, VALUE, vec!["prod".into()]).is_none(),
         "extension on prod"
     );
+    let payments = || vec!["payments".to_owned()];
+    assert!(
+        seal_with(&wire, VALUE, vec![], GATES, vec![extension_key()]).is_none(),
+        "extension beside signed gates"
+    );
+    assert!(seal_with(&wire, VALUE, payments(), GATES, vec![]).is_some());
 }

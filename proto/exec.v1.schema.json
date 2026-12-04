@@ -604,7 +604,7 @@
             }
           ],
           "default": null,
-          "description": "An approval proof (type owned by `106/01`, verified by `105/05`). Opaque here."
+          "description": "An approval proof (type owned by `106/01`, verified by `105/05`). Opaque here. The cloud\nsidecar reads one more member, `keys`: up to 10 P-256 public keys (SPKI DER, base64url). A\nsignature on a managed secret's signed gate counts only if its key is there and listed."
         },
         "bulk": {
           "anyOf": [

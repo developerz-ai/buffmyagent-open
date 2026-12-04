@@ -53,6 +53,16 @@ metrics! {
     destroys,
     /// Key store objects the sweep deleted.
     swept,
+    /// Names the sweep found under its prefixes that are not valid object names: left alone.
+    sweep_foreign,
+    /// Candidates the sweep fenced before deleting them: no `activate` can name them any more.
+    sweep_fenced,
+    /// Pointers the sweep read from the key store: those whose listed generation it did not know.
+    sweep_pointer_reads,
+    /// A gauge, read when asked: orgs whose key is in memory now.
+    org_keys_in_memory,
+    /// A gauge, read when asked: data keys in memory now.
+    data_keys_in_memory,
 }
 
 pub(crate) fn bump(counter: &AtomicU64) {

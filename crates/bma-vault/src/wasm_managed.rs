@@ -59,10 +59,11 @@ pub fn verify_entry_certificate(
 }
 
 /// Seals what the person typed as an entry for `org`, `secret` and `version`, to the entry key
-/// of a certificate that verifies under `root_public_key` now. `value` is taken as an owned
-/// buffer and wiped. `inject` is `{"kind":"bearer"}` and the like; `signed_gates` is `null` or
-/// the set; `extension_keys_sha256` is empty when the switch is off. The entry nonce is drawn
-/// here.
+/// of a certificate that verifies under `root_public_key` now. wasm-bindgen copies `value` from
+/// the page's `Uint8Array` into wasm memory: that copy is wiped here, the page's array is not, so
+/// the caller must `fill(0)` its own array once this returns (or throws). `inject` is
+/// `{"kind":"bearer"}` and the like; `signed_gates` is `null` or the set;
+/// `extension_keys_sha256` is empty when the switch is off. The entry nonce is drawn here.
 ///
 /// # Errors
 ///

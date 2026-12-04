@@ -102,6 +102,8 @@ fn a_set_is_changed_only_by_a_key_already_in_it() {
     let (phone, stranger) = (Approver::new(1), Approver::new(2));
     let v1 = address(1, 7, 1);
     let mut entered = plain(VALUE, world.clock.now());
+    // The class `payment` needs its tag on the secret.
+    entered.tags.push("payments".into());
     entered.signed_gates = Some(phone.gates(&["destroy_data", "payment"]));
     let gated = world.seal_active(&world.a, v1, &entered);
 

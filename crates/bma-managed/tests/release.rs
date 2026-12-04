@@ -103,8 +103,9 @@ fn a_retired_envelope_and_a_guarded_tag_release_nothing() {
     let now = world.clock.now();
     let device = KeyPair::generate(&mut OsRandom).unwrap();
     let listed = vec![sha256_hex(device.public_key())];
-    // `prod`, `payments` and `deploy` cannot have the switch: such an entry is not sealed at all.
-    for tag in ["prod", "payments", "deploy"] {
+    // `prod`, `production`, `payments` and `deploy` cannot have the switch: such an entry is not
+    // sealed at all.
+    for tag in ["prod", "production", "payments", "deploy"] {
         let mut guarded = plain(VALUE, now);
         guarded.tags = vec![tag.into()];
         guarded.extension_keys_sha256 = listed.clone();

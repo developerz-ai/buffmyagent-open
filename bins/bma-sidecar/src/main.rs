@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use bma_broker::{Broker, Direct, HickoryResolve, Profile, SafeFields, Trust};
+#[cfg(feature = "fake-keys")]
 use bma_keysvc::fake::FakeKeyService;
 use bma_keysvc::gcp::{BrokerHttp, GcpKeyService};
 use bma_keysvc::{KeyService, system_clock};
@@ -107,7 +108,13 @@ async fn broker(vars: &mut BTreeMap<String, String>) -> ExitCode {
             None
         }
         Some(settings) => match key_service(&settings.service, &broker) {
-            Ok(keys) => Some(wiring::vault(keys, settings.entry.clone())),
+            Ok(keys) => match wiring::vault(keys, settings.entry.clone()) {
+                Ok(vault) => Some(vault),
+                Err(error) => {
+                    tracing::error!("refusing to start: {error}");
+                    return ExitCode::from(2);
+                }
+            },
             Err(error) => {
                 tracing::error!(
                     code = error.code().as_str(),
@@ -120,7 +127,8 @@ async fn broker(vars: &mut BTreeMap<String, String>) -> ExitCode {
     let parts = wiring::parts(broker, op, replica.clone(), vault.clone());
     let exec = wiring::executor(parts, vault.clone());
     let state = AppState::with_vault(exec, config.tokens.clone(), config.limits, vault.clone());
-    // Sweeps what no pointer names, for as long as the replica serves.
+    // Once a minute, for as long as the replica serves: keys past their time leave memory, and
+    // the replica whose turn it is sweeps what no pointer names.
     let sweeper = vault.map(|vault| tokio::spawn(sweep::every_minute(vault, Box::new(OsRandom))));
     let any = |port| SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
     let (listener, metrics) = match (
@@ -162,9 +170,19 @@ fn key_service(
     broker: &Broker,
 ) -> Result<Arc<dyn KeyService>, bma_keysvc::KeyError> {
     Ok(match service {
-        KeyServiceConfig::Fake(dir) => Arc::new(FakeKeyService::open(dir, system_clock())?),
+        #[cfg(feature = "fake-keys")]
+        KeyServiceConfig::Fake(dir) => {
+            // On every start: a development overlay that reached production must be seen.
+            tracing::warn!(
+                "KEY_SERVICE=fake: the root key is a file on this disk. Development and tests only"
+            );
+            Arc::new(FakeKeyService::open(dir, system_clock())?)
+        }
+        // The settings already refused it (`key_config.rs`): this build has no fake.
+        #[cfg(not(feature = "fake-keys"))]
+        KeyServiceConfig::Fake(_) => return Err(bma_keysvc::KeyError::Invalid),
         KeyServiceConfig::Gcp(config) => {
-            let http = BrokerHttp::new(broker.clone(), tokio::runtime::Handle::current())?;
+            let http = BrokerHttp::new(broker.clone(), tokio::runtime::Handle::current(), config)?;
             Arc::new(GcpKeyService::new(
                 config.clone(),
                 Arc::new(http),

@@ -10,6 +10,7 @@
 )]
 
 pub mod google;
+pub mod kms;
 pub mod pki;
 
 use std::collections::VecDeque;
@@ -69,17 +70,23 @@ impl Http for Local {
             target,
             bearer,
             content_type: request.content_type.map(str::to_owned),
-            body: request.body,
+            body: request.body.to_vec(),
         };
         let mut scripted = self.scripted.lock().unwrap();
         if let Some(at) = scripted.iter().position(|(h, _, _)| *h == host) {
             let (_, status, body) = scripted.remove(at).unwrap();
             self.google.0.lock().unwrap().seen.push(seen);
-            return Ok(HttpResponse { status, body });
+            return Ok(HttpResponse {
+                status,
+                body: body.into(),
+            });
         }
         drop(scripted);
         let (status, body) = self.google.answer(seen);
-        Ok(HttpResponse { status, body })
+        Ok(HttpResponse {
+            status,
+            body: body.into(),
+        })
     }
 }
 

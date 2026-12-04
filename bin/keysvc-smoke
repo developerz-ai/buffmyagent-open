@@ -16,8 +16,9 @@
 #   optional BROKER_KEYS_IMPERSONATE and BROKER_KEYS_OBJECT_PREFIX.
 # --project overrides BROKER_KEYS_PROJECT.
 #
-# Exit 0 when every check passed, 1 when one failed, 2 on bad usage, 75 when cargo or the real
-# adapter's environment is missing.
+# Exit 0 when every check passed, 1 when one failed, 2 on bad usage (a setting missing or invalid),
+# 75 when cargo, the real adapter's settings, or this machine's DNS resolver or trust store is
+# missing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . bin/lib.sh
@@ -75,6 +76,8 @@ set -e
 case "$code" in
   0) echo "keysvc-smoke: passed ($mode)" ;;
   1) echo "keysvc-smoke: FAILED ($mode)" >&2 ;;
+  2) echo "keysvc-smoke: the runner refused its settings ($mode)" >&2 ;;
+  75) echo "keysvc-smoke: this machine cannot run the check ($mode), see above" >&2 ;;
   *) echo "keysvc-smoke: the runner exited $code ($mode)" >&2 ;;
 esac
 exit "$code"

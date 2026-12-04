@@ -2,7 +2,7 @@
 //!
 //! | Phase | Does |
 //! |---|---|
-//! | start | hardens, takes the state lock, opens the keystore and every enrolment (one that fails is reported, the others run), dials each tunnel, binds the socket |
+//! | start | hardens, becomes the backstop child subreaper (each run's trampoline is its own; only the children of a trampoline something else killed come here, and they are reaped: `bma_proc::adopt_orphans`), takes the state lock, opens the keystore and every enrolment (one that fails is reported, the others run), dials each tunnel, binds the socket |
 //! | run | until SIGINT, SIGTERM or `stop` on the socket |
 //! | stop | stops accepting, lets in-flight requests finish for up to 25 s, tells every capability `Exit`, stops the tunnels, forgets the tokens, removes the socket. Keys are zeroized as their owners drop |
 
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bma_capability::{Host, Shutdown};
+use bma_capability::{BoxFuture, Host, Shutdown};
 use bma_types::Code;
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -65,35 +65,12 @@ impl Core {
     }
 
     fn doctor(&self) -> Value {
-        let rows: Vec<Value> = self
-            .enrolments
-            .iter()
-            .map(|ctx| {
-                let gate = ctx.trust().gate();
-                let marks = bma_egress::LocalMarks::load(&ctx.dirs.enrolment);
-                json!({
-                    "org": ctx.slug,
-                    "tunnel": tunnel::state_word(ctx),
-                    "token_error": ctx.tokens().last_error().map(Code::as_str),
-                    "skew_ms": ctx.link.skew_ms(),
-                    "messages": ctx.link.messages(),
-                    "pins": if gate.pins().is_some() { "ok" } else { "tampered" },
-                    "gates": if gate.gates().is_some() { "ok" } else { "tampered" },
-                    "local_marks": format!("{:?}", marks.loaded()).to_lowercase(),
-                    "dropped_frames": ctx.drops.total(),
-                    "capabilities": ctx.capabilities().iter().map(|b| b.registration.name).collect::<Vec<_>>(),
-                })
-            })
-            .collect();
-        json!({
-            "ok": true,
-            "version": HELPER_VERSION,
-            "keystore": self.store.map(StoreKind::as_str),
-            "core_limit": crate::harden::core_limit(),
-            "runs": self.runs.count(),
-            "enrolments": rows,
-            "failed": self.failed.iter().map(|(slug, code)| json!({ "org": slug, "code": code.as_str() })).collect::<Vec<_>>(),
-        })
+        crate::control::doctor(
+            &self.enrolments,
+            &self.failed,
+            self.store,
+            self.runs.count(),
+        )
     }
 }
 
@@ -110,6 +87,21 @@ impl ControlPlane for Core {
             "doctor" => self.doctor(),
             "stop" => json!({ "ok": true }),
             _ => json!({ "ok": false, "code": Code::HelperUnsupported }),
+        }
+    }
+
+    fn answer_async<'a>(&'a self, cmd: &'a str) -> Option<BoxFuture<'a, Value>> {
+        let mut words = cmd.split(' ');
+        let first = words.next()?;
+        let rest: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+        match first {
+            "stop-all" => Some(Box::pin(async move {
+                crate::control::stop_all(&self.enrolments, &rest).await
+            })),
+            "resume" => Some(Box::pin(async move {
+                crate::control::resume(&self.enrolments, &rest)
+            })),
+            _ => None,
         }
     }
 
@@ -186,6 +178,11 @@ async fn open_all(
 pub async fn run(config: Config) -> Result<(), Code> {
     let keep_dumpable = crate::harden::keeps_dumpable(&config.options);
     crate::harden::apply(keep_dumpable).map_err(|_| Code::HelperUnsupported)?;
+    if cfg!(target_os = "linux") && !bma_proc::adopt_orphans() {
+        tracing::warn!(
+            "not the backstop subreaper: a run whose trampoline is killed reports itself lost"
+        );
+    }
     let _lock = config.layout.lock()?;
     let (enrolments, failed, store) = open_all(&config.layout, &config.options).await;
     for ctx in &enrolments {

@@ -7,12 +7,14 @@
 //! | broker | the system's resolver, direct dials, the bundled roots ([`Net`]), `Profile::Helper` |
 //! | keyring | [`VaultKeyring`]: this enrolment's vault key and the writers in `writers.json` |
 //! | `op`, `bw` | the CLIs when found in the directories the binary passes, else none |
-//! | handles | [`handle_sink`]: in memory until `105/10` (one line to change) |
+//! | handles | [`handle_sink`]: the enrolment's `bma-handles` store (`105/10`) |
 //! | gate, approvals | [`LocalGate`], [`LedgerApprovals`] over `pins.json`, `gates.json`, `consumed.redb` |
+//! | owner, team switch, activity | `bma_egress::hook` (`105/18`): admit before the executor, count after |
 //!
 //! Two executors per enrolment share one replay record and one value cache
-//! (`Executor::with_profile`): `local` may dial a private address, and is picked only for a
-//! connection the person marked local at this machine (`bma_egress::LocalMarks`).
+//! (`Executor::with_profile`): `local` may dial a private address, and is picked only for a call
+//! whose dial host and row hosts the person marked local for its connection at this machine
+//! (`bma_egress::LocalMarks`, [`Executors::for_request`]).
 //!
 //! Each has its own pools (`104/19`) and its own work in flight: a connection screened under one
 //! profile is never handed to the other. A drain (`secret.evict`, `Shutdown::Evict`, the kill
@@ -30,21 +32,19 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bma_broker::{Broker, Direct, HickoryResolve, Profile, Refusal};
-use bma_capability::Json;
+use bma_broker::{Broker, Direct, HickoryResolve, Profile};
+use bma_capability::Scope;
 use bma_egress::LocalMarks;
 use bma_exec::oauth::OAuthCustody;
-use bma_exec::{ExecResult, Executor, HandleSink, MemoryHandles, Parts};
-use bma_proto::messages::{ExecXfer, SecretEvict};
+use bma_exec::{ExecRequest, Executor, HandleSink, Parts};
 use bma_resolve::{BwRegion, BwSource, Clock, HelperKeyring, Keyring, OpRegion, OpSource};
 use bma_resolve::{Opened, SealedItem, Source};
 use bma_types::{Code, ConnectionId, OrgId};
 use bma_vault::hpke::KeyPair;
-use serde_json::Value;
 
+pub use crate::exec_messages::{evict, exec, exec_bytes, oauth};
 use crate::gate::{LedgerApprovals, LocalGate};
 use crate::net::Net;
-use crate::transfer::Transfers;
 use crate::trust::Trust;
 
 /// A vendor CLI source, shared.
@@ -78,10 +78,20 @@ impl Keyring for VaultKeyring {
     }
 }
 
-/// Where results over `inline_bytes` go. Slice `105/10` replaces this line with `bma-handles`.
-#[must_use]
-pub fn handle_sink() -> Arc<dyn HandleSink> {
-    Arc::new(MemoryHandles::new())
+/// Where results over `inline_bytes` go: the enrolment's `bma-handles` store, the same one its
+/// `handle.*` capability reads (`105/10`), opened with the person's local `settings` (the
+/// capability, built after, finds this store and keeps them). `scope` needs only the
+/// enrolment's directories.
+///
+/// # Errors
+///
+/// The store's directory cannot be used.
+pub fn handle_sink(
+    scope: &Scope,
+    settings: bma_handles::Settings,
+) -> Result<Arc<dyn HandleSink>, Code> {
+    let store = bma_handles::open_for(scope, settings, Arc::new(bma_handles::SystemClock))?;
+    Ok(store)
 }
 
 /// The vendor CLIs found in `dirs` (`op` 2.x, `bws` 1.x), each call's `HOME` under `scratch`.
@@ -114,6 +124,8 @@ pub struct ExecSetup<'a> {
     pub replica: String,
     /// `op` and `bw`, when found.
     pub sources: Sources,
+    /// Where large results go.
+    pub handles: Arc<dyn HandleSink>,
 }
 
 /// The two executors of one enrolment.
@@ -148,7 +160,7 @@ impl Executors {
             op: setup.sources.0,
             bw: setup.sources.1,
             clock: Arc::clone(&clock),
-            handles: handle_sink(),
+            handles: setup.handles,
             gate: Arc::new(LocalGate::new(Arc::clone(&setup.trust), setup.org, clock)),
             approvals: Arc::new(LedgerApprovals::new(Arc::clone(&setup.trust), setup.org)),
             replica: setup.replica,
@@ -167,10 +179,23 @@ impl Executors {
         })
     }
 
-    /// The executor for `connection`: `local` only when the person marked it local here.
+    /// The executor for `request`: `local` only when the person marked its connection local
+    /// here with the host it dials and every host of its row (`bma_egress::hook::local_dial`).
+    #[must_use]
+    pub fn for_request(&self, marks: &LocalMarks, request: &ExecRequest) -> Arc<Executor> {
+        if bma_egress::hook::local_dial(marks, request) {
+            Arc::clone(&self.local)
+        } else {
+            Arc::clone(&self.plain)
+        }
+    }
+
+    /// The executor a capability gets for `connection` (`Host::executor`): `local` only when the
+    /// person marked it local here with at least one host. A capability that dials through it
+    /// checks the request's hosts against the mark itself (`bma-dbbridge`'s `db.probe` does).
     #[must_use]
     pub fn for_connection(&self, marks: &LocalMarks, connection: ConnectionId) -> Arc<Executor> {
-        if marks.is_marked(connection) {
+        if marks.lends_local(connection) {
             Arc::clone(&self.local)
         } else {
             Arc::clone(&self.plain)
@@ -187,99 +212,59 @@ impl Executors {
     pub fn evict(&self, items: &[bma_types::ItemId]) {
         self.plain.evict(items);
     }
-}
 
-fn refusal(code: Code) -> Refusal {
-    Refusal::from(code)
-}
-
-/// The bytes of an `exec` body: the transfer it names, or the body itself.
-///
-/// # Errors
-///
-/// The transfer is unknown, idle or incomplete.
-pub fn exec_bytes(body: Json, transfers: &Transfers) -> Result<Vec<u8>, Refusal> {
-    if body.contains_key("xfer") {
-        let xfer: ExecXfer = serde_json::from_value(Value::Object(body))
-            .map_err(|_| refusal(Code::BrokerRequestInvalid))?;
-        return transfers.take(&xfer.xfer).map_err(refusal);
+    /// Forgets every cached value (the kill switch and `Exit`).
+    pub fn evict_all(&self) {
+        self.plain.evict_all();
     }
-    serde_json::to_vec(&Value::Object(body)).map_err(|_| refusal(Code::BrokerRequestInvalid))
+
+    /// Waits, at most `bound`, for the server-side cancels of SQL statements whose calls were
+    /// dropped (both executors share them). Answers how many were not confirmed gone.
+    pub async fn settle(&self, bound: std::time::Duration) -> usize {
+        self.plain.settle_cancels(bound).await
+    }
+
+    /// [`Executors::settle`] for the statements of `scope` only: their call's project or run, and
+    /// every untagged one (counting another scope's statement is the honest direction).
+    pub async fn settle_scope(
+        &self,
+        bound: std::time::Duration,
+        scope: &bma_capability::KillScope,
+    ) -> usize {
+        let within = |tag: &bma_exec::sql::CancelTag| match scope {
+            _ if tag.project.is_none() => true,
+            bma_capability::KillScope::All => true,
+            bma_capability::KillScope::Project(project) => tag.project.as_ref() == Some(project),
+            bma_capability::KillScope::Runs(runs) => {
+                tag.run.as_ref().is_some_and(|run| runs.contains(run))
+            }
+        };
+        self.plain.settle_cancels_where(bound, &within).await
+    }
 }
 
-/// Runs one `exec` for enrolment `org`, on the executor its connection's mark picks.
-pub async fn exec(
-    executors: &Executors,
-    marks_dir: &Path,
-    org: OrgId,
-    bytes: Vec<u8>,
-) -> ExecResult {
-    let request = match bma_exec::parse(&bytes) {
-        Ok(request) => request,
-        Err((id, refusal)) => return ExecResult::refusal(&id, &refusal),
-    };
-    drop(bytes);
-    // A request for another org is refused before any secret is opened: nothing of one org is
-    // reachable from another's tunnel.
-    if request.org != org {
-        let refused = Refusal::from(Code::BrokerRequestInvalid).with_cause("org");
-        return ExecResult::refusal(&request.id, &refused);
-    }
-    // Before anything is written: an `exp` past the ceiling (the admission hook checks it again
-    // for calls that capabilities run).
-    if let Err(refused) = crate::admit::exp_within_ceiling(request.exp, SystemClock.now()) {
-        return ExecResult::refusal(&request.id, &refused);
-    }
-    let marks = LocalMarks::load(marks_dir);
-    let executor = executors.for_connection(&marks, request.connection.id);
-    executor.run(request).await
-}
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
 
-/// `secret.evict`: forget the items' values now.
-///
-/// # Errors
-///
-/// A body that is not `{ item_ids }`.
-pub fn evict(executors: &Executors, body: Json) -> Result<Vec<bma_types::ItemId>, Refusal> {
-    let evict: SecretEvict = serde_json::from_value(Value::Object(body))
-        .map_err(|_| refusal(Code::BrokerRequestInvalid))?;
-    executors.evict(&evict.item_ids);
-    Ok(evict.item_ids)
-}
-
-/// `oauth.exchange`, `oauth.refresh`, `oauth.forget` of enrolment `org`, on the executor that
-/// dials public addresses (an OAuth endpoint is never a local connection). A body naming another
-/// org is refused before anything is resolved, as `exec` is.
-///
-/// # Errors
-///
-/// `X_BROKER_REQUEST_INVALID` (cause `org`) for another or no org; the executor's refusal.
-pub async fn oauth(
-    executors: &Executors,
-    org: OrgId,
-    t: &str,
-    body: Json,
-) -> Result<Json, Refusal> {
-    let named = body
-        .get("org")
-        .and_then(Value::as_str)
-        .and_then(|text| text.parse::<OrgId>().ok());
-    if named != Some(org) {
-        return Err(Refusal::from(Code::BrokerRequestInvalid)
-            .with_cause("org")
-            .with_meta("field", "org"));
-    }
-    let bytes = serde_json::to_vec(&Value::Object(body))
-        .map_err(|_| refusal(Code::BrokerRequestInvalid))?;
-    let exec = executors.plain();
-    let answer = match t {
-        "oauth.exchange" => bma_exec::oauth::exchange(exec, &bytes).await?,
-        "oauth.refresh" => bma_exec::oauth::refresh(exec, &bytes).await?,
-        "oauth.forget" => bma_exec::oauth::forget(exec, &bytes).await?,
-        _ => return Err(refusal(Code::HelperUnsupported)),
-    };
-    match answer {
-        Value::Object(map) => Ok(map),
-        _ => Err(refusal(Code::HelperUnsupported)),
+    #[test]
+    fn the_store_keeps_the_local_settings_it_was_opened_with() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = Scope {
+            org: OrgId::from_u128(7),
+            org_slug: "org-7".into(),
+            helper_id: "helper".into(),
+            dirs: bma_capability::Dirs {
+                enrolment: dir.path().join("enrolment"),
+                state: dir.path().join("state"),
+            },
+            host: std::sync::Weak::<crate::EnrolmentCtx>::new(),
+        };
+        let mib = bma_handles::settings::MIB;
+        let settings = bma_handles::Settings::new(120, 64 * mib, 8 * mib).unwrap();
+        let _sink = handle_sink(&scope, settings).unwrap();
+        // The capability's own open finds the same store, with the same bounds.
+        assert_eq!(bma_handles::store_for(&scope).unwrap().settings(), settings);
     }
 }

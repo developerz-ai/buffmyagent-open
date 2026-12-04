@@ -14,6 +14,7 @@ use super::*;
 
 const ENVELOPE_NONCE: [u8; 12] = [0x38; 12];
 const WRAP_NONCE: [u8; 12] = [0x39; 12];
+const RELEASED_NONCE: [u8; 12] = [0x3a; 12];
 
 pub fn info_text(org: &str, secret: &str, version: u64, key_id: &str) -> String {
     format!(
@@ -29,6 +30,19 @@ pub fn envelope() -> Vec<u8> {
         ROOT_VERSION,
         &dk_id(),
         &ENVELOPE_NONCE,
+    )
+    .unwrap()
+}
+
+/// The envelope of a secret with the extension switch on (no gates, no guarded tag).
+pub fn released_envelope() -> Vec<u8> {
+    seal_envelope_with_nonce(
+        &released(VALUE),
+        &here(),
+        &data_key(),
+        ROOT_VERSION,
+        &dk_id(),
+        &RELEASED_NONCE,
     )
     .unwrap()
 }
@@ -89,7 +103,22 @@ fn rejects(entry_plain: &str) -> Value {
         &format!(r#""value":"{}""#, base64url(VALUE)),
         r#""value":"YWJj""#,
     );
-    let prod = entry_plain.replace(r#""tags":["billing-api"]"#, r#""tags":["prod"]"#);
+    // The extension switch on a secret it can never be on for: one tagged `prod` (no gates),
+    // and one under signed gates (no guarded tag).
+    let switch_on = format!(r#""extension_keys_sha256":["{}"]"#, extension_key());
+    let tagged = r#""tags":["billing-api","payments"]"#;
+    let gated_on = entry_plain
+        .replace(r#""extension_keys_sha256":[]"#, &switch_on)
+        .replace(tagged, r#""tags":["billing-api"]"#);
+    let at = gated_on.find(r#""signed_gates":{"#).unwrap();
+    let end = at + gated_on[at..].find("},").unwrap() + 1;
+    let prod = format!(
+        r#"{}"signed_gates":null{}"#,
+        &gated_on[..at],
+        &gated_on[end..]
+    )
+    .replace(r#""tags":["billing-api"]"#, r#""tags":["prod"]"#);
+    assert!(gated_on.contains(&switch_on) && prod.contains(r#""tags":["prod"]"#));
     let wire = |root: &OfflineRoot, cert: EntryCertificate| {
         root.sign(cert).unwrap().to_json_text().unwrap()
     };
@@ -132,6 +161,12 @@ fn rejects(entry_plain: &str) -> Value {
         reject_entry(
             "entry-extension-switch-on-prod",
             &raw_entry(&good, prod.as_bytes()),
+            (ORG, ITEM, 3, KEY_ID),
+            "X_SECRET_VALUE_INVALID"
+        ),
+        reject_entry(
+            "entry-extension-switch-with-signed-gates",
+            &raw_entry(&good, gated_on.as_bytes()),
             (ORG, ITEM, 3, KEY_ID),
             "X_SECRET_VALUE_INVALID"
         ),
@@ -195,6 +230,9 @@ pub fn vectors() -> Value {
     };
     let signed = root().sign(certificate()).unwrap();
     let entry_plain = envelope_text(&envelope);
+    let released = released_envelope();
+    let released_header = peek_envelope(&released).unwrap();
+    let (_, released_aad, _, _) = split(&released);
     json!({
         "schema": 1,
         "format": 2,
@@ -226,6 +264,11 @@ pub fn vectors() -> Value {
             "aad": String::from_utf8(aad.to_vec()).unwrap(),
             "aad_sha256": hex(&header.aad_sha256), "nonce": hex(&ENVELOPE_NONCE),
             "plain": entry_plain.clone(), "bytes": hex(&envelope),
+        },
+        "envelope_extension": {
+            "aad": String::from_utf8(released_aad.to_vec()).unwrap(),
+            "aad_sha256": hex(&released_header.aad_sha256), "nonce": hex(&RELEASED_NONCE),
+            "plain": envelope_text(&released), "bytes": hex(&released),
         },
         "pointer": String::from_utf8(pointer.to_bytes().unwrap()).unwrap(),
         "gate_change": String::from_utf8(change.to_bytes().unwrap()).unwrap(),

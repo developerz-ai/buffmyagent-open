@@ -4,8 +4,8 @@
 
 use bma_keysvc::fake::{FakeKeyService, Op};
 use bma_keysvc::{
-    Fetched, Generation, KeyError, KeyService, Listed, Object, ObjectName, Outcome, Precondition,
-    RootVersion, Wrapped, smoke, system_clock,
+    DeleteIf, Fetched, Generation, KeyError, KeyService, ListPage, Object, ObjectName, Outcome,
+    Precondition, RootVersion, Wrapped, smoke, system_clock,
 };
 use zeroize::Zeroizing;
 
@@ -34,7 +34,7 @@ fn smoke_passes_on_the_fake_and_cleans_up() {
             "compare and swap",
             "conditional read",
             "list",
-            "delete twice",
+            "delete",
             "cleanup"
         ]
     );
@@ -92,11 +92,11 @@ impl KeyService for Lax {
     fn put(&self, n: &ObjectName, b: &[u8], _: Precondition) -> Result<Generation, KeyError> {
         self.0.put(n, b, Precondition::Any)
     }
-    fn delete(&self, n: &ObjectName) -> Result<(), KeyError> {
-        self.0.delete(n)
+    fn delete(&self, n: &ObjectName, _: DeleteIf) -> Result<(), KeyError> {
+        self.0.delete(n, DeleteIf::Any)
     }
-    fn list(&self, p: &str) -> Result<Vec<Listed>, KeyError> {
-        self.0.list(p)
+    fn list_page(&self, p: &str, t: Option<&str>, m: usize) -> Result<ListPage, KeyError> {
+        self.0.list_page(p, t, m)
     }
     fn ready(&self) -> Result<(), KeyError> {
         self.0.ready()

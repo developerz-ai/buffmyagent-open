@@ -6,7 +6,26 @@ use bma_exec::schema::b64;
 use bma_managed::{ActivePointer, Sealed};
 use bma_types::{Code, ItemId, OrgId};
 use bma_vault::managed::{DkId, ManagedAddress, PointerState};
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// A version: a whole number from 1, as the contract's `minimum: 1` says. `0` is a body that
+/// does not parse (HTTP 400), not a refusal of the vault.
+fn version<'de, D: Deserializer<'de>>(from: D) -> Result<u64, D::Error> {
+    match u64::deserialize(from)? {
+        0 => Err(D::Error::custom("a version is at least 1")),
+        version => Ok(version),
+    }
+}
+
+/// `expected`: required, and null or a version. A field with its own reader has no default, so
+/// a body without it does not parse.
+fn expected<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u64>, D::Error> {
+    match Option::<u64>::deserialize(from)? {
+        Some(0) => Err(D::Error::custom("a version is at least 1")),
+        expected => Ok(expected),
+    }
+}
 
 /// Which version of which secret.
 #[derive(Clone, Copy, Deserialize)]
@@ -17,6 +36,7 @@ pub struct Address {
     /// The secret.
     pub secret: ItemId,
     /// The version, from 1.
+    #[serde(deserialize_with = "version")]
     pub version: u64,
 }
 
@@ -71,7 +91,8 @@ pub struct ActivateBody {
     /// The envelope stored as pending.
     #[serde(with = "b64")]
     pub envelope: Vec<u8>,
-    /// The active version it replaces; null for a first activation.
+    /// The active version it replaces; null for a first activation. Required.
+    #[serde(deserialize_with = "expected")]
     pub expected: Option<u64>,
 }
 
@@ -87,6 +108,9 @@ pub struct DestroyBody {
     /// True: every secret of the org, then the org's key.
     #[serde(default)]
     pub org_deleted: bool,
+    /// With `org_deleted`: the `next` of the answer before, to go on where that call stopped.
+    #[serde(default)]
+    pub after: Option<String>,
 }
 
 /// `POST /v1/vault/rotate-org`.
@@ -97,13 +121,12 @@ pub struct OrgBody {
     pub org: OrgId,
 }
 
-/// `POST /v1/vault/sweep`: one org, or every org.
+/// `POST /v1/vault/sweep`: one org. Every org is the timer's sweep, under its lease.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SweepBody {
-    /// The org; null or absent sweeps every org.
-    #[serde(default)]
-    pub org: Option<OrgId>,
+    /// The org. Required.
+    pub org: OrgId,
 }
 
 /// The approver's signature on a gate change.

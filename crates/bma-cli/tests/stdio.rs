@@ -1,0 +1,179 @@
+//! `buffmyagent stdio`: the only writer of an enrolment's `stdio.json`. Runners on and off, the
+//! `binary` directories, pins approved and forgotten; a bad pin or a file that does not read is
+//! refused and the file is left as it was. Made-up directories under `<worktree>/tmp/b/`.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![cfg(unix)]
+
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
+
+use bma_cli::cmd::confirm::Confirm;
+use bma_cli::cmd::stdio::run_with;
+use bma_cli::{Env, exit};
+use bma_mcphost::local::{Local, STDIO_FILE};
+use bma_mcphost::pin::Runner;
+use bma_types::Code;
+
+const CONNECTION: &str = "0192f0c0-3333-7000-8000-000000000003";
+
+fn env() -> (tempfile::TempDir, Env) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp/b");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("cli-")
+        .tempdir_in(root)
+        .unwrap();
+    for sub in ["config/enrolments/acme", "state/acme", "bin"] {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir.path().join(sub))
+            .unwrap();
+    }
+    // As `buffmyagent stdio` does from the keystore: the file is sealed under this key.
+    bma_approval::file_keys::install(
+        &dir.path().join("config/enrolments/acme"),
+        std::sync::Arc::new(bma_approval::sealed::MacKey::new([5; 32])),
+    );
+    let env = Env {
+        origin: "https://app.example.com".into(),
+        config_dir: dir.path().join("config"),
+        state_dir: dir.path().join("state"),
+        daemon_socket: dir.path().join("no-daemon.sock"),
+        home: None,
+        in_run: false,
+    };
+    (dir, env)
+}
+
+/// A person at the machine who answers `answer` and records what they were shown.
+struct Person {
+    answer: bool,
+    shown: std::sync::Mutex<Vec<String>>,
+}
+
+impl Confirm for Person {
+    fn confirm(&self, what: &[String]) -> Result<(), Code> {
+        self.shown.lock().unwrap().extend(what.iter().cloned());
+        if self.answer {
+            Ok(())
+        } else {
+            Err(Code::HelperApprovalRefused)
+        }
+    }
+}
+
+fn person(answer: bool) -> Person {
+    Person {
+        answer,
+        shown: std::sync::Mutex::new(Vec::new()),
+    }
+}
+
+async fn stdio(env: &Env, words: &[&str]) -> i32 {
+    run_with(words, env, &person(true))
+}
+
+const LOCK: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[tokio::test]
+async fn a_person_turns_runners_on_lists_a_directory_and_approves_a_pin() {
+    let (dir, env) = env();
+    let enrolment = env.config_dir.join("enrolments/acme");
+    assert_eq!(stdio(&env, &["runners"]).await, exit::OK);
+    assert_eq!(stdio(&env, &["runners", "on", "npx"]).await, exit::OK);
+    assert_eq!(stdio(&env, &["runners", "on", "bash"]).await, exit::USAGE);
+    let bin = dir.path().join("bin");
+    let bin = bin.to_str().unwrap();
+    assert_eq!(stdio(&env, &["dirs", "add", bin]).await, exit::OK);
+    assert_eq!(stdio(&env, &["dirs", "add", "relative"]).await, exit::USAGE);
+    let integrity = format!("sha512-{}==", "A".repeat(86));
+    let add = [
+        "pins",
+        "add",
+        CONNECTION,
+        "npx",
+        "example-server",
+        "1.0.0",
+        &integrity,
+        "--arg",
+        "--stdio",
+        "--env",
+        "API_TOKEN",
+        "--lock",
+        LOCK,
+    ];
+    assert_eq!(stdio(&env, &add).await, exit::OK);
+    let settings = Local::load(&enrolment).unwrap();
+    assert!(settings.runner_on(Runner::Npx));
+    assert_eq!(settings.binary_dirs().len(), 1);
+    assert_eq!(settings.pins().len(), 1);
+    assert_eq!(settings.pins()[0].args, ["--stdio"]);
+    assert_eq!(stdio(&env, &["pins"]).await, exit::OK);
+
+    // A range, a denied variable: refused, nothing written.
+    let before = std::fs::read(enrolment.join(STDIO_FILE)).unwrap();
+    let range = [
+        "pins",
+        "add",
+        CONNECTION,
+        "npx",
+        "example-server",
+        "^1.0.0",
+        &integrity,
+    ];
+    assert_eq!(stdio(&env, &range).await, exit::USAGE);
+    let mut preload = add.to_vec();
+    preload.extend(["--env", "LD_PRELOAD"]);
+    assert_eq!(stdio(&env, &preload).await, exit::USAGE);
+    assert_eq!(std::fs::read(enrolment.join(STDIO_FILE)).unwrap(), before);
+
+    assert_eq!(stdio(&env, &["pins", "remove", CONNECTION]).await, exit::OK);
+    assert!(Local::load(&enrolment).unwrap().pins().is_empty());
+    assert_eq!(
+        stdio(&env, &["runners", "off", "npx", "--org", "acme"]).await,
+        exit::OK
+    );
+    assert!(!Local::load(&enrolment).unwrap().runner_on(Runner::Npx));
+    assert_eq!(
+        stdio(&env, &["runners", "--org", "nobody"]).await,
+        exit::REFUSED
+    );
+
+    std::fs::write(enrolment.join(STDIO_FILE), b"[]").unwrap();
+    assert_eq!(stdio(&env, &["runners"]).await, exit::REFUSED);
+    assert_eq!(stdio(&env, &["runners", "on", "uvx"]).await, exit::REFUSED);
+    assert_eq!(std::fs::read(enrolment.join(STDIO_FILE)).unwrap(), b"[]");
+}
+
+#[tokio::test]
+async fn nothing_widens_without_a_person_and_inside_a_run_nothing_is_asked() {
+    let (_dir, mut env) = env();
+    let file = env.config_dir.join("enrolments/acme").join(STDIO_FILE);
+    let no = person(false);
+    assert_eq!(
+        run_with(&["runners", "on", "npx"], &env, &no),
+        exit::REFUSED
+    );
+    assert!(!file.exists(), "a refused change was written");
+    assert_eq!(
+        no.shown.lock().unwrap()[0],
+        "acme: stdio MCP servers may run with npx"
+    );
+    // Inside a helper run the real terminal refuses before it asks anything.
+    env.in_run = true;
+    let terminal = bma_cli::cmd::confirm::Terminal::of(&env);
+    assert_eq!(
+        run_with(&["runners", "on", "npx"], &env, &terminal),
+        exit::REFUSED
+    );
+    assert!(!file.exists());
+    // Narrowing never asks.
+    assert_eq!(
+        run_with(&["runners", "off", "npx"], &env, &terminal),
+        exit::OK
+    );
+    assert_eq!(run_with(&["runners"], &env, &terminal), exit::OK);
+}

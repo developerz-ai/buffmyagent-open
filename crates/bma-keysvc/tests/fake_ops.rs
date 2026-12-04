@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bma_keysvc::fake::{FakeKeyService, Op};
-use bma_keysvc::{Clock, Fetched, Generation, KeyError, KeyService, ObjectName, Precondition};
+use bma_keysvc::{
+    Clock, DeleteIf, Fetched, Generation, KeyError, KeyService, ObjectName, Precondition,
+};
 
 fn name(text: &str) -> ObjectName {
     ObjectName::new(text).unwrap()
@@ -161,8 +163,8 @@ fn list_and_delete() {
     assert_eq!(names("").len(), 5);
     let listed = keys.list("orgkeys/").unwrap();
     assert_eq!(listed[0].created_at, 1_000);
-    keys.delete(&name("dk/a/s/1/x")).unwrap();
-    keys.delete(&name("dk/a/s/1/x")).unwrap();
+    keys.delete(&name("dk/a/s/1/x"), DeleteIf::Any).unwrap();
+    keys.delete(&name("dk/a/s/1/x"), DeleteIf::Any).unwrap();
     assert_eq!(names("dk/a/"), ["dk/a/s/2/y"]);
     assert_eq!(keys.get(&name("dk/a/s/1/x")).unwrap(), None);
     // A deleted name can be created again, with a new generation.
@@ -195,7 +197,7 @@ fn hooks_count_calls_and_inject_failures() {
 
     keys.fail_after(1);
     keys.put(&name("a/c"), b"1", Precondition::Any).unwrap();
-    assert_eq!(keys.delete(&n), Err(KeyError::Unavailable));
+    assert_eq!(keys.delete(&n, DeleteIf::Any), Err(KeyError::Unavailable));
     assert_eq!(keys.ready(), Err(KeyError::Unavailable));
     keys.heal();
     assert!(

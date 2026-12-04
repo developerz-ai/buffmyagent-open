@@ -176,6 +176,21 @@ impl RunHandles {
         }
     }
 
+    /// `seen` is inside a run this daemon holds: its session is the session of a started run.
+    /// A peer whose tree could not be read (gone, or no pid) counts as inside: a command that
+    /// widens what may run is refused when nothing proves the asker is outside every run. A
+    /// process that left its run's session with `setsid()` is not seen here (`105/12`).
+    #[must_use]
+    pub fn inside_a_run(&self, seen: Seen) -> bool {
+        let Some(tree) = seen.tree else {
+            return true;
+        };
+        self.table().map_or(true, |runs| {
+            runs.values()
+                .any(|run| run.tree.is_some_and(|held| held.session == tree.session))
+        })
+    }
+
     /// Admits `handle` from `seen`, or refuses with [`Code::HelperRunHandleRefused`].
     pub fn admit(&self, handle: &str, seen: Seen) -> Result<Admitted, Code> {
         let refused = |why: &'static str| {

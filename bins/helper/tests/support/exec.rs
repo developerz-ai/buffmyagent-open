@@ -55,8 +55,20 @@ pub fn now() -> u64 {
         .as_secs()
 }
 
-/// A sealed item of `org` holding `value`, wrapped to `vault`.
+/// A sealed item [`ITEM`] of `org` holding `value`, wrapped to `vault`.
 pub fn sealed(
+    org: &str,
+    vault: &PublicKeyBytes,
+    value: &[u8],
+    binding: ItemBinding,
+    inject: Injection,
+) -> Value {
+    sealed_as(ITEM, org, vault, value, binding, inject)
+}
+
+/// A sealed item `id` of `org` holding `value`, wrapped to `vault`: a second item of one call.
+pub fn sealed_as(
+    id: &str,
     org: &str,
     vault: &PublicKeyBytes,
     value: &[u8],
@@ -71,7 +83,7 @@ pub fn sealed(
         created_by: PERSON.into(),
         created_at: 1_893_456_000,
     };
-    let item = ItemId::from_str(ITEM).unwrap();
+    let item = ItemId::from_str(id).unwrap();
     let address = ItemAddress {
         org: OrgId::from_str(org).unwrap(),
         item,
@@ -79,7 +91,7 @@ pub fn sealed(
     };
     let version = write_version(&WRITER, &address, &plain, &[*vault], &mut OsRandom).unwrap();
     json!({
-        "item_id": ITEM, "version": 1, "vault": "private",
+        "item_id": id, "version": 1, "vault": "private",
         "ciphertext": URL_SAFE_NO_PAD.encode(&version.ciphertext),
         "wrap": URL_SAFE_NO_PAD.encode(&version.wraps[0]),
         "signer": URL_SAFE_NO_PAD.encode(version.signer),

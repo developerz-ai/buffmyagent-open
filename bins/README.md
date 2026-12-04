@@ -24,16 +24,16 @@ egress. Image: [`Dockerfile.sidecar`](../Dockerfile.sidecar) (distroless, uid 65
 | `POST /v1/drain` | `{ org, connection?, item_ids? }`: closes the scope's pooled connections and sessions on this replica, busy ones on release, calls still running after 5 s stopped with `X_BROKER_DRAINING`. `{ in_use, stopped }` |
 | `POST /v1/evict` | `{ org, item_ids }`: drops those cached values and every handle of the org on this replica, and drains the pooled entries opened with those items. 204 once done |
 | `GET /v1/key` | The entry key's certificate, signed by the offline root: `{ certificate, signature }` |
-| `POST /v1/vault/seal` | `{ org, secret, version, key_id, entry }`: `{ version, envelope, dk_id, aad_sha256 }`, a candidate. An entry seals once. `carry` (slice 27) is `X_HELPER_UNSUPPORTED` |
+| `POST /v1/vault/seal` | `{ org, secret, version, key_id, entry }`: `{ version, envelope, dk_id, aad_sha256 }`, a candidate. An entry seals once. `carry` (slice 27) is `X_HELPER_UNSUPPORTED`. A signed gate class that could never match the secret is `X_SECRET_VALUE_INVALID` with a cause |
 | `POST /v1/vault/activate` | `{ org, secret, version, dk_id, envelope, expected }`: `{ active: true, pointer }`, or `{ active: false }` when the candidate lost or was abandoned. From the swap every replica refuses the older envelope |
 | `GET /v1/vault/active?org=&secret=` | `{ pointer }`: `null`, or `{ version, dk_id, aad_sha256, state }` |
 | `POST /v1/vault/abandon` | `{ org, secret, version, dk_id }`: `{ result: "active" }` when the pointer names it, else `{ result: "abandoned" }` and it never activates. Atomic against `activate` |
-| `POST /v1/vault/destroy` | `{ org, secrets }` or `{ org, org_deleted: true }`: `{ destroyed }`. Idempotent |
+| `POST /v1/vault/destroy` | `{ org, secrets }` or `{ org, org_deleted: true, after? }`: `{ destroyed, processed, complete, next }`. Works at most 20 seconds per call and says how far it got; `complete: false` means send the rest (for an org: `next` as `after`). Idempotent |
 | `POST /v1/vault/rotate-org` | `{ org }`: `{ rewrapped, unreadable }` |
 | `POST /v1/vault/regate` | `{ org, secret, version, envelope, statement, signature? }`: a candidate of the next version with the statement's gates |
 | `POST /v1/vault/release` | `{ org, secret, version, envelope, device_public_key, call_id }`: `{ ciphertext }`, HPKE to a listed extension key, once per call id |
-| `POST /v1/vault/sweep` | `{ org? }`: `{ data_keys, token_envelopes, markers }`. Every replica also sweeps once a minute |
-| `GET /metrics` on `METRICS_PORT` | Prometheus text: counts and durations by route, kind and code, and the vault's counters (`bma_sidecar_vault_*_total`; `unwrap_rate_limited` is the alarm) |
+| `POST /v1/vault/sweep` | `{ org }`: `{ data_keys, token_envelopes, markers }` for that org. Every org is swept by the replicas themselves, one at a time under the lease `locks/sweep`, about once a minute |
+| `GET /metrics` on `METRICS_PORT` | Prometheus text: counts and durations by route, kind and code, and the vault's counters (`bma_sidecar_vault_*_total`; `unwrap_rate_limited` is the alarm) and gauges (`bma_sidecar_vault_org_keys_in_memory`, `_data_keys_in_memory`) |
 
 Every `/v1` route needs `Authorization: Bearer` with `BROKER_APP_TOKEN` or
 `BROKER_APP_TOKEN_NEXT`, compared as SHA-256 digests in constant time. Transport errors are
@@ -49,8 +49,9 @@ never answer a value. Binary fields are base64url without padding, a `dk_id` is 
 characters. Without `KEY_SERVICE` they answer `X_SECRET_SOURCE_UNAVAILABLE`.
 
 Gates: the app's policy decides what is allowed, and the sidecar runs every call the app sends,
-unless the call's managed secret was sealed with `signed_gates`. Then a call that matches a
-built-in human-required rule of a sealed class needs `approval`: an `ApprovalProof` (kind
+unless the call's managed secret was sealed with `signed_gates`. Then a call that a sealed
+class gates (`payment`: every call that is not a read; `production_deploy`: a write to a deploy
+path; `destroy_data`: destructive SQL and an HTTP `DELETE`) needs `approval`: an `ApprovalProof` (kind
 `request`, P-256 signatures) with one more member, `keys`, the approvers' public keys as SPKI DER
 in base64url. A key counts only if its SHA-256 is sealed in the envelope; relayed consent is not
 enough; the proof's nonce is spent in the key store, so it runs once across replicas. See
@@ -59,7 +60,8 @@ the cloud profile's denied addresses, private-vault refusal.
 
 Configuration is the environment, read once in `main.rs`: see `src/config.rs`, and
 `src/key_config.rs` for the managed vault (`KEY_SERVICE`, `ENTRY_KEY_IDS`,
-`ENTRY_ROOT_PUBLIC_KEY`; all optional, `docs/key-service.md`). It refuses to
+`ENTRY_ROOT_PUBLIC_KEY`; all optional, `docs/key-service.md`; `KEY_SERVICE=fake` exists only in a
+binary built with the `fake-keys` feature, which the image is not). It refuses to
 start as root, with `DATABASE_URL` or any `PG*` variable, without a 32-byte token, or as
 `ROLE=relay`, with either limit out of its range, or, when the image has `op`, without a writable `BROKER_SCRATCH_DIR` (default
 `/tmp`, where each `op` call's `HOME` is made) or with an `op` that does not answer as 2.x. With a

@@ -69,7 +69,9 @@ pub struct ExecRequest {
     /// The consent the client relayed. Read by the gate hook.
     #[serde(default)]
     pub consent: Consent,
-    /// An approval proof (type owned by `106/01`, verified by `105/05`). Opaque here.
+    /// An approval proof (type owned by `106/01`, verified by `105/05`). Opaque here. The cloud
+    /// sidecar reads one more member, `keys`: up to 10 P-256 public keys (SPKI DER, base64url). A
+    /// signature on a managed secret's signed gate counts only if its key is there and listed.
     #[serde(default)]
     #[schemars(with = "Option<opaque::Object>")]
     pub approval: Option<Value>,

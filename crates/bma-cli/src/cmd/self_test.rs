@@ -12,7 +12,7 @@ use bma_types::Code;
 use bma_vault::OsRandom;
 use bma_vault::hpke::{Decapsulator, KeyPair};
 
-use crate::cmd::local::{keystore, layout, out, trust};
+use crate::cmd::common::{keystore, layout, out, trust};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {

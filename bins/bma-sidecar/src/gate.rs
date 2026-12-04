@@ -6,7 +6,7 @@
 //!
 //! | Helper | Here |
 //! |---|---|
-//! | `gates.json` | The built-in human-required rules whose class the envelope lists. A listed class no built-in rule has gates every call: a set this build cannot read never passes silently |
+//! | `gates.json` | The built-in human-required rules whose class the envelope lists, without their connection preconditions, plus an HTTP `DELETE` rule for `destroy_data` ([`gate_set`]). A listed class no built-in rule has gates every call: a set this build cannot read never passes silently |
 //! | `pins.json` | The envelope's key fingerprints. A public key arrives with the proof (`approval.keys`, SPKI DER in base64url) and counts only if its SHA-256 is listed |
 //! | relayed consent | Never enough: every matching call needs a valid proof |
 //! | `consumed.redb` | The key store every replica shares, written by the executor's approval store right after this gate ([`crate::approvals`]) |
@@ -23,13 +23,11 @@ use std::sync::Arc;
 use bma_approval::encoding::b64u_decode;
 use bma_approval::facts::{ConnectionFacts, HttpFacts, SqlFacts};
 use bma_approval::ledger::{Consumption, Ledger};
-use bma_approval::matcher::Match;
 use bma_approval::proof::{ProofKind, host_of};
 use bma_approval::sealed::Opened;
 use bma_approval::sig::{is_p256_spki, key_id};
 use bma_approval::{
-    ApprovalProof, CallContext, Consent, ConsentFromCloud, Facts, Gate, GateRule, GateSet, Level,
-    Pin, PinKey, Pins, Reason, Tier, Verdict,
+    ApprovalProof, CallContext, Consent, Facts, Gate, Pin, PinKey, Pins, Reason, Tier, Verdict,
 };
 use bma_broker::Refusal;
 use bma_exec::message::{Kind, TokenKind};
@@ -39,8 +37,8 @@ use bma_types::Code;
 use bma_vault::managed::SignedGates;
 use serde_json::Value;
 
-/// The rule that stands in for a sealed class no built-in rule has: every call needs a proof.
-pub const UNKNOWN_CLASS: &str = "sealed.unknown-class";
+pub use crate::gate_rules::{DESTROY_CLASS, HTTP_DELETE, UNKNOWN_CLASS, gate_set};
+
 /// The most public keys one approval may carry: one per signature a proof may hold.
 pub const MAX_KEYS: usize = bma_approval::approvers::MAX_SIGNATURES;
 
@@ -122,35 +120,6 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Facts {
         agent_definition: request.actor.agent.clone(),
         tainted: request.session_tainted || request.tainted_input,
         ..Facts::default()
-    }
-}
-
-/// The rules a sealed set enforces: the built-in ones of its classes, relayed consent refused.
-#[must_use]
-pub fn gate_set(sealed: &SignedGates) -> GateSet {
-    let builtin = GateSet::builtin();
-    let listed = |class: &String| sealed.classes().contains(class);
-    let mut rules: Vec<GateRule> = builtin
-        .rules
-        .iter()
-        .filter(|rule| listed(&rule.class))
-        .cloned()
-        .collect();
-    let known = |class: &String| builtin.rules.iter().any(|rule| rule.class == *class);
-    if !sealed.classes().iter().all(known) {
-        rules.push(GateRule {
-            id: UNKNOWN_CLASS.to_owned(),
-            class: "sealed".to_owned(),
-            matches: Match::default(),
-            level: Level::Signed,
-            tier: Tier::High,
-            quorum: 1,
-        });
-    }
-    GateSet {
-        rev: builtin.rev,
-        rules,
-        consent_from_cloud: ConsentFromCloud::Refuse,
     }
 }
 

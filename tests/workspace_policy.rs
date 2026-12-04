@@ -12,9 +12,26 @@
 //! - No file under `crates/` is longer than 300 lines.
 //! - Every action a workflow uses is pinned by a full commit id. A tag or a branch can be moved to
 //!   new code after it was reviewed.
+//! - The release image builds the sidecar with no cargo feature, and the sidecar has no default
+//!   feature: the fake key service (`fake-keys`) is never in the binary that ships.
+//! - No crate but `bma-paths` both names a `.claude` path and calls a file-creating API
+//!   (105/13): the helper writes only `.claude/skills/` and `.claude/agents/`, through that one
+//!   crate. A text check: it finds a `.claude` literal, `claude` in any string literal (a path
+//!   built by `concat!` or `format!`) and the listed APIs, not a path assembled from bytes or
+//!   read from input. Review covers the rest.
+//! - No library code under `crates/` names `std::env` (but `std::env::consts`), however it is
+//!   imported: the binaries under `bins/` read the environment and the arguments and pass
+//!   values in. Test items (`#[cfg(test)]`, anywhere in a file) are exempt; the test
+//!   trampolines are listed.
+//!
+//! The text rules read source through `tests/support/lex.rs`: literals apart from code (a `'"'`
+//! never flips them), comments dropped.
 //!
 //! Each rule is a function, tested on a planted case before it is run on the workspace: a rule
 //! that stopped matching would otherwise pass everything.
+
+#[path = "support/lex.rs"]
+mod lex;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -285,6 +302,9 @@ const DISALLOWED_ALLOWED: &[&str] = &[
     "crates/bma-exec/src/oauth/sealed.rs",
     // The `sql` kind's login: the driver takes the database password as text (slice 104/10).
     "crates/bma-exec/src/sql/credential.rs",
+    // A stdio MCP server's declared variable: the resolved secret becomes that one child's
+    // environment value, never its argv or a log (slice 105/09).
+    "crates/bma-mcphost/src/secret_env.rs",
 ];
 /// The crates that may depend on `url`, and the one file in each that may name its type.
 const URL_CRATES: &[(&str, &str)] = &[
@@ -498,4 +518,373 @@ fn secret_bytes_and_url_parsing_stay_in_their_files() {
             "clippy.toml no longer names {method}"
         );
     }
+}
+
+/// The cargo commands of a Dockerfile that turn a feature on. A command continued over several
+/// lines is read as one.
+fn feature_builds(dockerfile: &str) -> Vec<String> {
+    dockerfile
+        .replace("\\\n", " ")
+        .lines()
+        .filter(|line| line.contains("cargo "))
+        .filter(|line| {
+            line.split_whitespace().any(|word| {
+                word == "-F" || word.starts_with("--features") || word == "--all-features"
+            })
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// True when a manifest's `[features]` table has a `default` list with something in it.
+fn has_default_features(manifest: &str) -> bool {
+    let features = manifest.split("[features]").nth(1).unwrap_or_default();
+    let table = features.split("\n[").next().unwrap_or_default();
+    table
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or_default().replace(' ', ""))
+        .any(|line| line.starts_with("default=") && line != "default=[]")
+}
+
+#[test]
+fn a_planted_feature_flag_or_default_feature_is_found() {
+    let planted = "FROM rust AS build\nRUN cargo build --release --locked -p bma-sidecar \\\n --features fake-keys \\\n && cp a b\nRUN cargo build -p x --all-features\nRUN cargo test -F testing\nRUN cargo build --release --locked -p bma-sidecar\n";
+    assert_eq!(feature_builds(planted).len(), 3);
+    assert!(has_default_features(
+        "[features]\ndefault = [\"fake-keys\"]\nfake-keys = []\n"
+    ));
+    assert!(!has_default_features(
+        "[features]\ndefault = []\nfake-keys = []\n"
+    ));
+    assert!(!has_default_features(
+        "[features]\n# default = [\"x\"]\nfake-keys = []\n[lints]\n"
+    ));
+}
+
+#[test]
+fn the_release_image_has_no_fake_key_service() {
+    let dockerfile = fs::read_to_string(root().join("Dockerfile.sidecar")).unwrap();
+    // The read is not empty: this is the build of the binary that ships.
+    assert!(dockerfile.contains("cargo build --release --locked -p bma-sidecar"));
+    assert_eq!(
+        feature_builds(&dockerfile),
+        [""; 0],
+        "the image is built with a cargo feature"
+    );
+    let manifest = fs::read_to_string(root().join("bins/bma-sidecar/Cargo.toml")).unwrap();
+    assert!(manifest.contains("fake-keys = []"));
+    assert!(
+        !has_default_features(&manifest),
+        "a default feature of bma-sidecar reaches the image"
+    );
+}
+
+/// The crates that may create files under a `.claude` directory: the containment library alone
+/// (slice 105/13). Every other crate writes there through `bma_paths::ContainedRoot`.
+const CLAUDE_WRITERS: &[&str] = &["crates/bma-paths"];
+/// Calls that create, replace or link a file or a directory.
+const CREATE_APIS: &[&str] = &[
+    "fs::write",
+    "File::create",
+    "File::options",
+    "OpenOptions",
+    "create_new",
+    "create_dir",
+    "fs::rename",
+    "fs::copy",
+    "hard_link",
+    "symlink",
+    "openat",
+    "mkdirat",
+    "renameat",
+    "linkat",
+    "tempfile",
+    "persist",
+    "DirBuilder",
+    "mkdir",
+    "fs::open(",
+    "OFlags::CREATE",
+];
+
+/// True when source names a `.claude` path: `.claude` in code not followed by an identifier
+/// character or `(` (so `self.claude()` and `.claude_dir` are not paths), or a string literal
+/// holding `claude` in any case (`concat!(".", "claude")`, `format!(".{}", "Claude")`).
+fn names_claude_path(source: &lex::Split) -> bool {
+    let code = &source.code;
+    let dotted = code.match_indices(".claude").any(|(at, word)| {
+        let next = code[at + word.len()..].chars().next();
+        !next.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '(')
+    });
+    let in_literal = source
+        .literals
+        .iter()
+        .any(|literal| literal.to_ascii_lowercase().contains("claude"));
+    dotted || in_literal
+}
+
+/// The crates under `root` (`crates/*`, `bins/*`) whose library sources, taken together, both
+/// name a `.claude` path and call a file-creating API. The crate is the unit, so a path built in
+/// one file and written in another is found. Tests are exempt: they plant fixtures.
+fn claude_writers(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for top in ["crates", "bins"] {
+        let Ok(entries) = fs::read_dir(root.join(top)) else {
+            continue;
+        };
+        for entry in entries {
+            let dir = entry.unwrap().path();
+            if !dir.join("src").is_dir() {
+                continue;
+            }
+            let mut sources = Vec::new();
+            files_under(&dir.join("src"), &mut sources);
+            let mut source = lex::Split {
+                code: String::new(),
+                literals: Vec::new(),
+            };
+            for path in sources
+                .iter()
+                .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
+            {
+                let one = lex::split(&fs::read_to_string(path).unwrap());
+                source.code.push_str(&one.code);
+                source.code.push('\n');
+                source.literals.extend(one.literals);
+            }
+            let code = &source.code;
+            if names_claude_path(&source) && CREATE_APIS.iter().any(|api| code.contains(api)) {
+                let name = dir.file_name().unwrap().to_string_lossy();
+                found.push(format!("{top}/{name}"));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_planted_claude_writer_is_found() {
+    let dir = std::env::temp_dir().join(format!("bma-claude-{}", std::process::id()));
+    for (file, text) in [
+        (
+            "crates/direct/src/lib.rs",
+            "fn f(h: &Path) { fs::write(h.join(\".claude/settings.json\"), b\"{}\"); }\n",
+        ),
+        (
+            "crates/split/src/lib.rs",
+            "const DIR: &str = \".claude\";\n",
+        ),
+        ("crates/split/src/w.rs", "fn w() { File::create(p); }\n"),
+        (
+            "bins/tool/src/main.rs",
+            "fn m() { OpenOptions::new().open(\"~/.claude/agents/x.md\"); }\n",
+        ),
+        (
+            "crates/doc/src/lib.rs",
+            "//! Writes nothing under .claude.\n/// Not .claude either.\nfn d() { fs::write(p, b\"\"); }\n",
+        ),
+        (
+            "crates/read/src/lib.rs",
+            "fn r() { fs::read(\".claude/x\"); }\n",
+        ),
+        (
+            "crates/method/src/lib.rs",
+            "fn m() { fs::write(self.claude(), b\"\"); }\n",
+        ),
+        (
+            "crates/tests-only/tests/t.rs",
+            "fn t() { fs::write(\".claude/x\", b\"\"); }\n",
+        ),
+        ("crates/tests-only/src/lib.rs", "fn n() {}\n"),
+        (
+            "crates/builder/src/lib.rs",
+            "fn b(h: &Path) { DirBuilder::new().create(h.join(\".claude/agents\")); }\n",
+        ),
+        (
+            "crates/concat/src/lib.rs",
+            "const D: &str = concat!(\".\", \"claude\");\nfn c() { fs::write(D, b\"\"); }\n",
+        ),
+        (
+            "crates/formatted/src/lib.rs",
+            "fn f() { rustix::fs::open(format!(\".{}\", \"Claude\"), OFlags::CREATE, m); }\n",
+        ),
+        (
+            "crates/mkdir/src/lib.rs",
+            "fn k() { rustix::fs::mkdir(\"/h/.claude/skills\", m); }\n",
+        ),
+        // A `'"'` before the path: a naive split by quotes pairs them wrongly and misses it.
+        (
+            "crates/quote/src/lib.rs",
+            "fn q(d: &Path) { let c = '\"'; fs::write(d.join(concat!(\".\", \"claude\")), b\"\"); }\n",
+        ),
+        // ... and the same split would flag this one, which names no such path.
+        (
+            "crates/unquoted/src/lib.rs",
+            "fn u() { let c = '\"'; fs::write(p, b\"x\"); let claude = 1; }\n",
+        ),
+        (
+            "crates/raw/src/lib.rs",
+            "fn r() { fs::write(r#\"/h/.claude/agents/a.md\"#, b\"\"); }\n",
+        ),
+    ] {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let found = claude_writers(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        found,
+        [
+            "bins/tool",
+            "crates/builder",
+            "crates/concat",
+            "crates/direct",
+            "crates/formatted",
+            "crates/mkdir",
+            "crates/quote",
+            "crates/raw",
+            "crates/split",
+        ]
+    );
+}
+
+#[test]
+fn only_bma_paths_creates_files_under_dot_claude() {
+    // The rule matches the one allowed writer, so it is not vacuous on this tree.
+    assert_eq!(
+        claude_writers(&root()),
+        CLAUDE_WRITERS,
+        "a crate other than bma-paths creates files under .claude: use bma_paths::ContainedRoot"
+    );
+}
+
+/// Library files that read the environment or the arguments although under `crates/`, each
+/// with why: the trampolines built only for a crate's own tests (the helper binary routes the
+/// same function).
+const ENV_READERS: &[&str] = &[
+    "crates/bma-control/src/bin/bma-control-trampoline.rs",
+    "crates/bma-mcphost/src/bin/bma-mcphost-trampoline.rs",
+    "crates/bma-proc/src/bin/bma-proc-trampoline.rs",
+];
+/// True when `code` (test items removed) names `std::env` but its constants: a path, a `use`
+/// (an alias included) or a `std::{..., env, ...}` group.
+fn reads_env(code: &str) -> bool {
+    let code = code.replace("std::env::consts", "");
+    if code.contains("std::env") {
+        return true;
+    }
+    code.match_indices("std::{").any(|(at, open)| {
+        let group = &code[at + open.len()..];
+        let group = &group[..group.find('}').unwrap_or(group.len())];
+        group
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word == "env")
+    })
+}
+
+/// Files under `root/crates/*/src` (relative, `/`-separated) that read the environment outside
+/// their test items and are not listed. A file named `*_tests.rs` is test code.
+fn env_readers(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    files_under(&root.join("crates"), &mut files);
+    let mut found: Vec<String> = files
+        .into_iter()
+        .filter_map(|path| {
+            let relative = path
+                .strip_prefix(root)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let library = relative.contains("/src/")
+                && relative.ends_with(".rs")
+                && !relative.ends_with("_tests.rs");
+            let text = fs::read_to_string(&path).ok()?;
+            let code = lex::without_tests(&lex::split(&text).code);
+            let listed = ENV_READERS.contains(&relative.as_str());
+            (library && reads_env(&code) && !listed).then_some(relative)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_planted_env_reader_is_found() {
+    let dir = std::env::temp_dir().join(format!("bma-env-{}", std::process::id()));
+    for (file, text) in [
+        ("crates/a/src/lib.rs", "fn a() { std::env::var(\"X\"); }\n"),
+        (
+            "crates/b/src/lib.rs",
+            "fn b() {}\n#[cfg(test)]\nmod t { fn t() { std::env::var(\"X\"); } }\n",
+        ),
+        (
+            "crates/c/src/x_tests.rs",
+            "fn c() { std::env::var(\"X\"); }\n",
+        ),
+        ("crates/d/tests/t.rs", "fn d() { std::env::args_os(); }\n"),
+        (
+            "crates/e/src/bin/tool.rs",
+            "fn main() { std::env::args_os(); }\n",
+        ),
+        // A test module first does not exempt what follows it.
+        (
+            "crates/f/src/lib.rs",
+            "#[cfg(test)]\nmod t { fn t() {} }\nfn f() { std::env::var(\"X\"); }\n",
+        ),
+        (
+            "crates/g/src/lib.rs",
+            "use std::env as e;\nfn g() { e::var(\"X\"); }\n",
+        ),
+        (
+            "crates/h/src/lib.rs",
+            "use std::{env, fs};\nfn h() { env::var(\"X\"); }\n",
+        ),
+        // Constants, a literal, a comment: not reads.
+        (
+            "crates/i/src/lib.rs",
+            "// std::env::var\nfn i() { let _ = (std::env::consts::OS, \"std::env::var\"); }\n",
+        ),
+        // Only `cfg(test)` and `cfg(all(test, ...))` are test code: these items are built.
+        (
+            "crates/j/src/lib.rs",
+            "#[cfg(not(any(test, windows)))]\nfn j() { std::env::var(\"X\"); }\n",
+        ),
+        (
+            "crates/k/src/lib.rs",
+            "#[cfg(any(test, feature = \"x\"))]\nfn k() { std::env::var(\"X\"); }\n",
+        ),
+        // ... and these are test code.
+        (
+            "crates/l/src/lib.rs",
+            "#[cfg( all( test, unix ) )]\nmod t { fn t() { std::env::var(\"X\"); } }\n",
+        ),
+    ] {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let found = env_readers(&dir);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        found,
+        [
+            "crates/a/src/lib.rs",
+            "crates/e/src/bin/tool.rs",
+            "crates/f/src/lib.rs",
+            "crates/g/src/lib.rs",
+            "crates/h/src/lib.rs",
+            "crates/j/src/lib.rs",
+            "crates/k/src/lib.rs",
+        ]
+    );
+}
+
+#[test]
+fn no_library_code_reads_the_environment() {
+    assert_eq!(
+        env_readers(&root()),
+        Vec::<String>::new(),
+        "read the environment in bins/ and pass the value in"
+    );
 }

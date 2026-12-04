@@ -21,14 +21,17 @@ Objects are stored as raw bytes (`application/octet-stream`), not base64: the br
 
 | Call | API |
 |---|---|
-| `wrap`, `unwrap` | KMS `cryptoKeys/<key>:encrypt` and `:decrypt` with `additionalAuthenticatedData`. The wrapped bytes keep the `cryptoKeyVersions/<n>` the encrypt answer names |
+| `wrap`, `unwrap` | KMS `cryptoKeys/<key>:encrypt` and `:decrypt` with `additionalAuthenticatedData`. The wrapped bytes keep the version the encrypt answer names: the number after its last `/cryptoKeyVersions/`, under a key name ending in `keyRings/<ring>/cryptoKeys/<key>` (the project may come back as its number). Each request sends the CRC32C of what it carries (`plaintextCrc32c` or `ciphertextCrc32c`, `additionalAuthenticatedDataCrc32c`); an encrypt answer must say `verifiedPlaintextCrc32c` and `verifiedAdditionalAuthenticatedDataCrc32c` and carry the `ciphertextCrc32c` of its ciphertext, a decrypt answer the `plaintextCrc32c` of its plaintext. A checksum that does not hold is `Unavailable` (retry): bytes damaged on the way are never stored |
 | `current_root`, `ready` | The encrypt of a fixed probe: the version it names. The broker identity needs no other right on the key |
 | `get`, `get_if_changed` | Storage metadata, then media |
 | `put` | Media upload: `ifGenerationMatch=0` for create-only, `=<g>` for compare-and-swap. 412 is `Conflict` |
-| `delete` | Object delete; 404 is success |
-| `list` | Object list by `prefix`, every page |
+| `delete` | Object delete, `DeleteIf::Any`, or `DeleteIf::Matches(g)` as `ifGenerationMatch=<g>`: 412 is `Conflict` and nothing is deleted. 404 is success either way |
+| `list_page` | Object list by `prefix`, `maxResults` (1 to 1000), `pageToken`: one page. A name that is not a valid object name (a console "folder" placeholder, a space) is skipped and counted, never an error |
+| `list` | `list_page` to the end, for small prefixes: more than 10,000 objects answer `Unavailable`. The sweep and every walk over an org read page by page instead |
 
-Every request goes through `bma-broker`, bound to `sts.googleapis.com`, `iamcredentials.googleapis.com`, `cloudkms.googleapis.com` and `storage.googleapis.com` on port 443 and nothing else; the broker injects the bearer. The trait blocks: the sidecar calls it from `spawn_blocking`, never from an async worker thread.
+Every request goes through `bma-broker`, bound to `sts.googleapis.com`, `iamcredentials.googleapis.com`, `cloudkms.googleapis.com` and `storage.googleapis.com` on port 443 and nothing else; the broker injects the bearer. `BrokerHttp` also admits only the paths of its own config: `/v1/token`, the impersonated account's `generateAccessToken`, the root key's `:encrypt` and `:decrypt`, and the bucket's listing, uploads and objects. Any other path, another bucket or key the identity could reach, is refused before a dial. The bucket name must follow Cloud Storage's rule (3 to 63 characters, or up to 222 dotted, lowercase letters, digits, `-`, `_`, `.`, a letter or digit at each end, no empty dotted part), so `.` and `..` never reach a path.
+
+Request and answer bodies hold an org key in base64, an unwrapped org key or the projected token: they are wiped on drop, `Debug` prints their length only, and a 401 retry builds the request again instead of keeping a copy. The trait blocks: the sidecar calls it from `spawn_blocking`, never from an async worker thread.
 
 Errors carry no bytes and no names. `Unavailable` (timeouts, 408, 429, 5xx, transport) reports `X_SECRET_SOURCE_UNAVAILABLE`; `Denied` (401 after one token refresh, 403), `Invalid` (400, 404, a wrong additional data) and `Conflict` report `X_SECRET_DECRYPT_FAILED`.
 
@@ -60,6 +63,8 @@ Plan 112 slice 27 splits these between two identities: the broker (encrypt, decr
 | `KEY_SERVICE_FAKE_DIR` | `fake`: an absolute directory |
 | `BROKER_ENV` | `development` or `test` allows `KEY_SERVICE=fake`. Unset or anything else is production, where `fake` refuses to start: its root key is on the same disk |
 
+The fake is compiled into the sidecar only with the cargo feature `fake-keys` (`cargo run -p bma-sidecar --features fake-keys`; the tests enable it). The release image is built with no features (`Dockerfile.sidecar`, held by `tests/workspace_policy.rs`), so it has no fake: `KEY_SERVICE=fake` refuses to start there whatever `BROKER_ENV` says. A build that has it logs a warning on every start with the fake.
+
 None of them is required to start: a deployment that sets none keeps running as before. With `KEY_SERVICE` set, a missing or malformed setting refuses the start and names the variable. `/readyz` then answers 503 `X_SECRET_SOURCE_UNAVAILABLE` while the key service does not answer (one answer is reused for 5 seconds).
 
 `KEY_SERVICE=gcp` (and `bin/keysvc-smoke`) take the adapter's settings from:
@@ -83,13 +88,14 @@ None of them is required to start: a deployment that sets none keeps running as 
 | `entrycert/<key id>` | The signed certificate of an entry key | Provisioned |
 | `approvals/<org>/<nonce>` | A spent approval nonce: the store every replica shares | The executor, create-only, before a gated call is sent |
 | `released/<org>/<call id>` | A released call id | `release`, create-only |
-| `abandoned/<org>/<secret>/<version>/<dk id>` | A candidate that will never activate | `abandon`, create-only |
+| `abandoned/<org>/<secret>/<version>/<dk id>` | A candidate that will never activate | `abandon`, and the sweep before it deletes a candidate the pointer could still name; create-only |
 | `locks/<org>/<name>` | The refresh lease of one OAuth token set, 90 seconds | A refresh |
+| `locks/sweep` | The lease of the replica whose turn it is to sweep, 60 seconds, kept to its expiry | The minute tick |
 | `oauth/<org>/<secret>/<version>/<dk id>` | The envelope of one sealed token set | `oauth.exchange`, `oauth.refresh` |
 
 An OAuth token set is the managed secret whose id is the first 128 bits of SHA-256 over `bma-managed/v1/oauth-slot`, the org, the connection, the reference name and a generation, one per line. Forgetting a set destroys that secret for good; authorizing the same connection again uses the next generation.
 
-The sidecar reads `active/<org>/<secret>` conditionally on every call with a managed secret, so that a retired version stops opening on every replica at once: one metadata request per call, a 304 while the pointer has not moved. Each replica also sweeps the bucket once a minute; `POST /v1/vault/sweep` is the same sweep for the keeper job.
+The sidecar reads `active/<org>/<secret>` conditionally on every call with a managed secret, so that a retired version stops opening on every replica at once: one metadata request per call, a 304 while the pointer has not moved. Every replica ticks once a minute, and the one that takes the lease `locks/sweep` sweeps the bucket; the lease is kept to its expiry, so the bucket is swept about once a minute however many replicas run. `POST /v1/vault/sweep { org }` is the same sweep of one org for the keeper job; `org` is required, so the app cannot start sweeps of every org. A sweep lists `active/` once, reads each other prefix page by page (at most 10 pages of 1000 per prefix per run, the next run goes on from there), and reads a pointer only when its listed generation is not the one the replica remembers: in a store where nothing moved, a run is listings only. Before it deletes a candidate the pointer could still come to name, it fences it as `abandon` does (a tombstone, then a compare-and-swap on the pointer), so no order of a slow activation and a sweep leaves a pointer naming a deleted key. A single-use marker is deleted by the expiry it stores, 5 minutes after it, never by its date in the store. The refresh lease is released only at the generation its holder read, and a lease whose holder crashed is swept 5 minutes after its expiry.
 
 ## The fake
 
@@ -102,8 +108,14 @@ bin/keysvc-smoke --fake                 # the fake, in a temporary directory
 bin/keysvc-smoke --project <staging>    # the real service, settings from the variables above
 ```
 
-Under a fresh `smoke/<random>/` prefix it checks: ready; the current root version; wrap and unwrap with additional data; a wrong additional data refused; create-only twice (the second refused); compare-and-swap with a stale generation (refused) and the current one; conditional reads answering unchanged, changed and missing; a listing of exactly what it wrote; delete twice. It deletes what it wrote in every case. Exit 0 passed, 1 a check failed, 2 usage, 75 when cargo or the real adapter's settings are missing.
+Under a fresh `smoke/<random>/` prefix it checks: ready; the current root version; wrap and unwrap with additional data; a wrong additional data refused; create-only twice (the second refused); compare-and-swap with a stale generation (refused) and the current one; conditional reads answering unchanged, changed and missing; a listing of exactly what it wrote, in pages of one; a delete with a stale generation (refused), with the current one, and again. It deletes what it wrote in every case. Exit 0 passed, 1 a check failed, 2 usage or a setting the adapter refuses, 75 when cargo, the real adapter's settings, or this machine's DNS resolver or trust store is missing.
 
 ## Owner-blocked
 
-The live run needs the staging project, the HSM key ring and key, the bucket (no versioning, soft delete off), the workload identity pool trusting the k3s service account issuer, and the projected token in the broker pod. Plan 112 slice 27 provisions them; until then `bin/keysvc-smoke --project <staging>` exits 75. Also to confirm on that run, because the adapter was built against the documented behaviour only: a metadata read with a failing `ifGenerationNotMatch` answers 304, and a missing object answers 404 to it.
+The live run needs the staging project, the HSM key ring and key, the bucket (no versioning, soft delete off), the workload identity pool trusting the k3s service account issuer, and the projected token in the broker pod. Plan 112 slice 27 provisions them; until then `bin/keysvc-smoke --project <staging>` exits 75. Also to confirm on that run, because the adapter was built against the documented behaviour only:
+
+- a metadata read with a failing `ifGenerationNotMatch` answers 304, and a missing object answers 404 to it;
+- a delete with a failing `ifGenerationMatch` answers 412;
+- the encrypt answer's `name` ends in `keyRings/<ring>/cryptoKeys/<key>/cryptoKeyVersions/<n>`, whatever it says for the project (id or number);
+- the encrypt answer carries `ciphertextCrc32c` and `verifiedPlaintextCrc32c` and `verifiedAdditionalAuthenticatedDataCrc32c` set to `true`, and the decrypt answer `plaintextCrc32c`, with int64 values as JSON strings (numbers are read too);
+- a listing honours `maxResults` and its `nextPageToken` resumes after the last name.

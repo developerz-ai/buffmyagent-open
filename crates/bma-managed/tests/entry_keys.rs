@@ -52,6 +52,7 @@ impl Ceremony {
             entry_keys,
             limits,
         )
+        .unwrap()
     }
 }
 

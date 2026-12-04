@@ -9,7 +9,7 @@ mod support;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bma_capability::{Cancel, Host, Shutdown};
+use bma_capability::{Cancel, Host, KillScope, Shutdown};
 use bma_daemon::dispatch::handle;
 use serde_json::json;
 use support::exec::{CONNECTION, sql_exec, sql_login, writers};
@@ -48,11 +48,9 @@ async fn stopped_exec(
     let material = world.seed("acme", ORG_A, Vec::new(), Some(&writers()));
     let vault = *bma_vault::hpke::Decapsulator::public_key(&material.keys().unwrap().vault);
     let ctx = world.open("acme");
-    std::fs::write(
-        ctx.dirs.enrolment.join("local.json"),
-        format!(r#"{{"connections":["{CONNECTION}"]}}"#),
-    )
-    .unwrap();
+    // The person's mark, sealed with the enrolment's key through the daemon's trust files.
+    let id = CONNECTION.parse().unwrap();
+    bma_egress::local::add(&ctx.dirs.enrolment, id, &["127.0.0.1".to_owned()]).unwrap();
     let (port, dialled, closed) = silent_database().await;
     let item = sql_login(ORG_A, &vault, port, "app", "app", "not-a-real-password-009");
     let (source, cancel) = Cancel::pair();
@@ -110,6 +108,41 @@ async fn a_stop_drops_the_exec_and_its_connection() {
         });
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_project_kill_drops_that_projects_exec_only_and_counts_it() {
+    type Rows = Vec<(&'static str, bma_capability::Stopped)>;
+    let rows: Arc<std::sync::Mutex<Option<(Rows, Rows)>>> = Arc::default();
+    let record = Arc::clone(&rows);
+    stopped_exec(move |ctx, source| {
+        let ctx = Arc::clone(ctx);
+        tokio::spawn(async move {
+            let _keep = source;
+            let other = KillScope::Project("0192f0c0-2222-7000-8000-0000000000ff".into());
+            let other = ctx.stop(&Shutdown::Kill(other)).await;
+            // The other project's kill left this exec running.
+            assert_eq!(ctx.in_flight(), 1);
+            let ours = KillScope::Project(support::exec::PROJECT.into());
+            let ours = ctx.stop(&Shutdown::Kill(ours)).await;
+            *record.lock().unwrap() = Some((other, ours));
+        });
+    })
+    .await;
+    let (other, ours) = rows.lock().unwrap().take().unwrap();
+    let requests = |rows: &Rows| {
+        rows.iter()
+            .find(|(name, _)| *name == "requests")
+            .map(|r| r.1)
+    };
+    assert_eq!(
+        requests(&other).map(|r| (r.stopped, r.survivors)),
+        Some((0, 0))
+    );
+    assert_eq!(
+        requests(&ours).map(|r| (r.stopped, r.survivors)),
+        Some((1, 0))
+    );
 }
 
 #[tokio::test]

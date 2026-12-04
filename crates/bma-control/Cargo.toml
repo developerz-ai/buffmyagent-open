@@ -8,8 +8,56 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# The trampoline binary of this crate's tests (`src/bin`) reads its argv, as the helper binary's
+# own trampoline does: it is built only for the tests (the feature, turned on by the dev
+# dependency on this crate), never shipped as a binary of a library.
+[features]
+test-trampoline = []
+
+[[bin]]
+name = "bma-control-trampoline"
+path = "src/bin/bma-control-trampoline.rs"
+required-features = ["test-trampoline"]
+
+# The kill capability orders and bounds `Host::stop`; the log layer writes JSON lines under the
+# field rules of `bma_broker::SafeFields`; `report` packs those lines and doctor's text, read back
+# through the same rules, into a local archive. Nothing here dials, uploads or reads a key.
 [dependencies]
+bma-broker = { workspace = true }
 bma-capability = { workspace = true }
+# The trampoline binary of this crate's tests (`src/bin`), the same one the helper routes.
+bma-proc = { workspace = true }
+bma-types = { workspace = true }
+futures-util = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["time"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# Log and report files are opened without following a link; `logs --follow` waits on inotify.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs"] }
+
+[dev-dependencies]
+bma-control = { workspace = true, features = ["test-trampoline"] }
+base64 = { workspace = true }
+bma-approval = { workspace = true }
+bma-daemon = { workspace = true }
+# The sealed marks the SQL kill tests seed (`bma_egress::local`).
+bma-egress = { workspace = true }
+# Linked so the kill's fan-out reaches the stdio host's registration as in the binary.
+bma-mcphost = { workspace = true }
+bma-pairing = { workspace = true }
+bma-types = { workspace = true }
+bma-vault = { workspace = true }
+p256 = { workspace = true }
+rustix = { workspace = true, features = ["fs", "process"] }
+sqlx = { workspace = true, features = ["postgres", "runtime-tokio"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+zeroize = { workspace = true }
 
 [lints]
 workspace = true

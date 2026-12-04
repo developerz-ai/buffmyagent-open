@@ -58,14 +58,13 @@ impl ManagedVault {
     pub fn abandon(&self, address: &ManagedAddress, dk_id: &DkId) -> Result<Abandoned, Code> {
         let candidate = data_key_object(address, dk_id)?;
         let suffix = format!("/{}", dk_id.to_hex());
-        let elsewhere = self
-            .store
-            .list(&data_key_prefix(address.org, address.secret))?
-            .iter()
-            .any(|listed| {
+        let mut elsewhere = false;
+        self.store
+            .each(&data_key_prefix(address.org, address.secret), |listed| {
                 let name = listed.name.as_str();
-                name.ends_with(&suffix) && version_of(name) != Some(address.version)
-            });
+                elsewhere |= name.ends_with(&suffix) && version_of(name) != Some(address.version);
+                Ok(())
+            })?;
         if elsewhere {
             return Err(Code::SecretVersionConflict);
         }

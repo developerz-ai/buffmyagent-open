@@ -7,7 +7,8 @@
 //! secretless calls only: a managed item is refused, an approval is `X_HELPER_UNSUPPORTED` and
 //! the OAuth routes answer `X_HELPER_UNSUPPORTED`.
 //!
-//! Every replica reads the active pointer conditionally on every call (`pointer_reuse_secs: 0`),
+//! Every replica reads the active pointer conditionally on every call (`pointer_reuse_secs: 0`,
+//! the vault's default),
 //! so a retired version stops opening on all replicas at once. The cost is one conditional read
 //! of the key store per call with a managed secret.
 //!
@@ -23,7 +24,7 @@ use bma_broker::Broker;
 use bma_exec::oauth::OAuthCustody;
 use bma_exec::{ApprovalStore, Executor, MemoryHandles, Parts};
 use bma_keysvc::KeyService;
-use bma_managed::{EntryKeys, Limits, ManagedVault};
+use bma_managed::{EntryKeys, InvalidLimits, Limits, ManagedVault};
 use bma_resolve::{Clock, OpRegion, OpSource, Source};
 use bma_types::Code;
 use bma_vault::OsRandom;
@@ -38,25 +39,30 @@ use crate::lease::ManagedLease;
 /// Where the image installs `op` 2.x (Dockerfile.sidecar).
 pub const OP_PATH: &str = "/usr/local/bin/op";
 
-/// The vault's numbers on a sidecar: the spec's, with the pointer read on every call.
+/// The vault's numbers on a sidecar: the crate's default, which is the spec's with the pointer
+/// read on every call.
 #[must_use]
 pub fn vault_limits() -> Limits {
-    Limits {
-        pointer_reuse_secs: 0,
-        ..Limits::default()
-    }
+    Limits::default()
 }
 
 /// The managed vault of one replica over `keys`, on the system clock and the OS random source.
-#[must_use]
-pub fn vault(keys: Arc<dyn KeyService>, entry: EntryKeys) -> Arc<ManagedVault> {
-    Arc::new(ManagedVault::new(
+///
+/// # Errors
+///
+/// [`InvalidLimits`] when [`vault_limits`] breaks a relation the vault's fences rest on.
+pub fn vault(
+    keys: Arc<dyn KeyService>,
+    entry: EntryKeys,
+) -> Result<Arc<ManagedVault>, InvalidLimits> {
+    ManagedVault::new(
         keys,
         bma_keysvc::system_clock(),
         Box::new(OsRandom),
         entry,
         vault_limits(),
-    ))
+    )
+    .map(Arc::new)
 }
 
 /// One replica's parts: the cloud `broker`, `op` when the image has it, no `bws`, and with a

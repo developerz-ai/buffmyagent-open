@@ -98,7 +98,7 @@ fn good_body(path: &str) -> Value {
             "org": ORG, "secret": ITEM, "version": 1, "dk_id": "00".repeat(16)
         }),
         "/v1/vault/destroy" => json!({ "org": ORG, "secrets": [ITEM] }),
-        "/v1/vault/rotate-org" => json!({ "org": ORG }),
+        "/v1/vault/rotate-org" | "/v1/vault/sweep" => json!({ "org": ORG }),
         "/v1/vault/regate" => json!({
             "org": ORG, "secret": ITEM, "version": 1, "envelope": "AAAA", "statement": "AAAA"
         }),

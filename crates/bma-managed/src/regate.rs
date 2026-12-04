@@ -17,6 +17,7 @@ use bma_types::Code;
 use bma_vault::managed::{GateChange, ManagedAddress};
 
 use crate::ManagedVault;
+use crate::gate_classes::{Refused, check_classes};
 use crate::seal::Sealed;
 
 /// The approver's signature on a gate change statement.
@@ -50,10 +51,13 @@ impl ManagedVault {
     ///
     /// `X_SECRET_REVOKED` when the envelope is not the active version;
     /// `X_HELPER_GATE_SIGNATURE` for a statement that does not parse, names another org, secret
-    /// or version, or (old set not null) is not signed by a key of the old set; and as
+    /// or version, or (old set not null) is not signed by a key of the old set;
+    /// `X_SECRET_VALUE_INVALID` for a new set on a secret with the extension switch on (a value
+    /// that may be released has no gate the app cannot lower), or, with a cause, for a class
+    /// that could never match this secret ([`crate::UNREACHABLE_CLASS`]); and as
     /// [`Self::seal_internal`].
-    pub fn regate(&self, request: &RegateRequest<'_>) -> Result<Sealed, Code> {
-        let refused = Code::HelperGateSignature;
+    pub fn regate(&self, request: &RegateRequest<'_>) -> Result<Sealed, Refused> {
+        let refused: Refused = Code::HelperGateSignature.into();
         let address = &request.address;
         let change = GateChange::from_bytes(request.statement).map_err(|_| refused)?;
         if change.address != *address {
@@ -72,6 +76,7 @@ impl ManagedVault {
             }
         }
         plain.signed_gates = change.signed_gates;
+        check_classes(&plain)?;
         let next = ManagedAddress {
             version: address
                 .version
@@ -79,6 +84,6 @@ impl ManagedVault {
                 .ok_or(Code::SecretVersionConflict)?,
             ..*address
         };
-        self.seal_internal(&next, &plain)
+        Ok(self.seal_internal(&next, &plain)?)
     }
 }

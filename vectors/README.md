@@ -12,7 +12,7 @@ The file is generated elsewhere and copied here unchanged. `canonical-request.sh
 
 ## Vault vectors
 
-`vault-v1.json` is this repository's own: the known answers of the private vault format, version 1 (`crates/bma-vault`). It is written by `cargo test -p bma-vault --test vectors -- --ignored`, pinned by `vault-v1.sha256` with `bin/vectors --pin-vault`, and copied by hash into the application repository, where the browser and the server run it.
+`vault-v1.json` is this repository's own: the known answers of the private vault format, version 1 (`crates/bma-vault`). It is written by `cargo test -p bma-vault --test vectors -- --ignored`, pinned by `vault-v1.sha256` with `bin/vectors --pin-vault vault-v1`, and copied by hash into the application repository, where the browser and the server run it.
 
 | Rule | Why |
 |---|---|

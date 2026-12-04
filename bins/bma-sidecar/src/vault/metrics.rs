@@ -21,11 +21,22 @@ pub fn metrics_text(vault: &ManagedVault) -> String {
         ("activations", read.activations),
         ("destroys", read.destroys),
         ("swept", read.swept),
+        ("sweep_fenced", read.sweep_fenced),
+        ("sweep_pointer_reads", read.sweep_pointer_reads),
+    ];
+    let gauges = [
+        ("org_keys_in_memory", read.org_keys_in_memory),
+        ("data_keys_in_memory", read.data_keys_in_memory),
     ];
     let mut out = String::new();
     for (name, value) in counters {
         out.push_str(&format!(
             "# TYPE bma_sidecar_vault_{name}_total counter\nbma_sidecar_vault_{name}_total {value}\n"
+        ));
+    }
+    for (name, value) in gauges {
+        out.push_str(&format!(
+            "# TYPE bma_sidecar_vault_{name} gauge\nbma_sidecar_vault_{name} {value}\n"
         ));
     }
     out

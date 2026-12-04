@@ -9,8 +9,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = { workspace = true }
+bma-approval = { workspace = true }
+bma-broker = { workspace = true }
 bma-capability = { workspace = true }
+bma-exec = { workspace = true }
 bma-types = { workspace = true }
+thiserror = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 

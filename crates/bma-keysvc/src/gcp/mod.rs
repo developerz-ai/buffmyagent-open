@@ -8,17 +8,20 @@
 //! metadata (conditional on the generation for [`KeyService::get_if_changed`]), then the media
 //! pinned to the generation the metadata named, so bytes and generation always belong together.
 
+mod config;
+mod crc32c;
 mod http;
 mod kms;
 mod storage;
 mod text;
 mod token;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use zeroize::Zeroizing;
 
+pub use self::config::GcpConfig;
+pub use self::crc32c::crc32c;
 pub use self::http::{
     AccessToken, BrokerHttp, GOOGLE_HOSTS, Http, HttpRequest, HttpResponse, REQUEST_DEADLINE,
     failure,
@@ -30,80 +33,32 @@ use crate::KeyService;
 use crate::error::KeyError;
 use crate::name::ObjectName;
 use crate::types::{
-    Clock, Fetched, Generation, Listed, Object, Precondition, RootVersion, Wrapped,
+    Clock, DeleteIf, Fetched, Generation, ListPage, Object, Precondition, RootVersion, Wrapped,
 };
+use config::{config_valid, key_path};
 use token::TokenSource;
-
-/// Where the root key and the bucket are, and how this workload proves who it is. Plain values:
-/// the binary reads them from its environment, this crate reads none.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GcpConfig {
-    /// The Google Cloud project id.
-    pub project: String,
-    /// The key ring's location (`europe-west1`, `global`).
-    pub location: String,
-    /// The key ring.
-    pub key_ring: String,
-    /// The root key in the ring.
-    pub key: String,
-    /// The key store bucket.
-    pub bucket: String,
-    /// The workload identity provider's audience:
-    /// `//iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`.
-    pub audience: String,
-    /// The projected service account token's file.
-    pub token_file: PathBuf,
-    /// A service account to impersonate with the federated token, if the pool grants none
-    /// directly.
-    pub impersonate: Option<String>,
-    /// Prepended to every object name in the bucket (`""`, or `staging/`).
-    pub object_prefix: String,
-}
 
 /// The Google Cloud key service. See the module comment.
 pub struct GcpKeyService {
     http: Arc<dyn Http>,
     tokens: TokenSource,
     key_path: String,
+    /// `/keyRings/<r>/cryptoKeys/<k>`: what an encrypt answer's key name must end with.
+    key_suffix: String,
     bucket: String,
     object_prefix: String,
 }
 
-fn plain(text: &str, extra: &[u8]) -> bool {
-    !text.is_empty()
-        && text.len() <= 255
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || extra.contains(&b))
-}
-
 impl GcpKeyService {
-    /// The adapter over `http`. Names that do not fit the APIs' own rules are
-    /// [`KeyError::Invalid`], so no config value can change a request's path.
+    /// The adapter over `http`. Names that do not fit the APIs' own rules (a bucket name
+    /// Cloud Storage would refuse, `.` and `..` among them) are [`KeyError::Invalid`], so no
+    /// config value can change a request's path.
     pub fn new(config: GcpConfig, http: Arc<dyn Http>, clock: Clock) -> Result<Self, KeyError> {
-        let prefix_ok = config.object_prefix.is_empty()
-            || config
-                .object_prefix
-                .strip_suffix('/')
-                .is_some_and(|base| ObjectName::new(base).is_ok());
-        let valid = plain(&config.project, b"")
-            && plain(&config.location, b"")
-            && plain(&config.key_ring, b"")
-            && plain(&config.key, b"")
-            && plain(&config.bucket, b".")
-            && config
-                .impersonate
-                .as_deref()
-                .is_none_or(|sa| plain(sa, b".@"))
-            && !config.audience.is_empty()
-            && prefix_ok;
-        if !valid {
+        if !config_valid(&config) {
             return Err(KeyError::Invalid);
         }
-        let key_path = format!(
-            "projects/{}/locations/{}/keyRings/{}/cryptoKeys/{}",
-            config.project, config.location, config.key_ring, config.key
-        );
+        let key_path = key_path(&config);
+        let key_suffix = format!("/keyRings/{}/cryptoKeys/{}", config.key_ring, config.key);
         Ok(Self {
             http,
             tokens: TokenSource::new(
@@ -113,18 +68,22 @@ impl GcpKeyService {
                 clock,
             ),
             key_path,
+            key_suffix,
             bucket: config.bucket,
             object_prefix: config.object_prefix,
         })
     }
 
-    /// Sends `request` with a bearer. On a 401 the token is dropped, a new one fetched, and the
-    /// request sent once more.
-    fn send(&self, request: HttpRequest) -> Result<HttpResponse, KeyError> {
+    /// Sends the request `build` makes, with a bearer. On a 401 the token is dropped, a new one
+    /// fetched, and the request built and sent once more: no copy of a body is kept for the retry.
+    fn send(
+        &self,
+        build: impl Fn() -> Result<HttpRequest, KeyError>,
+    ) -> Result<HttpResponse, KeyError> {
         let token = self.tokens.get(self.http.as_ref())?;
         let answer = self.http.send(HttpRequest {
             bearer: Some(token),
-            ..request.clone()
+            ..build()?
         })?;
         if answer.status != 401 {
             return Ok(answer);
@@ -133,7 +92,7 @@ impl GcpKeyService {
         let token = self.tokens.get(self.http.as_ref())?;
         let answer = self.http.send(HttpRequest {
             bearer: Some(token),
-            ..request
+            ..build()?
         })?;
         if answer.status == 401 {
             return Err(KeyError::Denied);
@@ -175,12 +134,17 @@ impl KeyService for GcpKeyService {
         storage::put(self, name, bytes, pre)
     }
 
-    fn delete(&self, name: &ObjectName) -> Result<(), KeyError> {
-        storage::delete(self, name)
+    fn delete(&self, name: &ObjectName, pre: DeleteIf) -> Result<(), KeyError> {
+        storage::delete(self, name, pre)
     }
 
-    fn list(&self, prefix: &str) -> Result<Vec<Listed>, KeyError> {
-        storage::list(self, prefix)
+    fn list_page(
+        &self,
+        prefix: &str,
+        token: Option<&str>,
+        max: usize,
+    ) -> Result<ListPage, KeyError> {
+        storage::list_page(self, prefix, token, max)
     }
 
     fn ready(&self) -> Result<(), KeyError> {

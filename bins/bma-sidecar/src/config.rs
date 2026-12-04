@@ -103,6 +103,11 @@ pub enum ConfigError {
         "KEY_SERVICE=fake keeps its root key on this disk: it starts only with BROKER_ENV=development or BROKER_ENV=test"
     )]
     FakeKeyService,
+    /// `KEY_SERVICE=fake` on a binary built without the `fake-keys` feature: the release image.
+    #[error(
+        "KEY_SERVICE=fake is not in this build: the fake key service is compiled only with the `fake-keys` feature, never into the release image"
+    )]
+    FakeKeyServiceNotBuilt,
     /// A setting the chosen key service needs.
     #[error("{0} is required when KEY_SERVICE is set")]
     MissingKeySetting(&'static str),

@@ -4,13 +4,10 @@
 //!
 //! The object holds `<holder: 32 hex>.<until: Unix seconds>`. Taking it is a create-only write;
 //! an expired lease is taken over by a compare-and-swap on the generation that was read, so two
-//! replicas that both see it expired get one winner. Release deletes the object if this holder
-//! still has it.
-//!
-//! The key service has no conditional delete, so a holder that releases after its lease expired
-//! AND was taken over, in the instant between its check and its delete, removes the new holder's
-//! lease. Give the lease a life longer than the work under it. Nothing but the refresh order
-//! rests on the lease: a token set is still stored by a compare-and-swap with one winner.
+//! replicas that both see it expired get one winner. Release deletes the object only at the
+//! generation it read with this holder in it: a lease taken over between that read and the
+//! delete is a newer generation, and survives. Nothing but the refresh order rests on the lease:
+//! a token set is still stored by a compare-and-swap with one winner.
 
 use bma_keysvc::Precondition;
 use bma_types::{Code, OrgId};
@@ -27,6 +24,11 @@ pub struct Lease {
     holder: String,
     until: u64,
     released: bool,
+}
+
+/// When a lease object expires, or `None` for content this crate did not write.
+pub(crate) fn lease_until(bytes: &[u8]) -> Option<u64> {
+    parse(bytes).map(|(_, until)| until)
 }
 
 fn parse(bytes: &[u8]) -> Option<(&str, u64)> {
@@ -51,16 +53,21 @@ impl Lease {
         self.give_up()
     }
 
+    /// Leaves the lease to its expiry: nobody else takes it before then.
+    pub(crate) fn keep(mut self) {
+        self.released = true;
+    }
+
     fn give_up(&mut self) -> Result<(), Code> {
         if std::mem::replace(&mut self.released, true) {
             return Ok(());
         }
-        let ours = self
-            .store
-            .get(&self.object)?
-            .is_some_and(|object| parse(&object.bytes).is_some_and(|(h, _)| h == self.holder));
-        if ours {
-            self.store.delete(&self.object)?;
+        let held = self.store.get(&self.object)?;
+        if let Some(object) = held
+            && parse(&object.bytes).is_some_and(|(h, _)| h == self.holder)
+        {
+            // `false`: taken over since the read. The new holder's lease stays.
+            self.store.delete_if(&self.object, object.generation)?;
         }
         Ok(())
     }
@@ -91,7 +98,11 @@ impl ManagedVault {
     /// and asks again, up to its own deadline); `X_SECRET_VALUE_INVALID` for a name that is not
     /// one segment; `X_SECRET_SOURCE_UNAVAILABLE` when the key store does not answer.
     pub fn acquire_lease(&self, org: OrgId, name: &str, ttl_secs: u64) -> Result<Lease, Code> {
-        let object = lock_object(org, name)?;
+        self.lease_at(lock_object(org, name)?, ttl_secs)
+    }
+
+    /// Takes the lease at `object`, as [`Self::acquire_lease`].
+    pub(crate) fn lease_at(&self, object: String, ttl_secs: u64) -> Result<Lease, Code> {
         let now = self.now();
         let until = now.saturating_add(ttl_secs);
         let id: [u8; 16] = self.random(|random| {

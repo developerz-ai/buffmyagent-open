@@ -4,7 +4,7 @@
 //! |---|---|---|
 //! | `RLIMIT_CORE` 0: no core file holds a key, a token or a value | unix | refuse to start |
 //! | `PR_SET_DUMPABLE` 0: no ptrace by the same user, no `/proc/<pid>/mem`, `environ` or `fd` | Linux | refuse to start |
-//! | A panic writes its location only: never its message, which could quote payload memory | everywhere | - |
+//! | A panic writes its location only, to stderr and one local log line: never its message, which could quote payload memory | everywhere | - |
 //! | Memory locking | everywhere | each secret's own pages, through `bma_broker::SecretBytes` only; nothing process-wide |
 //!
 //! No `unsafe`: the limit goes through `rustix`.
@@ -50,6 +50,8 @@ pub fn apply(keep_dumpable: bool) -> Result<(), HardenError> {
             .map(|at| format!("{}:{}", at.file(), at.line()))
             .unwrap_or_else(|| "an unknown place".to_owned());
         eprintln!("buffmyagent: internal error at {place}");
+        // The local log's line (`105/14`): the place only. No crash reporter: nothing is sent.
+        tracing::error!(target: "bma.panic", at = %place, code = "panic", "internal error");
     }));
     Ok(())
 }

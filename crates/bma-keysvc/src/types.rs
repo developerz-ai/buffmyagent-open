@@ -55,6 +55,29 @@ pub enum Precondition {
     Any,
 }
 
+/// What must hold for a delete to happen. Create-only has no meaning for a delete, so it is not
+/// a [`Precondition`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteIf {
+    /// Delete whatever is there.
+    Any,
+    /// Delete only while the object is at exactly this generation, the one the caller read or
+    /// listed. A newer write survives: [`KeyError::Conflict`](crate::KeyError::Conflict).
+    Matches(Generation),
+}
+
+/// One page of a listing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListPage {
+    /// The objects of this page, sorted by name.
+    pub items: Vec<Listed>,
+    /// Objects under the prefix whose name is not a valid [`ObjectName`] (a console "folder"
+    /// placeholder, a name with a space): never written by this crate, left alone, counted here.
+    pub skipped: u64,
+    /// Where the next page starts, or `None` when this was the last. Opaque: hand it back as is.
+    pub next: Option<String>,
+}
+
 /// The answer of a conditional read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fetched {

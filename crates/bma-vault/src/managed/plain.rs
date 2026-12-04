@@ -36,8 +36,10 @@ const PLAIN_CAPACITY: usize = 192 * 1024;
 pub const MIN_NONCE_LEN: usize = 22;
 /// The most extension keys.
 pub const MAX_EXTENSION_KEYS: usize = 16;
-/// Tags whose secrets can never be released to a browser extension (step 17).
-pub const NO_RELEASE_TAGS: [&str; 3] = ["prod", "payments", "deploy"];
+/// Tags whose secrets can never be released to a browser extension (step 17): the one list both
+/// the seal and the release read. `production` is the tag the built-in deploy gate keys on
+/// (`bma-approval`), so it is guarded beside `prod`.
+pub const NO_RELEASE_TAGS: [&str; 4] = ["prod", "production", "payments", "deploy"];
 /// The item codec's stand-in for the value: four zero bytes.
 const STAND_IN: &str = "AAAAAA";
 const MEMBERS: [&str; 9] = [
@@ -67,7 +69,7 @@ pub struct ManagedPlain {
     pub binding: ItemBinding,
     /// How it is attached.
     pub inject: Injection,
-    /// `prod`, `payments`, `deploy` and free tags.
+    /// `prod`, `production`, `payments`, `deploy` and free tags.
     pub tags: Vec<String>,
     /// The gates the app cannot lower, or `None`.
     pub signed_gates: Option<SignedGates>,
@@ -175,6 +177,9 @@ pub(crate) fn check(plain: &ManagedPlain) -> Result<(), Code> {
         && is_sorted_set(keys)
         && keys.iter().all(|key| is_sha256_hex(key))
         && !(guarded && !keys.is_empty())
+        // A value that may be released to an extension has no gate the app cannot lower: the
+        // app would ask for the release instead of the gated call.
+        && !(plain.signed_gates.is_some() && !keys.is_empty())
         && plain.entered_at <= MAX_INTEGER;
     ok.then_some(()).ok_or(Code::SecretValueInvalid)
 }
@@ -218,7 +223,8 @@ pub(crate) fn encode(plain: &ManagedPlain) -> Result<Zeroizing<Vec<u8>>, Code> {
 /// # Errors
 ///
 /// `X_SECRET_VALUE_INVALID` for a value under 4 bytes (or over 64 KiB) or a managed rule broken
-/// (an extension switch on a `prod` secret); `X_SECRET_FORMAT_UNSUPPORTED` for anything else.
+/// (an extension switch on a `prod` secret or beside signed gates); `X_SECRET_FORMAT_UNSUPPORTED`
+/// for anything else.
 pub(crate) fn decode(bytes: &[u8]) -> Result<ManagedPlain, Code> {
     let mut tree = parse(bytes, Code::SecretFormatUnsupported)?;
     let plain = read(&tree);

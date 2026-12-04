@@ -9,15 +9,16 @@
 //! | `POST /v1/vault/seal` | An entry becomes an envelope and a candidate key |
 //! | `POST /v1/vault/activate`, `GET /v1/vault/active` | The pointer's swap, and reading it |
 //! | `POST /v1/vault/abandon` | Retires a candidate for good, or says it is the active one |
-//! | `POST /v1/vault/destroy` | Tombstones secrets, or a whole org and its key |
+//! | `POST /v1/vault/destroy` | Tombstones secrets, or a whole org and its key, inside a time budget (`vault/destroy.rs`) |
 //! | `POST /v1/vault/rotate-org` | A new org key, every data key re-wrapped |
 //! | `POST /v1/vault/regate` | A signed gate change, as a candidate of the next version |
 //! | `POST /v1/vault/release` | The value as HPKE ciphertext to a listed extension key |
-//! | `POST /v1/vault/sweep` | Deletes what no pointer names any more (the keeper job) |
+//! | `POST /v1/vault/sweep` | Deletes what no pointer names any more in one org (the keeper job) |
 //!
 //! No route answers a value: `release` answers ciphertext only its listed device opens. Without a
 //! key service every route answers `X_SECRET_SOURCE_UNAVAILABLE`.
 
+pub mod destroy;
 mod metrics;
 pub mod sweep;
 pub mod wire;
@@ -32,8 +33,8 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use bma_broker::Refusal;
 use bma_managed::{
-    Abandoned, ActivateRequest, GateSignature, ManagedVault, RegateRequest, ReleaseRequest,
-    SealRequest,
+    Abandoned, ActivateRequest, GateSignature, ManagedVault, Refused, RegateRequest,
+    ReleaseRequest, SealRequest,
 };
 use bma_types::{Code, ItemId, OrgId};
 use http::StatusCode;
@@ -47,14 +48,12 @@ use crate::outcome::outcome;
 use crate::routes::counted;
 pub use metrics::metrics_text;
 use wire::{
-    AbandonBody, ActivateBody, DestroyBody, OrgBody, PointerAnswer, RegateBody, ReleaseBody,
-    SealBody, SealedAnswer, dk_id,
+    AbandonBody, ActivateBody, OrgBody, PointerAnswer, RegateBody, ReleaseBody, SealBody,
+    SealedAnswer, dk_id,
 };
 
 /// The largest body a vault route reads: an entry or an envelope is at most 192 KiB of plaintext.
 pub const BODY_MAX: usize = 1024 * 1024;
-/// The most secrets one `destroy` names.
-pub const DESTROY_MAX: usize = 1000;
 
 /// The vault's routes, to merge into the `/v1` router.
 pub fn routes() -> Router<Arc<AppState>> {
@@ -64,7 +63,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/v1/vault/activate", post(activate))
         .route("/v1/vault/active", get(active))
         .route("/v1/vault/abandon", post(abandon))
-        .route("/v1/vault/destroy", post(destroy))
+        .route("/v1/vault/destroy", post(destroy::route))
         .route("/v1/vault/rotate-org", post(rotate_org))
         .route("/v1/vault/regate", post(regate))
         .route("/v1/vault/release", post(release))
@@ -76,11 +75,11 @@ pub fn routes() -> Router<Arc<AppState>> {
 /// # Errors
 ///
 /// `X_SECRET_SOURCE_UNAVAILABLE` without a key service or when the task did not finish, else
-/// `work`'s refusal.
+/// `work`'s refusal: a vault's [`Code`] becomes one with `?`.
 pub(crate) async fn blocking<T, F>(state: &AppState, work: F) -> Result<T, Refusal>
 where
     T: Send + 'static,
-    F: FnOnce(&ManagedVault) -> Result<T, Code> + Send + 'static,
+    F: FnOnce(&ManagedVault) -> Result<T, Refusal> + Send + 'static,
 {
     let Some(vault) = state.vault.clone() else {
         return Err(Refusal::from(Code::SecretSourceUnavailable).with_cause("no key service"));
@@ -88,7 +87,16 @@ where
     tokio::task::spawn_blocking(move || work(&vault))
         .await
         .map_err(|_| Refusal::from(Code::SecretSourceUnavailable))?
-        .map_err(Refusal::from)
+}
+
+/// A refused seal or regate as the route answers it: the code, and the vault's fixed sentence
+/// when it has one. Nothing of the entry is in it.
+fn explained(refused: Refused) -> Refusal {
+    let refusal = Refusal::from(refused.code);
+    match refused.cause {
+        Some(cause) => refusal.with_cause(cause),
+        None => refusal,
+    }
 }
 
 /// A `POST` route: the body as `B`, then `work` on the blocking pool, counted and answered.
@@ -103,6 +111,22 @@ where
     T: Serialize + Send + 'static,
     F: FnOnce(&ManagedVault, B) -> Result<T, Code> + Send + 'static,
 {
+    let work = |vault: &ManagedVault, input: B| work(vault, input).map_err(Refusal::from);
+    run_explained(state, route, body, work).await
+}
+
+/// [`run`] for a route whose refusal may carry a cause.
+async fn run_explained<B, T, F>(
+    state: &AppState,
+    route: &'static str,
+    body: Body,
+    work: F,
+) -> Response
+where
+    B: DeserializeOwned + Send + 'static,
+    T: Serialize + Send + 'static,
+    F: FnOnce(&ManagedVault, B) -> Result<T, Refusal> + Send + 'static,
+{
     let started = Instant::now();
     let input: B = match parse(state, body).await {
         Ok(input) => input,
@@ -114,7 +138,7 @@ where
 async fn answer<T, F>(state: &AppState, route: &'static str, started: Instant, work: F) -> Response
 where
     T: Serialize + Send + 'static,
-    F: FnOnce(&ManagedVault) -> Result<T, Code> + Send + 'static,
+    F: FnOnce(&ManagedVault) -> Result<T, Refusal> + Send + 'static,
 {
     let answered = blocking(state, work).await.and_then(|value| {
         serde_json::to_value(value).map_err(|_| Refusal::from(Code::BrokerRequestInvalid))
@@ -142,22 +166,24 @@ async fn parse<T: DeserializeOwned>(state: &AppState, body: Body) -> Result<T, A
 async fn key(State(state): State<Arc<AppState>>) -> Response {
     answer(&state, "key", Instant::now(), |vault| {
         let text = vault.entry_certificate()?;
-        serde_json::from_str::<Value>(&text).map_err(|_| Code::SecretEntryKeyStale)
+        serde_json::from_str::<Value>(&text).map_err(|_| Code::SecretEntryKeyStale.into())
     })
     .await
 }
 
 /// `POST /v1/vault/seal`.
 async fn seal(State(state): State<Arc<AppState>>, body: Body) -> Response {
-    run(&state, "vault_seal", body, |vault, input: SealBody| {
+    run_explained(&state, "vault_seal", body, |vault, input: SealBody| {
         if input.carry.is_some() {
-            return Err(Code::HelperUnsupported);
+            return Err(Refusal::from(Code::HelperUnsupported));
         }
-        let sealed = vault.seal(&SealRequest {
-            address: input.address.into(),
-            key_id: &input.key_id,
-            entry: &input.entry,
-        })?;
+        let sealed = vault
+            .seal(&SealRequest {
+                address: input.address.into(),
+                key_id: &input.key_id,
+                entry: &input.entry,
+            })
+            .map_err(explained)?;
         Ok(SealedAnswer::of(input.address.version, sealed))
     })
     .await
@@ -225,25 +251,6 @@ async fn active(State(state): State<Arc<AppState>>, RawQuery(query): RawQuery) -
     .await
 }
 
-/// `POST /v1/vault/destroy`: `{ destroyed }`, how many of them had an active version.
-async fn destroy(State(state): State<Arc<AppState>>, body: Body) -> Response {
-    let work = |vault: &ManagedVault, input: DestroyBody| {
-        let destroyed = match (input.secrets, input.org_deleted) {
-            (None, true) => vault.destroy_org(input.org)?,
-            (Some(secrets), false) if secrets.len() <= DESTROY_MAX => {
-                let mut destroyed = 0u64;
-                for secret in secrets {
-                    destroyed += u64::from(vault.destroy(input.org, secret)?);
-                }
-                destroyed
-            }
-            _ => return Err(Code::BrokerRequestInvalid),
-        };
-        Ok(json!({ "destroyed": destroyed }))
-    };
-    run(&state, "vault_destroy", body, work).await
-}
-
 /// `POST /v1/vault/rotate-org`: `{ rewrapped, unreadable }`.
 async fn rotate_org(State(state): State<Arc<AppState>>, body: Body) -> Response {
     let work = |vault: &ManagedVault, input: OrgBody| {
@@ -256,19 +263,21 @@ async fn rotate_org(State(state): State<Arc<AppState>>, body: Body) -> Response 
 /// `POST /v1/vault/regate`: a candidate of the next version, which `activate` makes take effect.
 async fn regate(State(state): State<Arc<AppState>>, body: Body) -> Response {
     let work = |vault: &ManagedVault, input: RegateBody| {
-        let sealed = vault.regate(&RegateRequest {
-            address: input.address.into(),
-            envelope: &input.envelope,
-            statement: &input.statement,
-            signature: input.signature.as_ref().map(|signed| GateSignature {
-                signer_spki: &signed.signer_spki,
-                signature: &signed.signature,
-            }),
-        })?;
+        let sealed = vault
+            .regate(&RegateRequest {
+                address: input.address.into(),
+                envelope: &input.envelope,
+                statement: &input.statement,
+                signature: input.signature.as_ref().map(|signed| GateSignature {
+                    signer_spki: &signed.signer_spki,
+                    signature: &signed.signature,
+                }),
+            })
+            .map_err(explained)?;
         let next = input.address.version.saturating_add(1);
         Ok(SealedAnswer::of(next, sealed))
     };
-    run(&state, "vault_regate", body, work).await
+    run_explained(&state, "vault_regate", body, work).await
 }
 
 /// `POST /v1/vault/release`: `{ ciphertext }`, HPKE to the listed device key, once per call id.

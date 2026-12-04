@@ -1,7 +1,9 @@
 //! Pointers as each replica reads them (104/25 step 5). The pointer `active/<org>/<secret>` is
 //! the one authority on which version opens; a replica keeps the last one it read, with the
 //! object's generation, so the next read is conditional and cheap. A data key is cached only
-//! inside the pointer entry it was read under: when the pointer moves, the key goes with it.
+//! inside the pointer entry it was read under: when the pointer moves, the key goes with it. It
+//! also goes after the 5 minutes an org key stays in memory (step 2), on the next use of its
+//! secret or at the next sweep tick, whichever is first.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -21,7 +23,8 @@ struct Entry {
     pointer: Pointer,
     generation: Generation,
     read_at: u64,
-    data_key: Option<Arc<DataKey>>,
+    /// The data key, and when it was unwrapped.
+    data_key: Option<(Arc<DataKey>, u64)>,
 }
 
 /// One read of a pointer.
@@ -62,15 +65,20 @@ impl ManagedVault {
         secret: ItemId,
         always: bool,
     ) -> Result<Seen, Code> {
-        let now = self.now();
-        let cached = locked(&self.pointers.0)?.get(&(org, secret)).map(|entry| {
-            let seen = Seen {
-                pointer: entry.pointer.clone(),
-                generation: entry.generation,
-                data_key: entry.data_key.clone(),
-            };
-            (seen, entry.read_at)
-        });
+        let (now, kept) = (self.now(), self.limits.org_key_cache_secs);
+        let cached = locked(&self.pointers.0)?
+            .get_mut(&(org, secret))
+            .map(|entry| {
+                entry
+                    .data_key
+                    .take_if(|(_, loaded_at)| now >= loaded_at.saturating_add(kept));
+                let seen = Seen {
+                    pointer: entry.pointer.clone(),
+                    generation: entry.generation,
+                    data_key: entry.data_key.as_ref().map(|(key, _)| key.clone()),
+                };
+                (seen, entry.read_at)
+            });
         let name = active_object(org, secret);
         let read = match cached {
             Some((seen, read_at))
@@ -154,12 +162,34 @@ impl ManagedVault {
         generation: Generation,
         data_key: &Arc<DataKey>,
     ) -> Result<(), Code> {
+        let now = self.now();
         if let Some(entry) = locked(&self.pointers.0)?.get_mut(&(org, secret))
             && entry.generation == generation
         {
-            entry.data_key = Some(data_key.clone());
+            entry.data_key = Some((data_key.clone(), now));
         }
         Ok(())
+    }
+
+    /// Drops every data key past its 5 minutes from memory: the sweep tick's part of step 2.
+    pub(crate) fn forget_expired_data_keys(&self) -> Result<(), Code> {
+        let (now, kept) = (self.now(), self.limits.org_key_cache_secs);
+        for entry in locked(&self.pointers.0)?.values_mut() {
+            entry
+                .data_key
+                .take_if(|(_, loaded_at)| now >= loaded_at.saturating_add(kept));
+        }
+        Ok(())
+    }
+
+    /// How many data keys are in memory now.
+    pub(crate) fn data_keys_in_memory(&self) -> u64 {
+        locked(&self.pointers.0).map_or(0, |cache| {
+            cache
+                .values()
+                .filter(|entry| entry.data_key.is_some())
+                .count() as u64
+        })
     }
 
     /// Drops what this replica remembers of some secrets of an org (`POST /v1/evict`). It makes

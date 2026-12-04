@@ -130,33 +130,53 @@ pub(crate) fn encode_object(generation: Generation, created_at: u64, bytes: &[u8
     out
 }
 
-/// Every object under `objects/`, by name.
-pub(crate) fn walk(dir: &Path) -> Result<Vec<Listed>, KeyError> {
+/// Every object under `objects/`, by name, and the names of the files there that are not a valid
+/// object (as lossy text, for counting by prefix).
+pub(crate) fn walk(dir: &Path) -> Result<(Vec<Listed>, Vec<String>), KeyError> {
     let mut found = Vec::new();
-    walk_into(&dir.join("objects"), "", &mut found)?;
+    let mut foreign = Vec::new();
+    walk_into(&dir.join("objects"), "", &mut found, &mut foreign)?;
     found.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(found)
+    Ok((found, foreign))
 }
 
-fn walk_into(path: &Path, prefix: &str, found: &mut Vec<Listed>) -> Result<(), KeyError> {
+fn walk_into(
+    path: &Path,
+    prefix: &str,
+    found: &mut Vec<Listed>,
+    foreign: &mut Vec<String>,
+) -> Result<(), KeyError> {
     for entry in fs::read_dir(path).map_err(io)? {
         let entry = entry.map_err(io)?;
         let file_name = entry.file_name();
-        let file_name = file_name.to_str().ok_or(KeyError::Invalid)?;
+        let file_name = file_name.to_string_lossy();
         if let Some(segment) = file_name.strip_prefix("d_") {
-            walk_into(&entry.path(), &format!("{prefix}{segment}/"), found)?;
-        } else if let Some(last) = file_name.strip_prefix("o_") {
-            let name = ObjectName::new(&format!("{prefix}{last}"))?;
-            // Deleted between the directory read and this one: not listed.
-            if let Some(object) = read_object(&entry.path())? {
-                found.push(Listed {
-                    name,
-                    generation: object.generation,
-                    created_at: object.created_at,
-                });
+            walk_into(
+                &entry.path(),
+                &format!("{prefix}{segment}/"),
+                found,
+                foreign,
+            )?;
+            continue;
+        }
+        let text = format!(
+            "{prefix}{}",
+            file_name.strip_prefix("o_").unwrap_or(&file_name)
+        );
+        let name = match file_name.strip_prefix("o_").map(|_| ObjectName::new(&text)) {
+            Some(Ok(name)) => name,
+            _ => {
+                foreign.push(text);
+                continue;
             }
-        } else {
-            return Err(KeyError::Invalid);
+        };
+        // Deleted between the directory read and this one: not listed.
+        if let Some(object) = read_object(&entry.path())? {
+            found.push(Listed {
+                name,
+                generation: object.generation,
+                created_at: object.created_at,
+            });
         }
     }
     Ok(())

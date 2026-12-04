@@ -2,7 +2,7 @@
 //! 0x20, DEL, the C1 range), no escape sequence and no bidi or zero-width format character
 //! survives, so a name cannot move the cursor,
 //! rewrite a line already shown or change the terminal's state. Every line the commands print
-//! goes through it ([`crate::cmd::local::out`], [`crate::cmd::local::refused`], [`say`]).
+//! goes through it ([`crate::cmd::common::out`], [`crate::cmd::common::refused`], [`say`]).
 
 /// `text` with every escape sequence and control character removed. A line break inside it is
 /// removed too: one field never spans two lines.

@@ -29,6 +29,7 @@ bma-types = { workspace = true }
 bma-vault = { path = "../bma-vault" }
 # Feature `testing` only: an approver key that signs gate change statements.
 p256 = { workspace = true, features = ["ecdsa", "pkcs8"], optional = true }
+thiserror = { workspace = true }
 zeroize = { workspace = true }
 
 [dev-dependencies]

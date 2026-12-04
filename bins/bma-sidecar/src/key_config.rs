@@ -5,11 +5,11 @@
 //!
 //! | Variable | Meaning |
 //! |---|---|
-//! | `KEY_SERVICE` | `gcp` (Google Cloud KMS and Cloud Storage) or `fake` (a directory, development and tests only). Unset: no managed vault |
+//! | `KEY_SERVICE` | `gcp` (Google Cloud KMS and Cloud Storage) or `fake` (a directory, development and tests only, and only in a binary built with the `fake-keys` feature: the release image has none and refuses it). Unset: no managed vault |
 //! | `BROKER_KEYS_PROJECT`, `_LOCATION`, `_KEY_RING`, `_KEY`, `_BUCKET`, `_AUDIENCE`, `_TOKEN_FILE` | `gcp`: required. `docs/key-service.md` |
 //! | `BROKER_KEYS_IMPERSONATE`, `BROKER_KEYS_OBJECT_PREFIX` | `gcp`: optional |
 //! | `KEY_SERVICE_FAKE_DIR` | `fake`: an absolute directory. Its root key is on that disk |
-//! | `BROKER_ENV` | `development` or `test` allows `KEY_SERVICE=fake`. Unset, or anything else, is production: `fake` refuses to start |
+//! | `BROKER_ENV` | `development` or `test` allows `KEY_SERVICE=fake` in a `fake-keys` build. Unset, or anything else, is production: `fake` refuses to start |
 //! | `ENTRY_KEY_IDS` | Comma-separated ids of the entry keys this sidecar opens (`entry/<id>`), 1 to 8 |
 //! | `ENTRY_ROOT_PUBLIC_KEY` | The offline root's Ed25519 public key, 64 hex characters |
 
@@ -48,9 +48,19 @@ impl VaultConfig {
     ///
     /// # Errors
     ///
-    /// A key service that is not `gcp` or `fake`, `fake` outside development and test, or the
-    /// first setting the chosen service needs that is missing or malformed.
+    /// A key service that is not `gcp` or `fake`, `fake` in a build without the `fake-keys`
+    /// feature or outside development and test, or the first setting the chosen service needs
+    /// that is missing or malformed.
     pub fn from_vars(vars: &BTreeMap<String, String>) -> Result<Option<Self>, ConfigError> {
+        Self::parse(vars, cfg!(feature = "fake-keys"))
+    }
+
+    /// [`Self::from_vars`], with whether this binary holds the fake key service as an argument,
+    /// so the refusal of a release build is tested in a build that has it.
+    fn parse(
+        vars: &BTreeMap<String, String>,
+        fake_built: bool,
+    ) -> Result<Option<Self>, ConfigError> {
         let get = |name: &str| vars.get(name).map(|v| v.trim()).filter(|v| !v.is_empty());
         let need = |name: &'static str| get(name).ok_or(ConfigError::MissingKeySetting(name));
         let service = match get("KEY_SERVICE") {
@@ -68,6 +78,8 @@ impl VaultConfig {
                     .unwrap_or_default()
                     .to_owned(),
             }),
+            // The release image: no environment turns the fake on.
+            Some("fake") if !fake_built => return Err(ConfigError::FakeKeyServiceNotBuilt),
             Some("fake") => {
                 // Production never sets BROKER_ENV, so a stray KEY_SERVICE=fake cannot start there.
                 if !matches!(get("BROKER_ENV"), Some("development" | "test")) {
@@ -196,6 +208,29 @@ mod tests {
             let config = VaultConfig::from_vars(&vars).unwrap().unwrap();
             assert_eq!(config.service, KeyServiceConfig::Fake("/tmp/keys".into()));
         }
+    }
+
+    #[test]
+    fn a_build_without_the_fake_refuses_it_whatever_the_environment_says() {
+        for env in [None, Some("development"), Some("test"), Some("production")] {
+            let mut vars = vars(&[
+                ("KEY_SERVICE", "fake"),
+                ("KEY_SERVICE_FAKE_DIR", "/tmp/keys"),
+                ("ENTRY_KEY_IDS", "entry-dev"),
+                ("ENTRY_ROOT_PUBLIC_KEY", ROOT),
+            ]);
+            if let Some(env) = env {
+                vars.insert("BROKER_ENV".into(), env.into());
+            }
+            assert_eq!(
+                VaultConfig::parse(&vars, false),
+                Err(ConfigError::FakeKeyServiceNotBuilt),
+                "{env:?}"
+            );
+        }
+        // The real key service and no key service are untouched by the build.
+        assert!(VaultConfig::parse(&vars(GCP), false).unwrap().is_some());
+        assert_eq!(VaultConfig::parse(&vars(&[]), false), Ok(None));
     }
 
     #[test]

@@ -109,21 +109,21 @@ impl ManagedVault {
         let Some(previous) = &keys.previous else {
             return Ok(report);
         };
-        for listed in self.store.list(&format!("dk/{org}/"))? {
+        self.store.each(&format!("dk/{org}/"), |listed| {
             let name = listed.name.as_str();
             let Ok((address, _)) = parse_data_key_object(name) else {
-                continue;
+                return Ok(());
             };
             // Deleted since the listing: retired or swept, nothing to carry over.
             let Some(object) = self.store.get(name)? else {
-                continue;
+                return Ok(());
             };
             if unwrap_data_key(&keys.current, &address, &object.bytes).is_ok() {
-                continue;
+                return Ok(());
             }
             let Ok(data_key) = unwrap_data_key(previous, &address, &object.bytes) else {
                 report.unreadable += 1;
-                continue;
+                return Ok(());
             };
             let wrapped =
                 self.random(|random| wrap_data_key(&keys.current, &address, &data_key, random))?;
@@ -134,7 +134,8 @@ impl ManagedVault {
             if matches!(put, Put::Done(_)) {
                 report.rewrapped += 1;
             }
-        }
+            Ok(())
+        })?;
         Ok(report)
     }
 }

@@ -64,8 +64,8 @@ impl ManagedVault {
     ///
     /// # Errors
     ///
-    /// `X_SECRET_NOT_GRANTED` for a secret without the switch, a key that is not listed, or a
-    /// secret tagged `prod`, `payments` or `deploy`; `X_SECRET_REVOKED` when the envelope is not
+    /// `X_SECRET_NOT_GRANTED` for a secret without the switch, a key that is not listed, a
+    /// secret with signed gates, or one tagged `prod`, `production`, `payments` or `deploy`; `X_SECRET_REVOKED` when the envelope is not
     /// the active version; `X_SECRET_VALUE_INVALID` for a key off the curve or a call id that is
     /// not a segment; `X_BROKER_REQUEST_REPLAYED` for a call id released before.
     pub fn release(&self, request: &ReleaseRequest<'_>) -> Result<Vec<u8>, Code> {
@@ -78,7 +78,8 @@ impl ManagedVault {
             .iter()
             .any(|tag| NO_RELEASE_TAGS.contains(&tag.as_str()));
         let listed = plain.extension_keys_sha256.contains(&sha256_hex(&device));
-        if guarded || !listed {
+        // A value under signed gates never leaves: a release would be a way around the gate.
+        if guarded || !listed || plain.signed_gates.is_some() {
             return Err(Code::SecretNotGranted);
         }
         let now = self.now();

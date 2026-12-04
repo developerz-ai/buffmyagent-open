@@ -8,7 +8,9 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 
 use bma_keysvc::fake::FakeKeyService;
-use bma_keysvc::{Generation, KeyError, KeyService, ObjectName, Precondition, system_clock};
+use bma_keysvc::{
+    DeleteIf, Generation, KeyError, KeyService, ObjectName, Precondition, system_clock,
+};
 
 const THREADS: usize = 12;
 
@@ -127,7 +129,7 @@ fn two_instances_agree() {
     );
     let rotated = b.rotate_root().unwrap();
     assert_eq!(a.current_root().unwrap(), rotated);
-    b.delete(&name).unwrap();
+    b.delete(&name, DeleteIf::Any).unwrap();
     assert_eq!(
         a.get_if_changed(&name, g).unwrap(),
         bma_keysvc::Fetched::Missing

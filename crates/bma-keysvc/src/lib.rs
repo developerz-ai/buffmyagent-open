@@ -27,8 +27,15 @@ pub use error::KeyError;
 pub use name::{MAX_NAME_BYTES, ObjectName};
 pub use smoke::{Outcome, SmokeReport, SmokeStep, smoke};
 pub use types::{
-    Clock, Fetched, Generation, Listed, Object, Precondition, RootVersion, Wrapped, system_clock,
+    Clock, DeleteIf, Fetched, Generation, ListPage, Listed, Object, Precondition, RootVersion,
+    Wrapped, system_clock,
 };
+
+/// The most objects one [`KeyService::list_page`] call answers (Cloud Storage's own maximum).
+pub const MAX_PAGE: usize = 1000;
+/// The most objects [`KeyService::list`] collects. A prefix that may hold more is read page by
+/// page with [`KeyService::list_page`].
+pub const MAX_LIST: usize = 10_000;
 
 use zeroize::Zeroizing;
 
@@ -58,12 +65,40 @@ pub trait KeyService: Send + Sync {
         pre: Precondition,
     ) -> Result<Generation, KeyError>;
 
-    /// Deletes an object. Deleting one that is not there succeeds.
-    fn delete(&self, name: &ObjectName) -> Result<(), KeyError>;
+    /// Deletes an object. Deleting one that is not there succeeds, whatever `pre` says.
+    /// [`KeyError::Conflict`] when `pre` names a generation and the object is at another one:
+    /// nothing was deleted.
+    fn delete(&self, name: &ObjectName, pre: DeleteIf) -> Result<(), KeyError>;
 
-    /// Every object whose name starts with `prefix` (a plain string prefix), sorted by name.
-    /// Paging is done inside.
-    fn list(&self, prefix: &str) -> Result<Vec<Listed>, KeyError>;
+    /// One page of the objects whose name starts with `prefix` (a plain string prefix), sorted
+    /// by name: at most `max` (1 to [`MAX_PAGE`], else [`KeyError::Invalid`]), from `token` (the
+    /// `next` of the page before, `None` for the first). A name that is not a valid
+    /// [`ObjectName`] is skipped and counted, never an error.
+    fn list_page(
+        &self,
+        prefix: &str,
+        token: Option<&str>,
+        max: usize,
+    ) -> Result<ListPage, KeyError>;
+
+    /// Every object under `prefix`, sorted by name: [`KeyService::list_page`] to the end. For
+    /// small prefixes only: past [`MAX_LIST`] objects it answers [`KeyError::Unavailable`].
+    /// Skipped names are not reported here.
+    fn list(&self, prefix: &str) -> Result<Vec<Listed>, KeyError> {
+        let mut found = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let page = self.list_page(prefix, token.as_deref(), MAX_PAGE)?;
+            found.extend(page.items);
+            if found.len() > MAX_LIST {
+                return Err(KeyError::Unavailable);
+            }
+            match page.next {
+                Some(next) => token = Some(next),
+                None => return Ok(found),
+            }
+        }
+    }
 
     /// A cheap check for `/readyz`: the service answers for this identity.
     fn ready(&self) -> Result<(), KeyError>;

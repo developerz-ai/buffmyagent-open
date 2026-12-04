@@ -223,50 +223,6 @@ fn a_read_that_races_a_write_reads_again() {
 }
 
 #[test]
-fn delete_is_idempotent_and_list_pages() {
-    let dir = tempfile::tempdir().unwrap();
-    let local = Local::new();
-    let (keys, _) = service(dir.path(), local.clone());
-    for text in ["dk/a/1", "dk/a/2", "dk/a/3", "dk/a/4", "dk/a/5", "dk/b/1"] {
-        keys.put(&name(text), b"k", Precondition::CreateOnly)
-            .unwrap();
-    }
-    let listed = keys.list("dk/a/").unwrap();
-    let names: Vec<&str> = listed.iter().map(|l| l.name.as_str()).collect();
-    assert_eq!(names, ["dk/a/1", "dk/a/2", "dk/a/3", "dk/a/4", "dk/a/5"]);
-    assert!(listed.iter().all(|l| l.created_at == 1_795_428_672));
-    let pages: Vec<String> = local
-        .google
-        .seen()
-        .iter()
-        .filter(|s| s.target.starts_with("/storage/v1/b/bucket/o?"))
-        .map(|s| s.target.clone())
-        .collect();
-    assert_eq!(
-        pages,
-        [
-            "/storage/v1/b/bucket/o?prefix=env%2Fdk%2Fa%2F".to_owned(),
-            "/storage/v1/b/bucket/o?prefix=env%2Fdk%2Fa%2F&pageToken=env%2Fdk%2Fa%2F2".to_owned(),
-            "/storage/v1/b/bucket/o?prefix=env%2Fdk%2Fa%2F&pageToken=env%2Fdk%2Fa%2F4".to_owned(),
-        ]
-    );
-    keys.delete(&name("dk/a/1")).unwrap();
-    assert_eq!(local.google.seen().pop().unwrap().method, "DELETE");
-    keys.delete(&name("dk/a/1")).unwrap();
-    local.script("storage.googleapis.com", 503, "{}");
-    assert_eq!(keys.delete(&name("dk/a/2")), Err(KeyError::Unavailable));
-    // A name in the bucket that is not ours is refused, not skipped.
-    local
-        .google
-        .0
-        .lock()
-        .unwrap()
-        .objects
-        .insert("env/dk/a/bad name".into(), (1, Vec::new()));
-    assert_eq!(keys.list("dk/a/"), Err(KeyError::Invalid));
-}
-
-#[test]
 fn smoke_passes_through_the_adapter() {
     let dir = tempfile::tempdir().unwrap();
     let local = Local::new();

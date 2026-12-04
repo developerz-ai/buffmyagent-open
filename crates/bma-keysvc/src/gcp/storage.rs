@@ -1,23 +1,23 @@
 //! Cloud Storage, JSON API. Preconditions are the API's own: `ifGenerationMatch=0` creates only,
 //! `ifGenerationMatch=<g>` swaps, `ifGenerationNotMatch=<g>` makes a metadata read answer 304
-//! while the object is unchanged. 412 is a failed precondition.
+//! while the object is unchanged, and `ifGenerationMatch=<g>` on a delete removes only that
+//! generation. 412 is a failed precondition.
 
 use http::Method;
 use serde::Deserialize;
+use zeroize::Zeroizing;
 
 use super::GcpKeyService;
 use super::http::{HttpRequest, HttpResponse, failure};
 use super::text::{encode, unix_seconds};
 use crate::error::KeyError;
 use crate::name::ObjectName;
-use crate::types::{Fetched, Generation, Listed, Object, Precondition};
+use crate::types::{DeleteIf, Fetched, Generation, ListPage, Listed, Object, Precondition};
 
 const API: &str = "https://storage.googleapis.com/storage/v1/b";
 const UPLOAD: &str = "https://storage.googleapis.com/upload/storage/v1/b";
 /// A read whose object changes between its two requests is tried this many times.
 const READ_TRIES: usize = 3;
-/// At most this many listing pages (1000 objects each) are read.
-const MAX_PAGES: usize = 1000;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,14 +44,14 @@ impl Meta {
     }
 }
 
-fn request(method: Method, url: String) -> HttpRequest {
-    HttpRequest {
+fn request(method: Method, url: &str) -> Result<HttpRequest, KeyError> {
+    Ok(HttpRequest {
         method,
-        url,
+        url: url.to_owned(),
         content_type: None,
-        body: Vec::new(),
+        body: Zeroizing::default(),
         bearer: None,
-    }
+    })
 }
 
 fn object_url(service: &GcpKeyService, name: &ObjectName) -> String {
@@ -72,7 +72,8 @@ pub(super) fn read(
     let url = object_url(service, name);
     for _ in 0..READ_TRIES {
         let condition = known.map_or(String::new(), |g| format!("?ifGenerationNotMatch={}", g.0));
-        let head = service.send(request(Method::GET, format!("{url}{condition}")))?;
+        let head_url = format!("{url}{condition}");
+        let head = service.send(|| request(Method::GET, &head_url))?;
         let found = match head.status {
             200 => meta(&head)?,
             304 => return Ok(Fetched::Unchanged),
@@ -81,11 +82,11 @@ pub(super) fn read(
         };
         let generation = found.generation()?;
         let media = format!("{url}?alt=media&ifGenerationMatch={}", generation.0);
-        let body = service.send(request(Method::GET, media))?;
+        let body = service.send(|| request(Method::GET, &media))?;
         match body.status {
             200 => {
                 return Ok(Fetched::Changed(Object {
-                    bytes: body.body,
+                    bytes: body.body.to_vec(),
                     generation,
                     created_at: unix_seconds(&found.time_created)?,
                 }));
@@ -116,10 +117,12 @@ pub(super) fn put(
         service.bucket,
         encode(&full)
     );
-    let answer = service.send(HttpRequest {
-        content_type: Some("application/octet-stream"),
-        body: bytes.to_vec(),
-        ..request(Method::POST, url)
+    let answer = service.send(|| {
+        Ok(HttpRequest {
+            content_type: Some("application/octet-stream"),
+            body: Zeroizing::new(bytes.to_vec()),
+            ..request(Method::POST, &url)?
+        })
     })?;
     match answer.status {
         200 => meta(&answer)?.generation(),
@@ -127,49 +130,68 @@ pub(super) fn put(
     }
 }
 
-/// Deletes the live object; one that is not there is already deleted.
-pub(super) fn delete(service: &GcpKeyService, name: &ObjectName) -> Result<(), KeyError> {
-    let answer = service.send(request(Method::DELETE, object_url(service, name)))?;
+/// Deletes the live object, or only generation `g` under [`DeleteIf::Matches`]; one that is not
+/// there is already deleted.
+pub(super) fn delete(
+    service: &GcpKeyService,
+    name: &ObjectName,
+    pre: DeleteIf,
+) -> Result<(), KeyError> {
+    let condition = match pre {
+        DeleteIf::Any => String::new(),
+        DeleteIf::Matches(g) => format!("?ifGenerationMatch={}", g.0),
+    };
+    let url = format!("{}{condition}", object_url(service, name));
+    let answer = service.send(|| request(Method::DELETE, &url))?;
     match answer.status {
         200 | 204 | 404 => Ok(()),
         status => Err(failure(status)),
     }
 }
 
-/// Every object under `prefix`, all pages. A name in the bucket that is not a valid object name
-/// under the configured prefix is [`KeyError::Invalid`]: nothing else writes there.
-pub(super) fn list(service: &GcpKeyService, prefix: &str) -> Result<Vec<Listed>, KeyError> {
-    let full = format!("{}{prefix}", service.object_prefix);
-    let mut found = Vec::new();
-    let mut token: Option<String> = None;
-    for _ in 0..MAX_PAGES {
-        let mut url = format!("{API}/{}/o?prefix={}", service.bucket, encode(&full));
-        if let Some(token) = &token {
-            url.push_str(&format!("&pageToken={}", encode(token)));
-        }
-        let answer = service.send(request(Method::GET, url))?;
-        if answer.status != 200 {
-            return Err(failure(answer.status));
-        }
-        let page: Page = serde_json::from_slice(&answer.body).map_err(|_| KeyError::Invalid)?;
-        for item in &page.items {
-            let name = item
-                .name
-                .strip_prefix(&service.object_prefix)
-                .ok_or(KeyError::Invalid)?;
-            found.push(Listed {
-                name: ObjectName::new(name)?,
-                generation: item.generation()?,
-                created_at: unix_seconds(&item.time_created)?,
-            });
-        }
-        match page.next_page_token {
-            Some(next) if !next.is_empty() => token = Some(next),
-            _ => {
-                found.sort_by(|a, b| a.name.cmp(&b.name));
-                return Ok(found);
-            }
-        }
+/// One page of the objects under `prefix`. A name in the bucket that is not a valid object name
+/// under the configured prefix (a console "folder" placeholder, a name with a space) is skipped
+/// and counted: nothing here wrote it, and it must not stop a sweep.
+pub(super) fn list_page(
+    service: &GcpKeyService,
+    prefix: &str,
+    token: Option<&str>,
+    max: usize,
+) -> Result<ListPage, KeyError> {
+    if !(1..=crate::MAX_PAGE).contains(&max) {
+        return Err(KeyError::Invalid);
     }
-    Err(KeyError::Unavailable)
+    let full = format!("{}{prefix}", service.object_prefix);
+    let mut url = format!(
+        "{API}/{}/o?prefix={}&maxResults={max}",
+        service.bucket,
+        encode(&full)
+    );
+    if let Some(token) = token {
+        url.push_str(&format!("&pageToken={}", encode(token)));
+    }
+    let answer = service.send(|| request(Method::GET, &url))?;
+    if answer.status != 200 {
+        return Err(failure(answer.status));
+    }
+    let page: Page = serde_json::from_slice(&answer.body).map_err(|_| KeyError::Invalid)?;
+    let mut listed = ListPage::default();
+    for item in &page.items {
+        let name = item
+            .name
+            .strip_prefix(&service.object_prefix)
+            .and_then(|name| ObjectName::new(name).ok());
+        let Some(name) = name else {
+            listed.skipped += 1;
+            continue;
+        };
+        listed.items.push(Listed {
+            name,
+            generation: item.generation()?,
+            created_at: unix_seconds(&item.time_created)?,
+        });
+    }
+    listed.items.sort_by(|a, b| a.name.cmp(&b.name));
+    listed.next = page.next_page_token.filter(|next| !next.is_empty());
+    Ok(listed)
 }

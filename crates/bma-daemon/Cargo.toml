@@ -18,7 +18,10 @@ bma-canon = { workspace = true }
 bma-capability = { workspace = true }
 bma-egress = { workspace = true }
 bma-exec = { workspace = true }
+bma-handles = { workspace = true }
 bma-pairing = { workspace = true }
+# The daemon is the child subreaper: a run's process its leader left is re-parented here (105/11).
+bma-proc = { workspace = true }
 bma-proto = { workspace = true }
 bma-resolve = { workspace = true }
 bma-shim = { workspace = true }
@@ -46,11 +49,15 @@ zeroize = { workspace = true, features = ["serde"] }
 rustix = { workspace = true, features = ["fs", "net", "process"] }
 
 [dev-dependencies]
+# The stdio host's gate input, read by this crate's facts (`tests/stdio_gate.rs`).
+bma-mcphost = { workspace = true }
 p256 = { workspace = true }
 base64 = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tracing-subscriber = { workspace = true }
+# A real Postgres for the scoped kill (`tests/kill_sql_scoped.rs`).
+sqlx = { workspace = true, features = ["postgres", "runtime-tokio"] }
 
 [lints]
 workspace = true

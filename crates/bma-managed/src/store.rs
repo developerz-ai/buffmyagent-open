@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use bma_keysvc::{
-    Fetched, Generation, KeyError, KeyService, Listed, Object, ObjectName, Precondition,
-    RootVersion, Wrapped,
+    DeleteIf, Fetched, Generation, KeyError, KeyService, ListPage, Listed, MAX_PAGE, Object,
+    ObjectName, Precondition, RootVersion, Wrapped,
 };
 use bma_types::Code;
 use zeroize::Zeroizing;
@@ -48,27 +48,66 @@ impl Store {
         }
     }
 
+    /// Deletes whatever is there: for objects this call wrote itself, or that nothing can name
+    /// again.
     pub(crate) fn delete(&self, object: &str) -> Result<(), Code> {
-        self.0.delete(&name(object)?).map_err(code)
+        self.0.delete(&name(object)?, DeleteIf::Any).map_err(code)
     }
 
-    pub(crate) fn list(&self, prefix: &str) -> Result<Vec<Listed>, Code> {
-        self.0.list(prefix).map_err(code)
+    /// Deletes `object` only while it is at `generation`, the one the caller read or listed.
+    /// `false`: it was written since, and nothing was deleted.
+    pub(crate) fn delete_if(&self, object: &str, generation: Generation) -> Result<bool, Code> {
+        match self.0.delete(&name(object)?, DeleteIf::Matches(generation)) {
+            Ok(()) => Ok(true),
+            Err(KeyError::Conflict) => Ok(false),
+            Err(error) => Err(code(error)),
+        }
     }
 
-    /// Deletes every object under `prefix` that `keep` does not name. Answers how many.
+    pub(crate) fn list_page(
+        &self,
+        prefix: &str,
+        token: Option<&str>,
+        max: usize,
+    ) -> Result<ListPage, Code> {
+        self.0.list_page(prefix, token, max).map_err(code)
+    }
+
+    /// Calls `visit` on every object under `prefix`, page by page, so a large prefix is never
+    /// held in memory. A name in the store that is not a valid object name is skipped.
+    pub(crate) fn each(
+        &self,
+        prefix: &str,
+        mut visit: impl FnMut(&Listed) -> Result<(), Code>,
+    ) -> Result<(), Code> {
+        let mut token: Option<String> = None;
+        loop {
+            let page = self.list_page(prefix, token.as_deref(), MAX_PAGE)?;
+            page.items.iter().try_for_each(&mut visit)?;
+            match page.next {
+                Some(next) => token = Some(next),
+                None => return Ok(()),
+            }
+        }
+    }
+
+    /// Deletes every object under `prefix` that `keep` does not name, each only at the
+    /// generation it was listed with: one written since the listing (an org key rotation
+    /// re-wrapped it) is left for the sweep. Answers how many were deleted.
     pub(crate) fn delete_under(
         &self,
         prefix: &str,
         keep: impl Fn(&str) -> bool,
     ) -> Result<u64, Code> {
         let mut deleted = 0;
-        for listed in self.list(prefix)? {
-            if !keep(listed.name.as_str()) {
-                self.0.delete(&listed.name).map_err(code)?;
+        self.each(prefix, |listed| {
+            if !keep(listed.name.as_str())
+                && self.delete_if(listed.name.as_str(), listed.generation)?
+            {
                 deleted += 1;
             }
-        }
+            Ok(())
+        })?;
         Ok(deleted)
     }
 

@@ -7,6 +7,7 @@
 //! | `approvals/<org>/<nonce>` | Created once per approval nonce; content: its expiry | [`crate::ManagedVault::consume_once`] |
 //! | `released/<org>/<call id>` | Created once per released call id; content: its expiry | [`crate::ManagedVault::release`] |
 //! | `locks/<org>/<name>` | A lease: holder and expiry | [`crate::ManagedVault::acquire_lease`] |
+//! | `locks/sweep` | The lease of the replica whose turn it is to sweep | [`crate::ManagedVault::sweep_in_turn`] |
 //! | `oauth/<org>/<secret>/<version>/<dk id>` | The envelope (ciphertext) of one sealed token set | [`crate::ManagedVault::put_tokens`] |
 //! | `abandoned/<org>/<secret>/<version>/<dk id>` | Created once: this candidate never activates | [`crate::ManagedVault::abandon`] |
 
@@ -40,6 +41,9 @@ impl OnceKind {
         }
     }
 }
+
+/// `locks/sweep`: the timer sweep's lease. Two segments, so it is no org's lock.
+pub const SWEEP_LOCK: &str = "locks/sweep";
 
 /// `entrycert/<key id>`.
 ///

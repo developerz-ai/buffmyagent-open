@@ -7,12 +7,13 @@ use bma_keysvc::Precondition;
 use bma_types::{Code, OrgId};
 
 use crate::ManagedVault;
+use crate::limits::Limits;
 use crate::names::{OnceKind, once_object};
 use crate::store::Put;
 
 impl ManagedVault {
     /// Consumes `nonce` for `org`, valid until `exp` (Unix seconds). The marker is kept at least
-    /// until `exp`: the sweep deletes it `once_max_ttl_secs` after it was written.
+    /// until `exp` and `clock_margin_secs` more: the sweep deletes it by the `exp` it stores.
     ///
     /// # Errors
     ///
@@ -30,7 +31,8 @@ impl ManagedVault {
     ) -> Result<(), Code> {
         let name = once_object(kind, org, nonce)?;
         let now = self.now();
-        if exp <= now {
+        // The comparison the sweep uses, the margin later, to forget the marker (`Limits`).
+        if Limits::nonce_expired(exp, now) {
             return Err(kind.refusal());
         }
         if exp > now.saturating_add(self.limits.once_max_ttl_secs) {

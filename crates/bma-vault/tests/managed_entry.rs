@@ -80,7 +80,11 @@ fn managed_entry_seal_refuses_an_info_for_another_key() {
 #[test]
 fn managed_entry_hostile_plaintexts_are_refused() {
     let good = info(here(), KEY_ID);
-    let text = managed_support::envelope_text(&managed_support::fixed::envelope());
+    // The sample with the extension switch on.
+    let text = managed_support::envelope_text(&managed_support::fixed::released_envelope());
+    let gates = managed_support::envelope_text(&managed_support::fixed::envelope());
+    let gates = gates.split_once("\"signed_gates\":").unwrap().1;
+    let gates = gates.split_once(",\"tags\"").unwrap().0;
     let opens = |text: &str| open_entry(&entry_key(), &good, &raw_entry(&good, text.as_bytes()));
     assert!(opens(&text).is_ok());
     let cases = [
@@ -107,6 +111,15 @@ fn managed_entry_hostile_plaintexts_are_refused() {
         (text.replacen(':', ": ", 1), Code::SecretFormatUnsupported),
         (
             text.replacen("\"tags\":[\"billing-api\"]", "\"tags\":[\"deploy\"]", 1),
+            Code::SecretValueInvalid,
+        ),
+        // The extension switch beside signed gates.
+        (
+            text.replacen(
+                "\"signed_gates\":null",
+                &format!("\"signed_gates\":{gates}"),
+                1,
+            ),
             Code::SecretValueInvalid,
         ),
     ];

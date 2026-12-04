@@ -137,8 +137,9 @@ impl ManagedVault {
     ///
     /// # Errors
     ///
-    /// `X_SECRET_DECRYPT_FAILED` when the active envelope is not in the key store or does not
-    /// open; `X_SECRET_REVOKED` when the pointer moved twice while this call read it.
+    /// `X_SECRET_DECRYPT_FAILED` when the active envelope is not in the key store on two reads of
+    /// the pointer, or does not open; `X_SECRET_REVOKED` when the pointer moved twice while this
+    /// call read it.
     pub fn current_tokens(&self, slot: TokenSlot) -> Result<Option<CurrentTokens>, Code> {
         let mut last = Code::SecretRevoked;
         // The pointer may move between its read and the open: a refresh on another replica.
@@ -154,10 +155,15 @@ impl ManagedVault {
                 secret: slot.secret,
                 version: pointer.version,
             };
-            let envelope = self
+            let Some(envelope) = self
                 .store
                 .get(&token_envelope_object(&address, &pointer.dk_id))?
-                .ok_or(Code::SecretDecryptFailed)?;
+            else {
+                // Gone between the two reads: a refresh on another replica won and its cleanup
+                // deleted this version's envelope. The next turn reads the pointer again.
+                last = Code::SecretDecryptFailed;
+                continue;
+            };
             match self.open_plain(&address, &envelope.bytes, true) {
                 Ok(plain) => {
                     let ManagedContent::Value(value) = plain.content;

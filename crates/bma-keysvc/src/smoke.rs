@@ -6,7 +6,7 @@ use zeroize::Zeroizing;
 use crate::KeyService;
 use crate::error::KeyError;
 use crate::name::ObjectName;
-use crate::types::{Fetched, Generation, Precondition, RootVersion};
+use crate::types::{DeleteIf, Fetched, Generation, Precondition, RootVersion};
 
 /// One check and how it went.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +52,8 @@ const OTHER_AAD: &[u8] = b"{\"ctx\":\"bma-keysvc/smoke-other\"}";
 /// Runs the checks under `prefix`, which must end in `/` and be a valid name with it removed
 /// (`smoke/<random>/`), else [`KeyError::Invalid`] before anything is written. Wrap and unwrap
 /// with additional data, a wrong one refused, create-only twice, compare-and-swap with a stale
-/// and a fresh generation, the three conditional reads, a listing, delete twice.
+/// and a fresh generation, the three conditional reads, a listing in pages of one, a delete
+/// with a stale generation (refused), then with the current one, then again.
 pub fn smoke(service: &dyn KeyService, prefix: &str) -> Result<SmokeReport, KeyError> {
     let base = prefix.strip_suffix('/').ok_or(KeyError::Invalid)?;
     ObjectName::new(base)?;
@@ -71,7 +72,7 @@ pub fn smoke(service: &dyn KeyService, prefix: &str) -> Result<SmokeReport, KeyE
     let _stopped = run.checks(&mut report);
     let cleanup = [&first, &second]
         .into_iter()
-        .try_for_each(|name| service.delete(name));
+        .try_for_each(|name| service.delete(name, DeleteIf::Any));
     let _cleaned = record(&mut report, "cleanup", cleanup.map_err(Outcome::Failed));
     Ok(report)
 }
@@ -151,7 +152,7 @@ impl Run<'_> {
             self.conditional(created, swapped),
         )?;
         record(report, "list", self.listing(swapped))?;
-        record(report, "delete twice", self.delete_twice())
+        record(report, "delete", self.delete(created, swapped))
     }
 
     fn create_only(&self, report: &mut SmokeReport) -> Result<Generation, Outcome> {
@@ -227,9 +228,20 @@ impl Run<'_> {
         let second = s
             .put(self.second, b"x", Precondition::Any)
             .map_err(Outcome::Failed)?;
-        let listed = s.list(self.prefix).map_err(Outcome::Failed)?;
-        let found: Vec<(&str, Generation)> = listed
+        let one = s.list_page(self.prefix, None, 1).map_err(Outcome::Failed)?;
+        let token = one.next.as_deref();
+        expect(token.is_some(), "a page of one did not say where to go on")?;
+        let two = s
+            .list_page(self.prefix, token, 1)
+            .map_err(Outcome::Failed)?;
+        expect(
+            two.next.is_none(),
+            "the second page of two did not end the listing",
+        )?;
+        let found: Vec<(&str, Generation)> = one
+            .items
             .iter()
+            .chain(&two.items)
             .map(|l| (l.name.as_str(), l.generation))
             .collect();
         let want = [
@@ -239,10 +251,16 @@ impl Run<'_> {
         expect(found == want, "the listing is not the two objects written")
     }
 
-    fn delete_twice(&self) -> Check {
+    fn delete(&self, created: Generation, swapped: Generation) -> Check {
         let s = self.service;
-        s.delete(self.first).map_err(Outcome::Failed)?;
-        s.delete(self.first).map_err(Outcome::Failed)?;
+        conflict(
+            s.delete(self.first, DeleteIf::Matches(created)),
+            "a delete with a stale generation succeeded",
+        )?;
+        s.delete(self.first, DeleteIf::Matches(swapped))
+            .map_err(Outcome::Failed)?;
+        s.delete(self.first, DeleteIf::Any)
+            .map_err(Outcome::Failed)?;
         let gone = s.get(self.first).map_err(Outcome::Failed)?;
         expect(gone.is_none(), "a deleted object is still read")
     }

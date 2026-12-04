@@ -139,7 +139,7 @@ impl World {
             key_ids: vec![KEY_ID.to_owned()],
             root_public: root.public_key(),
         };
-        ManagedVault::new(keys, clock.clock(), Box::new(OsRandom), entry_keys, limits)
+        ManagedVault::new(keys, clock.clock(), Box::new(OsRandom), entry_keys, limits).unwrap()
     }
 
     /// A replica with nothing in memory over any key service: an [`Interposed`] one, to play a

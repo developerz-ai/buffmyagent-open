@@ -216,7 +216,7 @@ fn a_pointer_whose_key_object_is_gone_does_not_open() {
     let sealed = world.seal_active(&world.a, at, &plain(VALUE, world.clock.now()));
     let keys = world.a.keys.as_ref();
     let object = bma_keysvc::KeyService::list(keys, "dk/").unwrap().remove(0);
-    bma_keysvc::KeyService::delete(keys, &object.name).unwrap();
+    bma_keysvc::KeyService::delete(keys, &object.name, bma_keysvc::DeleteIf::Any).unwrap();
     assert_eq!(
         world
             .b

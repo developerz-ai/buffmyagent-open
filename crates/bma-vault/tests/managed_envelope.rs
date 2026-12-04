@@ -11,7 +11,7 @@ use bma_vault::managed::{DataKey, DkId, open_envelope, peek_envelope, seal_envel
 use managed_support::fixed::{envelope, mismatched, tampered_hosts};
 use managed_support::{
     ITEM, ORG, OTHER_ITEM, OTHER_ORG, ROOT_VERSION, VALUE, at, bare, data_key, dk_id, here, plain,
-    split, stream, value, with_header,
+    released, split, stream, value, with_header,
 };
 
 fn open(bytes: &[u8]) -> Result<bma_vault::managed::ManagedPlain, Code> {
@@ -146,9 +146,9 @@ fn managed_envelope_bytes_are_strict() {
 
 #[test]
 fn managed_envelope_refuses_an_extension_switch_on_a_guarded_tag() {
-    for tag in ["prod", "payments", "deploy"] {
-        let mut guarded = plain(VALUE);
-        guarded.tags.push(tag.into());
+    for tag in ["prod", "production", "payments", "deploy"] {
+        let mut guarded = released(VALUE);
+        guarded.tags = vec![tag.into()];
         let refused = seal_envelope(
             &guarded,
             &here(),
@@ -171,6 +171,20 @@ fn managed_envelope_refuses_an_extension_switch_on_a_guarded_tag() {
             .is_ok()
         );
     }
+}
+
+/// A value that may be released to an extension has no gate the app cannot lower: the two
+/// switches never seal together. That an entry which claims both does not open is the reject
+/// vector `entry-extension-switch-with-signed-gates`.
+#[test]
+fn managed_envelope_refuses_the_extension_switch_beside_signed_gates() {
+    let seal = |plain: &bma_vault::managed::ManagedPlain| {
+        seal_envelope(plain, &here(), &data_key(), 1, &dk_id(), &mut stream(0, 12))
+    };
+    let mut both = released(VALUE);
+    both.signed_gates = plain(VALUE).signed_gates;
+    assert_eq!(seal(&both).err(), Some(Code::SecretValueInvalid));
+    assert!(seal(&released(VALUE)).is_ok() && seal(&plain(VALUE)).is_ok());
 }
 
 #[test]

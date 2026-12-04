@@ -3,7 +3,8 @@
 //! each reject case must be refused with its code.
 //!
 //! `cargo test -p bma-vault --test managed_vectors -- --ignored` rewrites the file after a
-//! deliberate format change (a new format byte); `bin/vectors --pin-vault` pins it.
+//! deliberate format change (a new format byte); `bin/vectors --pin-vault managed-vault-v1` pins
+//! it.
 #![cfg(test)]
 
 mod common;
@@ -77,9 +78,19 @@ fn managed_vector_data_key_wrap_opens_under_the_written_aad() {
 }
 
 #[test]
-fn managed_vector_envelope_opens_under_the_written_aad() {
+fn managed_vector_envelopes_open_under_the_written_aad() {
     let file = file();
-    let vector = &file["envelope"];
+    for name in ["envelope", "envelope_extension"] {
+        envelope_opens(&file, &file[name]);
+    }
+    let gated = text(&file["envelope"], "aad");
+    assert!(gated.contains(r#""extension_keys_sha256":[]"#) && gated.contains("classes"));
+    let released = text(&file["envelope_extension"], "aad");
+    assert!(released.contains(r#""signed_gates":null"#));
+    assert!(!released.contains(r#""extension_keys_sha256":[]"#));
+}
+
+fn envelope_opens(file: &Value, vector: &Value) {
     let bytes = unhex(text(vector, "bytes"));
     let aad = text(vector, "aad");
     assert_eq!(&bytes[..2], [0x02, 0x01], "format and suite bytes");
@@ -189,7 +200,7 @@ fn managed_vector_rejects_are_refused_with_their_code() {
     let data_key = DataKey::from_bytes(&unhex(text(inputs, "data_key"))).unwrap();
     let entry_key = KeyPair::derive(&unhex(text(inputs, "entry_ikm"))).unwrap();
     let rejects = file["rejects"].as_array().unwrap();
-    assert_eq!(rejects.len(), 14);
+    assert_eq!(rejects.len(), 15);
     for case in rejects {
         let name = text(case, "name");
         let refused = match text(case, "kind") {

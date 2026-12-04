@@ -14,6 +14,7 @@
 //! | [`keys`] | The managed keyring seam, the system clock |
 //! | [`vault`] | The managed vault's routes and its sweep (slice 25) |
 //! | [`gate`] | Signed gates the app cannot lower: the helper's matcher, fed from the envelope |
+//! | [`gate_rules`] | What each sealed gate class asks a proof for |
 //! | [`approvals`] | The approval store every replica shares |
 //! | [`custody`], [`lease`] | Upstream OAuth token sets and the refresh lease, on the managed vault |
 //! | [`serve`] | Listening, SIGTERM, the 25 s drain |
@@ -28,6 +29,7 @@ pub mod approvals;
 pub mod config;
 pub mod custody;
 pub mod gate;
+pub mod gate_rules;
 pub mod harden;
 pub mod http;
 pub mod key_config;

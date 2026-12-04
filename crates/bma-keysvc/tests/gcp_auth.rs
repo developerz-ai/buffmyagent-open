@@ -6,6 +6,8 @@
 mod support;
 
 use std::sync::Arc;
+
+use base64::Engine;
 use std::sync::atomic::Ordering;
 
 use bma_keysvc::gcp::{GcpConfig, GcpKeyService, HttpRequest, STS_URL};
@@ -171,7 +173,9 @@ fn the_token_prints_as_a_placeholder() {
     impl bma_keysvc::gcp::Http for Debugging {
         fn send(&self, request: HttpRequest) -> Result<bma_keysvc::gcp::HttpResponse, KeyError> {
             self.0.lock().unwrap().push_str(&format!("{request:?}"));
-            self.1.send(request)
+            let answer = self.1.send(request)?;
+            self.0.lock().unwrap().push_str(&format!("{answer:?}"));
+            Ok(answer)
         }
     }
     let (keys, _) = service(
@@ -179,9 +183,25 @@ fn the_token_prints_as_a_placeholder() {
         Arc::new(Debugging(capture.clone(), Local::new())),
     );
     keys.ready().unwrap();
+    let wrapped = keys.wrap(b"org-key-canary", b"{}").unwrap();
+    keys.unwrap(&wrapped, b"{}").unwrap();
     let printed = capture.lock().unwrap().clone();
     assert!(printed.contains("AccessToken(<redacted>)"), "{printed}");
     assert!(!printed.contains("access-1"), "{printed}");
+    // Neither the projected token of the exchange nor a wrapped key, as text or as the byte
+    // list a derived `Debug` of a `Vec<u8>` prints.
+    let as_list = |bytes: &[u8]| format!("{bytes:?}").trim_matches(['[', ']']).to_owned();
+    let wrapped_b64 = base64::engine::general_purpose::STANDARD.encode("org-key-canary");
+    for secret in [
+        SUBJECT.as_bytes(),
+        wrapped_b64.as_bytes(),
+        b"org-key-canary",
+    ] {
+        let text = String::from_utf8_lossy(secret);
+        assert!(!printed.contains(text.as_ref()), "{printed}");
+        assert!(!printed.contains(&as_list(secret)), "{printed}");
+    }
+    assert!(printed.contains("body: <"), "{printed}");
 }
 
 #[test]

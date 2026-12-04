@@ -12,7 +12,7 @@
 //! | [`activate`](ManagedVault::activate) | The pointer's compare-and-swap, and the keys it retires |
 //! | [`abandon`](ManagedVault::abandon) | A candidate that will never activate, atomically against `activate` |
 //! | [`open`](bma_resolve::ManagedKeys) | The use path: pointer, org key, data key, envelope |
-//! | [`destroy`](ManagedVault::destroy), [`sweep`](ManagedVault::sweep) | Tombstones, and what nothing names any more |
+//! | [`destroy`](ManagedVault::destroy), [`sweep`](ManagedVault::sweep) | Tombstones, and what nothing names any more: one org for the keeper, every org by one replica per turn ([`sweep_in_turn`](ManagedVault::sweep_in_turn)) |
 //! | [`rotate_org`](ManagedVault::rotate_org) | A new org key, every data key re-wrapped, crash-safe |
 //! | [`regate`](ManagedVault::regate), [`release`](ManagedVault::release) | Signed gate changes, release to a listed extension key |
 //! | [`consume_once`](ManagedVault::consume_once), [`acquire_lease`](ManagedVault::acquire_lease), [`put_tokens`](ManagedVault::put_tokens) | The stores every replica shares |
@@ -36,6 +36,7 @@ mod abandon;
 mod activate;
 mod destroy;
 mod entry_keys;
+mod gate_classes;
 mod lease;
 mod limiter;
 mod limits;
@@ -52,10 +53,12 @@ mod rotate;
 mod seal;
 mod store;
 mod sweep;
+mod sweep_keys;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod tokens;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bma_keysvc::{Clock, KeyService};
@@ -64,9 +67,11 @@ use bma_vault::Random;
 
 pub use abandon::Abandoned;
 pub use activate::{ActivateRequest, ActivePointer};
+pub use destroy::OrgDestroyed;
 pub use entry_keys::{EntryKeys, provision_entry_key};
+pub use gate_classes::{Refused, UNREACHABLE_CLASS, class_can_match};
 pub use lease::Lease;
-pub use limits::Limits;
+pub use limits::{InvalidLimits, Limits};
 pub use metrics::MetricsSnapshot;
 pub use names::OnceKind;
 pub use regate::{GateSignature, RegateRequest};
@@ -88,19 +93,27 @@ pub struct ManagedVault {
     pointers: pointers::PointerCache,
     limiter: limiter::UnwrapLimiter,
     metrics: metrics::Metrics,
+    /// Where the sweep goes on, per prefix, when its last run stopped at its page budget.
+    sweep_cursors: Mutex<HashMap<String, String>>,
+    /// What the sweep read of each pointer, by the generation it was listed at.
+    sweep_pointers: sweep_keys::Remembered,
 }
 
 impl ManagedVault {
     /// A vault over the key service. Nothing is read until the first operation.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidLimits`] for limits that break a relation the vault's fences rest on.
     pub fn new(
         keys: Arc<dyn KeyService>,
         clock: Clock,
         random: Box<dyn Random + Send>,
         entry_keys: EntryKeys,
         limits: Limits,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, InvalidLimits> {
+        limits.validate()?;
+        Ok(Self {
             store: store::Store(keys),
             clock,
             random: Mutex::new(random),
@@ -110,13 +123,31 @@ impl ManagedVault {
             pointers: pointers::PointerCache::default(),
             limiter: limiter::UnwrapLimiter::default(),
             metrics: metrics::Metrics::default(),
-        }
+            sweep_cursors: Mutex::default(),
+            sweep_pointers: Mutex::default(),
+        })
     }
 
     /// The counters, for the sidecar's `/metrics`.
     #[must_use]
     pub fn metrics(&self) -> MetricsSnapshot {
-        self.metrics.snapshot()
+        MetricsSnapshot {
+            org_keys_in_memory: self.org_keys_in_memory(),
+            data_keys_in_memory: self.data_keys_in_memory(),
+            ..self.metrics.snapshot()
+        }
+    }
+
+    /// Drops every org key and data key past its 5 minutes from memory (step 2). Each use of a
+    /// key does the same for what it touches; the sidecar calls this on its sweep tick, so a key
+    /// used once does not stay in memory until the process ends.
+    ///
+    /// # Errors
+    ///
+    /// `X_SECRET_SOURCE_UNAVAILABLE` if a cache cannot be locked.
+    pub fn forget_expired_keys(&self) -> Result<(), Code> {
+        self.forget_expired_org_keys()?;
+        self.forget_expired_data_keys()
     }
 
     /// Whether the key service answers for this identity, for `/readyz`.

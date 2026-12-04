@@ -112,7 +112,8 @@ pub fn peek_envelope(bytes: &[u8]) -> Result<EnvelopeHeader, Code> {
 /// # Errors
 ///
 /// `X_SECRET_VALUE_INVALID` for a field outside its rule (a binding that does not parse, an
-/// extension switch on a `prod`, `payments` or `deploy` secret), or as [`Random::fill`].
+/// extension switch on a `prod`, `production`, `payments` or `deploy` secret, or beside signed
+/// gates), or as [`Random::fill`].
 pub fn seal_envelope(
     plain: &ManagedPlain,
     address: &ManagedAddress,
