@@ -58,6 +58,7 @@ impl Status {
             | SecretDecryptFailed
             | SecretValueInvalid
             | SecretPassphraseWeak
+            | SecretEntryKeyStale
             | SqlUnparseable
             | SqlMultiStatement
             | SqlReadOnly
