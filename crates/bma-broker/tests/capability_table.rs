@@ -88,12 +88,16 @@ fn the_json_is_the_code_table_and_its_hash_is_current() {
     let hash_path = proto_dir().join("capabilities.v1.sha256");
     let generated = render();
     if std::env::var_os("BMA_PROTO_WRITE").is_some() {
-        fs::write(&path, &generated).unwrap();
-        fs::write(
-            &hash_path,
-            format!("{}\n", sha256_hex(generated.as_bytes())),
-        )
-        .unwrap();
+        // Written beside and renamed over: the other test reads the file at the same time, and
+        // must never see it half written.
+        let replace = |to: &std::path::Path, text: &str| {
+            let beside = to.with_extension("writing");
+            fs::write(&beside, text).unwrap();
+            fs::rename(&beside, to).unwrap();
+        };
+        replace(&path, &generated);
+        let hash = format!("{}\n", sha256_hex(generated.as_bytes()));
+        replace(&hash_path, &hash);
     }
     let committed = fs::read_to_string(&path).unwrap();
     assert!(
@@ -139,7 +143,11 @@ fn the_json_says_what_the_spec_table_says() {
         json!({ "max_bytes": 8 << 20, "max_ms": 120_000 })
     );
     let sidecar = &doc["sets"]["sidecar"];
-    assert_eq!(sidecar["kinds"], json!(["http", "sql", "mcp_http"]));
+    // 104/28 adds `s3_presign`: signing dials nothing, so no other row applies to it.
+    assert_eq!(
+        sidecar["kinds"],
+        json!(["http", "sql", "mcp_http", "s3_presign"])
+    );
     assert_eq!(sidecar["private_targets"], json!("no"));
     assert_eq!(sidecar["response_cap"]["max_bytes"], json!(64 << 20));
     let helper = &doc["sets"]["helper"];

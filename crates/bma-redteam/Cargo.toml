@@ -11,8 +11,9 @@ publish.workspace = true
 # Test support only: hostile peers a red-team case stands up, and the cases under tests/. Slice 17
 # owns the suite; 19 (pools) and 20 (proxies) add their cases here first, 25 the managed vault's
 # (`managed_`, a hostile control plane against two sidecar replicas over one key store) and 105/18
-# the helper's. Run one family by its prefix: `cargo test -p bma-redteam managed_` (each managed
-# case sits in a module named after its file).
+# the helper's, 27 the sealed credential forms' (`form_`). Run one family by its prefix:
+# `cargo test -p bma-redteam managed_` (each managed or form case sits in a module named after
+# its file).
 #
 # The real helper, built from `bins/helper/src/main.rs` under a name of its own, so the 105/18
 # cases get `CARGO_BIN_EXE_buffmyagent-redteam` (cargo sets `CARGO_BIN_EXE_*` only for a
@@ -48,7 +49,7 @@ rustls = { workspace = true }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 bma-sidecar = { path = "../../bins/bma-sidecar", features = ["testing"] }
 bma-managed = { path = "../bma-managed", features = ["testing"] }
-bma-keysvc = { path = "../bma-keysvc" }
+bma-keysvc = { path = "../bma-keysvc", features = ["fake"] }
 bma-types = { workspace = true }
 bma-vault = { workspace = true }
 axum = { workspace = true }

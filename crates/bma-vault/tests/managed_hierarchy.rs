@@ -219,14 +219,13 @@ fn managed_gate_change_statement_is_strict() {
         address: here(),
         signed_gates: Some(gates()),
         nonce: "gate-change-0001".into(),
+        exp: 1_900_000_600,
     };
     let bytes = change.to_bytes().unwrap();
     let text = String::from_utf8(bytes.clone()).unwrap();
-    assert!(
-        text.starts_with(
-            r#"{"ctx":"bma.managed-gate-change.v1","nonce":"gate-change-0001","org":"#
-        )
-    );
+    assert!(text.starts_with(
+        r#"{"ctx":"bma.managed-gate-change.v1","exp":1900000600,"nonce":"gate-change-0001","org":"#
+    ));
     assert_eq!(GateChange::from_bytes(&bytes).unwrap(), change);
     let off = GateChange {
         signed_gates: None,
@@ -248,6 +247,9 @@ fn managed_gate_change_statement_is_strict() {
         text.replace("bma.managed-gate-change.v1", "bma.gate-change.v1"),
         text.replace("\"nonce\":\"gate-change-0001\"", "\"nonce\":\"a/b\""),
         text.replace("\"version\":3", "\"version\":3,\"x\":null"),
+        text.replace("\"exp\":1900000600,", ""),
+        text.replace("\"exp\":1900000600", "\"exp\":\"1900000600\""),
+        text.replace("\"exp\":1900000600", "\"exp\":1900000600.5"),
         text.replace(
             "\"classes\":[\"destroy_data\",\"payment\"]",
             "\"classes\":[]",

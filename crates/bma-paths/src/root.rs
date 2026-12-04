@@ -9,9 +9,13 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use crate::Refusal;
-use crate::classes::{self, MAX_FILE_BYTES, PathClass, Rel, Rule, Target};
+use crate::classes::{self, PathClass, Rel, Target};
+#[cfg(unix)]
+use crate::classes::{MAX_FILE_BYTES, Rule};
 use crate::refused;
-use crate::scan::{Finding, scan};
+use crate::scan::Finding;
+#[cfg(unix)]
+use crate::scan::scan;
 
 /// Taken by every write of this process: two writes never count the same room.
 #[cfg(unix)]
@@ -179,6 +183,7 @@ impl ContainedRoot {
 }
 
 /// The directories and the last name of a checked path.
+#[cfg(unix)]
 fn split_last(rel: &Rel) -> Result<(Vec<&str>, &str), Refusal> {
     let parts: Vec<&str> = rel.parts.iter().map(String::as_str).collect();
     match parts.split_last() {

@@ -75,6 +75,10 @@ pub enum Injection {
         /// The account's user name: `{user}` of a preset's template.
         username: String,
     },
+    /// The item is a sealed form (104/27): its own rules place its fields, through an
+    /// [`InjectPlan`](crate::InjectPlan) on [`Call::plan`](crate::Call::plan). This type writes
+    /// nothing for it.
+    Rules,
 }
 
 /// The request being built, as the injection sees it.
@@ -94,10 +98,10 @@ pub struct Outgoing<'a> {
 }
 
 #[derive(Deserialize)]
-struct AwsValue {
-    access_key_id: Zeroizing<String>,
-    secret_access_key: Zeroizing<String>,
-    session_token: Option<Zeroizing<String>>,
+pub(crate) struct AwsValue {
+    pub(crate) access_key_id: Zeroizing<String>,
+    pub(crate) secret_access_key: Zeroizing<String>,
+    pub(crate) session_token: Option<Zeroizing<String>>,
 }
 
 impl Injection {
@@ -219,12 +223,13 @@ impl Injection {
             | Injection::Xoauth2
             | Injection::Env { .. }
             | Injection::ProxyBasic { .. }
-            | Injection::Socks5Userpass { .. } => Err(Code::SecretFormatUnsupported),
+            | Injection::Socks5Userpass { .. }
+            | Injection::Rules => Err(Code::SecretFormatUnsupported),
         }
     }
 }
 
-fn aws_value(secret: &SecretBytes) -> Result<AwsValue, Code> {
+pub(crate) fn aws_value(secret: &SecretBytes) -> Result<AwsValue, Code> {
     serde_json::from_slice(secret.expose()).map_err(|_| Code::SecretFormatUnsupported)
 }
 

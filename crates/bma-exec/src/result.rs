@@ -187,6 +187,9 @@ pub struct ExecResult {
     pub body: Option<BodyResult>,
     /// The `sql` result.
     pub sql: Option<SqlResult>,
+    /// The `s3_presign` link (104/28): a capability, never logged. Absent for any other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presign: Option<crate::presign_message::PresignResult>,
     /// Taint flags.
     pub flags: Vec<ExecFlag>,
     /// Warnings.
@@ -221,6 +224,7 @@ impl ExecResult {
             http: None,
             body: None,
             sql: None,
+            presign: None,
             flags: Vec::new(),
             warnings: Vec::new(),
             redactions: 0,

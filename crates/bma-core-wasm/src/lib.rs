@@ -8,7 +8,8 @@
 //! in `bma_broker::capability::EXTENSION` and `proto/capabilities.v1.json`, never by the page.
 //!
 //! The exported surface is [`Core`]: built with the host's callbacks and configuration, it runs
-//! one message per call. Nothing exported returns a key or a secret ([`keys`]).
+//! one message per call. Nothing exported returns a key or a secret ([`keys`]). Beside it,
+//! [`check_host`] is the setup page's host check (104/27), the broker's own parser.
 //!
 //! Open points, not claimed here:
 //!
@@ -27,12 +28,16 @@ mod gate;
 #[cfg(target_arch = "wasm32")]
 pub mod host;
 #[cfg(target_arch = "wasm32")]
+pub mod host_check;
+#[cfg(target_arch = "wasm32")]
 pub mod keys;
 #[cfg(target_arch = "wasm32")]
 mod run;
 #[cfg(target_arch = "wasm32")]
 mod surface;
 
+#[cfg(target_arch = "wasm32")]
+pub use host_check::check_host;
 #[cfg(target_arch = "wasm32")]
 pub use surface::Core;
 #[cfg(target_arch = "wasm32")]

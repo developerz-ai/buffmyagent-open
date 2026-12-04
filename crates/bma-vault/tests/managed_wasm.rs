@@ -97,3 +97,72 @@ fn managed_wasm_refuses_a_foreign_or_stale_key_and_bad_fields() {
     );
     assert!(seal_with(&wire, VALUE, payments(), GATES, vec![]).is_some());
 }
+
+/// The page's spec for a form entry: everything that is not secret.
+fn form_spec(link: &str, form: &str) -> String {
+    format!(
+        r#"{{"org":"{ORG}","secret":"{ITEM}","version":3,"request":null,"link":{link},
+            "form":{form},
+            "inject":[{{"kind":"header","name":"x-api-key","template":"{{{{api_key}}}}"}}],
+            "hosts":["api.example.com"],"ports":[443],"allow_private":false,"database":null,
+            "tags":[],"signed_gates":null,"extension_keys_sha256":[],
+            "entered_by":"{USER}","entered_at":{NOW}}}"#
+    )
+}
+
+const KEY_FIELD: &str = r#"{"name":"api_key","label":"API key","type":"token"}"#;
+const PASS_FIELD: &str = r#"{"name":"password","label":"Password","type":"password"}"#;
+
+#[wasm_bindgen_test]
+fn managed_wasm_form_entry_opens_natively_and_only_with_its_link() {
+    use bma_vault::managed::{EntryLink, ManagedContent, open_linked_entry};
+    use bma_vault::wasm_form::FormEntry;
+    let wire = root().sign(certificate()).unwrap().to_json_text().unwrap();
+    let mut entry = FormEntry::new();
+    assert!(entry.add("api_key", VALUE.to_vec()).is_ok());
+    let spec = form_spec(r#""link-0001""#, &format!("[{KEY_FIELD}]"));
+    let sealed = entry
+        .seal(&wire, &root().public_key(), NOW, &spec)
+        .ok()
+        .unwrap();
+    let from = EntryLink {
+        link: "link-0001".into(),
+        request: None,
+    };
+    let info = info(here(), KEY_ID);
+    let opened = open_linked_entry(&entry_key(), (&info, Some(&from)), &sealed).unwrap();
+    let ManagedContent::Fields(fields) = &opened.content else {
+        panic!("a form");
+    };
+    assert_eq!(fields.value("api_key").unwrap().expose(), VALUE);
+    assert_eq!(fields.names(), ["api_key"]);
+    // Without its link the entry does not open.
+    assert!(open_entry(&entry_key(), &info, &sealed).is_err());
+}
+
+#[wasm_bindgen_test]
+fn managed_wasm_form_refuses_a_forced_field_that_was_not_added() {
+    use bma_vault::wasm_form::FormEntry;
+    let wire = root().sign(certificate()).unwrap().to_json_text().unwrap();
+    let seal = |with_password: bool, form: &str| {
+        let mut entry = FormEntry::new();
+        assert!(entry.add("api_key", VALUE.to_vec()).is_ok());
+        if with_password {
+            assert!(entry.add("password", VALUE.to_vec()).is_ok());
+        }
+        let spec = form_spec("null", form);
+        entry.seal(&wire, &root().public_key(), NOW, &spec).is_ok()
+    };
+    let both = format!("[{KEY_FIELD},{PASS_FIELD}]");
+    assert!(seal(true, &both));
+    assert!(
+        !seal(false, &both),
+        "a password field left out of the sealed set"
+    );
+    // A sealed field the form does not list, a short value, a name added twice.
+    assert!(!seal(true, &format!("[{KEY_FIELD}]")));
+    let mut entry = FormEntry::new();
+    assert!(entry.add("api_key", b"abc".to_vec()).is_err());
+    assert!(entry.add("api_key", VALUE.to_vec()).is_ok());
+    assert!(entry.add("api_key", VALUE.to_vec()).is_err());
+}

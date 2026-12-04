@@ -221,6 +221,10 @@ mod managed_rebind {
                 "device_public_key": "AAAA", "call_id": "call-1",
             }),
             "/v1/vault/sweep" => json!({ "org": at.org }),
+            "/v1/vault/display" => json!({
+                "org": at.org, "secret": at.secret, "version": 1, "display_sealed": envelope,
+            }),
+            "/v1/vault/test" => json!({ "call": case.call(90, &case.sealed.envelope, BOUND) }),
             other => panic!("{other} is a new vault route: give it a body here"),
         }
     }

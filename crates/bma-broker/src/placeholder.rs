@@ -91,8 +91,10 @@ fn reads(rule: &InjectRule, name: &str) -> bool {
 /// Replaces every `{{name}}` of an `agent` field, wherever the agent wrote it: path and query
 /// (percent-encoded), headers, a JSON body's strings and keys (re-serialized), a form body
 /// (percent-encoded), any other body as text. Run it after [`check_placeholders`]. A JSON body
-/// that does not parse is filled as text.
-pub fn fill_agent_placeholders(parts: &mut RequestParts, fields: &Fields) {
+/// that does not parse is filled as text. True when something was replaced: a request it left
+/// alone goes out byte for byte as the agent sent it.
+pub fn fill_agent_placeholders(parts: &mut RequestParts, fields: &Fields) -> bool {
+    let mut changed = false;
     let plain = |name: &str| fields.agent(name).map(|v| v.as_bytes().to_vec());
     let encoded = |name: &str| {
         fields
@@ -105,25 +107,29 @@ pub fn fill_agent_placeholders(parts: &mut RequestParts, fields: &Fields) {
     for segment in parts.segments_mut() {
         if let Some(new) = scan::replace(segment.as_bytes(), true, &encoded) {
             *segment = text(new);
+            changed = true;
         }
     }
     for pair in parts.query_mut() {
         if let Some(new) = scan::replace(pair.name.as_bytes(), true, &encoded) {
             pair.name = text(new).to_string();
+            changed = true;
         }
         if let Some(value) = &mut pair.value
             && let Some(new) = scan::replace(value.as_bytes(), true, &encoded)
         {
             *value = text(new);
+            changed = true;
         }
     }
     for (_, value) in &mut parts.headers {
         if let Some(new) = scan::replace(value.as_bytes(), false, &plain) {
             *value = text(new);
+            changed = true;
         }
     }
     let Some(body) = parts.body.as_mut() else {
-        return;
+        return changed;
     };
     let kind = essence(&body.content_type);
     let json = kind == "application/json" || kind.ends_with("+json");
@@ -132,12 +138,15 @@ pub fn fill_agent_placeholders(parts: &mut RequestParts, fields: &Fields) {
             && let Ok(bytes) = serde_json::to_vec(&doc)
         {
             body.bytes = Zeroizing::new(bytes);
+            changed = true;
         }
-        return;
+        return changed;
     }
     let form = kind == "application/x-www-form-urlencoded";
     let fill: &dyn Fn(&str) -> Option<Vec<u8>> = if form { &encoded } else { &plain };
     if let Some(new) = scan::replace(&body.bytes, form, fill) {
         body.bytes = new;
+        changed = true;
     }
+    changed
 }

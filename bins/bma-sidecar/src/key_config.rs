@@ -115,10 +115,11 @@ impl VaultConfig {
     }
 }
 
-/// 64 lowercase or uppercase hex characters as 32 bytes.
+/// 64 lowercase or uppercase hex characters as 32 bytes. Digits only: `u8::from_str_radix`
+/// alone would take a sign (`+f`).
 fn hex32(text: &str) -> Option<[u8; 32]> {
     let digits = text.as_bytes();
-    if digits.len() != 64 {
+    if digits.len() != 64 || !digits.iter().all(u8::is_ascii_hexdigit) {
         return None;
     }
     let mut out = [0u8; 32];
@@ -249,5 +250,7 @@ mod tests {
         bad("ENTRY_KEY_IDS", "a,b,c,d,e,f,g,h,i");
         bad("ENTRY_ROOT_PUBLIC_KEY", "abc");
         bad("ENTRY_ROOT_PUBLIC_KEY", &"zz".repeat(32));
+        // 64 characters that `from_str_radix` alone would read as 32 bytes.
+        bad("ENTRY_ROOT_PUBLIC_KEY", &"+f".repeat(32));
     }
 }

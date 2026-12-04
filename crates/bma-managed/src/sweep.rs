@@ -4,7 +4,8 @@
 //!
 //! - A data key object (`dk/…`) or a stored token envelope (`oauth/…`) that the pointer does not
 //!   name and that is 10 minutes old: a candidate nobody activated, or a loser (`sweep_keys.rs`).
-//! - A `consumed/…` marker whose entry `seal` refuses as too old on every replica's clock.
+//! - A `consumed/…` marker whose entry `seal` refuses as too old on every replica's clock, and
+//!   by the same rule a `requests/…` marker (the setup link an entry was sealed for, 104/27).
 //! - An `approvals/…` or `released/…` marker whose nonce is expired on every replica's clock.
 //! - An `abandoned/…` tombstone whose version the pointer reached or passed (nothing of that
 //!   version can activate any more), or one older than the longest life a nonce may have.
@@ -96,6 +97,11 @@ impl ManagedVault {
             token_envelopes: self.sweep_keyed("oauth", org, &mut pointers)?,
             markers: self.sweep_markers(
                 "consumed",
+                org,
+                limits.consumed_horizon_secs(),
+                |entered_at, now| limits.entry_dead(entered_at, now),
+            )? + self.sweep_markers(
+                crate::seal_form::REQUESTS_PREFIX,
                 org,
                 limits.consumed_horizon_secs(),
                 |entered_at, now| limits.entry_dead(entered_at, now),

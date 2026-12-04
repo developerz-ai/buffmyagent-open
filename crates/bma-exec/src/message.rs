@@ -1,8 +1,8 @@
 //! [`ExecRequest`] v1: the one message both executors accept (the sidecar over HTTP, the helper
 //! over its tunnel). Strict: every object refuses a field it does not know.
 //!
-//! Plan 104 owns this file and `proto/exec.v1.schema.json`. A new connection kind is one
-//! coordinated pull request that adds its own `src/<kind>.rs` and its request shape here.
+//! Plan 104 owns this file and `proto/exec.v1.schema.json`. A new kind is one coordinated pull
+//! request: its `src/<kind>.rs`, its request shape here (or in `src/<kind>_message.rs`).
 
 use bma_broker::{LimitsInput, Scope};
 use bma_types::{ConnectionId, ItemId, OrgId, ProjectRef};
@@ -28,6 +28,8 @@ pub enum Kind {
     Sql,
     /// An upstream MCP server over HTTP (slice 11).
     McpHttp,
+    /// A presigned URL for one object of an S3 compatible store (104/28). Dials nothing.
+    S3Presign,
     /// Reserved for `108/25`: answers `X_HELPER_UNSUPPORTED` until that plan lands it.
     CfPublish,
     /// Reserved for `110/04`: answers `X_HELPER_UNSUPPORTED` until that plan lands it.
@@ -55,11 +57,10 @@ pub struct ExecRequest {
     /// Every sealed item the call may open: the connection's, its fallbacks' and adapters'.
     #[serde(default)]
     pub items: Vec<WireItem>,
-    /// The kind's own request: [`HttpRequest`], [`SqlRequest`] or the `mcp_http` exchange.
+    /// The kind's own request: [`HttpRequest`], [`SqlRequest`] or a `PresignRequest`.
     #[schemars(with = "opaque::KindRequest")]
     pub request: Value,
-    /// Byte caps and timers; a missing value takes the default, a value over the ceiling the
-    /// ceiling.
+    /// Byte caps and timers: a missing one is the default, one over its ceiling the ceiling.
     #[serde(default)]
     #[schemars(with = "LimitsSchema")]
     pub limits: LimitsInput,
@@ -69,9 +70,8 @@ pub struct ExecRequest {
     /// The consent the client relayed. Read by the gate hook.
     #[serde(default)]
     pub consent: Consent,
-    /// An approval proof (type owned by `106/01`, verified by `105/05`). Opaque here. The cloud
-    /// sidecar reads one more member, `keys`: up to 10 P-256 public keys (SPKI DER, base64url). A
-    /// signature on a managed secret's signed gate counts only if its key is there and listed.
+    /// An approval proof (`106/01`, verified by `105/05`). Opaque. The sidecar also reads `keys`:
+    /// up to 10 P-256 SPKI DER keys, base64url; a signed gate counts only a listed one.
     #[serde(default)]
     #[schemars(with = "Option<opaque::Object>")]
     pub approval: Option<Value>,
@@ -81,8 +81,8 @@ pub struct ExecRequest {
     /// Slice 20: the way out the person chose. Null: the executor's own address.
     #[serde(default)]
     pub egress: Option<Egress>,
-    /// Slice 20: the connection's own proxy, with `egress.mode` `proxy` (or `helper`, where the
-    /// PC dials it). Never silently skipped: a proxy that fails is a refusal.
+    /// Slice 20: the connection's own proxy (`egress.mode` `proxy`, or `helper` where the PC
+    /// dials it). Never silently skipped: a proxy that fails is a refusal.
     #[serde(default)]
     pub proxy: Option<ProxyRequest>,
     /// Slice 19, steps: an input of this call came from another call's output.
@@ -119,8 +119,7 @@ pub enum TokenKind {
     Agent,
 }
 
-/// Attribution, per the contracts. The canonical actor is the agent when there is one, else the
-/// person.
+/// Attribution, per the contracts. The canonical actor is the agent, else the person.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Actor {
@@ -143,8 +142,7 @@ pub struct Actor {
     pub grant: Option<String>,
 }
 
-/// The connection row. Its hosts and scope come from the cloud and can only narrow what the
-/// sealed binding admits.
+/// The connection row. Its hosts and scope can only narrow what the sealed binding admits.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Connection {
@@ -170,6 +168,13 @@ pub struct Connection {
     /// The secret, or null for a public API.
     #[serde(default)]
     pub secret: Option<SecretSpec>,
+    /// `s3_presign` only, and required there: the store's connector fields (104/28).
+    #[serde(default)]
+    pub s3: Option<crate::presign_message::S3Connection>,
+    /// The plain values of a sealed credential form's fields, by field name (104/27). Taken
+    /// only for a field the sealed form lists and does not force to be secret.
+    #[serde(default)]
+    pub fields: std::collections::BTreeMap<String, String>,
 }
 
 /// `connection.secret`: the reference and the controls the executor checks again.
@@ -213,9 +218,9 @@ pub enum Vault {
     Managed,
 }
 
-/// One sealed item version. Binary fields are base64url without padding. A `managed` item is its
-/// envelope alone: `wrap`, `signer` and `signature` are not read for it (its key is read from
-/// the key store at the path the active pointer names). A `private` item needs all three.
+/// One sealed item version, binary fields base64url without padding. A `managed` item is its
+/// envelope alone (`wrap`, `signer`, `signature` unread: its key is in the key store at the
+/// path the active pointer names). A `private` item needs all three.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct WireItem {
@@ -272,29 +277,4 @@ pub struct HttpRequest {
     pub body_b64: Option<String>,
 }
 
-/// The SQL dialects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, JsonSchema, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Dialect {
-    /// PostgreSQL.
-    Postgres,
-    /// MySQL.
-    Mysql,
-}
-
-/// `request` for `sql`.
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SqlRequest {
-    /// The dialect.
-    pub dialect: Dialect,
-    /// The caller's exact text: one statement.
-    pub sql: String,
-    /// Bound parameters, in order, each `{ "t": "<type>", "v": "<text>" | null }`: the canonical
-    /// request's own form, so the approved hash and the bound values come from the same text.
-    #[serde(default)]
-    pub params: Vec<crate::sql::Param>,
-    /// Default 1000, ceiling 100000.
-    #[serde(default)]
-    pub max_rows: Option<u64>,
-}
+pub use crate::message_sql::{Dialect, SqlRequest};

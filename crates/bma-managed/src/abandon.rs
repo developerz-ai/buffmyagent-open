@@ -54,8 +54,10 @@ impl ManagedVault {
     /// `X_SECRET_VERSION_CONFLICT`, and nothing changed, when `dk_id` is not a candidate of that
     /// version: its key object exists under another version of the secret, or the pointer
     /// names it at another version. `X_SECRET_SOURCE_UNAVAILABLE` when the key store does not
-    /// answer or the pointer kept moving: call again.
+    /// answer or the pointer kept moving: call again. `X_SECRET_REFERENCE_INVALID` for an id of
+    /// OAuth custody.
     pub fn abandon(&self, address: &ManagedAddress, dk_id: &DkId) -> Result<Abandoned, Code> {
+        crate::names::not_custody(address.secret)?;
         let candidate = data_key_object(address, dk_id)?;
         let suffix = format!("/{}", dk_id.to_hex());
         let mut elsewhere = false;

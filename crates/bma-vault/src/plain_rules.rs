@@ -76,6 +76,8 @@ pub(crate) fn injection(inject: &Injection) -> bool {
         | Injection::SqlPassword
         | Injection::OauthAccessToken
         | Injection::Xoauth2 => true,
+        // Only beside a sealed form, which this codec does not write.
+        Injection::Rules => false,
         Injection::Basic { username } => all_bytes(username, 0..=256, |byte| {
             byte != b':' && !byte.is_ascii_control()
         }),

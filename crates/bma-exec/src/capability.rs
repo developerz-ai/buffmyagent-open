@@ -18,6 +18,7 @@ pub const fn kind_name(kind: Kind) -> &'static str {
         Kind::Http => "http",
         Kind::Sql => "sql",
         Kind::McpHttp => "mcp_http",
+        Kind::S3Presign => "s3_presign",
         Kind::CfPublish => "cf_publish",
         Kind::Imap => "imap",
     }
@@ -71,6 +72,30 @@ pub fn admit(set: &CapabilitySet, request: &ExecRequest) -> Result<(), Refusal> 
 /// `X_HELPER_UNSUPPORTED`, `meta.capability` `injection_kinds`.
 pub fn admit_injection(set: &CapabilitySet, injection: &Injection) -> Result<(), Refusal> {
     set.check(&[Need::Injection(injection.kind())])
+}
+
+/// Refuses what a resolved secret needs written that `set` cannot write: its one injection, or
+/// each rule of its sealed form, by the injection kind that writes the same place
+/// (`InjectRule::capability`).
+///
+/// # Errors
+///
+/// `X_HELPER_UNSUPPORTED`, `meta.capability` `injection_kinds`.
+pub fn admit_resolved(
+    set: &CapabilitySet,
+    resolved: &bma_resolve::Resolved,
+) -> Result<(), Refusal> {
+    match &resolved.form {
+        None => admit_injection(set, &resolved.inject),
+        Some(form) => {
+            let needs: Vec<Need<'_>> = form
+                .rules
+                .iter()
+                .map(|rule| Need::Injection(rule.capability()))
+                .collect();
+            set.check(&needs)
+        }
+    }
 }
 
 /// Every reference text the request names: the connection's, its fallbacks', the proxy login's.

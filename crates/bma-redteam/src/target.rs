@@ -1,6 +1,6 @@
 //! [`Target`]: the upstream a proxy case calls. A TLS server on loopback that counts connections
-//! by source address (a proxy dials from [`PROXY_SOURCE`](crate::proxies::PROXY_SOURCE), the
-//! executor direct from `127.0.0.1`), records each request head, signals when it has read the
+//! by source (a tunnel's is reported as [`PROXY_SOURCE`](crate::proxies::PROXY_SOURCE), the
+//! executor's direct one as `127.0.0.1`), records each request head, signals when it has read the
 //! head and half the body, and answers with the head it read: what reached it, byte for byte.
 //! A request to `/redirect` is answered `302` to `/done` on the same host.
 
@@ -48,7 +48,11 @@ impl Target {
         tokio::spawn(async move {
             while let Ok((tcp, peer)) = listener.accept().await {
                 if let Ok(mut sources) = sources.lock() {
-                    sources.push(peer.ip());
+                    sources.push(if crate::tunnel_source::is_tunnel(peer) {
+                        IpAddr::V4(crate::proxies::PROXY_SOURCE)
+                    } else {
+                        peer.ip()
+                    });
                 }
                 let (acceptor, seen) = (TlsAcceptor::from(config.clone()), seen.clone());
                 tokio::spawn(async move {

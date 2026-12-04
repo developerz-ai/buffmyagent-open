@@ -48,6 +48,8 @@ pub struct Child {
     stdin: Mutex<Option<tokio::process::ChildStdin>>,
     ladder: Ladder,
     record: Option<std::path::PathBuf>,
+    /// The leader's start time, read from `/proc`.
+    #[cfg(target_os = "linux")]
     start: u64,
 }
 
@@ -111,6 +113,7 @@ pub(crate) fn start(
     // From here a failure drops the `Child`, which kills the run; its thread reaps it.
     let mut child = Child {
         pid,
+        #[cfg(target_os = "linux")]
         start: start_ticks,
         started,
         tracker,

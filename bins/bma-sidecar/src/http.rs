@@ -52,6 +52,8 @@ pub const ROUTES: &[(Method, &str, &str)] = &[
     (Method::POST, "/v1/vault/regate", "vault_regate"),
     (Method::POST, "/v1/vault/release", "vault_release"),
     (Method::POST, "/v1/vault/sweep", "vault_sweep"),
+    (Method::POST, "/v1/vault/display", "vault_display"),
+    (Method::POST, "/v1/vault/test", "vault_test"),
 ];
 
 /// The contract port's router.
@@ -220,14 +222,29 @@ pub fn json<T: Serialize>(status: StatusCode, value: &T) -> Response {
 /// `X_BROKER_REQUEST_INVALID` (cause `timeout`) when it has not all arrived within `timeout`, 400
 /// for a body that breaks off.
 pub async fn read_body(body: Body, timeout: Duration) -> Result<Bytes, ApiError> {
+    read_body_within(body, timeout, BODY_MAX, "over 40 MiB").await
+}
+
+/// [`read_body`] with a limit of `max` bytes, counted as the body is read: nothing past it is
+/// buffered. `over` is the cause of the 413.
+///
+/// # Errors
+///
+/// As [`read_body`].
+pub async fn read_body_within(
+    body: Body,
+    timeout: Duration,
+    max: usize,
+    over: &'static str,
+) -> Result<Bytes, ApiError> {
     let too_large = || {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             Code::BrokerBodyTooLarge,
-            "over 40 MiB",
+            over,
         )
     };
-    let read = tokio::time::timeout(timeout, Limited::new(body, BODY_MAX).collect());
+    let read = tokio::time::timeout(timeout, Limited::new(body, max).collect());
     let Ok(read) = read.await else {
         return Err(ApiError::new(
             StatusCode::REQUEST_TIMEOUT,

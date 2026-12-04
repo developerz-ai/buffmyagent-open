@@ -22,6 +22,7 @@ static ON: AtomicBool = AtomicBool::new(false);
 static LEADERS: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
 
 /// How long a zombie child of the helper may wait for its own reaper before the helper reaps it.
+#[cfg(target_os = "linux")]
 pub const ZOMBIE_GRACE: Duration = Duration::from_secs(60);
 /// How often the helper looks for zombie children.
 const SWEEP_EVERY: Duration = Duration::from_secs(10);

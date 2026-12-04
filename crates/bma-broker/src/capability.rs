@@ -177,10 +177,13 @@ pub struct CapabilitySet {
 
 const MIB: u64 = 1024 * 1024;
 
-/// The cloud sidecar.
+/// The cloud sidecar. `s3_presign` (104/28) dials nothing, so it needs no other row: it signs
+/// with a managed secret here, or a private one on a helper (which admits every kind). The
+/// extension does not list it: its core runs `http` only, and a link it signed would pass no gate
+/// the extension can show.
 pub const SIDECAR: CapabilitySet = CapabilitySet {
     name: "sidecar",
-    kinds: Admit::Only(&["http", "sql", "mcp_http"]),
+    kinds: Admit::Only(&["http", "sql", "mcp_http", "s3_presign"]),
     event_stream_max: None,
     address_pinning: true,
     redirect_recheck: true,

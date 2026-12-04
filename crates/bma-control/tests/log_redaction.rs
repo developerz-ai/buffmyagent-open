@@ -116,7 +116,7 @@ async fn neither_canary_is_in_any_log_file_or_the_report() {
     files_under(&state, &mut files);
     let logs: Vec<&PathBuf> = files
         .iter()
-        .filter(|p| p.to_string_lossy().contains("/logs/"))
+        .filter(|p| p.components().any(|c| c.as_os_str() == "logs"))
         .collect();
     assert!(!logs.is_empty(), "nothing was logged");
     let mut all = String::new();

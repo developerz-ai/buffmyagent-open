@@ -1,10 +1,10 @@
 //! Attack: a call that the person's helper would stop gets through the sidecar because the two
 //! read the same signed gates differently.
 //!
-//! Expected: 40 probe calls (10 call shapes, each with no approval, the app's consent only, a
+//! Expected: 48 probe calls (12 call shapes, each with no approval, the app's consent only, a
 //! proof by the listed key, a proof by a stranger) get identical decisions from the helper's
 //! gate and the sidecar's: the same allow and matched flag, or the same refusal code and reason.
-//! And 12 more (3 shapes) where the sidecar is stricter than the helper, on purpose, each
+//! And 24 more (6 shapes) where the sidecar is stricter than the helper, on purpose, each
 //! asserted as such: the sidecar never lets through what the helper stops.
 //!
 //! Defends 104/25 step 15 ("the sidecar runs the same `bma-approval` matcher and proof verifier
@@ -16,8 +16,10 @@
 //! Where the sidecar gates more (`WIDER`, and `bma_sidecar::gate::gate_set`): the built-in rules
 //! ask for a tag or an environment on the connection, which the helper is told and the sidecar
 //! is not. On the sidecar the person sealed the class into the secret itself, so `payment` gates
-//! every write of that secret whatever it is tagged, and `destroy_data` gates an HTTP `DELETE`
-//! as well as destructive SQL. Seal refuses a `payment` or `production_deploy` class on a secret
+//! every write of that secret whatever it is tagged, `production_deploy` every write whatever
+//! its path spells (review round 2, B1: `/v1/deploys.json` reaches the deploy handler and no
+//! path rule; the escaped and `;`-parameter spellings both gates read alike), and
+//! `destroy_data` gates an HTTP `DELETE` as well as destructive SQL. Seal refuses a `payment` or `production_deploy` class on a secret
 //! without its tag, so on real envelopes the first of these cannot differ; the gate is wider all
 //! the same, for an envelope sealed before that rule.
 //!
@@ -34,7 +36,18 @@ use gate_probe::{Approval, Gates, MODES, Shape, http, sql};
 mod managed_signed_gate_parity {
     use super::*;
 
-    const SHAPES: [Shape; 10] = [
+    const SHAPES: [Shape; 12] = [
+        // A deploy path spelled the way a server still routes it: both gates read it.
+        http(
+            "POST",
+            "https://api.example.com/v1/%64eploys",
+            &["production"],
+        ),
+        http(
+            "POST",
+            "https://api.example.com/v1/deploys;v=1",
+            &["production"],
+        ),
         http("POST", "https://api.example.com/v1/charges", &["payments"]),
         http("GET", "https://api.example.com/v1/charges", &["payments"]),
         http(
@@ -66,16 +79,26 @@ mod managed_signed_gate_parity {
     ];
 
     /// Calls the helper lets through as ungated and the sidecar asks a proof for: a write through a
-    /// secret sealed with `payment` that carries no `payments` tag, and an HTTP `DELETE` through one
+    /// secret sealed with `payment` that carries no `payments` tag or with `production_deploy`
+    /// to a path that is no deploy path as the helper reads it, and an HTTP `DELETE` through one
     /// sealed with `destroy_data`. See the module comment.
-    const WIDER: [Shape; 3] = [
+    const WIDER: [Shape; 6] = [
+        // A deploy under a spelling no path rule reads, and a write that names no deploy at
+        // all: the sealed class gates every write of the secret.
+        http(
+            "POST",
+            "https://api.example.com/v1/deploys.json",
+            &["production"],
+        ),
+        http("POST", "https://api.example.com/v1/run", &["production"]),
+        http("PUT", "https://api.example.com/v1/run", &[]),
         http("PATCH", "https://api.example.com/v1/items/3", &[]),
         sql("UPDATE accounts SET name = 'x' WHERE id = 1", "write", &[]),
         http("DELETE", "https://api.example.com/v1/items/3", &["billing"]),
     ];
 
     #[test]
-    fn forty_probe_calls_get_the_same_decision_from_the_helper_and_the_sidecar() {
+    fn the_probe_calls_get_the_same_decision_from_the_helper_and_the_sidecar() {
         let dir = tempfile::tempdir().unwrap();
         let gates = Gates::new(dir.path());
         let (mut compared, mut refused, mut approved) = (0, 0, 0);
@@ -92,7 +115,7 @@ mod managed_signed_gate_parity {
                 approved += usize::from(on_helper == Ok(true));
             }
         }
-        assert_eq!(compared, 40);
+        assert_eq!(compared, 48);
         // Not a vacuous agreement: both refuse some calls and release some with a proof.
         assert!(
             refused >= 10 && approved >= 4,

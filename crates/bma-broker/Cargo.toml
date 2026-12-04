@@ -13,6 +13,9 @@ publish.workspace = true
 bma-types = { workspace = true }
 url = { workspace = true }
 idna = { workspace = true }
+# The script of each letter of a host label a setup page shows (`shown_host.rs`, 104/27). The
+# version idna already links: no new crate in the tree.
+icu_properties = "~2.4"
 psl = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true, features = ["derive"] }

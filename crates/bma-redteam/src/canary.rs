@@ -3,7 +3,9 @@
 //!
 //! [`assert_absent`] looks for the value plain, in base64 (standard and URL alphabets, padded or
 //! not, at every byte alignment inside a longer encoded run), in hex (lower and upper case),
-//! fully percent-encoded (lower and upper case) and as JSON `\u00XX` escapes. Splitting the value
+//! fully percent-encoded (lower and upper case), percent-encoded as a URL library writes it (only
+//! the bytes that are not unreserved), as JSON `\u00XX` escapes and as the string a JSON
+//! serializer writes. Splitting the value
 //! across chunks is the caller's concern: scan the joined bytes.
 
 // Test support compiled as a library module: finding the canary panics, as a failing test does.
@@ -39,6 +41,22 @@ pub fn encodings(canary: &[u8]) -> Vec<(String, Vec<u8>)> {
     out.push(("json-escaped".to_owned(), json.into_bytes()));
     let json_upper: String = canary.iter().map(|b| format!("\\u{b:04X}")).collect();
     out.push(("JSON-ESCAPED".to_owned(), json_upper.into_bytes()));
+    // The forms that differ from the plain value only when it holds bytes an encoding has to
+    // escape: a URL's reserved bytes, a JSON string's quote and backslash.
+    let reserved = |upper: bool| -> Vec<u8> {
+        let one = |b: &u8| match b {
+            b if b.is_ascii_alphanumeric() || b"-._~".contains(b) => char::from(*b).to_string(),
+            b if upper => format!("%{b:02X}"),
+            b => format!("%{b:02x}"),
+        };
+        canary.iter().map(one).collect::<String>().into_bytes()
+    };
+    out.push(("percent-reserved".to_owned(), reserved(false)));
+    out.push(("PERCENT-RESERVED".to_owned(), reserved(true)));
+    if let Ok(quoted) = serde_json::to_string(&String::from_utf8_lossy(canary)) {
+        let inner = quoted.trim_matches('"').as_bytes().to_vec();
+        out.push(("json-string".to_owned(), inner));
+    }
     out
 }
 

@@ -126,7 +126,43 @@ pub const SIGV4_HEADERS: [&str; 4] = [
     "x-amz-security-token",
 ];
 
+/// The headers `rules` write, lowercase, sorted, without repeats: known from the rules alone, so
+/// the canonical request can leave them out before any field is read.
+#[must_use]
+pub fn reserved_headers(rules: &[InjectRule]) -> Vec<String> {
+    let mut names: Vec<String> = rules
+        .iter()
+        .flat_map(InjectRule::positions)
+        .filter_map(|position| match position {
+            Position::Header(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 impl InjectRule {
+    /// What the rule needs of a capability set's `injection_kinds` (104/23): the injection kind
+    /// that writes the same place (`header`, `basic`, `query`, `aws_sigv4`), or the rule's own
+    /// kind where no single injection does. A set that lists its kinds (the extension's) admits
+    /// the first four and refuses `path`, `json_body`, `form_body`, `totp` and `sql_login`.
+    #[must_use]
+    pub const fn capability(&self) -> &'static str {
+        match self {
+            InjectRule::Header { .. } => "header",
+            InjectRule::Basic { .. } => "basic",
+            InjectRule::Query { .. } => "query",
+            InjectRule::Sigv4 { .. } => "aws_sigv4",
+            InjectRule::Path { .. } => "path",
+            InjectRule::JsonBody { .. } => "json_body",
+            InjectRule::FormBody { .. } => "form_body",
+            InjectRule::SqlLogin { .. } => "sql_login",
+            InjectRule::Totp { .. } => "totp",
+        }
+    }
+
     /// Checks the rule's shape: names, pointer, literals, TOTP parameters, template syntax.
     /// A bad rule is [`Code::SecretFormatUnsupported`].
     pub fn check(&self) -> Result<(), Code> {

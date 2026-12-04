@@ -9,6 +9,9 @@ use bma_vault::managed::{DkId, ManagedAddress, PointerState};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::wire_form::segment;
+pub use super::wire_form::{Carry, DisplayBody};
+
 /// A version: a whole number from 1, as the contract's `minimum: 1` says. `0` is a body that
 /// does not parse (HTTP 400), not a refusal of the vault.
 fn version<'de, D: Deserializer<'de>>(from: D) -> Result<u64, D::Error> {
@@ -24,6 +27,29 @@ fn expected<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u64>, D::Error>
     match Option::<u64>::deserialize(from)? {
         Some(0) => Err(D::Error::custom("a version is at least 1")),
         expected => Ok(expected),
+    }
+}
+
+/// `secrets` of a destroy: null or at most [`DESTROY_MAX`](super::destroy::DESTROY_MAX) ids, as
+/// the contract's `maxItems` says. A longer list is a body that does not parse (HTTP 400).
+fn secrets<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Vec<ItemId>>, D::Error> {
+    match Option::<Vec<ItemId>>::deserialize(from)? {
+        Some(list) if list.len() > super::destroy::DESTROY_MAX => {
+            Err(D::Error::custom("at most 1000 secrets"))
+        }
+        list => Ok(list),
+    }
+}
+
+/// A call id: `[A-Za-z0-9_-]{1,128}`, the contract's pattern. Anything else is a body that does
+/// not parse (HTTP 400).
+fn call_id<'de, D: Deserializer<'de>>(from: D) -> Result<String, D::Error> {
+    let id = String::deserialize(from)?;
+    let ok = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-');
+    if (1..=128).contains(&id.len()) && id.bytes().all(ok) {
+        Ok(id)
+    } else {
+        Err(D::Error::custom("a call id is 1 to 128 of A-Z a-z 0-9 _ -"))
     }
 }
 
@@ -62,10 +88,16 @@ pub struct SealBody {
     /// The entry ciphertext.
     #[serde(with = "b64")]
     pub entry: Vec<u8>,
-    /// Slice 27's `carry: { envelope }` (raising a field to secret). Not built: a seal that
-    /// names it is refused with `X_HELPER_UNSUPPORTED`, never sealed without it.
+    /// The setup request the entry answers, or null (slice 27): bound by the entry.
+    #[serde(default, deserialize_with = "segment")]
+    pub request: Option<String>,
+    /// The single-use id of the setup link the entry came from, or null: one entry per link.
+    #[serde(default, deserialize_with = "segment")]
+    pub link: Option<String>,
+    /// Step 18: the entry holds only one more sealed field, added to this active envelope of
+    /// the version before.
     #[serde(default)]
-    pub carry: Option<serde_json::Value>,
+    pub carry: Option<Carry>,
 }
 
 /// `POST /v1/vault/abandon`.
@@ -102,8 +134,8 @@ pub struct ActivateBody {
 pub struct DestroyBody {
     /// The org.
     pub org: OrgId,
-    /// The secrets to destroy.
-    #[serde(default)]
+    /// The secrets to destroy, at most 1000.
+    #[serde(default, deserialize_with = "secrets")]
     pub secrets: Option<Vec<ItemId>>,
     /// True: every secret of the org, then the org's key.
     #[serde(default)]
@@ -173,6 +205,7 @@ pub struct ReleaseBody {
     #[serde(with = "b64")]
     pub device_public_key: Vec<u8>,
     /// The one call the release is for.
+    #[serde(deserialize_with = "call_id")]
     pub call_id: String,
 }
 
@@ -188,6 +221,9 @@ pub struct SealedAnswer {
     pub dk_id: String,
     /// SHA-256 of the envelope's authenticated data.
     pub aad_sha256: String,
+    /// The display envelope of a sealed form, for `POST /v1/vault/display`; null for a single
+    /// value. Ciphertext.
+    pub display_sealed: Option<super::wire_form::Binary>,
 }
 
 impl SealedAnswer {
@@ -203,6 +239,7 @@ impl SealedAnswer {
                 .map(|b| format!("{b:02x}"))
                 .collect(),
             envelope: sealed.envelope,
+            display_sealed: sealed.display.map(super::wire_form::Binary),
         }
     }
 }

@@ -38,6 +38,8 @@ pub mod version_sig;
 #[cfg(all(target_arch = "wasm32", feature = "bindings"))]
 pub mod wasm;
 #[cfg(all(target_arch = "wasm32", feature = "bindings"))]
+pub mod wasm_form;
+#[cfg(all(target_arch = "wasm32", feature = "bindings"))]
 pub mod wasm_managed;
 #[cfg(all(target_arch = "wasm32", feature = "bindings"))]
 mod wasm_rows;

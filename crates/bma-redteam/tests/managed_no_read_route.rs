@@ -153,6 +153,10 @@ mod managed_no_read_route {
                     "device_public_key": b64(self.device.public_key()), "call_id": format!("call-{n}"),
                 }),
                 "/v1/vault/destroy" => json!({ "org": org, "secrets": [secret] }),
+                "/v1/vault/test" => json!({ "call": call(&self.two, n, &self.envelope, "/me") }),
+                "/v1/vault/display" => json!({
+                    "org": org, "secret": secret, "version": 1, "display_sealed": envelope
+                }),
                 // A route this file does not know yet: every field it might read, filled.
                 _ => json!({
                     "v": 1, "id": format!("01{n:024}"), "org": org, "secret": secret, "version": 1,

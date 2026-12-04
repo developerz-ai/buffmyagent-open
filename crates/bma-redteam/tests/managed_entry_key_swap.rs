@@ -5,12 +5,18 @@
 //! Expected: each client refuses with `X_SECRET_ENTRY_KEY_STALE` and seals nothing; the genuine
 //! certificate, served unchanged, seals an entry the sidecar takes.
 //!
-//! Defends 104/25 step 12. The helper, the companion and the phone app have the offline root
-//! compiled in and check the certificate before `seal_entry`. Their binaries do not seal managed
-//! entries yet (plans 105 and 108), so each is modelled here as that check over the same library
-//! calls a native client compiles: `SignedCertificate::verify(root, now)` then `seal_entry`. The
-//! status-service check of a still-valid certificate the record no longer names (`112/27`) has
-//! no implementation yet: its case below is ignored and states the expectation.
+//! Defends 104/25 step 12, in part. What this file proves and what it does not:
+//!
+//! - Proven: the certificate check every native client must run before `seal_entry`
+//!   (`SignedCertificate::verify(root, now)`), on each forged or out-of-date certificate above.
+//! - Modelled, not exercised: the helper, the companion and the phone app. Their binaries do
+//!   not seal managed entries yet (plans 105 and 108), so the three "clients" here are the same
+//!   two library calls run three times. No helper, companion or phone code runs.
+//! - OWNER-BLOCKED, NOT DONE (`112/27`): step 12 also asks that a still-valid certificate the
+//!   entry key record no longer names is refused. That needs the entry key status service, which
+//!   plan 112 slice 27 builds and provisions; no client API takes the record today. Its case
+//!   below stays `#[ignore]` and states the expectation. The spec row is open until 112/27
+//!   lands, and is tracked as owner-blocked in the plan's status, not as done.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -195,8 +201,8 @@ mod managed_entry_key_swap {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "the entry key status service (112/27) is not built: a native client cannot yet learn \
-            that the record no longer names a still-valid certificate"]
+    #[ignore = "OWNER-BLOCKED (112/27): the entry key status service is not built, so a native \
+            client cannot yet learn that the record no longer names a still-valid certificate"]
     async fn a_still_valid_certificate_the_record_no_longer_names_is_refused() {
         // Expectation: after the status service drops `entry-test-1` from its record, every native
         // client refuses to seal to it with X_SECRET_ENTRY_KEY_STALE although its certificate

@@ -134,6 +134,7 @@ impl App {
                 secret,
             }),
             approval: false,
+            plan: None,
             gate_matched: false,
             limits,
             session_tainted: false,

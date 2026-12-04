@@ -63,16 +63,32 @@ where
         None => secret::row_binding(request).map_err(fail)?,
     };
     binding.check(&url).map_err(|code| fail(code.into()))?;
+    // 5b. A sealed form (104/27): a sealed field's placeholder outside its rule refuses the
+    // call, a plain one is filled, and the scope and the binding judge the filled request.
+    let (url, headers, body) = match resolved.as_ref().and_then(|r| r.form.as_ref()) {
+        Some(form) => {
+            let filled = crate::form::fill(form, &method, url, http.headers, body).map_err(fail)?;
+            let scope = &request.connection.scope;
+            scope
+                .check(&method, &filled.url)
+                .map_err(|code| fail(code.into()))?;
+            binding
+                .check(&filled.url)
+                .map_err(|code| fail(code.into()))?;
+            (filled.url, filled.headers, filled.body)
+        }
+        None => (url, http.headers, body),
+    };
     // 6. The canonical request, from what will be sent (the caller's headers after the deny
-    // list, without what the injection writes).
-    let inject = resolved.as_ref().map(|r| &r.inject);
+    // list, without what the injection or the form's rules write).
+    let reserved = crate::wire::reserved_headers(resolved.as_ref());
     let (canonical, hash) =
-        crate::wire::canonical_http(request, &method, &url, &http.headers, inject, &body)
+        crate::wire::canonical_http(request, &method, &url, &headers, &reserved, &body)
             .map_err(fail)?;
     Ok(Built {
         method,
         url,
-        headers: http.headers,
+        headers,
         body,
         resolved,
         binding,

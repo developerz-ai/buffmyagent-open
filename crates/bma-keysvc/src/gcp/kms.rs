@@ -19,7 +19,7 @@ use super::http::{HttpRequest, failure};
 use crate::error::KeyError;
 use crate::types::{RootVersion, Wrapped};
 
-const PROBE: &[u8] = b"bma-keysvc/probe";
+pub(super) const PROBE: &[u8] = b"bma-keysvc/probe";
 
 /// An int64 as the JSON API writes it: a string, or a number.
 #[derive(Deserialize)]
@@ -188,9 +188,4 @@ pub(super) fn decrypt(
         return Err(KeyError::Unavailable);
     }
     Ok(plaintext)
-}
-
-/// The primary version, from the encrypt of a fixed probe.
-pub(super) fn current(service: &GcpKeyService) -> Result<RootVersion, KeyError> {
-    encrypt(service, PROBE, PROBE).map(|wrapped| wrapped.root_version)
 }

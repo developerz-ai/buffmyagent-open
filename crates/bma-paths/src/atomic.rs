@@ -25,7 +25,7 @@ use crate::nofollow::{io, kind_of};
 use crate::{Refusal, refused};
 
 /// Mode of a file this crate writes: owner only, never executable. The umask only tightens it.
-const FILE_MODE: u32 = 0o600;
+const FILE_MODE: Mode = Mode::RUSR.union(Mode::WUSR);
 /// The prefix of a temp file; the path rules refuse every name with a leading dot.
 pub(crate) const TEMP_PREFIX: &str = ".bma-tmp-";
 /// Fresh names drawn before giving up on a directory full of planted ones.
@@ -89,7 +89,7 @@ fn create_temp(
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     for _ in 0..TEMP_ATTEMPTS {
         let name = next()?;
-        match rustix::fs::openat(dir, name.as_str(), flags, Mode::from_raw_mode(FILE_MODE)) {
+        match rustix::fs::openat(dir, name.as_str(), flags, FILE_MODE) {
             Ok(fd) => return Ok((name, fd)),
             Err(Errno::EXIST | Errno::LOOP) => {}
             Err(error) => return Err(io(error, "path")),

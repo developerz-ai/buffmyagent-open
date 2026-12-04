@@ -25,6 +25,7 @@ enum Call {
 pub struct Interposed {
     inner: Arc<dyn KeyService>,
     waiting: Mutex<Option<(Call, String, Step)>>,
+    after_get: Mutex<Option<(String, Step)>>,
     lost_answer: Mutex<Option<String>>,
 }
 
@@ -35,6 +36,7 @@ impl Interposed {
         Arc::new(Self {
             inner,
             waiting: Mutex::new(None),
+            after_get: Mutex::new(None),
             lost_answer: Mutex::new(None),
         })
     }
@@ -55,6 +57,12 @@ impl Interposed {
     /// `prefix`: the store changes between two reads of the vault.
     pub fn before_get(&self, prefix: &str, step: impl FnOnce() + Send + 'static) {
         *self.waiting.lock().unwrap() = Some((Call::Get, prefix.to_owned(), Box::new(step)));
+    }
+
+    /// Runs `step` once, right after the next `get` of an object whose name starts with
+    /// `prefix` was answered: the store changes after the vault read it and before it acts.
+    pub fn after_get(&self, prefix: &str, step: impl FnOnce() + Send + 'static) {
+        *self.after_get.lock().unwrap() = Some((prefix.to_owned(), Box::new(step)));
     }
 
     /// Runs `step` once, right before the next root unwrap: while one thread loads an org key.
@@ -101,7 +109,17 @@ impl KeyService for Interposed {
         if let Some(step) = self.due(Call::Get, name.as_str()) {
             step();
         }
-        self.inner.get(name)
+        let read = self.inner.get(name);
+        let mut after = self.after_get.lock().unwrap();
+        let due = after
+            .as_ref()
+            .is_some_and(|(prefix, _)| name.as_str().starts_with(prefix.as_str()));
+        let step = if due { after.take() } else { None };
+        drop(after);
+        if let Some((_, step)) = step {
+            step();
+        }
+        read
     }
 
     fn get_if_changed(&self, name: &ObjectName, known: Generation) -> Result<Fetched, KeyError> {

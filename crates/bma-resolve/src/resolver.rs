@@ -118,7 +118,13 @@ impl Resolver<'_> {
         }
         let binding = convert::binding(&plain.binding)?;
         let inject = convert::injection(&plain.inject)?;
+        let mut form = None;
         let secret = match (&reference.reference, plain.content) {
+            // A sealed form: its values go to the plan, never through `secret`.
+            (Reference::Bma { .. }, Content::Fields(fields)) => {
+                form = Some(convert::form(fields)?);
+                SecretBytes::new(Vec::new())
+            }
             // Moved into the broker's locked buffer without a copy.
             (Reference::Bma { .. }, Content::Value(value)) => {
                 SecretBytes::new(std::mem::take(&mut *value.into_bytes()))
@@ -148,6 +154,7 @@ impl Resolver<'_> {
             signed_gates: opened.signed_gates,
             extension_keys_sha256: opened.extension_keys_sha256,
             answered_by: 0,
+            form,
         })
     }
 
@@ -207,6 +214,10 @@ impl Resolver<'_> {
         // The adapter is opened with a `bma` reference, so it must be a value: an external
         // adapter is refused there, which bounds the depth at two.
         let token = self.one(input, &adapter, cache, now, depth + 1)?;
+        // An adapter token is one value: a sealed form has none to hand to a vendor CLI.
+        if token.form.is_some() {
+            return Err(Code::SecretReferenceInvalid);
+        }
         // The token goes only where its own sealed binding allows: an adapter item is a value we
         // hold like any other, and any value item of the org could be named as one.
         let endpoints = source.endpoints();

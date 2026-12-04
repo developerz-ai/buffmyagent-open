@@ -166,6 +166,7 @@ impl Injection {
             Injection::Env { .. } => "env",
             Injection::ProxyBasic { .. } => "proxy_basic",
             Injection::Socks5Userpass { .. } => "socks5_userpass",
+            Injection::Rules => "rules",
         }
     }
 }

@@ -20,15 +20,23 @@
 //! store, a manual clock, scripted TLS upstreams). `cargo test -p bma-redteam managed_` runs the
 //! family: every case sits in a module named after its file.
 //!
+//! The sealed credential forms' suite (plan 104, slice 27) is the `form_` family, on the same
+//! harness: a form that lowers the visibility of a secret, rules changed after the values were
+//! typed, a sealed field's placeholder where no rule puts it, the display route as an oracle,
+//! a bound host that echoes every sealed field, and an entry replayed. `cargo test -p bma-redteam
+//! form_` runs it; [`forms`] holds what its cases share.
+//!
 //! Helpers more than one case needs go in a module here, one topic per file.
 
 pub mod answers;
 pub mod canary;
 pub mod envelope_edit;
+pub mod forms;
 pub mod key_store;
 pub mod managed_use;
 pub mod proxies;
 pub mod reconcile;
 pub mod target;
+pub mod tunnel_source;
 
 pub use bma_sidecar::testing;

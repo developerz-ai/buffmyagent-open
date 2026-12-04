@@ -66,6 +66,7 @@ fn the_sidecar_and_the_helper_read_the_same_facts() {
                             list_hash: None,
                             body: Some(BODY),
                             signed_gates: None,
+                            header_names: &[],
                         };
                         let ours = bma_sidecar::gate::facts_of(&input, 42);
                         let mut theirs = bma_daemon::gate::facts_of(&input, 42).unwrap();

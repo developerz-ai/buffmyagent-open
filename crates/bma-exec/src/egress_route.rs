@@ -152,7 +152,9 @@ pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusa
         return Ok(());
     };
     match request.connection.kind {
-        Kind::Http | Kind::McpHttp => Ok(()),
+        // A link dials nothing: whoever holds it moves the bytes from their own address (104/28,
+        // step 7), so the connection's proxy has nothing to carry.
+        Kind::Http | Kind::McpHttp | Kind::S3Presign => Ok(()),
         Kind::Sql if proxy.kind != ProxyKindWire::Socks5 => Err(invalid("proxy.kind")),
         // A known gap: sqlx dials its own socket, so a SOCKS5 tunnel needs a connector seam
         // there first. Until then SQL through a proxy is refused, never sent direct.

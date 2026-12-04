@@ -15,16 +15,19 @@
 //! | [`destroy`](ManagedVault::destroy), [`sweep`](ManagedVault::sweep) | Tombstones, and what nothing names any more: one org for the keeper, every org by one replica per turn ([`sweep_in_turn`](ManagedVault::sweep_in_turn)) |
 //! | [`rotate_org`](ManagedVault::rotate_org) | A new org key, every data key re-wrapped, crash-safe |
 //! | [`regate`](ManagedVault::regate), [`release`](ManagedVault::release) | Signed gate changes, release to a listed extension key |
+//! | [`display`](ManagedVault::display), [`open_for_test`](ManagedVault::open_for_test) | A sealed form's display text (the last 4 characters of a `token`), and the test call's candidate (104/27) |
 //! | [`consume_once`](ManagedVault::consume_once), [`acquire_lease`](ManagedVault::acquire_lease), [`put_tokens`](ManagedVault::put_tokens) | The stores every replica shares |
 //! | [`names`] | The key store objects this crate adds |
 //!
 //! # No route to a value
 //!
-//! No function here returns a secret value to its caller, except three, and none of them gives
-//! it to the app: [`bma_resolve::ManagedKeys::open_managed`] (to the resolver, in this process,
-//! for one call), [`ManagedVault::current_tokens`] (to the OAuth refresh, in this process) and
-//! [`ManagedVault::release`] (as HPKE ciphertext only a listed extension device opens). Every
-//! other answer is ciphertext, an id, a digest or a count. There is no debug or break-glass
+//! No function here returns a secret value to its caller, except four, and none of them gives
+//! it to the app: [`bma_resolve::ManagedKeys::open_managed`] and
+//! [`ManagedVault::open_for_test`] (to the resolver, in this process, for one call),
+//! [`ManagedVault::current_tokens`] (to the OAuth refresh, in this process) and
+//! [`ManagedVault::release`] (as HPKE ciphertext only a listed extension device opens).
+//! [`ManagedVault::display`] answers the last 4 characters of a `token` field of 20 or more, and
+//! nothing else of any value. Every other answer is ciphertext, an id, a digest or a count. There is no debug or break-glass
 //! variant, no `Debug` or error prints a value, and nothing here logs.
 //!
 //! # Blocking
@@ -34,8 +37,12 @@
 
 mod abandon;
 mod activate;
+mod candidate;
 mod destroy;
+mod display;
+mod dk_object;
 mod entry_keys;
+mod form_rules;
 mod gate_classes;
 mod lease;
 mod limiter;
@@ -51,6 +58,7 @@ mod regate;
 mod release;
 mod rotate;
 mod seal;
+mod seal_form;
 mod store;
 mod sweep;
 mod sweep_keys;
@@ -67,8 +75,9 @@ use bma_vault::Random;
 
 pub use abandon::Abandoned;
 pub use activate::{ActivateRequest, ActivePointer};
-pub use destroy::OrgDestroyed;
+pub use destroy::{OrgBudget, OrgDestroyed};
 pub use entry_keys::{EntryKeys, provision_entry_key};
+pub use form_rules::UNUSABLE_RULES;
 pub use gate_classes::{Refused, UNREACHABLE_CLASS, class_can_match};
 pub use lease::Lease;
 pub use limits::{InvalidLimits, Limits};
@@ -77,7 +86,7 @@ pub use names::OnceKind;
 pub use regate::{GateSignature, RegateRequest};
 pub use release::{RELEASE_CTX, ReleaseRequest, release_info};
 pub use rotate::RotateReport;
-pub use seal::{SealRequest, Sealed};
+pub use seal::{SealForm, SealRequest, Sealed};
 pub use sweep::SweepReport;
 pub use tokens::{CurrentTokens, TokenSeal, TokenSlot};
 
@@ -154,7 +163,8 @@ impl ManagedVault {
     ///
     /// # Errors
     ///
-    /// `X_SECRET_SOURCE_UNAVAILABLE`, or `X_SECRET_DECRYPT_FAILED` when it refuses this identity.
+    /// `X_SECRET_SOURCE_UNAVAILABLE` when the root key or the bucket does not answer, or refuses
+    /// this identity.
     pub fn ready(&self) -> Result<(), Code> {
         self.store.0.ready().map_err(|error| error.code())
     }

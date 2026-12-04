@@ -186,3 +186,22 @@ async fn the_canary_reaches_only_the_bound_server() {
     assert!(web_support::reachable_contains(&secret, 6));
     js_sys::Reflect::delete_property(&global, &plant).unwrap();
 }
+
+#[wasm_bindgen_test]
+fn the_setup_pages_host_check_is_the_bindings_parser() {
+    use bma_core_wasm::check_host;
+    for shown in ["api.example.com", "*.example.com", "xn--mnchen-3ya.example"] {
+        assert_eq!(check_host(shown).ok().as_deref(), Some(shown), "{shown}");
+    }
+    // Upper case, a trailing dot, a full-width dot, a bare wildcard, and a label that mixes
+    // Latin and Cyrillic letters (`exаmple` with a Cyrillic `а`, as its A-label).
+    for shown in [
+        "API.example.com",
+        "api.example.com.",
+        "api.exam\u{3002}ple.com",
+        "*",
+        "xn--exmple-4nf.com",
+    ] {
+        assert!(check_host(shown).is_err(), "{shown}");
+    }
+}

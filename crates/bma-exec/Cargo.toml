@@ -50,6 +50,8 @@ rcgen = { workspace = true }
 brotli = { workspace = true }
 jsonschema = { workspace = true }
 proptest = { workspace = true }
+# presign: the log capture of a link (104/28).
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

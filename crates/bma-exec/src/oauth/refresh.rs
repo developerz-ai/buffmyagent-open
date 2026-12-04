@@ -259,5 +259,6 @@ fn resolved(held: &Current, token: &CallToken) -> Result<Resolved, Refusal> {
         signed_gates: token.gates.clone(),
         extension_keys_sha256: Vec::new(),
         answered_by: 0,
+        form: None,
     })
 }

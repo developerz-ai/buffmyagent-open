@@ -188,38 +188,30 @@ fn start(_cwd: &Path, _sandbox: Sandbox, _program: &Path, _rest: &[OsString]) ->
 mod tests {
     use super::*;
 
+    // Absolute paths on this system: a Unix one has no drive on Windows.
+    #[cfg(unix)]
+    const W: &str = "/w";
+    #[cfg(unix)]
+    const SH: &str = "/bin/sh";
+    #[cfg(windows)]
+    const W: &str = r"C:\w";
+    #[cfg(windows)]
+    const SH: &str = r"C:\bin\sh.exe";
+
     fn os(words: &[&str]) -> Vec<OsString> {
         words.iter().map(OsString::from).collect()
     }
 
     #[test]
     fn only_the_exact_shape_parses() {
-        let good = os(&[
-            COMMAND,
-            "--cwd",
-            "/w",
-            "--sandbox",
-            "off",
-            "--",
-            "/bin/sh",
-            "-c",
-            "x",
-        ]);
+        let good = os(&[COMMAND, "--cwd", W, "--sandbox", "off", "--", SH, "-c", "x"]);
         assert!(parse(&good).is_some());
         for bad in [
-            os(&["other", "--cwd", "/w", "--sandbox", "off", "--", "/bin/sh"]),
-            os(&[COMMAND, "--cwd", "w", "--sandbox", "off", "--", "/bin/sh"]),
-            os(&[COMMAND, "--cwd", "/w", "--sandbox", "off", "--", "sh"]),
-            os(&[
-                COMMAND,
-                "--cwd",
-                "/w",
-                "--sandbox",
-                "strict",
-                "--",
-                "/bin/sh",
-            ]),
-            os(&[COMMAND, "--cwd", "/w", "--sandbox", "off", "/bin/sh"]),
+            os(&["other", "--cwd", W, "--sandbox", "off", "--", SH]),
+            os(&[COMMAND, "--cwd", "w", "--sandbox", "off", "--", SH]),
+            os(&[COMMAND, "--cwd", W, "--sandbox", "off", "--", "sh"]),
+            os(&[COMMAND, "--cwd", W, "--sandbox", "strict", "--", SH]),
+            os(&[COMMAND, "--cwd", W, "--sandbox", "off", SH]),
             os(&[COMMAND]),
         ] {
             assert!(parse(&bad).is_none(), "{bad:?}");
@@ -230,15 +222,15 @@ mod tests {
     #[test]
     fn args_round_trip() {
         let built = args(
-            Path::new("/w"),
+            Path::new(W),
             Sandbox::Off,
-            Path::new("/bin/sh"),
+            Path::new(SH),
             &os(&["-c", "true"]),
         );
         let (cwd, sandbox, program, rest) = parse(&built).unwrap();
         assert_eq!(
             (cwd, sandbox, program),
-            (Path::new("/w"), Sandbox::Off, Path::new("/bin/sh"))
+            (Path::new(W), Sandbox::Off, Path::new(SH))
         );
         assert_eq!(rest, os(&["-c", "true"]).as_slice());
     }

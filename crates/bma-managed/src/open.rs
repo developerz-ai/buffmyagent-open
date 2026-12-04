@@ -64,13 +64,14 @@ impl ManagedVault {
             .store
             .get(&data_key_object(address, dk_id)?)?
             .ok_or(Code::SecretDecryptFailed)?;
+        let wrapped = crate::dk_object::decode(&object.bytes)?.wrapped;
         let keys = self.org_keys(address.org)?;
-        match keys.unwrap(address, &object.bytes) {
+        match keys.unwrap(address, wrapped) {
             Ok((key, _)) => Ok(key),
             // A rotation on another replica may have moved the org key since it was cached here:
             // one re-read, only if the object's generation moved.
             Err(code) => match self.newer_org_keys(address.org, &keys)? {
-                Some(newer) => newer.unwrap(address, &object.bytes).map(|(key, _)| key),
+                Some(newer) => newer.unwrap(address, wrapped).map(|(key, _)| key),
                 None => Err(code),
             },
         }
@@ -87,11 +88,16 @@ impl ManagedKeys for ManagedVault {
             secret: item.address.item,
             version: item.address.version,
         };
-        let plain = self.open_plain(&address, &item.ciphertext, false)?;
-        Ok(Opened {
-            signed_gates: plain.signed_gates.clone(),
-            extension_keys_sha256: plain.extension_keys_sha256.clone(),
-            plain: plain.into_item_plain(),
-        })
+        self.open_plain(&address, &item.ciphertext, false)
+            .map(opened)
+    }
+}
+
+/// An opened plaintext as the resolver takes it.
+pub(crate) fn opened(plain: ManagedPlain) -> Opened {
+    Opened {
+        signed_gates: plain.signed_gates.clone(),
+        extension_keys_sha256: plain.extension_keys_sha256.clone(),
+        plain: plain.into_item_plain(),
     }
 }

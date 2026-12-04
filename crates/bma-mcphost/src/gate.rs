@@ -106,6 +106,8 @@ pub fn exec_request(org: OrgId, call: &CallBody) -> ExecRequest {
             ports: Vec::new(),
             open: false,
             secret: None,
+            s3: None,
+            fields: std::collections::BTreeMap::new(),
         },
         items: Vec::new(),
         request: Value::Null,
@@ -170,6 +172,7 @@ pub fn gate_input<'a>(
         list_hash: None,
         // The helper's secrets are private items: its gate reads its own trust files (104/25).
         signed_gates: None,
+        header_names: &[],
     }
 }
 

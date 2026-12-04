@@ -127,6 +127,8 @@ pub mod opaque {
         Http(HttpRequest),
         /// `sql`.
         Sql(SqlRequest),
+        /// `s3_presign`.
+        S3Presign(crate::presign_message::PresignRequest),
     }
 }
 

@@ -104,8 +104,19 @@ pub(crate) fn needles(
     fields: &Fields,
     extra: &[Zeroizing<Vec<u8>>],
 ) -> Result<(Needles, Vec<Warning>), Code> {
+    let (sealed, forms) = forms(fields, extra);
+    let forms: Vec<&[u8]> = forms.iter().map(|form| form.as_slice()).collect();
+    Needles::build(&sealed, &forms)
+}
+
+/// The sealed fields, and the other forms a call's needles hold: `extra`, and each line of
+/// [`MIN_LINE_NEEDLE`] bytes or more of a multi-line field.
+pub(crate) fn forms<'f>(
+    fields: &'f Fields,
+    extra: &[Zeroizing<Vec<u8>>],
+) -> (Vec<&'f SecretBytes>, Vec<Zeroizing<Vec<u8>>>) {
     let sealed: Vec<&SecretBytes> = fields.sealed_values().map(|(_, value)| value).collect();
-    let mut forms: Vec<&[u8]> = extra.iter().map(|value| value.as_slice()).collect();
+    let mut forms: Vec<Zeroizing<Vec<u8>>> = extra.to_vec();
     for value in &sealed {
         let bytes = value.expose();
         if bytes.contains(&b'\n') {
@@ -113,9 +124,42 @@ pub(crate) fn needles(
                 bytes
                     .split(|b| *b == b'\n')
                     .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-                    .filter(|line| line.len() >= MIN_LINE_NEEDLE),
+                    .filter(|line| line.len() >= MIN_LINE_NEEDLE)
+                    .map(|line| Zeroizing::new(line.to_vec())),
             );
         }
     }
-    Needles::build(&sealed, &forms)
+    (sealed, forms)
+}
+
+/// The SigV4 headers of `request`, signed with the plan's key fields.
+pub(crate) fn sigv4_sign(
+    login: &super::Sigv4Login<'_>,
+    request: &crate::sigv4::Request<'_>,
+) -> Result<Vec<(String, String)>, Code> {
+    let bytes = |value: &FieldValue<'_>| -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(match value {
+            FieldValue::Sealed(value) => value.expose().to_vec(),
+            FieldValue::Agent(value) => value.as_bytes().to_vec(),
+        })
+    };
+    let text = |bytes: &[u8]| -> Result<Zeroizing<String>, Code> {
+        std::str::from_utf8(bytes)
+            .map(|text| Zeroizing::new(text.to_owned()))
+            .map_err(|_| Code::SecretFormatUnsupported)
+    };
+    let access_key_id = text(&bytes(&login.access_key_id))?;
+    let session_token = login
+        .session_token
+        .as_ref()
+        .map(|token| text(&bytes(token)))
+        .transpose()?;
+    crate::sigv4::sign(
+        request,
+        &crate::sigv4::Keys {
+            access_key_id: &access_key_id,
+            secret_access_key: login.secret_access_key.expose(),
+            session_token: session_token.as_deref().map(String::as_str),
+        },
+    )
 }

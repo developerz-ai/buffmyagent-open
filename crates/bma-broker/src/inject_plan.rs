@@ -16,6 +16,7 @@
 //! port, so no rule can change where the request goes.
 
 mod fields;
+mod hop;
 mod parts;
 mod place;
 mod position;
@@ -30,7 +31,7 @@ pub use fields::{FieldValue, Fields, MAX_NAME, is_name};
 pub use parts::{QueryPair, RequestBody, RequestParts};
 pub use position::Position;
 pub use render::MIN_LINE_NEEDLE;
-pub use rule::{InjectRule, SIGV4_HEADERS};
+pub use rule::{InjectRule, SIGV4_HEADERS, reserved_headers};
 pub use template::{MAX_TEMPLATE, Piece, Template};
 
 pub(crate) use parts::{essence, form_pairs, percent_decode};
@@ -223,6 +224,12 @@ impl<'f> InjectPlan<'f> {
     /// codes. A sealed value under [`crate::MIN_SECRET`] bytes is [`Code::SecretValueInvalid`].
     pub fn needles(&self) -> Result<(Needles, Vec<Warning>), Refusal> {
         render::needles(self.fields, &self.extra).map_err(Refusal::from)
+    }
+
+    /// What [`Self::needles`] is built from: the sealed fields, and every other form to scrub.
+    /// For a caller that builds the matcher itself, beside another secret's forms (`scrub.rs`).
+    pub(crate) fn scrub_forms(&self) -> (Vec<&'f SecretBytes>, Vec<Zeroizing<Vec<u8>>>) {
+        render::forms(self.fields, &self.extra)
     }
 
     /// The headers the plan writes, lowercase (SigV4's included): the caller's copies are

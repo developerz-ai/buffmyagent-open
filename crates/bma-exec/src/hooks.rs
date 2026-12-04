@@ -47,6 +47,10 @@ pub struct GateInput<'a> {
     /// a private item, and for a managed one sealed without them. The sidecar's gate enforces
     /// them; a helper's gate reads its own trust files instead.
     pub signed_gates: Option<&'a SignedGates>,
+    /// The names of the caller's headers about to be sent, lowercase, never a value (`http`,
+    /// `mcp_http`; empty for SQL). A gate reads them for what a header can change about a call:
+    /// `x-http-method-override` turns a `POST` into a `DELETE` on many servers.
+    pub header_names: &'a [String],
 }
 
 /// What the gate decided when it lets a call pass.

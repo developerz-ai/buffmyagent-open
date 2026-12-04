@@ -69,6 +69,7 @@ impl ManagedVault {
     /// the active version; `X_SECRET_VALUE_INVALID` for a key off the curve or a call id that is
     /// not a segment; `X_BROKER_REQUEST_REPLAYED` for a call id released before.
     pub fn release(&self, request: &ReleaseRequest<'_>) -> Result<Vec<u8>, Code> {
+        crate::names::not_custody(request.address.secret)?;
         let device = check_public_key(request.device_public_key)?;
         let info = release_info(&request.address, request.call_id)?;
         let plain = self.open_plain(&request.address, request.envelope, true)?;
@@ -82,6 +83,10 @@ impl ManagedVault {
         if guarded || !listed || plain.signed_gates.is_some() {
             return Err(Code::SecretNotGranted);
         }
+        // The release format carries one value: a sealed form is never released.
+        let ManagedContent::Value(value) = &plain.content else {
+            return Err(Code::SecretNotGranted);
+        };
         let now = self.now();
         self.consume_once(
             request.address.org,
@@ -89,7 +94,6 @@ impl ManagedVault {
             request.call_id,
             now.saturating_add(self.limits.once_max_ttl_secs),
         )?;
-        let ManagedContent::Value(value) = &plain.content;
         let (enc, sealed) =
             self.random(|random| hpke::seal(&device, &info, &[], value.expose(), random))?;
         Ok([&[FORMAT_MANAGED, SUITE_V1][..], &enc, &sealed].concat())

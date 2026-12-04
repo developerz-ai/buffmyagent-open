@@ -150,3 +150,30 @@ async fn past_the_body_byte_budget_a_call_is_busy() {
         answer(send(addr, "POST", "/v1/classify/sql", padded.len(), &padded).await).await;
     assert_eq!(status, 200, "the bytes come back when the call ends");
 }
+
+/// A refusal sent before the request body was read still reaches the client whole: the sidecar
+/// closes lingering, so the unread body does not reset the connection under the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_before_the_body_was_read_arrives_whole() {
+    let addr = start(Limits {
+        max_in_flight: 1,
+        body_timeout: Duration::from_secs(30),
+        ..Limits::default()
+    })
+    .await;
+    // Holds the one permit: its body never arrives.
+    let held = send(addr, "POST", "/v1/classify/sql", 100, b"{").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    // 32 KiB the sidecar refuses without reading; every round must get the whole answer.
+    let big = vec![b' '; 32 * 1024];
+    for _ in 0..50 {
+        let stream = send(addr, "POST", "/v1/classify/sql", big.len(), &big).await;
+        let (status, body) = answer(stream).await;
+        assert_eq!(status, 503);
+        assert_eq!(
+            body,
+            serde_json::json!({ "code": "X_HELPER_BUSY", "cause": "in flight" })
+        );
+    }
+    drop(held);
+}

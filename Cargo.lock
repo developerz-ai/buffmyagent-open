@@ -559,6 +559,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "icu_properties",
  "idna",
  "proptest",
  "psl",
@@ -800,6 +801,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "tracing-subscriber",
  "zeroize",
 ]
 
@@ -876,6 +878,7 @@ dependencies = [
  "aes-gcm",
  "base64 0.23.1",
  "bma-broker",
+ "bma-keysvc",
  "bma-types",
  "bytes",
  "getrandom 0.4.3",
@@ -896,6 +899,7 @@ dependencies = [
 name = "bma-managed"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "bma-approval",
  "bma-canon",
  "bma-keysvc",
@@ -904,6 +908,7 @@ dependencies = [
  "bma-types",
  "bma-vault",
  "p256",
+ "serde_json",
  "tempfile",
  "thiserror",
  "zeroize",
@@ -1194,6 +1199,7 @@ dependencies = [
  "proptest",
  "serde_json",
  "sha2 0.11.3",
+ "unicode-general-category",
  "unicode-normalization",
  "wasm-bindgen",
  "wasm-bindgen-test",

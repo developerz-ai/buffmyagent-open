@@ -14,6 +14,8 @@
 //! | [`batch`], [`batch_message`], [`batch_record`], [`pointer`] | `exec.batch`: steps, fills, resume | 19 |
 //! | [`egress`] | `egress.mode` and the connection's own proxy | 20 |
 //! | [`capability`] | The request-level check against the place's capability set | 104/23 |
+//! | [`presign`], [`presign_message`] | `s3_presign`: a signed link to one object, nothing dialled | 104/28 |
+//! | [`form`] | A sealed credential form at call time: plain values admitted, placeholders checked and filled | 104/27 |
 //!
 //! The browser build (wasm32) compiles only the wire messages, `check`'s pure functions and
 //! [`capability`]: the WebAssembly core (`bma-core-wasm`) parses and answers the same messages.
@@ -28,7 +30,10 @@ pub mod capability;
 pub mod check;
 pub mod egress;
 mod flags;
+pub mod form;
 pub mod message;
+mod message_sql;
+pub mod presign_message;
 pub mod result;
 pub mod schema;
 mod status;
@@ -85,6 +90,8 @@ pub mod pointer;
 mod pointer_url;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pools;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod presign;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod secret;
 #[cfg(not(target_arch = "wasm32"))]

@@ -154,9 +154,14 @@ impl Home {
             HOMES.fetch_add(1, Ordering::Relaxed)
         );
         let path = scratch.join(name);
-        let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        let builder = {
+            let mut builder = std::fs::DirBuilder::new();
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder
+        };
+        #[cfg(not(unix))]
+        let builder = std::fs::DirBuilder::new();
         // `create`, not `create_all`: an existing path (or a planted link) is refused.
         builder
             .create(&path)

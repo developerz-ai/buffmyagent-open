@@ -16,7 +16,7 @@ mod storage;
 mod text;
 mod token;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use zeroize::Zeroizing;
 
@@ -29,12 +29,12 @@ pub use self::http::{
 pub use self::text::unix_seconds;
 pub use self::token::{REFRESH_MARGIN, SCOPE, STS_URL};
 
-use crate::KeyService;
 use crate::error::KeyError;
 use crate::name::ObjectName;
 use crate::types::{
     Clock, DeleteIf, Fetched, Generation, ListPage, Object, Precondition, RootVersion, Wrapped,
 };
+use crate::{KeyService, READY_OBJECT};
 use config::{config_valid, key_path};
 use token::TokenSource;
 
@@ -47,7 +47,15 @@ pub struct GcpKeyService {
     key_suffix: String,
     bucket: String,
     object_prefix: String,
+    clock: Clock,
+    /// The primary version an encrypt answer last named, and when.
+    root: Mutex<Option<(RootVersion, u64)>>,
 }
+
+/// How long the primary root version is reused, in seconds. Asking is a KMS encrypt, and every
+/// org key load asks (the lazy root re-wrap check): cached, a load costs its unwraps only. A new
+/// primary version is seen a minute late at most, and re-wrapping under it is lazy anyway.
+pub const ROOT_REUSE_SECS: u64 = 60;
 
 impl GcpKeyService {
     /// The adapter over `http`. Names that do not fit the APIs' own rules (a bucket name
@@ -65,8 +73,10 @@ impl GcpKeyService {
                 config.audience,
                 config.token_file,
                 config.impersonate,
-                clock,
+                clock.clone(),
             ),
+            clock,
+            root: Mutex::new(None),
             key_path,
             key_suffix,
             bucket: config.bucket,
@@ -103,7 +113,12 @@ impl GcpKeyService {
 
 impl KeyService for GcpKeyService {
     fn wrap(&self, plaintext: &[u8], aad: &[u8]) -> Result<Wrapped, KeyError> {
-        kms::encrypt(self, plaintext, aad)
+        let wrapped = kms::encrypt(self, plaintext, aad)?;
+        // Every encrypt answer names the primary version: remembered for `current_root`.
+        if let Ok(mut root) = self.root.lock() {
+            *root = Some((wrapped.root_version, (self.clock)()));
+        }
+        Ok(wrapped)
     }
 
     fn unwrap(&self, wrapped: &Wrapped, aad: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyError> {
@@ -111,7 +126,16 @@ impl KeyService for GcpKeyService {
     }
 
     fn current_root(&self) -> Result<RootVersion, KeyError> {
-        kms::current(self)
+        let now = (self.clock)();
+        let known = self.root.lock().ok().and_then(|root| *root);
+        match known {
+            Some((version, at)) if now < at.saturating_add(ROOT_REUSE_SECS) && at <= now => {
+                Ok(version)
+            }
+            _ => self
+                .wrap(kms::PROBE, kms::PROBE)
+                .map(|wrapped| wrapped.root_version),
+        }
     }
 
     fn get(&self, name: &ObjectName) -> Result<Option<Object>, KeyError> {
@@ -148,6 +172,10 @@ impl KeyService for GcpKeyService {
     }
 
     fn ready(&self) -> Result<(), KeyError> {
-        kms::current(self).map(drop)
+        // Asked every time: readiness is about now. The sidecar reuses one answer for 5 s.
+        self.wrap(kms::PROBE, kms::PROBE)?;
+        // The bucket too: a replica whose bucket is gone or denied is not ready.
+        let probe = ObjectName::new(READY_OBJECT).map_err(|_| KeyError::Invalid)?;
+        storage::read(self, &probe, None).map(drop)
     }
 }

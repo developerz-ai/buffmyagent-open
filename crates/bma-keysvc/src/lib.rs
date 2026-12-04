@@ -6,8 +6,9 @@
 //! `dk/<org>/<secret>/<version>/<dk id>`, active pointers `active/<org>/<secret>`, consumed entry
 //! nonces `consumed/<org>/<nonce>`). [`KeyService`] is both, behind one trait:
 //!
-//! - [`fake::FakeKeyService`]: file-backed, for development, tests and the red-team suite. Two
-//!   instances over one directory, in one process or two, agree.
+//! - `fake::FakeKeyService`: file-backed, for development, tests and the red-team suite. Two
+//!   instances over one directory, in one process or two, agree. Compiled only with the `fake`
+//!   feature, which no release build turns on: its root key sits on the local disk.
 //! - [`gcp::GcpKeyService`]: Google Cloud KMS (an HSM key) and Cloud Storage, reached through
 //!   `bma-broker` with a workload identity federation token.
 //!
@@ -17,6 +18,7 @@
 //! (`tokio::task::spawn_blocking`), never from an async worker thread.
 
 mod error;
+#[cfg(feature = "fake")]
 pub mod fake;
 pub mod gcp;
 mod name;
@@ -33,6 +35,9 @@ pub use types::{
 
 /// The most objects one [`KeyService::list_page`] call answers (Cloud Storage's own maximum).
 pub const MAX_PAGE: usize = 1000;
+/// The object [`KeyService::ready`] reads from the bucket: the lease the vault's sweep rewrites
+/// every minute. Missing counts as ready; a refusal or no answer does not.
+pub const READY_OBJECT: &str = "locks/sweep";
 /// The most objects [`KeyService::list`] collects. A prefix that may hold more is read page by
 /// page with [`KeyService::list_page`].
 pub const MAX_LIST: usize = 10_000;
@@ -100,6 +105,7 @@ pub trait KeyService: Send + Sync {
         }
     }
 
-    /// A cheap check for `/readyz`: the service answers for this identity.
+    /// A cheap check for `/readyz`: the root key and the bucket both answer for this identity
+    /// (one wrap of a fixed probe, one read of [`READY_OBJECT`]).
     fn ready(&self) -> Result<(), KeyError>;
 }

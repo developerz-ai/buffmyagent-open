@@ -11,9 +11,19 @@
 //! `processed` is how many secrets this call went through (for a list: the first that many of
 //! `secrets`), `destroyed` how many of those had an active version. `complete: false` means the
 //! budget ran out, or (for a list) a secret after the first failed: the caller sends the rest
-//! again, and reads the refusal then if it is still there. For an org, `next` goes back as
-//! `after`, and the org's key is deleted only by the call that answers `complete: true`. Every
-//! step is idempotent, so sending more than the rest is harmless.
+//! again, and reads the refusal then if it is still there. Every step is idempotent, so sending
+//! more than the rest is harmless.
+//!
+//! The budget is asked before every unit of work, down to one delete, so a secret or an org
+//! with a great many key objects does not outlast it: a secret whose deletes were cut short is
+//! destroyed already (nothing opens it), is not counted in `processed`, and is finished by the
+//! same call again.
+//!
+//! For an org, `next` goes back as `after`. It only says where the tombstoning goes on: it is
+//! the caller's string when it comes back, and the vault concludes nothing from it. The org's
+//! keys are deleted only by a call that itself walked every pointer of the org from the first
+//! and found each one destroyed (`bma_managed`, `destroy.rs`), inside a budget of its own
+//! ([`DELETE_BUDGET`]), so a call answers within [`BUDGET`] plus one key store call.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,7 +31,7 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::extract::State;
 use axum::response::Response;
-use bma_managed::ManagedVault;
+use bma_managed::{ManagedVault, OrgBudget};
 use bma_types::{Code, ItemId, OrgId};
 use serde::Serialize;
 
@@ -32,6 +42,9 @@ use crate::http::AppState;
 pub const DESTROY_MAX: usize = 1000;
 /// How long one `destroy` works before it answers what it did.
 pub const BUDGET: Duration = Duration::from_secs(20);
+/// The part of [`BUDGET`] an org deletion keeps for deleting key objects, counted from when its
+/// tombstoning is through. The tombstoning has the rest.
+pub const DELETE_BUDGET: Duration = Duration::from_secs(8);
 
 /// What one call did.
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -63,8 +76,14 @@ pub fn destroy_listed(
         if processed > 0 && !in_time() {
             break;
         }
-        match vault.destroy(org, *secret) {
-            Ok(was_active) => destroyed += u64::from(was_active),
+        match vault.destroy_while(org, *secret, in_time) {
+            Ok((was_active, done)) => {
+                destroyed += u64::from(was_active);
+                if !done {
+                    // Destroyed, its key objects not all deleted: sent again, it is finished.
+                    break;
+                }
+            }
             Err(code) if processed == 0 => return Err(code),
             Err(_) => break,
         }
@@ -85,7 +104,18 @@ pub async fn route(State(state): State<Arc<AppState>>, body: Body) -> Response {
         let in_time = || started.elapsed() < BUDGET;
         match (input.secrets, input.org_deleted, input.after) {
             (None, true, after) => {
-                let done = vault.destroy_org(input.org, after.as_deref(), &in_time)?;
+                let tombstoning = || started.elapsed() < BUDGET - DELETE_BUDGET;
+                let deleting_since = std::cell::Cell::new(None::<Instant>);
+                let deleting = || {
+                    let since = deleting_since.get().unwrap_or_else(Instant::now);
+                    deleting_since.set(Some(since));
+                    since.elapsed() < DELETE_BUDGET
+                };
+                let budget = OrgBudget {
+                    tombstone: &tombstoning,
+                    delete: &deleting,
+                };
+                let done = vault.destroy_org(input.org, after.as_deref(), budget)?;
                 Ok(Destroyed {
                     destroyed: done.destroyed,
                     processed: done.secrets,
@@ -93,9 +123,7 @@ pub async fn route(State(state): State<Arc<AppState>>, body: Body) -> Response {
                     next: done.next,
                 })
             }
-            (Some(secrets), false, None) if secrets.len() <= DESTROY_MAX => {
-                destroy_listed(vault, input.org, &secrets, &in_time)
-            }
+            (Some(secrets), false, None) => destroy_listed(vault, input.org, &secrets, &in_time),
             _ => Err(Code::BrokerRequestInvalid),
         }
     };

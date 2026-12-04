@@ -1,5 +1,10 @@
-//! The refresh lease every replica shares (plan 104 slice 25, step 7): `locks/<org>/<name>` in
-//! the key store, taken by one holder at a time, so a rotating refresh token is spent once.
+//! The refresh lease every replica shares (plan 104 slice 25, step 7): `locks/<org>/oauth-<id>`
+//! in the key store, taken by one holder at a time, so a rotating refresh token is spent once.
+//!
+//! `<id>` is the token set's slot id of generation 0 ([`crate::custody::slot`]): a hash over the
+//! org, the connection and the reference name. Two connections of one org that use the same
+//! reference name are two token sets and take two leases; named by the reference name alone,
+//! they waited on each other, and a crashed holder blocked the other connection for 90 s.
 //!
 //! The lease lives [`LEASE_SECS`], longer than a refresh may take, so a holder that crashed frees
 //! it by itself. Nothing but the order of refreshes rests on it: a token set is stored by a
@@ -17,6 +22,16 @@ use bma_types::Code;
 pub const LEASE_SECS: u64 = 90;
 /// The pause between two tries while another replica holds the lease.
 pub const RETRY: Duration = Duration::from_millis(100);
+
+/// The lease name of `key`'s token set, one object-name segment. The `oauth-` prefix keeps it
+/// apart from the vault's own leases of the org (`rotate`).
+///
+/// # Errors
+///
+/// `X_SECRET_REFERENCE_INVALID` for a reference name that is not one segment.
+pub fn lease_name(key: &TokenKey) -> Result<String, Code> {
+    Ok(format!("oauth-{}", crate::custody::slot(key, 0)?.secret()))
+}
 
 /// The executor's refresh lease on the managed vault.
 pub struct ManagedLease {
@@ -57,7 +72,8 @@ impl RefreshLease for ManagedLease {
         Box::pin(async move {
             let until = Instant::now() + wait;
             loop {
-                let (vault, org, name) = (self.vault.clone(), key.org, key.name.clone());
+                let name = lease_name(key)?;
+                let (vault, org) = (self.vault.clone(), key.org);
                 let taken = tokio::task::spawn_blocking(move || {
                     vault.acquire_lease(org, &name, LEASE_SECS)
                 })
@@ -72,5 +88,36 @@ impl RefreshLease for ManagedLease {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bma_types::{ConnectionId, OrgId};
+
+    /// Review round 2 (B9): the lease is the token set's, not the reference name's.
+    #[test]
+    fn two_connections_with_one_reference_name_take_two_leases() {
+        let key = |connection: u128, name: &str| TokenKey {
+            org: OrgId::from_u128(1),
+            connection: ConnectionId::from_u128(connection),
+            name: name.to_owned(),
+        };
+        let first = lease_name(&key(1, "github")).unwrap_or_default();
+        assert_eq!(lease_name(&key(1, "github")).unwrap_or_default(), first);
+        assert_ne!(lease_name(&key(2, "github")).unwrap_or_default(), first);
+        assert_ne!(lease_name(&key(1, "gitlab")).unwrap_or_default(), first);
+        // One object-name segment, apart from the vault's own lease of the org.
+        assert!(first.starts_with("oauth-") && first.len() == 42);
+        assert!(
+            first
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        );
+        assert_eq!(
+            lease_name(&key(1, "a/b")).err(),
+            Some(Code::SecretReferenceInvalid)
+        );
     }
 }

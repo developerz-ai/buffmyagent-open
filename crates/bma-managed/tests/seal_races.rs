@@ -141,10 +141,10 @@ fn the_loser_of_an_activation_whose_candidate_the_winner_retired_reads_a_conflic
 fn a_token_read_follows_a_refresh_that_deleted_the_envelope_it_was_about_to_fetch() {
     let dir = tempfile::tempdir().unwrap();
     let world = Arc::new(World::open(dir.path()));
-    let slot = TokenSlot {
-        org: address(1, 0, 1).org,
-        secret: address(1, 7, 1).secret,
-    };
+    let slot = TokenSlot::from_digest(
+        address(1, 0, 1).org,
+        address(1, 7, 1).secret.as_u128().to_be_bytes(),
+    );
     assert_eq!(
         world.a.vault.put_tokens(slot, None, tokens(b"token-set-1")),
         Ok(1)

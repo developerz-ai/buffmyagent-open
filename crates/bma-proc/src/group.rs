@@ -28,14 +28,18 @@
 //! Other Unix systems have no `/proc`: the group is signalled with `kill(-pgid)` and a survivor
 //! is counted when the group still answers (owner-blocked: macOS).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(target_os = "linux")]
+use std::collections::HashSet;
 
 use crate::signal::send;
 pub(crate) use crate::signal::{Member, Sig};
 
 /// Members a record or a tracker keeps at most: a fork bomb cannot grow them without bound.
+#[cfg(target_os = "linux")]
 pub(crate) const RECORDED_MAX: usize = 4096;
 /// Distinct members a tracker remembers having counted; past it, `stopped` stops growing.
+#[cfg(target_os = "linux")]
 const COUNTED_MAX: usize = 65_536;
 /// How many freeze passes a kill makes before it signals what it has.
 const FREEZE_PASSES: usize = 512;
@@ -46,11 +50,13 @@ pub(crate) struct Tracker {
     leader: Option<Member>,
     /// The leader's start: no member started before it.
     floor: u64,
-    /// Members found, alive or a zombie at the last scan, with their start times.
+    /// Members found, alive or a zombie at the last scan, with their start times (`/proc`).
+    #[cfg(target_os = "linux")]
     seen: HashMap<i32, u64>,
     /// Distinct members ever found.
     ever: usize,
     /// Every member counted in `ever`, once each.
+    #[cfg(target_os = "linux")]
     counted: HashSet<(i32, u64)>,
     session_open: bool,
     leader_reaped: bool,
@@ -77,7 +83,9 @@ impl Tracker {
             leader,
             floor,
             ever: seen.len(),
+            #[cfg(target_os = "linux")]
             counted: seen.iter().map(|(pid, start)| (*pid, *start)).collect(),
+            #[cfg(target_os = "linux")]
             seen,
             // Without its leader, a session id proves nothing: it may be reused.
             session_open: leader.is_some(),
@@ -102,6 +110,7 @@ impl Tracker {
     }
 
     /// The helper sent the leader its `SIGKILL`.
+    #[cfg(target_os = "linux")]
     pub(crate) fn leader_killed(&self) -> bool {
         self.leader_killed
     }
@@ -112,6 +121,7 @@ impl Tracker {
     }
 
     /// The members recorded now, at most [`RECORDED_MAX`].
+    #[cfg(target_os = "linux")]
     pub(crate) fn recorded(&self) -> Vec<(i32, u64)> {
         let mut out: Vec<(i32, u64)> = self.seen.iter().map(|(p, s)| (*p, *s)).collect();
         out.sort_unstable();

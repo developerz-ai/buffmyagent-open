@@ -45,6 +45,11 @@ pub(super) fn check(spec: &PresignSpec<'_>, keys: &Keys<'_>) -> Result<Checked, 
     {
         return Err(Code::SecretFormatUnsupported.into());
     }
+    object(spec)
+}
+
+/// Every limit that reads only the spec (its region aside): the object's host and path.
+pub(super) fn object(spec: &PresignSpec<'_>) -> Result<Checked, Refusal> {
     seconds(spec)?;
     upload(spec)?;
     if let Some(name) = spec.download_name {

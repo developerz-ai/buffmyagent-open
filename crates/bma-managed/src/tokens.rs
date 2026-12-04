@@ -25,13 +25,39 @@ use crate::activate::ActivateRequest;
 use crate::names::{token_envelope_object, token_envelope_prefix, version_of};
 use crate::store::Put;
 
-/// Which token set: the org and the secret id its reference names.
+/// Which token set: the org and the managed secret that holds it. The secret id is always in
+/// the custody id space ([`crate::names::is_custody_id`]), which the vault's routes refuse: the
+/// app can compute a slot's id, and may not seal, activate, abandon or destroy over it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TokenSlot {
+    org: OrgId,
+    secret: ItemId,
+}
+
+impl TokenSlot {
+    /// The slot of `org` whose id is `digest` with the UUID version (8) and variant bits set: the
+    /// caller hashes what names the token set (the sidecar's `custody.rs`).
+    #[must_use]
+    pub fn from_digest(org: OrgId, mut digest: [u8; 16]) -> Self {
+        digest[6] = (digest[6] & 0x0f) | 0x80;
+        digest[8] = (digest[8] & 0x3f) | 0x80;
+        Self {
+            org,
+            secret: ItemId::from_u128(u128::from_be_bytes(digest)),
+        }
+    }
+
     /// The org.
-    pub org: OrgId,
-    /// The secret.
-    pub secret: ItemId,
+    #[must_use]
+    pub fn org(&self) -> OrgId {
+        self.org
+    }
+
+    /// The managed secret that holds the token set.
+    #[must_use]
+    pub fn secret(&self) -> ItemId {
+        self.secret
+    }
 }
 
 /// A token set to seal. Holds secrets: zeroized on drop, no `Debug`, no `Clone`.
@@ -104,7 +130,7 @@ impl ManagedVault {
                 bma_keysvc::Precondition::CreateOnly,
             )
             .and_then(|stored| match stored {
-                Put::Done(_) => self.activate(&ActivateRequest {
+                Put::Done(_) => self.activate_candidate(&ActivateRequest {
                     address,
                     dk_id: sealed.dk_id,
                     envelope: &sealed.envelope,
@@ -166,7 +192,10 @@ impl ManagedVault {
             };
             match self.open_plain(&address, &envelope.bytes, true) {
                 Ok(plain) => {
-                    let ManagedContent::Value(value) = plain.content;
+                    // A token set is one value: the sidecar sealed it itself.
+                    let ManagedContent::Value(value) = plain.content else {
+                        return Err(Code::SecretFormatUnsupported);
+                    };
                     return Ok(Some(CurrentTokens {
                         version: pointer.version,
                         value: value.into_bytes(),
@@ -185,6 +214,7 @@ impl ManagedVault {
     ///
     /// As [`Self::destroy`].
     pub fn forget_tokens(&self, slot: TokenSlot) -> Result<bool, Code> {
-        self.destroy(slot.org, slot.secret)
+        self.destroy_any(slot.org, slot.secret, &|| true)
+            .map(|(was_active, _)| was_active)
     }
 }

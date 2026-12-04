@@ -19,8 +19,9 @@ pub use crate::fetched::Fetched;
 use crate::pool::{HttpPool, HttpScope};
 use crate::profile::Profile;
 use crate::proxy::ProxyHop;
-use crate::redact::{Redactor, needles_for};
+use crate::redact::Redactor;
 use crate::resolve::Resolve;
+use crate::scrub::{PreparedScrub, needles_of_call};
 use crate::taint::TaintFacts;
 use crate::transport::{Head, drive, scrub_refusal};
 
@@ -41,7 +42,16 @@ impl Broker {
     /// Runs `call` on connections of its own, one per hop. A refusal's cause and meta are
     /// scrubbed like the response.
     pub async fn fetch(&self, call: Call<'_>) -> Result<Fetched, Refusal> {
-        self.run(None, call, None).await
+        self.run(None, call, None, None).await
+    }
+
+    /// [`Self::fetch`] with needles built once for the call's credential (else not used).
+    pub async fn fetch_prepared(
+        &self,
+        call: Call<'_>,
+        scrub: &PreparedScrub,
+    ) -> Result<Fetched, Refusal> {
+        self.run(None, call, None, Some(scrub)).await
     }
 
     /// Runs `call`, every hop through `proxy` when there is one (104/20), on connections of its
@@ -51,7 +61,7 @@ impl Broker {
         call: Call<'_>,
         proxy: Option<&ProxyHop<'_>>,
     ) -> Result<Fetched, Refusal> {
-        self.run(None, call, proxy).await
+        self.run(None, call, proxy, None).await
     }
 
     /// Runs `call` on connections of `pool` keyed by `scope` (slice 19): a connection is reused
@@ -66,7 +76,7 @@ impl Broker {
         call: Call<'_>,
         proxy: Option<&ProxyHop<'_>>,
     ) -> Result<Fetched, Refusal> {
-        self.run(Some((pool, scope)), call, proxy).await
+        self.run(Some((pool, scope)), call, proxy, None).await
     }
 
     async fn run(
@@ -74,11 +84,10 @@ impl Broker {
         pooling: Pooling<'_>,
         call: Call<'_>,
         proxy: Option<&ProxyHop<'_>>,
+        prepared: Option<&PreparedScrub>,
     ) -> Result<Fetched, Refusal> {
-        let login = proxy
-            .and_then(ProxyHop::login)
-            .map(|login| (login.secret, login.pair()));
-        let (needles, mut warnings) = needles_for(call.credential, login)?;
+        let (needles, mut warnings) =
+            needles_of_call((call.credential, call.plan), proxy, prepared).await?;
         let set = self.profile.capabilities();
         let limits = set.clamp(call.limits);
         let deadline = Instant::now() + limits.deadline;

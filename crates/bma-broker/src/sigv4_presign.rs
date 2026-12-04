@@ -17,12 +17,14 @@ use std::fmt;
 
 use zeroize::Zeroizing;
 
-use crate::Refusal;
 use crate::sigv4::{ALGORITHM, Keys, UNSIGNED, encode, hmac, timestamp};
 pub use limits::{MAX_KEY_BYTES, MAX_PUT_BYTES, MAX_SHARE_SECONDS, MAX_TRANSFER_SECONDS};
 
 use bma_types::Code;
 use sha2::{Digest, Sha256};
+
+use crate::inject::{Injection, aws_value};
+use crate::{Refusal, SecretBytes};
 
 /// The methods a link may carry. `DELETE`, multipart and bucket calls are not representable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +131,47 @@ impl fmt::Debug for Presigned {
             .field("headers", &self.headers_to_send.len())
             .finish()
     }
+}
+
+/// The object's URL without a signature, `https://<authority><path>`, once every limit that
+/// reads only `spec` passed (all but the region; [`presign`] runs them again). The executor
+/// admits this URL against the sealed binding before it resolves or signs anything.
+///
+/// # Errors
+///
+/// The refusal of the first limit `spec` breaks.
+pub fn object_url(spec: &PresignSpec<'_>) -> Result<String, Refusal> {
+    let checked = limits::object(spec)?;
+    Ok(format!("https://{}{}", checked.authority, checked.path))
+}
+
+/// [`presign`] with a sealed credential: `injection` must be `aws_sigv4` with service `s3`, and
+/// its value the JCS `{access_key_id, secret_access_key}` that injection holds. The region is the
+/// sealed one; `spec.region` is not read. One sealed item thus serves a brokered `exec` to the
+/// store and a link to one of its objects.
+///
+/// # Errors
+///
+/// `X_SECRET_FORMAT_UNSUPPORTED` for another injection, service or value, or [`presign`]'s.
+pub fn presign_sealed(
+    spec: &PresignSpec<'_>,
+    injection: &Injection,
+    secret: &SecretBytes,
+    now_unix: u64,
+) -> Result<Presigned, Refusal> {
+    let Injection::AwsSigv4 { region, service } = injection else {
+        return Err(Code::SecretFormatUnsupported.into());
+    };
+    if service != "s3" {
+        return Err(Code::SecretFormatUnsupported.into());
+    }
+    let value = aws_value(secret)?;
+    let keys = Keys {
+        access_key_id: &value.access_key_id,
+        secret_access_key: value.secret_access_key.as_bytes(),
+        session_token: value.session_token.as_ref().map(|token| token.as_str()),
+    };
+    presign(&PresignSpec { region, ..*spec }, &keys, now_unix)
 }
 
 /// Signs `spec` at `now_unix`, the executor's clock. `keys.session_token` must be `None`.

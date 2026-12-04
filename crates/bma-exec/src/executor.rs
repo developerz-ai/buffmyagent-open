@@ -17,7 +17,7 @@ use crate::oauth::OAuthCustody;
 use crate::pools::{Pools, PoolsConfig, full};
 use crate::result::{ExecFlag, ExecResult};
 use crate::work::{Entered, stop_refusal};
-use crate::{check, http, mcp_http, sql};
+use crate::{check, http, mcp_http, presign, sql};
 
 /// What an executor is built from. The sidecar and the helper differ only here.
 pub struct Parts {
@@ -66,6 +66,26 @@ impl Executor {
             admission: None,
             cancels: sql::guard::Cancels::default(),
         }
+    }
+
+    /// An executor over the same broker, sources, clock, gate, handles and approval store, with
+    /// another keyring and an empty replay record, value cache and pools of its own. For a call
+    /// that must open what the usual keyring refuses: the sidecar's test of a candidate
+    /// (`POST /v1/vault/test`, 104/27).
+    #[must_use]
+    pub fn with_keyring(&self, keyring: Arc<dyn Keyring + Send + Sync>) -> Self {
+        let parts = &self.parts;
+        Self::new(Parts {
+            broker: parts.broker.clone(),
+            keyring,
+            op: parts.op.clone(),
+            bw: parts.bw.clone(),
+            clock: parts.clock.clone(),
+            handles: parts.handles.clone(),
+            gate: parts.gate.clone(),
+            approvals: parts.approvals.clone(),
+            replica: parts.replica.clone(),
+        })
     }
 
     /// This executor with pools of other numbers than its site's defaults (slice 19).
@@ -256,6 +276,7 @@ impl Executor {
                 Err(refusal) => ExecResult::refusal(&request.id, &refusal),
             },
             Kind::Sql => sql::run(self, request).await,
+            Kind::S3Presign => presign::run(self, request).await,
             Kind::CfPublish | Kind::Imap => {
                 ExecResult::refusal(&request.id, &Refusal::from(Code::HelperUnsupported))
             }

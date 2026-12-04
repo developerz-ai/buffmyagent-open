@@ -11,7 +11,7 @@ use bma_types::Code;
 use crate::executor::Executor;
 use serde::Deserialize;
 
-use crate::message::{ExecRequest, TokenKind, VERSION};
+use crate::message::{ExecRequest, Kind, TokenKind, VERSION};
 
 /// A ULID: 26 characters of upper-case Crockford base32, the first at most `7`.
 #[must_use]
@@ -102,6 +102,10 @@ pub fn validate_shape(request: &ExecRequest, now: u64) -> Result<(), Refusal> {
     }
     if request.exp <= now {
         return Err(Code::BrokerRequestExpired.into());
+    }
+    // The store's fields belong to `s3_presign` alone, and that kind needs them.
+    if request.connection.s3.is_some() != (request.connection.kind == Kind::S3Presign) {
+        return Err(invalid("connection.s3"));
     }
     if let Some(bulk) = &request.bulk {
         crate::bulk::check_shape(bulk)?;

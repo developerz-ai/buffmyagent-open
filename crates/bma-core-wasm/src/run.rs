@@ -21,8 +21,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::capability::EXTENSION;
 use bma_broker::transport::{Head, drive, scrub_refusal};
 use bma_broker::{
-    BoundUrl, Call, Credential, Decoder, Limits, Pipe, Redactor, Refusal, TaintFacts, flags,
-    needles_for,
+    BoundUrl, Call, Credential, Decoder, InjectPlan, Limits, Pipe, Redactor, Refusal, TaintFacts,
+    flags, needles_for,
 };
 use bma_exec::message::{ExecRequest, Kind};
 use bma_exec::result::{BodyResult, ExecResult, HttpResult};
@@ -100,19 +100,33 @@ async fn http(core: &Inner, request: &mut ExecRequest, now_ms: u64) -> Result<Ex
         .check(&method, &url)
         .map_err(bare)?;
     let body = wire::take_body(&mut parsed).map_err(bare)?;
-    let resolved = resolve(core, request, now).await.map_err(bare)?;
-    if let Some(resolved) = &resolved {
-        capability::admit_injection(&EXTENSION, &resolved.inject).map_err(bare)?;
+    let mut resolved = resolve(core, request, now).await.map_err(bare)?;
+    if let Some(resolved) = &mut resolved {
+        capability::admit_resolved(&EXTENSION, resolved).map_err(bare)?;
+        // A sealed form (104/27): the row's plain values, each under a listed plain field only.
+        if let Some(form) = &mut resolved.form {
+            bma_exec::form::admit_plain(form, &request.connection.fields).map_err(bare)?;
+        }
     }
     let binding = match &resolved {
         Some(resolved) => resolved.binding.clone(),
         None => wire::row_binding(request).map_err(bare)?,
     };
     binding.check(&url).map_err(bare)?;
-    let inject = resolved.as_ref().map(|r| &r.inject);
+    let headers = std::mem::take(&mut parsed.headers);
+    let (url, headers, body) = match resolved.as_ref().and_then(|r| r.form.as_ref()) {
+        Some(form) => {
+            let filled = bma_exec::form::fill(form, &method, url, headers, body).map_err(bare)?;
+            let scope = &request.connection.scope;
+            scope.check(&method, &filled.url).map_err(bare)?;
+            binding.check(&filled.url).map_err(bare)?;
+            (filled.url, filled.headers, filled.body)
+        }
+        None => (url, headers, body),
+    };
+    let reserved = wire::reserved_headers(resolved.as_ref());
     let (canonical, hash) =
-        wire::canonical_http(request, &method, &url, &parsed.headers, inject, &body)
-            .map_err(bare)?;
+        wire::canonical_http(request, &method, &url, &headers, &reserved, &body).map_err(bare)?;
     let with_hash = |refusal: Refusal| (refusal, Some(hash.clone()));
     let tags = resolved.as_ref().map_or(&[][..], |r| r.tags.as_slice());
     let gated = Gated {
@@ -124,25 +138,35 @@ async fn http(core: &Inner, request: &mut ExecRequest, now_ms: u64) -> Result<Ex
     };
     let matched = gate_check(core, &gated, now).await.map_err(with_hash)?;
     let limits = EXTENSION.clamp(Limits::from(request.limits));
-    let credential = resolved.as_ref().map(|r| Credential {
-        injection: &r.inject,
-        secret: &r.secret,
-    });
+    let form = resolved.as_ref().and_then(|r| r.form.as_ref());
+    let plan = form
+        .map(|form| InjectPlan::build(&form.rules, &form.fields, now))
+        .transpose()
+        .map_err(with_hash)?;
+    let credential = resolved
+        .as_ref()
+        .filter(|r| r.form.is_none())
+        .map(|r| Credential {
+            injection: &r.inject,
+            secret: &r.secret,
+        });
     let call = Call {
         method,
         url,
-        headers: std::mem::take(&mut parsed.headers),
+        headers,
         body,
         binding: &binding,
         scope: &request.connection.scope,
         credential,
+        plan: plan.as_ref(),
         approval: request.approval.is_some(),
         gate_matched: matched,
         limits,
         session_tainted: request.session_tainted || request.tainted_input,
         time: UNIX_EPOCH + Duration::from_millis(now_ms),
     };
-    let (needles, mut warnings) = needles_for(credential, None).map_err(with_hash)?;
+    let (needles, mut warnings) =
+        needles_for(credential, plan.as_ref(), None).map_err(with_hash)?;
     let deadline = u64::try_from(limits.deadline.as_millis()).unwrap_or(u64::MAX);
     let mut transport = FetchTransport::new(deadline);
     let landed = drive(&mut transport, &EXTENSION, &call, &mut warnings)

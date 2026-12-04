@@ -7,9 +7,9 @@ use std::str::FromStr;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use bma_broker::{Binding, BoundUrl, HostPattern, Injection, Refusal, filter_request};
+use bma_broker::{Binding, BoundUrl, HostPattern, Refusal, filter_request};
 use bma_canon::CanonicalRequest;
-use bma_resolve::{Reference, SealedItem, SecretRef, VaultKind};
+use bma_resolve::{Reference, Resolved, SealedItem, SecretRef, VaultKind};
 use bma_types::{Code, OrgId};
 use bma_vault::ItemAddress;
 use bma_vault::hpke::PublicKeyBytes;
@@ -130,8 +130,21 @@ pub fn row_binding(request: &ExecRequest) -> Result<Binding, Refusal> {
     Ok(Binding::new(hosts, connection.ports.clone(), false))
 }
 
+/// The request headers the resolved secret writes, lowercase: its injection's, or its sealed
+/// form's rules'. A caller's copy of one is dropped and never enters the canonical request.
+#[must_use]
+pub fn reserved_headers(resolved: Option<&Resolved>) -> Vec<String> {
+    match resolved {
+        None => Vec::new(),
+        Some(resolved) => match &resolved.form {
+            Some(form) => bma_broker::inject_plan::reserved_headers(&form.rules),
+            None => resolved.inject.reserved_headers(),
+        },
+    }
+}
+
 /// Step 6: the canonical request of an `http` call and its hex hash, from what will be sent:
-/// the caller's headers after the deny list, without what `inject` writes.
+/// the caller's headers after the deny list, without the `reserved` ones the secret writes.
 ///
 /// # Errors
 ///
@@ -142,10 +155,9 @@ pub fn canonical_http(
     method: &Method,
     url: &BoundUrl,
     headers: &[(String, String)],
-    inject: Option<&Injection>,
+    reserved: &[String],
     body: &[u8],
 ) -> Result<(CanonicalRequest, String), Refusal> {
-    let reserved = inject.map(Injection::reserved_headers).unwrap_or_default();
     let reserved: Vec<&str> = reserved.iter().map(String::as_str).collect();
     let (kept, _) = filter_request(headers, &reserved)?;
     let pairs: Vec<(&str, &str)> = kept

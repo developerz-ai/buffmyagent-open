@@ -8,6 +8,7 @@ name: ci
 #                  in headless Chrome; bin/build-wasm --check-repro; the core's import allow list
 #   secrets        bin/secrets: gitleaks over the commits a pull request adds; on main, every ref
 #   sql            the `sql` kind against real Postgres and MySQL service containers (Linux only)
+#   s3             the `s3_presign` kind's links against a real S3 compatible service container
 #   ci             the one verdict over the jobs above
 #
 # `ci` is a REQUIRED check and keeps that name: branch protection looks the verdict up by it.
@@ -20,6 +21,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # `labeled`: adding the `all-os` label runs the full matrix on a pull request.
+    types: [opened, synchronize, reopened, labeled]
 
 # A newer push to a pull request makes the run in flight for it worthless, so it is cancelled.
 # On main every commit keeps its own verdict.
@@ -42,7 +45,7 @@ jobs:
       fail-fast: false
       matrix:
         # PRs run Linux only; `main` runs all three OSes.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'all-os')) && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -154,10 +157,45 @@ jobs:
       - run: cargo test --locked -p bma-dbbridge --test local_pg --test local_mysql --test cancel --test probe --test roles_pg --test roles_mysql
       - run: cargo test --locked -p bma-control --test kill_sql
 
+  # The `s3_presign` kind (104/28): links used against a real S3 compatible server, which must
+  # refuse every edit of a link (`docs/s3-providers.md`). The server is RustFS (Apache-2.0), a
+  # service container of this job only: never linked, built into or shipped with anything here.
+  # MinIO was the plan's choice, but on 2026-12-04 its images could not be pulled anonymously.
+  # BMA_TEST_S3_REQUIRED turns missing settings into a failure here; elsewhere the live tests
+  # skip. The keys are made up: the container lives for this job only, on the runner's loopback.
+  s3:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      rustfs:
+        image: rustfs/rustfs:1.0.0@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff
+        env:
+          RUSTFS_ACCESS_KEY: bmacitestaccess
+          RUSTFS_SECRET_KEY: not-a-real-ci-password
+        ports:
+          - 127.0.0.1:9000:9000
+        options: >-
+          --health-cmd "curl -fsS http://127.0.0.1:9000/health"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      BMA_TEST_S3_REQUIRED: "1"
+      BMA_TEST_S3_URL: http://127.0.0.1:9000
+      BMA_TEST_S3_ACCESS_KEY: bmacitestaccess
+      BMA_TEST_S3_SECRET_KEY: not-a-real-ci-password
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked -p bma-exec --test presign
+      # The red-team case: every edit of a link refused by the server (104/28, "Risky part").
+      - run: cargo test --locked -p bma-redteam --test presign_scope
+
   # THE REQUIRED CHECK. Green only when every job above succeeded: a skipped or cancelled job is
   # not a pass. It runs when a job is red, because a skipped verdict reads as no verdict.
   ci:
-    needs: [check, wasm, secrets, sql]
+    needs: [check, wasm, secrets, sql, s3]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -167,9 +205,11 @@ jobs:
           WASM: ${{ needs.wasm.result }}
           SECRETS: ${{ needs.secrets.result }}
           SQL: ${{ needs.sql.result }}
+          S3: ${{ needs.s3.result }}
         run: |
           echo "check: $CHECK"
           echo "wasm: $WASM"
           echo "secrets: $SECRETS"
           echo "sql: $SQL"
-          [ "$CHECK" = success ] && [ "$WASM" = success ] && [ "$SECRETS" = success ] && [ "$SQL" = success ]
+          echo "s3: $S3"
+          [ "$CHECK" = success ] && [ "$WASM" = success ] && [ "$SECRETS" = success ] && [ "$SQL" = success ] && [ "$S3" = success ]

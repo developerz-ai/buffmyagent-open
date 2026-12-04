@@ -103,11 +103,16 @@ pub async fn drive<T: Transport>(
     if call.body.len() as u64 > call.limits.request_body_bytes {
         return Err(Refusal::from(Code::HostResponseTooLarge).with_meta("side", "request"));
     }
+    // One credential or one plan, never both: two writers on a request is a sealed item misread.
+    if call.credential.is_some() && call.plan.is_some() {
+        return Err(Code::SecretFormatUnsupported.into());
+    }
     let reserved = call
         .credential
         .map(|c| c.injection.reserved_headers())
         .unwrap_or_default();
-    let reserved: Vec<&str> = reserved.iter().map(String::as_str).collect();
+    let mut reserved: Vec<&str> = reserved.iter().map(String::as_str).collect();
+    reserved.extend(call.plan.iter().flat_map(|plan| plan.reserved_headers()));
     let (caller_headers, dropped) = filter_request(&call.headers, &reserved)?;
     warnings.extend(dropped);
     let mut needs: Vec<Need<'_>> = caller_headers
@@ -146,15 +151,23 @@ pub async fn drive<T: Transport>(
                 .apply(credential.secret, &mut outgoing)?;
         }
         let Outgoing {
-            target, headers, ..
+            mut target,
+            mut headers,
+            ..
         } = outgoing;
+        let mut sent = body.clone();
+        if let Some(plan) = call.plan {
+            // The rules, from the sealed fields themselves, after the binding admitted this URL.
+            let planned = plan.hop(&method, &url, &headers, &body, call.time)?;
+            (target, headers, sent) = (planned.target, planned.headers, planned.body);
+        }
         let hop = Hop {
             index,
             method: &method,
             url: &url,
             target: &target,
             headers,
-            body: body.clone(),
+            body: sent,
         };
         let answer = transport.send(hop).await?;
         tracing::debug!(host = %url.host(), status = answer.status, index, "answered");

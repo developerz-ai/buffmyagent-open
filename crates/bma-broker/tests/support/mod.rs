@@ -133,6 +133,7 @@ pub fn call<'a>(url: &str, binding: &'a Binding, scope: &'a Scope) -> Call<'a> {
         scope,
         credential: None,
         approval: false,
+        plan: None,
         gate_matched: false,
         limits: Limits::default(),
         session_tainted: false,

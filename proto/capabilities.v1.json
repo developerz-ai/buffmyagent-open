@@ -114,7 +114,8 @@
       "kinds": [
         "http",
         "sql",
-        "mcp_http"
+        "mcp_http",
+        "s3_presign"
       ],
       "pools": true,
       "private_targets": "no",

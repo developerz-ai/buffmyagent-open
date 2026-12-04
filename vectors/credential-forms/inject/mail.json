@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "form": "forms/mail.json",
+  "about": "Basic authentication from a plain user name and a sealed password. The signing key is sealed and no rule sends it over HTTP.",
+  "sealed": [
+    "app_password",
+    "signing_key"
+  ],
+  "plain": [
+    "address",
+    "imap_host"
+  ],
+  "inject": [
+    {
+      "kind": "basic",
+      "password": "app_password",
+      "username": "address"
+    }
+  ]
+}

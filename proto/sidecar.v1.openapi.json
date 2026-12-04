@@ -145,7 +145,7 @@
         }
       },
       "VaultSeal": {
-        "description": "An entry sealed in the person's browser or phone to the entry key of GET /v1/key. result: { version, envelope, dk_id, aad_sha256 }, a candidate that opens nothing until activate. carry is slice 27's: a seal that names it is refused with X_HELPER_UNSUPPORTED. X_SECRET_VALUE_INVALID with a cause when the entry's signed gates list a class that could never match the secret (payment needs the tag payments, production_deploy the tag production); without a cause for an entry that has both signed gates and extension keys.",
+        "description": "An entry sealed in the person's browser or phone to the entry key of GET /v1/key: one value, or a sealed credential form (slice 27: fields, the form's field list, inject rules, the setup request). result: { version, envelope, dk_id, aad_sha256, display_sealed }, a candidate that opens nothing until activate; display_sealed is the form's display envelope for POST /v1/vault/display, null for a single value. link is the single-use id of the setup link the entry came from and request the setup request's id: the entry opens only when forwarded with the two it was sealed for (X_SECRET_DECRYPT_FAILED otherwise), a form that states another request is X_SECRET_BINDING_MISMATCH, and one entry seals per link (X_BROKER_REQUEST_REPLAYED). A request without a link is X_BROKER_REQUEST_INVALID. carry: { envelope } (slice 25 step 18): the entry holds only one more sealed field and envelope is the active envelope of version - 1; the sidecar adds the field and keeps hosts, rules, tags and gates, and refuses with X_SECRET_BINDING_MISMATCH an entry that restates any of them differently. X_SECRET_REFERENCE_INVALID for a secret id that is a version 8 UUID: that id space is OAuth custody's, which only the sidecar writes, and the same holds for activate, abandon, destroy, regate, release and display. X_SECRET_VALUE_INVALID for a form field of a secret type (password, token, multiline_secret, key_file, totp_seed) or with a secret word in its name or label that the entry does not seal; with a cause for inject rules no call could use, and when the entry's signed gates list a class that could never match the secret (payment needs the tag payments, production_deploy the tag production); without a cause for an entry that has both signed gates and extension keys.",
         "type": "object",
         "required": ["org", "secret", "version", "key_id", "entry"],
         "additionalProperties": false,
@@ -155,11 +155,18 @@
           "version": { "type": "integer", "minimum": 1},
           "key_id": { "type": "string" },
           "entry": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" },
-          "carry": {}
+          "request": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+          "link": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]{1,128}$" },
+          "carry": {
+            "type": ["object", "null"],
+            "required": ["envelope"],
+            "additionalProperties": false,
+            "properties": { "envelope": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" } }
+          }
         }
       },
       "VaultActivate": {
-        "description": "Makes a sealed candidate the active version. result: { active: true, pointer } when the pointer names it now (also on a repeat), { active: false } when it lost: another candidate won, the version or expected is not the next one, or it was abandoned.",
+        "description": "Makes a sealed candidate the active version. result: { active: true, pointer } when the pointer names it now (also on a repeat, for as long as it is the active version), { active: false } when the pointer says it lost: another candidate won or a later version is active (so also a repeat after a later version was activated: read GET /v1/vault/active for what is active), the version or expected is not the next one, or it was abandoned. X_SECRET_SOURCE_UNAVAILABLE when the swap kept losing to writes that changed nothing: the candidate did not lose, send the same call again. X_SECRET_EXPIRED for a candidate sealed more than 8 minutes ago, counted from its seal whatever re-wrapped its key since. X_SECRET_REFERENCE_INVALID for a secret id of OAuth custody (a version 8 UUID).",
         "type": "object",
         "required": ["org", "secret", "version", "dk_id", "envelope", "expected"],
         "additionalProperties": false,
@@ -185,7 +192,7 @@
         }
       },
       "VaultDestroy": {
-        "description": "Exactly one of secrets (at most 1000) or org_deleted true (every secret, then the org key). The call works for at most 20 seconds and answers what it did. result: { destroyed, processed, complete, next }: processed secrets were gone through (for a list, the first that many), destroyed of them had an active version. complete false: time ran out, or a secret after the first failed; send the rest again. For an org, send next back as after; the org key is deleted only by the call that answers complete true. after is refused with secrets.",
+        "description": "Exactly one of secrets (at most 1000) or org_deleted true (every secret, then the org key). The call works for at most 20 seconds, asked before every key store write down to one delete, and answers what it did. result: { destroyed, processed, complete, next }: processed secrets were gone through to the end (for a list, the first that many), destroyed secrets had an active version until this call. A secret is destroyed (nothing opens it) before its key objects are deleted; one whose deletes were cut short is counted in destroyed if it was active, not in processed, and is finished by sending it again. complete false: time ran out, or a secret after the first failed; send the rest again. A list of more than 1000 secrets is a body that does not parse (400). For an org, send next back as after. next only says where the walk over the org's secrets goes on: the org's keys are deleted only by a call that itself read every pointer of the org from the first and found each one destroyed, so no value of after makes a call delete the org key while a secret of the org is active. For an org, processed counts the pointers this call read. after is refused with secrets. X_SECRET_REFERENCE_INVALID for a secret id of OAuth custody (a version 8 UUID).",
         "type": "object",
         "required": ["org"],
         "additionalProperties": false,
@@ -197,7 +204,7 @@
         }
       },
       "VaultOrg": {
-        "description": "One org. rotate-org result: { rewrapped, unreadable }.",
+        "description": "One org. rotate-org result: { rewrapped, unreadable, complete }. The call works for at most 20 seconds. complete false: time ran out with data keys still under the old org key, which stays beside the new one, so everything opens; send the same call again to go on, at once. X_HELPER_BUSY while a rotation of the org runs on any replica, and for 5 minutes after one finished or failed: one rotation per org per 5 minutes.",
         "type": "object",
         "required": ["org"],
         "additionalProperties": false,
@@ -215,7 +222,7 @@
         }
       },
       "VaultRegate": {
-        "description": "Seals the active envelope again with the gates of a bma.managed-gate-change.v1 statement, as a candidate of version + 1. signature is required when the secret has signed gates now, by a key of that set. result as seal's. X_SECRET_VALUE_INVALID as seal's: a class that could never match the secret (with a cause), or gates for a secret that has extension keys.",
+        "description": "Seals the active envelope again with the gates of a bma.managed-gate-change.v1 statement, as a candidate of version + 1. The statement is the JCS of { ctx, exp, nonce, org, secret, signed_gates, version }: exp is the Unix second from which it applies nowhere, at most a day ahead, and it applies once. signature is required when the secret has signed gates now, by a key of that set. result as seal's. X_SECRET_EXPIRED past exp; X_BROKER_REQUEST_REPLAYED for a statement applied before, on any replica; X_HELPER_GATE_SIGNATURE for a statement that does not parse, names another org, secret or version, expires more than a day ahead, or is not signed by a key of the current set. X_SECRET_VALUE_INVALID as seal's: a class that could never match the secret (with a cause), or gates for a secret that has extension keys.",
         "type": "object",
         "required": ["org", "secret", "version", "envelope", "statement"],
         "additionalProperties": false,
@@ -241,6 +248,25 @@
           "device_public_key": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" },
           "call_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,128}$" }
         }
+      },
+      "VaultDisplay": {
+        "description": "The display text of a sealed credential form (slice 27): the last 4 characters of each sealed token field of 20 characters or more. result: { fields: { <name>: \"abcd\" | null } }, one member per sealed token field, null for one too short to show or not ending in 4 printable ASCII characters; nothing for any other field type. The app asserts that a signed-in person who manages the connection asks; the sidecar opens display_sealed only for the org, secret and version it was sealed with, and only while that version is active (X_SECRET_REVOKED otherwise, X_SECRET_DECRYPT_FAILED for another org's, secret's or version's).",
+        "type": "object",
+        "required": ["org", "secret", "version", "display_sealed"],
+        "additionalProperties": false,
+        "properties": {
+          "org": { "type": "string", "format": "uuid" },
+          "secret": { "type": "string", "format": "uuid" },
+          "version": { "type": "integer", "minimum": 1 },
+          "display_sealed": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" }
+        }
+      },
+      "VaultTest": {
+        "description": "One harmless read through a sealed credential (slice 27). call is an ExecRequest of kind http, narrowed: method GET, a URL with a path and no query, no headers, no body, exactly one managed item which is connection.secret's, no fallback, proxy, egress, bulk or approval (X_BROKER_REQUEST_INVALID otherwise). It runs through the executor every call runs through: the sealed binding, the rules, the gate, the redactor, the caps (the response is read up to 64 KiB). The item may be the active version or the candidate of the next one, which must authenticate under its own candidate key; no other route opens a candidate. result: { status, summary }, the upstream's HTTP status and the first 200 characters of the redacted body, control characters as spaces. A refusal is the executor's code.",
+        "type": "object",
+        "required": ["call"],
+        "additionalProperties": false,
+        "properties": { "call": { "$ref": "#/components/schemas/ExecRequest" } }
       }
     },
     "responses": {
@@ -568,6 +594,36 @@
         "summary": "Deletes what no pointer names any more in one org. Every org is swept by the replicas themselves, one at a time, about once a minute.",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VaultSweep" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/vault/display": {
+      "post": {
+        "summary": "The last 4 characters of a sealed form's token fields.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VaultDisplay" } } } },
+        "responses": {
+          "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
+          "400": { "$ref": "#/components/responses/Malformed" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "408": { "$ref": "#/components/responses/Timeout" },
+          "413": { "$ref": "#/components/responses/TooLarge" },
+          "503": { "$ref": "#/components/responses/Draining" }
+        }
+      }
+    },
+    "/v1/vault/test": {
+      "post": {
+        "summary": "One GET through a sealed credential, active or candidate.",
+        "security": [{ "app": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/VaultTest" } } } },
         "responses": {
           "200": { "description": "The outcome", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Outcome" } } } },
           "400": { "$ref": "#/components/responses/Malformed" },

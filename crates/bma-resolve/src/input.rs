@@ -4,7 +4,8 @@
 use std::fmt;
 use std::time::Instant;
 
-use bma_broker::{Binding, Injection, SecretBytes};
+use bma_broker::inject_plan::Fields;
+use bma_broker::{Binding, InjectRule, Injection, SecretBytes};
 use bma_types::{Code, ConnectionId, ItemId, OrgId};
 use bma_vault::managed::SignedGates;
 
@@ -79,9 +80,23 @@ pub struct ResolveInput<'a> {
     pub deadline: Instant,
 }
 
+/// A sealed credential form, opened for one call (slice 104/27). `Debug` prints names only.
+#[derive(Debug)]
+pub struct ResolvedForm {
+    /// The sealed values. The executor adds the connection row's plain values, each under a
+    /// name of [`Self::plain_names`] only.
+    pub fields: Fields,
+    /// Where each field goes, as sealed.
+    pub rules: Vec<InjectRule>,
+    /// The form fields a plain value may be handed in for: listed in the sealed form, not
+    /// sealed, and not forced to be secret by type or name.
+    pub plain_names: Vec<String>,
+}
+
 /// A resolved secret. `Debug` leaves out the value.
 pub struct Resolved {
-    /// The value, for the injector only.
+    /// The value, for the injector only. Empty for a sealed form, whose values are in
+    /// [`Self::form`] and whose `inject` is [`Injection::Rules`].
     pub secret: SecretBytes,
     /// The sealed binding, as the broker enforces it: the only binding the executors enforce.
     pub binding: Binding,
@@ -108,6 +123,8 @@ pub struct Resolved {
     pub extension_keys_sha256: Vec<String>,
     /// Which reference answered: 0 the connection's, 1 and up its fallbacks in order.
     pub answered_by: usize,
+    /// The sealed form, when the item holds fields and rules instead of one value.
+    pub form: Option<ResolvedForm>,
 }
 
 impl fmt::Debug for Resolved {
@@ -116,6 +133,7 @@ impl fmt::Debug for Resolved {
             .field("secret", &"[redacted]")
             .field("binding", &self.binding)
             .field("inject", &self.inject)
+            .field("form", &self.form)
             .field("item_id", &self.item_id)
             .field("version", &self.version)
             .field("signed_gates", &self.signed_gates)

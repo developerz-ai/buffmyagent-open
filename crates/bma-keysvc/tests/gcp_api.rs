@@ -19,7 +19,7 @@ fn name(text: &str) -> ObjectName {
 fn wrap_names_the_key_version_and_binds_the_additional_data() {
     let dir = tempfile::tempdir().unwrap();
     let local = Local::new();
-    let (keys, _) = service(dir.path(), local.clone());
+    let (keys, now) = service(dir.path(), local.clone());
     let wrapped = keys.wrap(b"org-key", b"{\"org\":\"a\"}").unwrap();
     assert_eq!(wrapped.root_version.0, 3);
     let encrypt = local.google.seen().pop().unwrap();
@@ -44,7 +44,20 @@ fn wrap_names_the_key_version_and_binds_the_additional_data() {
     );
     // After a rotation new wraps name the new version and old ones still open.
     local.google.0.lock().unwrap().primary = 4;
+    // The primary version is reused for a minute: asking is a KMS encrypt, and every org key
+    // load asks (review round 2, A9). The wrap above named version 3.
+    let asked = local.google.seen().len();
+    assert_eq!(keys.current_root().unwrap().0, 3);
+    assert_eq!(
+        local.google.seen().len(),
+        asked,
+        "no request inside the minute"
+    );
+    now.fetch_add(60, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(keys.current_root().unwrap().0, 4);
+    assert_eq!(local.google.seen().len(), asked + 1);
+    assert_eq!(keys.current_root().unwrap().0, 4);
+    assert_eq!(local.google.seen().len(), asked + 1);
     assert_eq!(
         &keys.unwrap(&wrapped, b"{\"org\":\"a\"}").unwrap()[..],
         b"org-key"
@@ -231,4 +244,23 @@ fn smoke_passes_through_the_adapter() {
     assert!(report.passed(), "{report:?}");
     assert_eq!(report.root.map(|r| r.0), Some(3));
     assert!(local.google.0.lock().unwrap().objects.is_empty());
+}
+
+/// Review round 2 (A9): a replica whose bucket is gone or denied is not ready, whatever the
+/// root key says.
+#[test]
+fn ready_asks_the_root_key_and_reads_the_bucket() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = Local::new();
+    let (keys, _) = service(dir.path(), local.clone());
+    keys.ready().unwrap();
+    let seen = local.google.seen();
+    let last = seen.last().unwrap();
+    assert_eq!(last.host, "storage.googleapis.com");
+    assert!(last.target.contains("locks%2Fsweep"), "{}", last.target);
+    for (status, want) in [(503, KeyError::Unavailable), (403, KeyError::Denied)] {
+        local.script("storage.googleapis.com", status, "{}");
+        assert_eq!(keys.ready(), Err(want), "{status}");
+    }
+    keys.ready().unwrap();
 }

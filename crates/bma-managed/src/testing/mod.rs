@@ -5,9 +5,11 @@
 #![allow(clippy::unwrap_used, clippy::missing_panics_doc)]
 
 mod approver;
+mod forms;
 mod interpose;
 
-pub use approver::{Approver, gate_change};
+pub use approver::{Approver, gate_change, gate_change_until};
+pub use forms::{TestField, form, form_plain, sealed_fields};
 pub use interpose::Interposed;
 
 use std::path::{Path, PathBuf};
@@ -19,10 +21,7 @@ use bma_keysvc::{Clock, KeyService};
 use bma_resolve::{SealedItem, VaultKind};
 use bma_types::{ItemId, OrgId};
 use bma_vault::managed::plain::new_entry_nonce;
-use bma_vault::managed::{
-    EntryInfo, ManagedAddress, ManagedContent, ManagedPlain, OfflineRoot, SignedCertificate,
-    seal_entry,
-};
+use bma_vault::managed::{ManagedAddress, ManagedContent, ManagedPlain, OfflineRoot};
 use bma_vault::{Injection, ItemAddress, ItemBinding, OsRandom, SecretValue};
 use zeroize::Zeroizing;
 
@@ -52,6 +51,11 @@ impl TestClock {
     #[must_use]
     pub fn now(&self) -> u64 {
         self.0.load(Ordering::SeqCst)
+    }
+
+    /// Sets the clock: back, for a replica whose clock is behind the others'.
+    pub fn set(&self, now: u64) {
+        self.0.store(now, Ordering::SeqCst);
     }
 
     /// Moves the clock forward.
@@ -159,16 +163,7 @@ impl World {
     /// checked against the root and the dates, then HPKE to the key it names.
     #[must_use]
     pub fn entry(&self, address: ManagedAddress, plain: &ManagedPlain) -> Vec<u8> {
-        let served = self.a.vault.entry_certificate().unwrap();
-        let entry_key = SignedCertificate::from_json_text(&served)
-            .unwrap()
-            .verify(&self.root.public_key(), self.clock.now())
-            .unwrap();
-        let info = EntryInfo {
-            address,
-            key_id: entry_key.key_id().to_owned(),
-        };
-        seal_entry(&entry_key, &info, plain, &mut OsRandom).unwrap()
+        self.entry_for(address, plain, None, None)
     }
 
     /// Seals a new entry of `plain` at `address` on `replica`. Not activated.

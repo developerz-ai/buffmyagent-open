@@ -7,17 +7,20 @@ use bma_keysvc::{Generation, Precondition};
 use bma_resolve::convert;
 use bma_types::Code;
 use bma_vault::SecretValue;
-use bma_vault::managed::names::{consumed_object, data_key_object};
+use bma_vault::managed::mask::seal_display;
+use bma_vault::managed::names::data_key_object;
 use bma_vault::managed::{
-    DataKey, DkId, EntryInfo, ManagedAddress, ManagedContent, ManagedPlain, PointerState,
-    open_entry, peek_envelope, seal_envelope, wrap_data_key,
+    DataKey, DkId, EntryInfo, EntryLink, ManagedAddress, ManagedContent, ManagedPlain,
+    PointerState, open_linked_entry, peek_envelope, seal_envelope, wrap_data_key,
 };
 
-use crate::ManagedVault;
+use crate::form_rules::check_rules;
 use crate::gate_classes::{Refused, check_classes};
 use crate::metrics::bump;
+use crate::names::not_custody;
 use crate::orgkey_object::OrgKeys;
 use crate::store::{Put, root_version_of};
+use crate::{ManagedVault, dk_object};
 
 /// How often a candidate is wrapped again when the org key keeps moving under the seal.
 const FOLLOW_ATTEMPTS: usize = 3;
@@ -34,6 +37,18 @@ pub struct SealRequest<'a> {
     pub entry: &'a [u8],
 }
 
+/// What a seal from a setup page adds to a [`SealRequest`] (slice 27).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SealForm<'a> {
+    /// The setup link the app says the entry came from, with its request, or `None`. The
+    /// entry's `info` binds both, a sealed form states the request again inside, and one entry
+    /// seals per link (point 11).
+    pub link: Option<&'a EntryLink>,
+    /// Step 18: the active envelope of the version before, to which the entry adds one sealed
+    /// field. `None`: the entry is the whole secret.
+    pub carry: Option<&'a [u8]>,
+}
+
 /// A sealed candidate: what the app stores and later activates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sealed {
@@ -43,6 +58,9 @@ pub struct Sealed {
     pub dk_id: DkId,
     /// SHA-256 of the envelope's authenticated data: what the pointer will record.
     pub aad_sha256: [u8; 32],
+    /// The display envelope of a sealed form (the last 4 characters of its `token` fields,
+    /// `bma_vault::managed::mask`), under the same data key. `None` for a single value.
+    pub display: Option<Vec<u8>>,
 }
 
 impl ManagedVault {
@@ -50,58 +68,94 @@ impl ManagedVault {
     ///
     /// # Errors
     ///
+    /// `X_SECRET_REFERENCE_INVALID` for an id of OAuth custody ([`crate::names::is_custody_id`]);
     /// `X_SECRET_ENTRY_KEY_STALE` for an entry key this sidecar does not hold;
-    /// `X_SECRET_DECRYPT_FAILED` when the entry does not open for this org, secret, version and
-    /// key id; `X_SECRET_EXPIRED` for an entry typed too long ago; `X_SECRET_VALUE_INVALID`
-    /// with a cause for a signed gate class that could never match this secret
-    /// ([`crate::UNREACHABLE_CLASS`]); `X_BROKER_REQUEST_REPLAYED` for an entry sealed before;
-    /// and as [`Self::seal_internal`].
+    /// `X_SECRET_DECRYPT_FAILED` when the entry does not open for this org, secret, version,
+    /// key id, request and link; `X_SECRET_EXPIRED` for an entry typed too long ago;
+    /// `X_SECRET_VALUE_INVALID` with a cause for a signed gate class that could never match
+    /// this secret ([`crate::UNREACHABLE_CLASS`]) or for inject rules no call could use
+    /// ([`crate::UNUSABLE_RULES`]); `X_SECRET_BINDING_MISMATCH` for a sealed form that names
+    /// another request than its entry, or a carried entry that changes a host, a rule or a gate;
+    /// `X_BROKER_REQUEST_REPLAYED` for an entry sealed before, or a second entry of one setup
+    /// link; and as [`Self::seal_internal`].
     pub fn seal(&self, request: &SealRequest<'_>) -> Result<Sealed, Refused> {
+        self.seal_from(request, &SealForm::default())
+    }
+
+    /// [`Self::seal`] of an entry that came from a setup link, or that adds one field to the
+    /// active version (`form.carry`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::seal`].
+    pub fn seal_from(
+        &self,
+        request: &SealRequest<'_>,
+        form: &SealForm<'_>,
+    ) -> Result<Sealed, Refused> {
+        not_custody(request.address.secret)?;
         let key = self.entry_key(request.key_id)?;
         let info = EntryInfo {
             address: request.address,
             key_id: request.key_id.to_owned(),
         };
-        let plain = open_entry(&key.pair, &info, request.entry)?;
+        let entry = open_linked_entry(&key.pair, (&info, form.link), request.entry)?;
         let now = self.now();
         let limits = &self.limits;
-        if limits.entry_expired(plain.entered_at, now)
-            || plain.entered_at > now.saturating_add(limits.entry_future_skew_secs)
+        if limits.entry_expired(entry.entered_at, now)
+            || entry.entered_at > now.saturating_add(limits.entry_future_skew_secs)
         {
             return Err(Code::SecretExpired.into());
         }
+        let markers = self.entry_markers(request.address.org, form.link, &entry)?;
+        let plain = match form.carry {
+            Some(envelope) => self.carried(&request.address, envelope, entry)?,
+            None => entry,
+        };
         check_classes(&plain)?;
-        let marker = consumed_object(request.address.org, &plain.entry_nonce)?;
-        // The candidate is written first and the nonce consumed second, so a key service failure
-        // in between never spends a person's entry for nothing. The marker names the candidate
-        // it was written for: `<entered_at>.<dk id>`.
+        check_rules(&plain, now)?;
+        // The candidate is written first and the entry spent second, so a key service failure in
+        // between never spends a person's entry for nothing. Each marker names the candidate it
+        // was written for: `<entered_at>.<dk id>`.
         let sealed = self.seal_internal(&request.address, &plain)?;
         let content = format!("{}.{}", plain.entered_at, sealed.dk_id.to_hex());
-        let consumed = self
+        for marker in &markers {
+            if let Err(code) = self.spend(marker, &content) {
+                // A replay: the marker names another candidate. This one's envelope is never
+                // returned, so its key goes now (and with the sweep, if this delete fails).
+                if code == Code::BrokerRequestReplayed {
+                    let _ = self
+                        .store
+                        .delete(&data_key_object(&request.address, &sealed.dk_id)?);
+                }
+                return Err(code.into());
+            }
+        }
+        Ok(sealed)
+    }
+
+    /// Creates `marker` with `content`, once.
+    ///
+    /// `X_BROKER_REQUEST_REPLAYED` when it exists and names another candidate. When it is
+    /// unknown whether the marker was written and it cannot be read, the key service's code: the
+    /// candidate is then left for the sweep, since nobody holds its envelope.
+    fn spend(&self, marker: &str, content: &str) -> Result<(), Code> {
+        let created = self
             .store
-            .put(&marker, content.as_bytes(), Precondition::CreateOnly);
-        if matches!(consumed, Ok(Put::Done(_))) {
-            return Ok(sealed);
+            .put(marker, content.as_bytes(), Precondition::CreateOnly);
+        if matches!(created, Ok(Put::Done(_))) {
+            return Ok(());
         }
         // The write may have landed with its answer lost (a timeout after the commit): the
         // marker then names this call's candidate, and the entry was spent on this envelope.
         let ours = self
             .store
-            .get(&marker)
+            .get(marker)
             .is_ok_and(|read| read.is_some_and(|marker| marker.bytes == content.as_bytes()));
-        match consumed {
-            _ if ours => Ok(sealed),
-            // A replay: the marker names another candidate. This one's envelope is never
-            // returned, so its key goes now (and with the sweep, if this delete fails).
-            Ok(_) => {
-                let _ = self
-                    .store
-                    .delete(&data_key_object(&request.address, &sealed.dk_id)?);
-                Err(Code::BrokerRequestReplayed.into())
-            }
-            // Unknown whether the marker was written, and it cannot be read: the candidate is
-            // left for the sweep, since nobody holds its envelope. The entry may be spent.
-            Err(code) => Err(code.into()),
+        match created {
+            _ if ours => Ok(()),
+            Ok(_) => Err(Code::BrokerRequestReplayed),
+            Err(code) => Err(code),
         }
     }
 
@@ -123,30 +177,41 @@ impl ManagedVault {
     ) -> Result<Sealed, Code> {
         convert::binding(&plain.binding)?;
         convert::injection(&plain.inject)?;
-        let ManagedContent::Value(value) = &plain.content;
-        if value.expose().len() < SecretValue::MIN_LEN {
-            return Err(Code::SecretValueInvalid);
-        }
+        let form = match &plain.content {
+            ManagedContent::Value(value) if value.expose().len() < SecretValue::MIN_LEN => {
+                return Err(Code::SecretValueInvalid);
+            }
+            ManagedContent::Value(_) => false,
+            ManagedContent::Fields(_) => true,
+        };
         self.check_next_version(address)?;
         let keys = self.fresh_org_keys(address.org, true)?;
         let root_version = root_version_of(&keys.object.current)?.0;
-        let (dk_id, data_key, wrapped, envelope) = self.random(|random| {
+        let (dk_id, data_key, wrapped, envelope, display) = self.random(|random| {
             let data_key = DataKey::generate(random)?;
             let dk_id = DkId::generate(random)?;
             let envelope = seal_envelope(plain, address, &data_key, root_version, &dk_id, random)?;
             let wrapped = wrap_data_key(&keys.current, address, &data_key, random)?;
-            Ok((dk_id, data_key, wrapped, envelope))
+            let display = form
+                .then(|| seal_display(plain, address, &data_key, &dk_id, random))
+                .transpose()?;
+            Ok((dk_id, data_key, wrapped, envelope, display))
         })?;
         let aad_sha256 = peek_envelope(&envelope)?.aad_sha256;
         let name = data_key_object(address, &dk_id)?;
-        match self.store.put(&name, &wrapped, Precondition::CreateOnly)? {
+        // The candidate's age counts from here, whatever re-wraps it later (`dk_object.rs`).
+        let sealed_at = self.now();
+        let stored = dk_object::encode(sealed_at, &wrapped);
+        match self.store.put(&name, &stored, Precondition::CreateOnly)? {
             Put::Done(written) => {
-                self.follow_rotation(address, &name, &data_key, &keys, written)?;
+                let candidate = (name.as_str(), &data_key, sealed_at);
+                self.follow_rotation(address, candidate, &keys, written)?;
                 bump(&self.metrics.seals);
                 Ok(Sealed {
                     envelope,
                     dk_id,
                     aad_sha256,
+                    display,
                 })
             }
             // 16 random bytes named an existing object: not this seal's key, so no envelope.
@@ -162,8 +227,7 @@ impl ManagedVault {
     fn follow_rotation(
         &self,
         address: &ManagedAddress,
-        name: &str,
-        data_key: &DataKey,
+        (name, data_key, sealed_at): (&str, &DataKey, u64),
         sealed_under: &OrgKeys,
         mut written: Generation,
     ) -> Result<(), Code> {
@@ -173,9 +237,10 @@ impl ManagedVault {
         for _ in 0..FOLLOW_ATTEMPTS {
             let wrapped =
                 self.random(|random| wrap_data_key(&keys.current, address, data_key, random))?;
+            let stored = dk_object::encode(sealed_at, &wrapped);
             match self
                 .store
-                .put(name, &wrapped, Precondition::Matches(written))?
+                .put(name, &stored, Precondition::Matches(written))?
             {
                 Put::Done(generation) => written = generation,
                 // The rotation's own pass wrapped it first.

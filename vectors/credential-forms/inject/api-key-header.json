@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "form": "forms/api-key-header.json",
+  "about": "The key goes into one header. The account email stays on the connector row.",
+  "sealed": [
+    "api_key"
+  ],
+  "plain": [
+    "account_email"
+  ],
+  "inject": [
+    {
+      "kind": "header",
+      "name": "authorization",
+      "template": "Bearer {{api_key}}"
+    }
+  ]
+}

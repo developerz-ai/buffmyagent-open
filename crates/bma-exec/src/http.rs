@@ -4,7 +4,9 @@
 
 use std::time::{Instant, SystemTime};
 
-use bma_broker::{Binding, BoundUrl, Call, Credential, Fetched, Limits, ProxyHop, Refusal};
+use bma_broker::{
+    Binding, BoundUrl, Call, Credential, Fetched, InjectPlan, Limits, ProxyHop, Refusal,
+};
 use bma_resolve::Resolved;
 use bma_types::Code;
 use bytes::Bytes;
@@ -115,6 +117,10 @@ where
     // 7. The gate. 7b, spending an approval's nonce, is the caller's: `mcp_http` holds its
     // session first, so a full session pool keeps the approval (review round 3, R3-3).
     let tags = resolved.as_ref().map(|r| r.tags.as_slice()).unwrap_or(&[]);
+    let header_names: Vec<String> = headers
+        .iter()
+        .map(|(name, _)| name.to_ascii_lowercase())
+        .collect();
     let gate = exec
         .parts
         .gate
@@ -128,6 +134,7 @@ where
             list_hash: list_hash.as_deref(),
             body: Some(&body),
             signed_gates: resolved.as_ref().and_then(|r| r.signed_gates.as_ref()),
+            header_names: &header_names,
         })
         .map_err(with_hash)?;
     Ok(Prepared {
@@ -155,10 +162,20 @@ pub async fn send(
     prepared: &Prepared,
     hop: Option<&ProxyHop<'_>>,
 ) -> Result<Fetched, Refusal> {
-    let credential = prepared.resolved.as_ref().map(|resolved| Credential {
-        injection: &resolved.inject,
-        secret: &resolved.secret,
-    });
+    // A sealed form's rules, resolved against its fields for this call (the one-time code is
+    // this second's); else the one credential. Never both.
+    let form = prepared.resolved.as_ref().and_then(|r| r.form.as_ref());
+    let plan = form
+        .map(|form| InjectPlan::build(&form.rules, &form.fields, exec.now()))
+        .transpose()?;
+    let credential = prepared
+        .resolved
+        .as_ref()
+        .filter(|resolved| resolved.form.is_none())
+        .map(|resolved| Credential {
+            injection: &resolved.inject,
+            secret: &resolved.secret,
+        });
     let (org, connection) = (request.org, request.connection.id);
     let breakers = &exec.pools.breakers;
     breakers
@@ -182,6 +199,7 @@ pub async fn send(
         binding: &prepared.binding,
         scope: &request.connection.scope,
         credential,
+        plan: plan.as_ref(),
         approval: request.approval.is_some(),
         gate_matched: prepared.gate.matched,
         limits: Limits::from(request.limits),

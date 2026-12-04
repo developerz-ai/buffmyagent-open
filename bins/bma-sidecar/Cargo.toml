@@ -20,9 +20,10 @@ path = "src/main.rs"
 [features]
 # `KEY_SERVICE=fake`, the file-backed key service whose root key sits on the local disk. Off by
 # default and never in the release image (Dockerfile.sidecar builds with no features): a binary
-# without it refuses `KEY_SERVICE=fake` at start whatever the environment says. For development
+# without it does not hold the fake's code (`bma-keysvc/fake`) and refuses `KEY_SERVICE=fake` at
+# start whatever the environment says. For development
 # (`cargo run -p bma-sidecar --features fake-keys`) and the tests.
-fake-keys = []
+fake-keys = ["bma-keysvc/fake"]
 # The in-process harness other crates drive (the red-team suite): two replicas over one fake key
 # store, on the broker's scripted network and hostile TLS servers. Never in the binary.
 testing = [
@@ -73,7 +74,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "signal", "sync", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "signal", "sync", "macros", "io-util"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 zeroize = { workspace = true }

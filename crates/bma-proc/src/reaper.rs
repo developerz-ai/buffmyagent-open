@@ -14,9 +14,12 @@ use crate::group::Tracker;
 use crate::records::{Record, Records};
 
 /// How often a live run is scanned and its record brought up to date.
+#[cfg(target_os = "linux")]
 pub(crate) const SCAN_EVERY: Duration = Duration::from_secs(5);
 
-/// Where a run's record lives, to keep its members current.
+/// Where a run's record lives, to keep its members current. Only the Linux member scan (it
+/// needs `/proc`) rewrites a record, so elsewhere it is carried and never read.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct Recording {
     pub(crate) records: Records,
     pub(crate) record: Record,
@@ -32,6 +35,7 @@ pub(crate) fn lock(tracker: &Mutex<Tracker>) -> std::sync::MutexGuard<'_, Tracke
 }
 
 /// Scans `tracker` and rewrites the record when the members changed.
+#[cfg(target_os = "linux")]
 pub(crate) fn scan(tracker: &Mutex<Tracker>, recording: Option<&mut Recording>) {
     let members = {
         let mut tracker = lock(tracker);

@@ -26,14 +26,21 @@ fn call(host: &str, port: u16) -> serde_json::Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_unix_host_is_refused_alike_and_nothing_is_opened() {
+    #[cfg(unix)]
     let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
     let real = dir.path().canonicalize().unwrap().join(".s.PGSQL.5432");
     #[cfg(unix)]
     let listener = std::os::unix::net::UnixListener::bind(&real).unwrap();
     #[cfg(unix)]
     listener.set_nonblocking(true).unwrap();
+    // A binding names a Unix path: on Windows the socket file's own path is not one.
+    #[cfg(unix)]
+    let first = format!("unix:{}", real.display());
+    #[cfg(not(unix))]
+    let first = "unix:/run/postgresql/.s.PGSQL.5432".to_owned();
     let paths = [
-        format!("unix:{}", real.display()),
+        first,
         "unix:/var/run/docker.sock".to_owned(),
         "unix:/nowhere/at/all".to_owned(),
     ];

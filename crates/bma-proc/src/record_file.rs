@@ -18,7 +18,6 @@ fn temp_with(file: &Path, text: &[u8]) -> std::io::Result<PathBuf> {
         .write(true)
         .create_new(true)
         .open(&temp)?;
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         out.set_permissions(std::fs::Permissions::from_mode(0o600))?;
@@ -51,11 +50,11 @@ pub(crate) fn create(file: &Path, text: &[u8]) -> std::io::Result<()> {
 }
 
 /// Replaces `file` with `text` only if `file` is there: `false`, and nothing written, when it
-/// is not. On Linux the swap is one `renameat2(RENAME_EXCHANGE)`, which fails when the record
-/// is gone; elsewhere a check then a rename (a removal in between can be undone: stated).
+/// is not. The swap is one `renameat2(RENAME_EXCHANGE)`, which fails when the record is gone.
+/// Linux only: only the Linux member scan (it needs `/proc`) rewrites a record.
+#[cfg(target_os = "linux")]
 pub(crate) fn replace(file: &Path, text: &[u8]) -> std::io::Result<bool> {
     let temp = temp_with(file, text)?;
-    #[cfg(target_os = "linux")]
     let swapped = {
         use rustix::fs::{CWD, RenameFlags, renameat_with};
         match renameat_with(CWD, &temp, CWD, file, RenameFlags::EXCHANGE) {
@@ -63,12 +62,6 @@ pub(crate) fn replace(file: &Path, text: &[u8]) -> std::io::Result<bool> {
             Err(rustix::io::Errno::NOENT) => Ok(false),
             Err(error) => Err(std::io::Error::from(error)),
         }
-    };
-    #[cfg(not(target_os = "linux"))]
-    let swapped = if file.exists() {
-        std::fs::rename(&temp, file).map(|()| true)
-    } else {
-        Ok(false)
     };
     // After an exchange the temp name holds the old record; otherwise the unused new one.
     let _ = std::fs::remove_file(&temp);

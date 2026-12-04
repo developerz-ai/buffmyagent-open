@@ -36,7 +36,7 @@ pub mod subprocess;
 #[cfg(not(target_arch = "wasm32"))]
 pub use bw::{BwRegion, BwSource};
 pub use cache::{Cache, Clock};
-pub use input::{ResolveInput, Resolved, SecretControl, SecretRef, Source};
+pub use input::{ResolveInput, Resolved, ResolvedForm, SecretControl, SecretRef, Source};
 pub use keyring::{
     HelperKeyring, Keyring, ManagedKeys, Opened, SealedItem, SidecarKeyring, VaultKind,
 };

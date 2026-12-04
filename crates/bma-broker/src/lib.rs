@@ -14,6 +14,10 @@
 //!   helper and the browser extension can do, and [`transport::drive`] is the hop loop both the
 //!   native transport and the browser's `fetch` run under. The modules marked native in the
 //!   source are not compiled for wasm32.
+//! - Sealed credential forms (104/27): [`InjectPlan`] resolves a sealed item's [`InjectRule`]s
+//!   against its fields and [`transport::drive`] writes them into every hop ([`Call::plan`]);
+//!   [`placeholder`] judges what an agent wrote; [`check_shown_host`] is the setup page's host
+//!   check.
 //! - Bring your own proxy (104/20): [`ProxyHop`], dialed by [`Broker::fetch_via`] and pooled
 //!   by its [`ProxyHop::pool_key`]; the [`proxy`] module holds the `CONNECT` and SOCKS5 tunnels
 //!   and the target screen.
@@ -24,9 +28,11 @@
 mod addr;
 mod binding;
 mod call;
+mod call_needles;
 pub mod capability;
 mod decode;
 mod error;
+mod escape_forms;
 mod headers;
 mod inject;
 pub mod inject_plan;
@@ -41,6 +47,7 @@ mod redact;
 mod redirect;
 mod scope;
 mod secret;
+mod shown_host;
 pub mod sigv4;
 pub mod sigv4_presign;
 mod taint;
@@ -77,12 +84,15 @@ pub mod proxy;
 #[cfg(not(target_arch = "wasm32"))]
 mod resolve;
 #[cfg(not(target_arch = "wasm32"))]
+mod scrub;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod sent;
 
 pub use self::url::{BoundUrl, Host, MAX_URL_BYTES};
 pub use addr::{AddrClass, classify};
 pub use binding::{Binding, HostPattern};
 pub use call::{Call, Credential};
+pub use call_needles::{Login, needles_for};
 pub use capability::{Capability, CapabilitySet};
 pub use decode::Decoder;
 pub use error::Refusal;
@@ -94,10 +104,11 @@ pub use names::{is_internal_name, is_login_text};
 pub use need::{Need, browser_forbidden, target_needs};
 pub use pipe::Pipe;
 pub use profile::{Cidr, Profile};
-pub use redact::{MIN_SECRET, Needles, REDACTED, Redactor, SHORT_SECRET, needles_for};
+pub use redact::{MIN_SECRET, Needles, REDACTED, Redactor, SHORT_SECRET};
 pub use redirect::{MAX_REDIRECTS, Next, next_hop};
 pub use scope::{Mode, Scope};
 pub use secret::SecretBytes;
+pub use shown_host::check_shown_host;
 pub use taint::{Flag, TaintFacts, flags};
 pub use transport::{SESSION_HEADER, USER_AGENT_VALUE};
 pub use warning::Warning;
@@ -114,6 +125,8 @@ pub use log::{SafeFields, is_dropped};
 pub use proxy::{ProxyHop, ProxyKind, ProxyLogin, ProxyParams, ProxySpec};
 #[cfg(not(target_arch = "wasm32"))]
 pub use resolve::{DNS_DEADLINE, HickoryResolve, Lookup, Resolve, Screened, screen};
+#[cfg(not(target_arch = "wasm32"))]
+pub use scrub::{INLINE_BUILD_MAX, PreparedScrub};
 
 /// The limits module's defaults and ceilings.
 pub mod limit {
