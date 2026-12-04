@@ -44,6 +44,7 @@ pub fn tail(path: &Path, max: usize) -> io::Result<(Vec<String>, u64)> {
 }
 
 /// Reads the whole lines of `file` past `offset`; returns the new offset (after the last `\n`).
+#[cfg(target_os = "linux")]
 fn read_new(
     file: &mut std::fs::File,
     offset: u64,

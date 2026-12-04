@@ -8,6 +8,7 @@
 mod common;
 mod fake_cli;
 
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 use bma_resolve::{Cache, HelperKeyring, Resolver, Source};

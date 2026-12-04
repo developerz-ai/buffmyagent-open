@@ -4,6 +4,9 @@
 //! A docker registry is Docker Hub or one the person listed, nothing else.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// Servers are counted and cleaned up through `/proc` (tests/support/procs.rs), and bma-proc's
+// supervision is proven on Linux only (no /proc on macOS, no spawner on Windows yet).
+#![cfg(target_os = "linux")]
 
 mod support;
 

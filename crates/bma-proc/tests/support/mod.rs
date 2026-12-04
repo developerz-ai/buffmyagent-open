@@ -131,6 +131,7 @@ impl Cleanup {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Cleanup {
     fn drop(&mut self) {
         use rustix::process::{Pid, Signal, kill_process};
@@ -151,6 +152,7 @@ impl Drop for Cleanup {
 }
 
 /// The program's pid under the trampoline `leader`, from the name the trampoline gives itself.
+#[cfg(unix)]
 pub fn program_of(leader: i32) -> Option<i32> {
     let text = std::fs::read_to_string(format!("/proc/{leader}/stat")).ok()?;
     let name = &text[text.find('(')? + 1..text.rfind(')')?];
@@ -161,6 +163,7 @@ pub fn program_of(leader: i32) -> Option<i32> {
 }
 
 /// Waits for the program under `leader` to start, and returns its pid.
+#[cfg(unix)]
 pub async fn program_pid(leader: i32) -> i32 {
     let mut found = None;
     until(Duration::from_secs(10), || {

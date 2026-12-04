@@ -16,7 +16,7 @@ use crate::classes::Rule;
 use crate::{Refusal, refused};
 
 /// Mode of a directory this crate creates: owner only. The umask only tightens it.
-const DIR_MODE: u32 = 0o700;
+const DIR_MODE: Mode = Mode::RWXU;
 
 fn dir_flags() -> OFlags {
     OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
@@ -81,7 +81,7 @@ pub(crate) fn ensure_dir(
     }
     // `mkdirat` does not follow a link either: a symlink planted since the open answers EEXIST,
     // and the second open refuses it.
-    match rustix::fs::mkdirat(dir, name, Mode::from_raw_mode(DIR_MODE)) {
+    match rustix::fs::mkdirat(dir, name, DIR_MODE) {
         Ok(()) | Err(Errno::EXIST) => {}
         Err(error) => return Err(io(error, at)),
     }

@@ -3,6 +3,9 @@
 //! enrolment, with backoff and a breaker for servers that do not start.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// Servers are counted and cleaned up through `/proc` (tests/support/procs.rs), and bma-proc's
+// supervision is proven on Linux only (no /proc on macOS, no spawner on Windows yet).
+#![cfg(target_os = "linux")]
 
 mod support;
 
