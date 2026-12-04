@@ -30,5 +30,6 @@ pub mod managed_use;
 pub mod proxies;
 pub mod reconcile;
 pub mod target;
+pub mod tunnel_source;
 
 pub use bma_sidecar::testing;

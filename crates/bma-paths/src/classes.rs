@@ -59,6 +59,7 @@ pub enum PathClass {
 
 impl PathClass {
     /// The directories under `base` that make the class root, in order.
+    #[cfg(unix)]
     pub(crate) fn root(self) -> &'static [&'static str] {
         match self {
             Self::Skills => &[".claude", "skills"],

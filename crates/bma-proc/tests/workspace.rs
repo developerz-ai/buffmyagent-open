@@ -13,6 +13,8 @@ use support::scratch;
 
 struct World {
     _dir: tempfile::TempDir,
+    // Read by the Unix-only symlink cases below.
+    #[cfg(unix)]
     root: PathBuf,
     home: PathBuf,
     config: PathBuf,
@@ -33,6 +35,7 @@ fn world() -> World {
     let workspaces = Workspaces::open(&enrolment, Forbidden::new(Some(&home), &config, &state));
     World {
         _dir: dir,
+        #[cfg(unix)]
         root,
         home,
         config,

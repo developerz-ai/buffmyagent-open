@@ -6,6 +6,9 @@
 //! file stays byte for byte as the person left it, and nothing starts.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// Runs the command without a terminal through setsid(1), which macOS does not ship; the
+// daemon socket is Unix only.
+#![cfg(target_os = "linux")]
 
 mod support;
 

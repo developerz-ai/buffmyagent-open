@@ -98,6 +98,8 @@ impl Lines {
 }
 
 /// Starts reading `stdout` and `stderr` on the current runtime.
+// Runs start only on Unix (`child_unsupported.rs` elsewhere), so elsewhere nothing calls it.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn start<O, E>(stdout: O, stderr: E, needles: &Needles, limits: OutputLimits) -> Lines
 where
     O: AsyncRead + Unpin + Send + 'static,

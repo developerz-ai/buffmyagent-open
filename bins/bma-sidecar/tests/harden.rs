@@ -4,13 +4,17 @@
 // Test helpers outside `#[test]` functions panic on a broken fixture, as the tests do.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
+#[cfg(unix)]
 use bma_sidecar::Limits;
-use bma_sidecar::config::{Config, ConfigError, ProbeConfig};
+use bma_sidecar::config::ProbeConfig;
+#[cfg(unix)]
+use bma_sidecar::config::{Config, ConfigError};
 use bma_sidecar::harden::{HardenError, refuse_database_env};
 use bma_sidecar::probe::{self, Reach};
 use bma_sidecar::wiring::{self, OpError};
@@ -77,6 +81,7 @@ fn the_database_rule_matches_names_only() {
     );
 }
 
+#[cfg(unix)]
 fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
@@ -84,6 +89,8 @@ fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
+// The sidecar ships as a Linux image: its scratch default (`/tmp`) and the paths below are Unix.
+#[cfg(unix)]
 #[test]
 fn config_takes_the_tokens_out_and_checks_every_value() {
     let mut env = vars(&[

@@ -20,9 +20,18 @@ use support::FakeApp;
 use tokio::net::UnixListener;
 use tokio::process::{Child, Command};
 
-/// A run's leader as `bma-proc` starts it: in a session of its own.
+/// A run's leader as `bma-proc` starts it: in a session of its own. macOS ships no `setsid(1)`:
+/// its Perl calls `setsid(2)` the same way, then becomes `sleep`.
 fn spawn_run() -> Child {
-    Command::new("setsid")
+    #[cfg(not(target_os = "macos"))]
+    let mut command = Command::new("setsid");
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut perl = Command::new("perl");
+        perl.args(["-MPOSIX", "-e", "POSIX::setsid() or die; exec @ARGV"]);
+        perl
+    };
+    command
         .args(["sleep", "30"])
         .stdin(Stdio::null())
         .kill_on_drop(true)
