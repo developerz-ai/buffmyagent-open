@@ -16,5 +16,5 @@ disallowed-methods = [
   { path = "url::Url::join", reason = "resolve a redirect with bma_broker::BoundUrl::join" },
   { path = "url::Url::options", reason = "parse a URL once, with bma_broker::BoundUrl::parse" },
   { path = "url::ParseOptions::parse", reason = "parse a URL once, with bma_broker::BoundUrl::parse" },
-  { path = "bma_broker::SecretBytes::expose", reason = "a secret's bytes are read only by inject.rs, redact.rs and the resolver crates" },
+  { path = "bma_broker::SecretBytes::expose", reason = "a secret's bytes are read only by inject.rs, inject_plan/render.rs, redact.rs and the resolver crates" },
 ]

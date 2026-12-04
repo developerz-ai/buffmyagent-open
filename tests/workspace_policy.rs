@@ -272,6 +272,8 @@ const DISALLOWED_ALLOWED: &[&str] = &[
     // A proxy's login: the `Proxy-Authorization` line and the SOCKS5 password message, written
     // only to the proxy, over verified TLS (slice 104/20).
     "crates/bma-broker/src/proxy/login.rs",
+    // Sealed fields rendered into the position a sealed inject rule names (slice 104/27).
+    "crates/bma-broker/src/inject_plan/render.rs",
     // The helper's control-plane origin, parsed once there. It never carries a credential for
     // an upstream: that goes through bma-broker.
     "crates/bma-tunnel/src/dial.rs",
