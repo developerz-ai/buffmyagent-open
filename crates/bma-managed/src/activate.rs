@@ -12,8 +12,11 @@ use bma_vault::managed::{
 
 use crate::ManagedVault;
 use crate::metrics::bump;
-use crate::names::version_of;
+use crate::names::{abandoned_object, version_of};
 use crate::store::Put;
+
+/// How often a swap is tried again when the pointer's generation moved under it.
+const SWAP_ATTEMPTS: usize = 4;
 
 /// `POST /v1/vault/activate`.
 #[derive(Clone, Copy, Debug)]
@@ -54,7 +57,8 @@ impl From<&Pointer> for ActivePointer {
 }
 
 impl ManagedVault {
-    /// The pointer of a secret, for the app's reconcile job. `None`: never activated.
+    /// The pointer of a secret, for the app's reconcile job. `None`: never activated (also when
+    /// only the "nothing active yet" pointer of an abandoned first candidate is there).
     ///
     /// # Errors
     ///
@@ -62,6 +66,7 @@ impl ManagedVault {
     pub fn active(&self, org: OrgId, secret: ItemId) -> Result<Option<ActivePointer>, Code> {
         Ok(self
             .read_pointer(org, secret)?
+            .filter(|(pointer, _)| *pointer != Pointer::NOTHING)
             .map(|(pointer, _)| ActivePointer::from(&pointer)))
     }
 
@@ -72,7 +77,7 @@ impl ManagedVault {
     /// # Errors
     ///
     /// `X_SECRET_VERSION_CONFLICT` when the version is not the pointer's plus 1, `expected` is
-    /// not the version before it, or another candidate won; `X_SECRET_REVOKED` for a destroyed
+    /// not the version before it, another candidate won, or the candidate was abandoned; `X_SECRET_REVOKED` for a destroyed
     /// secret; `X_SECRET_DECRYPT_FAILED` when the envelope does not authenticate under that
     /// candidate key in the key store; `X_SECRET_EXPIRED` for a candidate too old to activate
     /// (the sweep may be deleting it).
@@ -91,30 +96,36 @@ impl ManagedVault {
             aad_sha256: header.aad_sha256,
             state: PointerState::Active,
         };
-        let precondition = match self.read_pointer(address.org, address.secret)? {
-            // Done before, by this call's first attempt or by its twin on another replica.
-            Some((pointer, _)) if pointer == target => return self.retire(address, &target),
-            Some((pointer, _)) if pointer.state == PointerState::Destroyed => {
-                return Err(Code::SecretRevoked);
-            }
-            Some((pointer, generation))
-                if pointer.version.checked_add(1) == Some(target.version) =>
-            {
-                Precondition::Matches(generation)
-            }
-            None if target.version == 1 => Precondition::CreateOnly,
-            _ => return Err(Code::SecretVersionConflict),
-        };
-        self.authenticate_candidate(address, &request.dk_id, request.envelope)?;
         let name = active_object(address.org, address.secret);
-        match self.store.put(&name, &target.to_bytes()?, precondition)? {
-            Put::Done(_) => bump(&self.metrics.activations),
-            Put::Conflict => match self.read_pointer(address.org, address.secret)? {
-                Some((pointer, _)) if pointer == target => {}
+        let abandoned = abandoned_object(address, &request.dk_id);
+        // The order is the fence against `abandon` (abandon.rs): the pointer is read first, the
+        // tombstone checked second, and the swap is conditional on the generation read.
+        for _ in 0..SWAP_ATTEMPTS {
+            let precondition = match self.read_pointer(address.org, address.secret)? {
+                // Done before, by this call's first attempt or by its twin on another replica.
+                Some((pointer, _)) if pointer == target => return self.retire(address, &target),
+                Some((pointer, _)) if pointer.state == PointerState::Destroyed => {
+                    return Err(Code::SecretRevoked);
+                }
+                Some((pointer, generation))
+                    if pointer.version.checked_add(1) == Some(target.version) =>
+                {
+                    Precondition::Matches(generation)
+                }
+                None if target.version == 1 => Precondition::CreateOnly,
                 _ => return Err(Code::SecretVersionConflict),
-            },
+            };
+            if self.store.get(&abandoned)?.is_some() {
+                return Err(Code::SecretVersionConflict);
+            }
+            self.authenticate_candidate(address, &request.dk_id, request.envelope)?;
+            if let Put::Done(_) = self.store.put(&name, &target.to_bytes()?, precondition)? {
+                bump(&self.metrics.activations);
+                return self.retire(address, &target);
+            }
+            // Lost: another candidate won, or an `abandon` moved the generation. Read again.
         }
-        self.retire(address, &target)
+        Err(Code::SecretVersionConflict)
     }
 
     /// The envelope must open under the candidate key the key store holds: only a sidecar writes

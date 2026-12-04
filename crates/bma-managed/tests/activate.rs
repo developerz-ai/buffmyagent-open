@@ -119,9 +119,9 @@ fn activate_twice_answers_the_same_and_repairs_a_crash_between_swap_and_delete()
     world.a.keys.reset_counts();
     let puts_before = world.a.keys.count(Op::Put, "active/");
     assert_eq!(puts_before, 0);
-    // Calls of activate up to and including the swap: pointer read, candidate read, org key
-    // check, the swap. Then everything fails.
-    world.a.keys.fail_after(4);
+    // Calls of activate up to and including the swap: pointer read, the abandon tombstone's
+    // read, candidate read, org key check, the swap. Then everything fails.
+    world.a.keys.fail_after(5);
     assert_eq!(
         world
             .a

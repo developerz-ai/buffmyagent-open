@@ -10,6 +10,7 @@
 //! |---|---|
 //! | [`seal`](ManagedVault::seal) | An entry, or a plaintext the sidecar built, becomes an envelope and a candidate key |
 //! | [`activate`](ManagedVault::activate) | The pointer's compare-and-swap, and the keys it retires |
+//! | [`abandon`](ManagedVault::abandon) | A candidate that will never activate, atomically against `activate` |
 //! | [`open`](bma_resolve::ManagedKeys) | The use path: pointer, org key, data key, envelope |
 //! | [`destroy`](ManagedVault::destroy), [`sweep`](ManagedVault::sweep) | Tombstones, and what nothing names any more |
 //! | [`rotate_org`](ManagedVault::rotate_org) | A new org key, every data key re-wrapped, crash-safe |
@@ -31,6 +32,7 @@
 //! Every operation blocks on the key service. Call them from the blocking pool
 //! (`tokio::task::spawn_blocking`), never from an async worker thread.
 
+mod abandon;
 mod activate;
 mod destroy;
 mod entry_keys;
@@ -60,6 +62,7 @@ use bma_keysvc::{Clock, KeyService};
 use bma_types::Code;
 use bma_vault::Random;
 
+pub use abandon::Abandoned;
 pub use activate::{ActivateRequest, ActivePointer};
 pub use entry_keys::{EntryKeys, provision_entry_key};
 pub use lease::Lease;

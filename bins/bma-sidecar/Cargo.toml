@@ -17,12 +17,44 @@ path = "src/lib.rs"
 name = "bma-sidecar"
 path = "src/main.rs"
 
+# The in-process harness other crates drive (the red-team suite): two replicas over one fake key
+# store, on the broker's scripted network and hostile TLS servers. Never in the binary.
+[features]
+testing = [
+    "bma-managed/testing",
+    "dep:base64",
+    "dep:bma-canon",
+    "dep:p256",
+    "dep:rcgen",
+    "dep:rustls",
+    "dep:tempfile",
+    "dep:tokio-rustls",
+    "dep:tower",
+    "hyper/http2",
+    "tokio/io-util",
+]
+
 [dependencies]
+# The signed gates of a managed secret: the helper's matcher and proof verifier (src/gate.rs).
+bma-approval = { path = "../../crates/bma-approval" }
 bma-broker = { path = "../../crates/bma-broker" }
+# Feature `testing` only: the canonical request a test approver signs.
+bma-canon = { path = "../../crates/bma-canon", optional = true }
 bma-exec = { path = "../../crates/bma-exec" }
+# The managed vault and its key service (plan 104 slice 25).
+bma-keysvc = { path = "../../crates/bma-keysvc" }
+bma-managed = { path = "../../crates/bma-managed" }
 bma-resolve = { path = "../../crates/bma-resolve" }
 bma-types = { workspace = true }
 bma-vault = { path = "../../crates/bma-vault" }
+# Feature `testing` only.
+base64 = { workspace = true, optional = true }
+p256 = { workspace = true, features = ["ecdsa", "pkcs8"], optional = true }
+rcgen = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"], optional = true }
+tower = { version = "~0.5", default-features = false, features = ["util"], optional = true }
 axum = { workspace = true }
 # The server half only: one HTTP/1.1 connection per accepted socket (src/serve.rs).
 hyper = { workspace = true, features = ["server", "http1"] }
@@ -46,6 +78,11 @@ zeroize = { workspace = true }
 rustix = { version = "~1.1", default-features = false, features = ["std", "process", "mm"] }
 
 [dev-dependencies]
+bma-sidecar = { path = ".", features = ["testing"] }
+bma-managed = { path = "../../crates/bma-managed", features = ["testing"] }
+# tests/gate_parity.rs: the helper's reading of a call, compared with the sidecar's.
+bma-daemon = { workspace = true }
+bma-canon = { path = "../../crates/bma-canon" }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "macros", "io-util", "sync"] }
 # The balancer in tests/stateless.rs and the in-process calls of tests/contract.rs drive a Router
 # as a tower Service. Not in the workspace list, so pinned here.

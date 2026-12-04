@@ -50,7 +50,19 @@ Plan 112 slice 27 splits these between two identities: the broker (encrypt, decr
 
 ## Configuration
 
-`GcpConfig` is plain values; the crate reads no environment. The sidecar (and `bin/keysvc-smoke`) take them from:
+`GcpConfig` is plain values; the crate reads no environment. The sidecar reads its key service from `KEY_SERVICE` (`bins/bma-sidecar/src/key_config.rs`):
+
+| Variable | Meaning |
+|---|---|
+| `KEY_SERVICE` | `gcp` or `fake`. Unset: no managed vault. The sidecar then serves secretless calls only: a managed item is refused, the vault routes answer `X_SECRET_SOURCE_UNAVAILABLE`, the OAuth routes and any approval `X_HELPER_UNSUPPORTED` |
+| `ENTRY_KEY_IDS` | Required with `KEY_SERVICE`: the ids of the entry keys this sidecar opens, comma-separated, 1 to 8 (the current key and the overlap of a rotation) |
+| `ENTRY_ROOT_PUBLIC_KEY` | Required with `KEY_SERVICE`: the offline root's Ed25519 public key, 64 hex characters. A certificate another root signed is not served and its key is not used |
+| `KEY_SERVICE_FAKE_DIR` | `fake`: an absolute directory |
+| `BROKER_ENV` | `development` or `test` allows `KEY_SERVICE=fake`. Unset or anything else is production, where `fake` refuses to start: its root key is on the same disk |
+
+None of them is required to start: a deployment that sets none keeps running as before. With `KEY_SERVICE` set, a missing or malformed setting refuses the start and names the variable. `/readyz` then answers 503 `X_SECRET_SOURCE_UNAVAILABLE` while the key service does not answer (one answer is reused for 5 seconds).
+
+`KEY_SERVICE=gcp` (and `bin/keysvc-smoke`) take the adapter's settings from:
 
 | Variable | `GcpConfig` field | Example |
 |---|---|---|
@@ -63,6 +75,21 @@ Plan 112 slice 27 splits these between two identities: the broker (encrypt, decr
 | `BROKER_KEYS_TOKEN_FILE` | `token_file` | the projected token, audience the key service only, 600 s |
 | `BROKER_KEYS_IMPERSONATE` (optional) | `impersonate` | a service account email |
 | `BROKER_KEYS_OBJECT_PREFIX` (optional) | `object_prefix` | empty, or `<env>/` |
+
+## What the sidecar adds to the bucket
+
+| Object | Content | Written by |
+|---|---|---|
+| `entrycert/<key id>` | The signed certificate of an entry key | Provisioned |
+| `approvals/<org>/<nonce>` | A spent approval nonce: the store every replica shares | The executor, create-only, before a gated call is sent |
+| `released/<org>/<call id>` | A released call id | `release`, create-only |
+| `abandoned/<org>/<secret>/<version>/<dk id>` | A candidate that will never activate | `abandon`, create-only |
+| `locks/<org>/<name>` | The refresh lease of one OAuth token set, 90 seconds | A refresh |
+| `oauth/<org>/<secret>/<version>/<dk id>` | The envelope of one sealed token set | `oauth.exchange`, `oauth.refresh` |
+
+An OAuth token set is the managed secret whose id is the first 128 bits of SHA-256 over `bma-managed/v1/oauth-slot`, the org, the connection, the reference name and a generation, one per line. Forgetting a set destroys that secret for good; authorizing the same connection again uses the next generation.
+
+The sidecar reads `active/<org>/<secret>` conditionally on every call with a managed secret, so that a retired version stops opening on every replica at once: one metadata request per call, a 304 while the pointer has not moved. Each replica also sweeps the bucket once a minute; `POST /v1/vault/sweep` is the same sweep for the keeper job.
 
 ## The fake
 

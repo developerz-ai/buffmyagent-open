@@ -87,8 +87,43 @@ fn good_body(path: &str) -> Value {
         }),
         "/v1/cancel" => json!({ "org": ORG, "grant": ITEM }),
         "/v1/drain" => json!({ "org": ORG, "item_ids": [ITEM] }),
+        "/v1/vault/seal" => json!({
+            "org": ORG, "secret": ITEM, "version": 1, "key_id": "entry-1", "entry": "AAAA"
+        }),
+        "/v1/vault/activate" => json!({
+            "org": ORG, "secret": ITEM, "version": 1, "dk_id": "00".repeat(16),
+            "envelope": "AAAA", "expected": null
+        }),
+        "/v1/vault/abandon" => json!({
+            "org": ORG, "secret": ITEM, "version": 1, "dk_id": "00".repeat(16)
+        }),
+        "/v1/vault/destroy" => json!({ "org": ORG, "secrets": [ITEM] }),
+        "/v1/vault/rotate-org" => json!({ "org": ORG }),
+        "/v1/vault/regate" => json!({
+            "org": ORG, "secret": ITEM, "version": 1, "envelope": "AAAA", "statement": "AAAA"
+        }),
+        "/v1/vault/release" => json!({
+            "org": ORG, "secret": ITEM, "version": 1, "envelope": "AAAA",
+            "device_public_key": "AAAA", "call_id": "call-1"
+        }),
         _ => json!({}),
     }
+}
+
+/// A well-formed request of a documented route, with `token`.
+fn good_request(method: &http::Method, path: &str, token: Option<&str>) -> Request<Body> {
+    if *method != http::Method::GET {
+        return post(path, token, good_body(path).to_string());
+    }
+    let uri = match path {
+        "/v1/vault/active" => format!("{path}?org={ORG}&secret={ITEM}"),
+        _ => path.to_owned(),
+    };
+    let mut builder = Request::get(uri);
+    if let Some(token) = token {
+        builder = builder.header("authorization", format!("Bearer {token}"));
+    }
+    builder.body(Body::empty()).unwrap()
 }
 
 #[tokio::test]
@@ -96,12 +131,7 @@ async fn every_documented_route_answers_as_documented() {
     let (state, router, _) = lone();
     for (method, path, _) in ROUTES {
         let listed = statuses(method.as_str(), path);
-        let request = if *method == http::Method::GET {
-            Request::get(*path).body(Body::empty()).unwrap()
-        } else {
-            post(path, Some(TOKEN), good_body(path).to_string())
-        };
-        let (status, body) = call(&router, request).await;
+        let (status, body) = call(&router, good_request(method, path, Some(TOKEN))).await;
         assert!(
             listed.contains(&status.as_u16()),
             "{path}: {status} not documented"
@@ -143,12 +173,21 @@ async fn every_documented_route_answers_as_documented() {
                     assert!(body.get(key).is_some(), "{path}: {key}");
                 }
             }
+            // No key service on this replica: every vault route says so, as an outcome.
+            vault if vault == "/v1/key" || vault.starts_with("/v1/vault/") => {
+                let body = as_json(&body);
+                assert_eq!(
+                    body["code"], "X_SECRET_SOURCE_UNAVAILABLE",
+                    "{path}: {body}"
+                );
+                assert_eq!(body["status"], "error", "{path}");
+                assert!(body["result"].is_null(), "{path}");
+            }
             _ => {}
         }
         if path.starts_with("/v1/") {
             for (token, case) in [(None, "no bearer"), (Some("wrong"), "wrong bearer")] {
-                let (status, body) =
-                    call(&router, post(path, token, good_body(path).to_string())).await;
+                let (status, body) = call(&router, good_request(method, path, token)).await;
                 assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {case}");
                 assert!(listed.contains(&401));
                 assert_eq!(
@@ -156,7 +195,16 @@ async fn every_documented_route_answers_as_documented() {
                     json!({ "code": "X_BROKER_UNAUTHORIZED", "cause": "bearer" })
                 );
             }
-            let (status, body) = call(&router, post(path, Some(TOKEN), "{not json")).await;
+            let malformed = match (method.as_str(), *path) {
+                ("GET", "/v1/vault/active") => {
+                    let bad = format!("{path}?org={ORG}&secret={ITEM}&more=1");
+                    good_request(method, &bad, Some(TOKEN))
+                }
+                // A GET without input has no malformed form.
+                ("GET", _) => continue,
+                _ => post(path, Some(TOKEN), "{not json"),
+            };
+            let (status, body) = call(&router, malformed).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: malformed");
             assert!(listed.contains(&400));
             assert_eq!(as_json(&body)["code"], "X_BROKER_REQUEST_INVALID");
@@ -164,12 +212,7 @@ async fn every_documented_route_answers_as_documented() {
     }
     state.drain();
     for (method, path, _) in ROUTES.iter().filter(|(_, p, _)| *p != "/healthz") {
-        let request = if *method == http::Method::GET {
-            Request::get(*path).body(Body::empty()).unwrap()
-        } else {
-            post(path, Some(TOKEN), good_body(path).to_string())
-        };
-        let (status, body) = call(&router, request).await;
+        let (status, body) = call(&router, good_request(method, path, Some(TOKEN))).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: draining");
         assert!(statuses(method.as_str(), path).contains(&503));
         assert_eq!(as_json(&body)["code"], "X_BROKER_DRAINING");
@@ -180,9 +223,9 @@ async fn every_documented_route_answers_as_documented() {
 async fn nothing_undocumented_is_served() {
     let (_, router, _) = lone();
     for path in [
-        "/v1/key",
-        "/v1/vault/seal",
-        "/v1/vault/active",
+        "/v1/vault/display",
+        "/v1/vault/test",
+        "/v1/vault",
         "/v1/watch/tick",
         "/v1/egress/health",
         "/v1/egress/pins",

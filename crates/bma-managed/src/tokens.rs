@@ -16,7 +16,7 @@
 use bma_types::{Code, ItemId, OrgId};
 use bma_vault::managed::names::data_key_object;
 use bma_vault::managed::plain::new_entry_nonce;
-use bma_vault::managed::{ManagedAddress, ManagedContent, ManagedPlain, PointerState};
+use bma_vault::managed::{ManagedAddress, ManagedContent, ManagedPlain, Pointer, PointerState};
 use bma_vault::{Injection, ItemBinding, SecretValue};
 use zeroize::Zeroizing;
 
@@ -146,7 +146,7 @@ impl ManagedVault {
             let Some((pointer, _)) = self.read_pointer(slot.org, slot.secret)? else {
                 return Ok(None);
             };
-            if pointer.state == PointerState::Destroyed {
+            if pointer.state == PointerState::Destroyed || pointer == Pointer::NOTHING {
                 return Ok(None);
             }
             let address = ManagedAddress {

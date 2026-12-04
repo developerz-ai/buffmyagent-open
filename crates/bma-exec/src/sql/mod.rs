@@ -207,9 +207,12 @@ async fn prepare(
             sql_class: Some(gate_class.as_str()),
             list_hash: list_hash.as_deref(),
             body: None,
+            signed_gates: resolved.signed_gates.as_ref(),
         })
         .map_err(with_hash)?;
-    crate::hooks::spend_approval(exec, request, Code::SqlTimeout).map_err(with_hash)?;
+    crate::hooks::spend_approval(exec, request, Code::SqlTimeout)
+        .await
+        .map_err(with_hash)?;
     let target = target::screened(exec, place, &resolved.binding)
         .await
         .map_err(with_hash)?;

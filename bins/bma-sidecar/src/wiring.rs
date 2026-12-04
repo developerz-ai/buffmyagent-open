@@ -1,11 +1,15 @@
 //! The parts a production replica runs on, built here so tests drive the same wiring `main.rs`
 //! serves with.
 //!
-//! Approvals: a spent nonce must be seen by every replica, and the store they would share is
-//! slice 25's create-only object in the key store bucket. Until it exists [`NoSharedApprovals`]
-//! refuses every request that carries an `approval` with `X_HELPER_UNSUPPORTED`. The executor
-//! consumes the nonce after the gate and before the send, so a refused call dials nothing. A
-//! per-replica store would accept on replica B a proof already spent on replica A.
+//! With a key service ([`vault`]) a replica opens managed secrets, enforces their signed gates
+//! ([`crate::gate`]), spends approvals in the store every replica shares ([`crate::approvals`])
+//! and keeps upstream OAuth token sets in the vault ([`crate::custody`]). Without one it serves
+//! secretless calls only: a managed item is refused, an approval is `X_HELPER_UNSUPPORTED` and
+//! the OAuth routes answer `X_HELPER_UNSUPPORTED`.
+//!
+//! Every replica reads the active pointer conditionally on every call (`pointer_reuse_secs: 0`),
+//! so a retired version stops opening on all replicas at once. The cost is one conditional read
+//! of the key store per call with a managed secret.
 //!
 //! `op`: each call's `HOME` is made under the scratch directory (`BROKER_SCRATCH_DIR`). When
 //! the image has `op`, the scratch directory must be writable and `op` must answer as 2.x, or
@@ -16,42 +20,91 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bma_broker::Broker;
-use bma_exec::{AllowAll, ApprovalStore, MemoryHandles, Parts};
-use bma_resolve::{OpRegion, OpSource, Source};
-use bma_types::{Code, OrgId};
+use bma_exec::oauth::OAuthCustody;
+use bma_exec::{ApprovalStore, Executor, MemoryHandles, Parts};
+use bma_keysvc::KeyService;
+use bma_managed::{EntryKeys, Limits, ManagedVault};
+use bma_resolve::{Clock, OpRegion, OpSource, Source};
+use bma_types::Code;
+use bma_vault::OsRandom;
 
+pub use crate::approvals::NoSharedApprovals;
+use crate::approvals::SharedApprovals;
+use crate::custody::ManagedTokens;
+use crate::gate::SignedGate;
 use crate::keys::{ManagedKeyring, NoKeyService, SystemClock};
+use crate::lease::ManagedLease;
 
 /// Where the image installs `op` 2.x (Dockerfile.sidecar).
 pub const OP_PATH: &str = "/usr/local/bin/op";
 
-/// No approval store is shared between replicas yet: every approval is refused.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct NoSharedApprovals;
-
-impl ApprovalStore for NoSharedApprovals {
-    fn consume(&self, _org: OrgId, _nonce: &str, _exp: u64) -> Result<(), Code> {
-        Err(Code::HelperUnsupported)
+/// The vault's numbers on a sidecar: the spec's, with the pointer read on every call.
+#[must_use]
+pub fn vault_limits() -> Limits {
+    Limits {
+        pointer_reuse_secs: 0,
+        ..Limits::default()
     }
 }
 
-/// One replica's parts: the cloud `broker`, no key service (slice 25), `op` when the image has
-/// it, no `bws`, the gate that allows (the app already decided), and no approvals.
+/// The managed vault of one replica over `keys`, on the system clock and the OS random source.
 #[must_use]
-pub fn parts(broker: Broker, op: Option<Arc<dyn Source + Send + Sync>>, replica: String) -> Parts {
+pub fn vault(keys: Arc<dyn KeyService>, entry: EntryKeys) -> Arc<ManagedVault> {
+    Arc::new(ManagedVault::new(
+        keys,
+        bma_keysvc::system_clock(),
+        Box::new(OsRandom),
+        entry,
+        vault_limits(),
+    ))
+}
+
+/// One replica's parts: the cloud `broker`, `op` when the image has it, no `bws`, and with a
+/// `vault` the managed keyring, the signed gate and the shared approval store.
+#[must_use]
+pub fn parts(
+    broker: Broker,
+    op: Option<Arc<dyn Source + Send + Sync>>,
+    replica: String,
+    vault: Option<Arc<ManagedVault>>,
+) -> Parts {
+    let clock: Arc<dyn Clock + Send + Sync> = Arc::new(SystemClock);
+    let (keyring, approvals): (ManagedKeyring, Arc<dyn ApprovalStore>) = match vault {
+        Some(vault) => (
+            ManagedKeyring::new(vault.clone()),
+            Arc::new(SharedApprovals::new(vault)),
+        ),
+        None => (
+            ManagedKeyring::new(Arc::new(NoKeyService)),
+            Arc::new(NoSharedApprovals),
+        ),
+    };
     Parts {
         broker,
-        // Slice 25 replaces NoKeyService with the key service client.
-        keyring: Arc::new(ManagedKeyring::new(Arc::new(NoKeyService))),
+        keyring: Arc::new(keyring),
         op,
         // `bws` is not in the image: its license is the owner's decision (Dockerfile.sidecar).
         bw: None,
-        clock: Arc::new(SystemClock),
+        // Without signed gates on the secret this gate allows: the app already decided.
+        gate: Arc::new(SignedGate::new(clock.clone())),
+        clock,
         handles: Arc::new(MemoryHandles::new()),
-        gate: Arc::new(AllowAll),
-        // Slice 25 replaces this with the bucket every replica shares.
-        approvals: Arc::new(NoSharedApprovals),
+        approvals,
         replica,
+    }
+}
+
+/// The executor over `parts`, with upstream OAuth custody in `vault` when there is one. Pass the
+/// vault `parts` was built with.
+#[must_use]
+pub fn executor(parts: Parts, vault: Option<Arc<ManagedVault>>) -> Executor {
+    let executor = Executor::new(parts);
+    match vault {
+        Some(vault) => executor.with_oauth(Arc::new(OAuthCustody {
+            vault: Arc::new(ManagedTokens::new(vault.clone())),
+            lease: Arc::new(ManagedLease::new(vault)),
+        })),
+        None => executor,
     }
 }
 

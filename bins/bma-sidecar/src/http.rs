@@ -6,20 +6,17 @@
 //! busy. An execution outcome is HTTP 200 with `ExecResult.status`.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::limits::{Admission, Limits};
-use crate::metrics::{Metrics, NO_KIND};
-use crate::tokens::AppTokens;
-use crate::{outcome, routes, steps};
+use crate::metrics::NO_KIND;
+pub use crate::state::AppState;
+use crate::{outcome, routes, steps, vault};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use bma_exec::Executor;
 use bma_types::Code;
 use bytes::Bytes;
 use http::{HeaderValue, Method, StatusCode, header};
@@ -45,55 +42,17 @@ pub const ROUTES: &[(Method, &str, &str)] = &[
     (Method::POST, "/v1/oauth/refresh", "oauth_refresh"),
     (Method::POST, "/v1/oauth/forget", "oauth_forget"),
     (Method::POST, "/v1/evict", "evict"),
+    (Method::GET, "/v1/key", "key"),
+    (Method::POST, "/v1/vault/seal", "vault_seal"),
+    (Method::POST, "/v1/vault/activate", "vault_activate"),
+    (Method::GET, "/v1/vault/active", "vault_active"),
+    (Method::POST, "/v1/vault/abandon", "vault_abandon"),
+    (Method::POST, "/v1/vault/destroy", "vault_destroy"),
+    (Method::POST, "/v1/vault/rotate-org", "vault_rotate_org"),
+    (Method::POST, "/v1/vault/regate", "vault_regate"),
+    (Method::POST, "/v1/vault/release", "vault_release"),
+    (Method::POST, "/v1/vault/sweep", "vault_sweep"),
 ];
-
-/// What every handler shares.
-pub struct AppState {
-    /// The executor.
-    pub exec: Executor,
-    /// The app's tokens.
-    pub tokens: AppTokens,
-    /// Set on SIGTERM: `/readyz` and every `/v1` route answer 503.
-    pub draining: AtomicBool,
-    /// Counters.
-    pub metrics: Metrics,
-    /// Permits for `/v1` calls in flight and their body bytes.
-    admission: Admission,
-    /// How long a request body may take to arrive.
-    pub body_timeout: Duration,
-}
-
-impl AppState {
-    /// The state over `exec`, accepting `tokens`, with the default [`Limits`].
-    #[must_use]
-    pub fn new(exec: Executor, tokens: AppTokens) -> Arc<Self> {
-        Self::with_limits(exec, tokens, Limits::default())
-    }
-
-    /// The state over `exec`, accepting `tokens`, within `limits`.
-    #[must_use]
-    pub fn with_limits(exec: Executor, tokens: AppTokens, limits: Limits) -> Arc<Self> {
-        Arc::new(Self {
-            exec,
-            tokens,
-            draining: AtomicBool::new(false),
-            metrics: Metrics::default(),
-            admission: Admission::new(&limits),
-            body_timeout: limits.body_timeout,
-        })
-    }
-
-    /// True once draining started.
-    #[must_use]
-    pub fn is_draining(&self) -> bool {
-        self.draining.load(Ordering::SeqCst)
-    }
-
-    /// Starts draining.
-    pub fn drain(&self) {
-        self.draining.store(true, Ordering::SeqCst);
-    }
-}
 
 /// The contract port's router.
 pub fn router(state: Arc<AppState>) -> Router {
@@ -109,6 +68,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/oauth/refresh", post(outcome::oauth_refresh))
         .route("/v1/oauth/forget", post(outcome::oauth_forget))
         .route("/v1/evict", post(routes::evict))
+        .merge(vault::routes())
         .route_layer(middleware::from_fn_with_state(state.clone(), guard));
     Router::new()
         .route("/healthz", get(routes::healthz))

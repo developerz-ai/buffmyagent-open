@@ -163,32 +163,46 @@ pub(crate) fn current_of(items: &[WireItem]) -> Vec<(bma_types::ItemId, u64)> {
 ///
 /// # Errors
 ///
-/// `X_BROKER_REQUEST_INVALID` for a signer key of the wrong length.
+/// `X_BROKER_REQUEST_INVALID` for a private item whose signer key is missing or of the wrong
+/// length.
 pub(crate) fn sealed_items(org: OrgId, items: &[WireItem]) -> Result<Vec<SealedItem>, Refusal> {
     items.iter().map(|item| sealed(org, item)).collect()
 }
 
 fn sealed(org: OrgId, item: &WireItem) -> Result<SealedItem, Refusal> {
-    let signer: PublicKeyBytes = item
-        .signer
-        .as_slice()
-        .try_into()
-        .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("items"))?;
-    Ok(SealedItem {
-        address: ItemAddress {
-            org,
-            item: item.item_id,
-            version: item.version,
-        },
-        vault: match item.vault {
-            Vault::Private => VaultKind::Private,
-            Vault::Managed => VaultKind::Managed,
-        },
-        ciphertext: item.ciphertext.clone(),
-        wrap: item.wrap.clone(),
-        signer,
-        signature: item.signature.clone(),
-    })
+    let address = ItemAddress {
+        org,
+        item: item.item_id,
+        version: item.version,
+    };
+    let ciphertext = item.ciphertext.clone();
+    match item.vault {
+        // The envelope alone: whatever wrap, signer or signature came with it is dropped here,
+        // so nothing downstream can read them.
+        Vault::Managed => Ok(SealedItem {
+            address,
+            vault: VaultKind::Managed,
+            ciphertext,
+            wrap: Vec::new(),
+            signer: [0; bma_vault::format::PUBLIC_KEY_LEN],
+            signature: Vec::new(),
+        }),
+        Vault::Private => {
+            let signer: PublicKeyBytes = item
+                .signer
+                .as_slice()
+                .try_into()
+                .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("items"))?;
+            Ok(SealedItem {
+                address,
+                vault: VaultKind::Private,
+                ciphertext,
+                wrap: item.wrap.clone(),
+                signer,
+                signature: item.signature.clone(),
+            })
+        }
+    }
 }
 
 /// The binding of a connection without a secret: the row's hosts and ports, never a private

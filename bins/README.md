@@ -13,17 +13,27 @@ egress. Image: [`Dockerfile.sidecar`](../Dockerfile.sidecar) (distroless, uid 65
 | Route | Answer |
 |---|---|
 | `GET /healthz` | 200 |
-| `GET /readyz` | 200, 503 `X_BROKER_DRAINING` while draining |
-| `POST /v1/exec` | `ExecResult`. A `v` other than 1 is an `ExecResult` with `X_HELPER_UNSUPPORTED`; so is any request carrying an `approval`, with nothing dialed, until slice 25; a body that is not an `ExecRequest` is 400 |
+| `GET /readyz` | 200, 503 `X_BROKER_DRAINING` while draining, 503 `X_SECRET_SOURCE_UNAVAILABLE` while a configured key service does not answer |
+| `POST /v1/exec` | `ExecResult`. A `v` other than 1 is an `ExecResult` with `X_HELPER_UNSUPPORTED`; so is any request carrying an `approval`, with nothing dialed, on a replica without a key service; a body that is not an `ExecRequest` is 400 |
 | `POST /v1/handles/read` | The bytes, at most 128 KiB. 404 `X_BROKER_HANDLE_NOT_FOUND` for an unknown handle or another owner. Send it to the replica the result names |
 | `POST /v1/classify/sql` | `{ dialect, sql, mode }`, `mode` `read` or `write` (default `write`). `{ class, statement, objects, unbounded, calls_functions, statements }`: the class `/v1/exec` enforces on a connection of that mode (a call to a function outside the pure list, `calls_functions`, is `unknown` on `write`, keeps its class on `read`). Pure |
 | `POST /v1/probe/sql` | An `ExecRequest` whose `request` is exactly `{ "dialect": "postgres" }` or `{ "dialect": "mysql" }` (any other, or none: 400, cause `request`). `{ status, code, cause, result }` |
-| `POST /v1/oauth/{exchange,refresh,forget}` | `{ status, code, cause, result }`, references only. `X_HELPER_UNSUPPORTED` until slice 25: no token vault is attached, so no token sits in process memory between calls |
+| `POST /v1/oauth/{exchange,refresh,forget}` | `{ status, code, cause, result }`, references only. Token sets are sealed in the managed vault. `X_HELPER_UNSUPPORTED` without a key service: no token sits in process memory between calls |
 | `POST /v1/exec/batch` | `ExecBatch` in, `BatchResult` out (slice 19): at most 20 steps for this executor, `after`, fills by JSON pointer into each step's `request`, `static` or `resolved` policy, `stop_on_error`, one deadline, `resume`. A batch refused before any step ran has `status` refused and no steps |
 | `POST /v1/cancel` | `{ org, actor }` (`user:<uuid>` or `agent:<uuid>`) or `{ org, grant }`: stops that actor's or grant's queued and running calls, nothing else. `{ cancelled }` |
 | `POST /v1/drain` | `{ org, connection?, item_ids? }`: closes the scope's pooled connections and sessions on this replica, busy ones on release, calls still running after 5 s stopped with `X_BROKER_DRAINING`. `{ in_use, stopped }` |
 | `POST /v1/evict` | `{ org, item_ids }`: drops those cached values and every handle of the org on this replica, and drains the pooled entries opened with those items. 204 once done |
-| `GET /metrics` on `METRICS_PORT` | Prometheus text: counts and durations by route, kind and code |
+| `GET /v1/key` | The entry key's certificate, signed by the offline root: `{ certificate, signature }` |
+| `POST /v1/vault/seal` | `{ org, secret, version, key_id, entry }`: `{ version, envelope, dk_id, aad_sha256 }`, a candidate. An entry seals once. `carry` (slice 27) is `X_HELPER_UNSUPPORTED` |
+| `POST /v1/vault/activate` | `{ org, secret, version, dk_id, envelope, expected }`: `{ active: true, pointer }`, or `{ active: false }` when the candidate lost or was abandoned. From the swap every replica refuses the older envelope |
+| `GET /v1/vault/active?org=&secret=` | `{ pointer }`: `null`, or `{ version, dk_id, aad_sha256, state }` |
+| `POST /v1/vault/abandon` | `{ org, secret, version, dk_id }`: `{ result: "active" }` when the pointer names it, else `{ result: "abandoned" }` and it never activates. Atomic against `activate` |
+| `POST /v1/vault/destroy` | `{ org, secrets }` or `{ org, org_deleted: true }`: `{ destroyed }`. Idempotent |
+| `POST /v1/vault/rotate-org` | `{ org }`: `{ rewrapped, unreadable }` |
+| `POST /v1/vault/regate` | `{ org, secret, version, envelope, statement, signature? }`: a candidate of the next version with the statement's gates |
+| `POST /v1/vault/release` | `{ org, secret, version, envelope, device_public_key, call_id }`: `{ ciphertext }`, HPKE to a listed extension key, once per call id |
+| `POST /v1/vault/sweep` | `{ org? }`: `{ data_keys, token_envelopes, markers }`. Every replica also sweeps once a minute |
+| `GET /metrics` on `METRICS_PORT` | Prometheus text: counts and durations by route, kind and code, and the vault's counters (`bma_sidecar_vault_*_total`; `unwrap_rate_limited` is the alarm) |
 
 Every `/v1` route needs `Authorization: Bearer` with `BROKER_APP_TOKEN` or
 `BROKER_APP_TOKEN_NEXT`, compared as SHA-256 digests in constant time. Transport errors are
@@ -34,12 +44,22 @@ did not arrive within 30 s), 413 (over 40 MiB), 503 (`X_BROKER_DRAINING` while d
 `BROKER_MAX_BODY_BYTES_IN_FLIGHT`, default 512 MiB, from 40 MiB to 64 GiB). A body reserves its
 `Content-Length`, or 40 MiB when it has none (chunked), before a byte is read, until the answer. `/healthz` and `/readyz` are outside that limit.
 
-The sidecar enforces no gate (`AllowAll`): until slice 25's signed gates the app's policy decides
-what is allowed, and the sidecar runs every call the app sends. Its own checks still hold: host
-binding, the cloud profile's denied addresses, private-vault refusal and the approval refusal
-below.
+The vault routes answer HTTP 200 with `{ status, code, cause, result }`, read at most 1 MiB, and
+never answer a value. Binary fields are base64url without padding, a `dk_id` is 32 hex
+characters. Without `KEY_SERVICE` they answer `X_SECRET_SOURCE_UNAVAILABLE`.
 
-Configuration is the environment, read once in `main.rs`: see `src/config.rs`. It refuses to
+Gates: the app's policy decides what is allowed, and the sidecar runs every call the app sends,
+unless the call's managed secret was sealed with `signed_gates`. Then a call that matches a
+built-in human-required rule of a sealed class needs `approval`: an `ApprovalProof` (kind
+`request`, P-256 signatures) with one more member, `keys`, the approvers' public keys as SPKI DER
+in base64url. A key counts only if its SHA-256 is sealed in the envelope; relayed consent is not
+enough; the proof's nonce is spent in the key store, so it runs once across replicas. See
+`docs/trust.md`, "The managed vault". The sidecar's own checks hold either way: host binding,
+the cloud profile's denied addresses, private-vault refusal.
+
+Configuration is the environment, read once in `main.rs`: see `src/config.rs`, and
+`src/key_config.rs` for the managed vault (`KEY_SERVICE`, `ENTRY_KEY_IDS`,
+`ENTRY_ROOT_PUBLIC_KEY`; all optional, `docs/key-service.md`). It refuses to
 start as root, with `DATABASE_URL` or any `PG*` variable, without a 32-byte token, or as
 `ROLE=relay`, with either limit out of its range, or, when the image has `op`, without a writable `BROKER_SCRATCH_DIR` (default
 `/tmp`, where each `op` call's `HOME` is made) or with an `op` that does not answer as 2.x. With a
@@ -52,16 +72,11 @@ the executor, which zeroizes its value cache.
 
 | Command | Proves |
 |---|---|
-| `cargo test -p bma-sidecar` | The contract, the bearer, private-vault and approval refusals, hardening, two replicas behind a balancer |
+| `cargo test -p bma-sidecar` | The contract, the bearer, private-vault and approval refusals, hardening, two replicas behind a balancer; the vault routes, a call through a managed secret, signed gates, a proof replayed on the other replica, OAuth custody, on two replicas over one fake key store |
 | `docker build -f Dockerfile.sidecar . && bin/sidecar-smoke` | The image: non-root, no shell, `op` 2.x, serves, refuses a database variable and a read-only scratch directory |
 | `bin/probe-kind` | The probe fails closed behind `deploy/netpol.kind.yml` in kind (exit 75 without kind). The policy admits 8443 from role `web` and `worker` pods and 9090 (`/metrics`) from the `monitoring` namespace only; plan 112 carries both |
 
-Not yet, by slice: the key service, vault routes
-and the `readyz` key service check (25: until then every managed item is
-`X_SECRET_DECRYPT_FAILED` and only secretless calls run); a shared approval store (25: until then
-every `ExecRequest` with an `approval` is refused with `X_HELPER_UNSUPPORTED` before anything is
-dialed, since a per-replica store would accept on one replica a proof spent on another;
-`tests/stateless.rs` holds the shared-store model that slice wires in); the relay role (24); egress addresses and budgets,
+Not yet, by slice: the real key service (112/27: the managed vault runs on the fake in development and tests only); `/v1/vault/display`, `/v1/vault/test` and `carry` (27); a task-scope or passkey proof on a signed gate; the relay role (24); egress addresses and budgets,
 `BROKER_EGRESS_ADDRS` (22); watch (21); proxy provisioning (26). `bws` is not in the image until
 the owner decides on its license; `BROKER_APP_TOKEN` is taken out of the configuration map and
 zeroized after parsing, but stays in the process environment: removing it needs

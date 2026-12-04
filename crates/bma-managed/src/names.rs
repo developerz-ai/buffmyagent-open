@@ -8,6 +8,7 @@
 //! | `released/<org>/<call id>` | Created once per released call id; content: its expiry | [`crate::ManagedVault::release`] |
 //! | `locks/<org>/<name>` | A lease: holder and expiry | [`crate::ManagedVault::acquire_lease`] |
 //! | `oauth/<org>/<secret>/<version>/<dk id>` | The envelope (ciphertext) of one sealed token set | [`crate::ManagedVault::put_tokens`] |
+//! | `abandoned/<org>/<secret>/<version>/<dk id>` | Created once: this candidate never activates | [`crate::ManagedVault::abandon`] |
 
 use bma_types::{Code, ItemId, OrgId};
 use bma_vault::managed::names::segment;
@@ -79,6 +80,18 @@ pub fn token_envelope_object(address: &ManagedAddress, dk_id: &DkId) -> String {
     format!(
         "{}{}/{}",
         token_envelope_prefix(address.org, address.secret),
+        address.version,
+        dk_id.to_hex()
+    )
+}
+
+/// `abandoned/<org>/<secret>/<version>/<dk id hex>`.
+#[must_use]
+pub fn abandoned_object(address: &ManagedAddress, dk_id: &DkId) -> String {
+    format!(
+        "abandoned/{}/{}/{}/{}",
+        address.org,
+        address.secret,
         address.version,
         dk_id.to_hex()
     )

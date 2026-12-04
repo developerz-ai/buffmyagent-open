@@ -12,8 +12,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use bma_broker::{Broker, Direct, HickoryResolve, Profile, SafeFields, Trust};
-use bma_exec::Executor;
-use bma_sidecar::{AppState, Config, ProbeConfig};
+use bma_keysvc::fake::FakeKeyService;
+use bma_keysvc::gcp::{BrokerHttp, GcpKeyService};
+use bma_keysvc::{KeyService, system_clock};
+use bma_sidecar::vault::sweep;
+use bma_sidecar::{AppState, Config, KeyServiceConfig, ProbeConfig};
 use bma_sidecar::{harden, probe, serve, wiring};
 use bma_vault::{OsRandom, Random};
 use tokio::net::TcpListener;
@@ -98,8 +101,27 @@ async fn broker(vars: &mut BTreeMap<String, String>) -> ExitCode {
             deny: config.deny.clone(),
         },
     };
-    let parts = wiring::parts(broker, op, replica.clone());
-    let state = AppState::with_limits(Executor::new(parts), config.tokens.clone(), config.limits);
+    let vault = match &config.vault {
+        None => {
+            tracing::info!("managed vault: off (KEY_SERVICE is not set)");
+            None
+        }
+        Some(settings) => match key_service(&settings.service, &broker) {
+            Ok(keys) => Some(wiring::vault(keys, settings.entry.clone())),
+            Err(error) => {
+                tracing::error!(
+                    code = error.code().as_str(),
+                    "refusing to start: key service settings"
+                );
+                return ExitCode::from(2);
+            }
+        },
+    };
+    let parts = wiring::parts(broker, op, replica.clone(), vault.clone());
+    let exec = wiring::executor(parts, vault.clone());
+    let state = AppState::with_vault(exec, config.tokens.clone(), config.limits, vault.clone());
+    // Sweeps what no pointer names, for as long as the replica serves.
+    let sweeper = vault.map(|vault| tokio::spawn(sweep::every_minute(vault, Box::new(OsRandom))));
     let any = |port| SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
     let (listener, metrics) = match (
         TcpListener::bind(any(config.port)).await,
@@ -124,10 +146,32 @@ async fn broker(vars: &mut BTreeMap<String, String>) -> ExitCode {
         serve::DRAIN,
     )
     .await;
+    if let Some(sweeper) = sweeper {
+        sweeper.abort();
+    }
     // The last reference: the executor and its value cache are dropped, and zeroized, here.
     drop(state);
     tracing::info!(drained = stopped == serve::Stopped::Drained, "stopped");
     ExitCode::SUCCESS
+}
+
+/// The key service the settings name. The Google adapter calls through a broker bound to its
+/// four hosts, on this runtime; the vault calls it from the blocking pool only.
+fn key_service(
+    service: &KeyServiceConfig,
+    broker: &Broker,
+) -> Result<Arc<dyn KeyService>, bma_keysvc::KeyError> {
+    Ok(match service {
+        KeyServiceConfig::Fake(dir) => Arc::new(FakeKeyService::open(dir, system_clock())?),
+        KeyServiceConfig::Gcp(config) => {
+            let http = BrokerHttp::new(broker.clone(), tokio::runtime::Handle::current())?;
+            Arc::new(GcpKeyService::new(
+                config.clone(),
+                Arc::new(http),
+                system_clock(),
+            )?)
+        }
+    })
 }
 
 /// `replica-` and 16 hex characters, when neither `POD_NAME` nor `HOSTNAME` names this replica.

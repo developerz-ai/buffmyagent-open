@@ -42,7 +42,10 @@ impl ManagedVault {
         for _ in 0..SWAP_ATTEMPTS {
             let (pointer, precondition, was_active) = match self.read_pointer(org, secret)? {
                 Some((pointer, _)) if pointer.state == PointerState::Destroyed => return Ok(false),
-                Some((pointer, generation)) => (pointer, Precondition::Matches(generation), true),
+                Some((pointer, generation)) => {
+                    let was_active = pointer != Pointer::NOTHING;
+                    (pointer, Precondition::Matches(generation), was_active)
+                }
                 // Never activated: candidates may still exist, and none may ever activate.
                 None => (
                     Pointer {
@@ -55,8 +58,10 @@ impl ManagedVault {
                     false,
                 ),
             };
+            // A tombstone names a version from 1: over "nothing active" it is the never-activated one.
             let destroyed = Pointer {
                 state: PointerState::Destroyed,
+                version: pointer.version.max(1),
                 ..pointer
             };
             if let Put::Done(_) = self

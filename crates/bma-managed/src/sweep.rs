@@ -5,6 +5,8 @@
 //!   name and that is 10 minutes old: a candidate nobody activated, or a loser.
 //! - A `consumed/…` marker past the horizon after which `seal` takes no entry that old.
 //! - An `approvals/…` or `released/…` marker past the longest life a nonce may have.
+//! - An `abandoned/…` tombstone whose version the pointer reached or passed (nothing of that
+//!   version can activate any more), or one older than that same longest life.
 //!
 //! It never deletes the object the pointer names. `activate` takes no candidate older than 8
 //! minutes, so a key the sweep is about to delete is not about to become active.
@@ -25,7 +27,7 @@ pub struct SweepReport {
     pub data_keys: u64,
     /// Stored token envelopes.
     pub token_envelopes: u64,
-    /// Single-use markers: consumed entries, approvals, releases.
+    /// Single-use markers: consumed entries, approvals, releases, abandoned candidates.
     pub markers: u64,
 }
 
@@ -49,7 +51,8 @@ impl ManagedVault {
                 + OnceKind::ALL.iter().try_fold(0, |sum, kind| {
                     self.sweep_markers(kind.prefix(), org, limits.once_max_ttl_secs)
                         .map(|deleted| sum + deleted)
-                })?,
+                })?
+                + self.sweep_abandoned(org)?,
         };
         add(
             &self.metrics.swept,
@@ -106,6 +109,31 @@ impl ManagedVault {
             self.store.delete(name)?;
         }
         Ok(unchanged)
+    }
+
+    /// Tombstones of abandoned candidates, named like the key objects they fence.
+    fn sweep_abandoned(&self, org: Option<OrgId>) -> Result<u64, Code> {
+        let now = self.now();
+        let mut deleted = 0;
+        for listed in self.store.list(&scoped("abandoned", org))? {
+            let as_data_key = listed.name.as_str().replacen("abandoned", "dk", 1);
+            let Ok((address, _)) = parse_data_key_object(&as_data_key) else {
+                continue;
+            };
+            let old = now
+                >= listed
+                    .created_at
+                    .saturating_add(self.limits.once_max_ttl_secs);
+            let passed = || {
+                self.read_pointer(address.org, address.secret)
+                    .map(|read| read.is_some_and(|(pointer, _)| pointer.version >= address.version))
+            };
+            if old || passed()? {
+                self.store.delete(listed.name.as_str())?;
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
     }
 
     fn sweep_markers(&self, prefix: &str, org: Option<OrgId>, keep: u64) -> Result<u64, Code> {

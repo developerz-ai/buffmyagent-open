@@ -119,6 +119,28 @@ fn managed_dk_id_hex_is_strict() {
 }
 
 #[test]
+fn managed_pointer_version_zero_is_only_the_nothing_active_pointer() {
+    let bytes = Pointer::NOTHING.to_bytes().unwrap();
+    assert_eq!(Pointer::from_bytes(&bytes).unwrap(), Pointer::NOTHING);
+    for bad in [
+        Pointer {
+            dk_id: dk_id(),
+            ..Pointer::NOTHING
+        },
+        Pointer {
+            aad_sha256: [1; 32],
+            ..Pointer::NOTHING
+        },
+        Pointer {
+            state: PointerState::Destroyed,
+            ..Pointer::NOTHING
+        },
+    ] {
+        assert_eq!(bad.to_bytes().unwrap_err(), Code::SecretValueInvalid);
+    }
+}
+
+#[test]
 fn managed_pointer_reads_back_only_its_one_spelling() {
     let pointer = Pointer {
         version: 3,
