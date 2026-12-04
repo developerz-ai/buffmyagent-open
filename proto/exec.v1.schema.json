@@ -414,6 +414,7 @@
                 "X_SECRET_DECRYPT_FAILED",
                 "X_SECRET_VALUE_INVALID",
                 "X_SECRET_PASSPHRASE_WEAK",
+                "X_SECRET_ENTRY_KEY_STALE",
                 "X_SQL_UNPARSEABLE",
                 "X_SQL_MULTI_STATEMENT",
                 "X_SQL_READ_ONLY",

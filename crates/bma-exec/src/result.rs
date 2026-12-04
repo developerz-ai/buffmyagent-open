@@ -1,5 +1,4 @@
-//! [`ExecResult`] v1: what an executor answers. `cause` is short text in domain terms: never a
-//! header value, a body or a refused input.
+//! [`ExecResult`] v1, an executor's answer. `cause` is short domain text: never a header, body or input.
 
 use bma_broker::{Flag, Refusal, Warning};
 use bma_types::Code;
@@ -64,6 +63,7 @@ impl Status {
             | SecretDecryptFailed
             | SecretValueInvalid
             | SecretPassphraseWeak
+            | SecretEntryKeyStale
             | SqlUnparseable
             | SqlMultiStatement
             | SqlReadOnly
