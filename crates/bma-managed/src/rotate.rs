@@ -27,7 +27,7 @@
 //! a replica that checked before step 1 and wrote after step 3: it opens under no key, `activate`
 //! refuses it with `X_SECRET_DECRYPT_FAILED`, and the active version is untouched.
 
-use bma_keysvc::Precondition;
+use bma_keysvc::{MAX_PAGE, Precondition};
 use bma_types::{Code, OrgId};
 use bma_vault::managed::names::{org_key_object, parse_data_key_object};
 use bma_vault::managed::{OrgKey, org_key_aad, unwrap_data_key, wrap_data_key};
@@ -161,7 +161,7 @@ impl ManagedVault {
 
     /// Step 2: every data key of the org that the previous key opens is wrapped under the
     /// current one, with the seal time it carries. `complete` says the listing was read to its
-    /// end.
+    /// end: at the deadline nothing further is re-wrapped and no further page is listed.
     fn rewrap_data_keys(
         &self,
         org: OrgId,
@@ -175,42 +175,61 @@ impl ManagedVault {
         let Some(previous) = &keys.previous else {
             return Ok(report);
         };
-        self.store.each(&format!("dk/{org}/"), |listed| {
-            if !report.complete || !go_on() {
-                report.complete = false;
-                return Ok(());
+        let prefix = format!("dk/{org}/");
+        let mut token: Option<String> = None;
+        loop {
+            let page = self.store.list_page(&prefix, token.as_deref(), MAX_PAGE)?;
+            for listed in &page.items {
+                if !go_on() {
+                    report.complete = false;
+                    return Ok(report);
+                }
+                self.rewrap_one(listed.name.as_str(), keys, previous, &mut report)?;
             }
-            let name = listed.name.as_str();
-            let Ok((address, _)) = parse_data_key_object(name) else {
-                return Ok(());
-            };
-            // Deleted since the listing: retired or swept, nothing to carry over.
-            let Some(object) = self.store.get(name)? else {
-                return Ok(());
-            };
-            let Ok(stored) = dk_object::decode(&object.bytes) else {
-                report.unreadable += 1;
-                return Ok(());
-            };
-            if unwrap_data_key(&keys.current, &address, stored.wrapped).is_ok() {
-                return Ok(());
+            match page.next {
+                Some(next) => token = Some(next),
+                None => return Ok(report),
             }
-            let Ok(data_key) = unwrap_data_key(previous, &address, stored.wrapped) else {
-                report.unreadable += 1;
-                return Ok(());
-            };
-            let wrapped =
-                self.random(|random| wrap_data_key(&keys.current, &address, &data_key, random))?;
-            let wrapped = dk_object::encode(stored.sealed_at, &wrapped);
-            // Losing the swap: `activate` re-wrapped it, or it was deleted. Either is fine.
-            let put = self
-                .store
-                .put(name, &wrapped, Precondition::Matches(object.generation))?;
-            if matches!(put, Put::Done(_)) {
-                report.rewrapped += 1;
-            }
-            Ok(())
-        })?;
-        Ok(report)
+        }
+    }
+
+    /// Wraps the data key object `name` under the current org key when only `previous` opens
+    /// it. A name that is no data key object, and one deleted since the listing (retired or
+    /// swept), are passed over.
+    fn rewrap_one(
+        &self,
+        name: &str,
+        keys: &OrgKeys,
+        previous: &OrgKey,
+        report: &mut RotateReport,
+    ) -> Result<(), Code> {
+        let Ok((address, _)) = parse_data_key_object(name) else {
+            return Ok(());
+        };
+        let Some(object) = self.store.get(name)? else {
+            return Ok(());
+        };
+        let Ok(stored) = dk_object::decode(&object.bytes) else {
+            report.unreadable += 1;
+            return Ok(());
+        };
+        if unwrap_data_key(&keys.current, &address, stored.wrapped).is_ok() {
+            return Ok(());
+        }
+        let Ok(data_key) = unwrap_data_key(previous, &address, stored.wrapped) else {
+            report.unreadable += 1;
+            return Ok(());
+        };
+        let wrapped =
+            self.random(|random| wrap_data_key(&keys.current, &address, &data_key, random))?;
+        let wrapped = dk_object::encode(stored.sealed_at, &wrapped);
+        // Losing the swap: `activate` re-wrapped it, or it was deleted. Either is fine.
+        let put = self
+            .store
+            .put(name, &wrapped, Precondition::Matches(object.generation))?;
+        if matches!(put, Put::Done(_)) {
+            report.rewrapped += 1;
+        }
+        Ok(())
     }
 }

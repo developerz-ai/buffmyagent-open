@@ -1368,7 +1368,7 @@
               "type": "null"
             }
           ],
-          "description": "The login's sealed item (injection `proxy_basic` or `socks5_userpass`, bound to `host`\nand `port`), or null for a proxy without a login."
+          "description": "The login's sealed item (injection `proxy_basic` or `socks5_userpass`, bound to `host`\nand `port`, without signed gates), or null for a proxy without a login."
         },
         "tls_to_proxy": {
           "description": "Verified TLS to the proxy. Required with a login.",

@@ -49,9 +49,10 @@ never answer a value. Binary fields are base64url without padding, a `dk_id` is 
 characters. Without `KEY_SERVICE` they answer `X_SECRET_SOURCE_UNAVAILABLE`.
 
 Gates: the app's policy decides what is allowed, and the sidecar runs every call the app sends,
-unless the call's managed secret was sealed with `signed_gates`. Then a call that a sealed
-class gates (`payment`: every call that is not a read; `production_deploy`: a write to a deploy
-path; `destroy_data`: destructive SQL and an HTTP `DELETE`) needs `approval`: an `ApprovalProof` (kind
+unless the call's managed secret was sealed with `signed_gates`. Then every call through that
+secret that is not provably a read (an HTTP `GET`, `HEAD` or `OPTIONS` without a method-override
+header, SQL the executor classes `read`; never an `mcp_http` message), whatever class was sealed
+and whatever kind the request names, needs `approval`: an `ApprovalProof` (kind
 `request`, P-256 signatures) with one more member, `keys`, the approvers' public keys as SPKI DER
 in base64url. A key counts only if its SHA-256 is sealed in the envelope; relayed consent is not
 enough; the proof's nonce is spent in the key store, so it runs once across replicas. See

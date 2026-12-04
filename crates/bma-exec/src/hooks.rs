@@ -35,6 +35,8 @@ pub struct GateInput<'a> {
     /// The approval proof, opaque here.
     pub approval: Option<&'a Value>,
     /// The SQL class (`read`, `write`, `ddl`, `destructive`, `admin`, `unknown`), for SQL only.
+    /// For a secret under signed gates it is the class by the rules of a write connection,
+    /// whatever mode the row gives (`sql/facts.rs`, `gate_class`).
     pub sql_class: Option<&'a str>,
     /// The item list hash of a bulk call (`bma_canon::list_hash`, hex), when the call is one
     /// item of one (slice 19). A proof that claims to cover a list is refused before the gate.

@@ -13,7 +13,7 @@ use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::redact::percent_encode;
+use crate::forms::percent_encode;
 use crate::secret::SecretBytes;
 use crate::sigv4;
 use crate::url::BoundUrl;
@@ -200,12 +200,11 @@ impl Injection {
                 } else {
                     '?'
                 };
-                let pair = [
+                let (name, value) = (
                     percent_encode(name.as_bytes(), true),
-                    b"=".to_vec(),
                     percent_encode(value, true),
-                ]
-                .concat();
+                );
+                let pair = [name.as_slice(), b"=", value.as_slice()].concat();
                 let pair = Zeroizing::new(
                     String::from_utf8(pair).map_err(|_| Code::SecretFormatUnsupported)?,
                 );

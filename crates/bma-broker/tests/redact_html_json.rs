@@ -1,0 +1,84 @@
+//! The HTML-safe JSON spellings: Go's `encoding/json`, Gson and Rails write `<`, `>`, `&` (Gson
+//! also `=` and `'`) and the two line separators as `\uXXXX` by default. A bound API that echoes
+//! a token in a JSON error writes it that way, and a JSON parser turns it back into the token.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod spellings;
+
+use bma_broker::{Needles, Redactor, SecretBytes};
+use spellings::{GO, GSON, LINE_SEPARATORS, all, escaped, html_safe};
+
+const VALUES: &[&str] = &[
+    // A base64 token: its padding is what Gson escapes.
+    "AbCdEf123456==",
+    "a<b>&c'd=e-token",
+    "tag<script>&amp;'x'=1",
+    "line\u{2028}sep\u{2029}x<y=é",
+    "p\"ss\\w<rd/=\n",
+];
+
+fn needles(value: &str) -> Needles {
+    let secret = SecretBytes::new(value.as_bytes().to_vec());
+    Needles::build(&[&secret], &[]).unwrap().0
+}
+
+#[test]
+fn a_secret_in_each_html_safe_json_spelling_is_scrubbed() {
+    for value in VALUES {
+        let needles = needles(value);
+        for (name, set) in [("go", GO), ("gson", GSON), ("rails", LINE_SEPARATORS)] {
+            for upper in [false, true] {
+                let echoed = format!("{{\"echo\":\"{}\"}}", html_safe(value, set, upper));
+                assert_eq!(
+                    needles.scrub_str(&echoed).0,
+                    "{\"echo\":\"[redacted]\"}",
+                    "{name} upper={upper} {value:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The reviewer's case: a Java API answers `invalid key AbCdEf123456\u003d\u003d`.
+#[test]
+fn a_token_ending_in_padding_does_not_come_back_through_gson() {
+    let needles = needles("AbCdEf123456==");
+    let echoed = r#"{"error":"invalid key AbCdEf123456\u003d\u003d"}"#;
+    assert_eq!(echoed.len(), 48, "the escapes are in the test's text");
+    assert_eq!(
+        needles.scrub_str(echoed).0,
+        r#"{"error":"invalid key [redacted]"}"#
+    );
+    let upper = r#"{"error":"invalid key AbCdEf123456\u003D\u003D"}"#;
+    assert_eq!(
+        needles.scrub_str(upper).0,
+        r#"{"error":"invalid key [redacted]"}"#
+    );
+}
+
+/// Every form, plain and escaped, split across two chunks at every offset. The escaped forms
+/// are the longest needles, so they decide how much the stream holds back.
+#[test]
+fn every_form_split_at_every_offset_is_scrubbed() {
+    for value in VALUES.iter().chain(&["canary-stream-secret/+?"]) {
+        let needles = needles(value);
+        let forms = all(value.as_bytes());
+        assert!(forms.len() >= escaped(value.as_bytes()).len() + 5);
+        for form in forms {
+            let body = [b"<".as_slice(), &form, b">"].concat();
+            for split in 0..=body.len() {
+                let mut redactor = Redactor::new(needles.clone());
+                let mut out = redactor.push(&body[..split]).to_vec();
+                out.extend_from_slice(&redactor.push(&body[split..]));
+                out.extend_from_slice(&redactor.finish());
+                assert_eq!(
+                    out,
+                    b"<[redacted]>",
+                    "{value:?} as {:?} split at {split}",
+                    String::from_utf8_lossy(&form)
+                );
+            }
+        }
+    }
+}

@@ -10,8 +10,9 @@
 //!
 //! `processed` is how many secrets this call went through (for a list: the first that many of
 //! `secrets`), `destroyed` how many of those had an active version. `complete: false` means the
-//! budget ran out, or (for a list) a secret after the first failed: the caller sends the rest
-//! again, and reads the refusal then if it is still there. Every step is idempotent, so sending
+//! budget ran out, a key object was written while it was being deleted (an org key rotation
+//! re-wrapped it, so it is still there), or (for a list) a secret after the first failed: the
+//! caller sends the rest again, and reads the refusal then if it is still there. Every step is idempotent, so sending
 //! more than the rest is harmless.
 //!
 //! The budget is asked before every unit of work, down to one delete, so a secret or an org
@@ -97,6 +98,40 @@ pub fn destroy_listed(
     })
 }
 
+/// Destroys the org `org`, going on from `after`, for as long as its two budgets say:
+/// tombstoning until [`BUDGET`] less [`DELETE_BUDGET`] has passed, then deleting key objects for
+/// [`DELETE_BUDGET`] counted from the first delete. `elapsed` is the time since the call began.
+///
+/// # Errors
+///
+/// The vault's refusal.
+pub fn destroy_org(
+    vault: &ManagedVault,
+    org: OrgId,
+    after: Option<&str>,
+    elapsed: &dyn Fn() -> Duration,
+) -> Result<Destroyed, Code> {
+    let tombstoning = || elapsed() < BUDGET - DELETE_BUDGET;
+    let deleting_since = std::cell::Cell::new(None::<Duration>);
+    let deleting = || {
+        let now = elapsed();
+        let since = deleting_since.get().unwrap_or(now);
+        deleting_since.set(Some(since));
+        now.saturating_sub(since) < DELETE_BUDGET
+    };
+    let budget = OrgBudget {
+        tombstone: &tombstoning,
+        delete: &deleting,
+    };
+    let done = vault.destroy_org(org, after, budget)?;
+    Ok(Destroyed {
+        destroyed: done.destroyed,
+        processed: done.secrets,
+        complete: done.next.is_none(),
+        next: done.next,
+    })
+}
+
 /// `POST /v1/vault/destroy`.
 pub async fn route(State(state): State<Arc<AppState>>, body: Body) -> Response {
     let work = |vault: &ManagedVault, input: DestroyBody| {
@@ -104,24 +139,7 @@ pub async fn route(State(state): State<Arc<AppState>>, body: Body) -> Response {
         let in_time = || started.elapsed() < BUDGET;
         match (input.secrets, input.org_deleted, input.after) {
             (None, true, after) => {
-                let tombstoning = || started.elapsed() < BUDGET - DELETE_BUDGET;
-                let deleting_since = std::cell::Cell::new(None::<Instant>);
-                let deleting = || {
-                    let since = deleting_since.get().unwrap_or_else(Instant::now);
-                    deleting_since.set(Some(since));
-                    since.elapsed() < DELETE_BUDGET
-                };
-                let budget = OrgBudget {
-                    tombstone: &tombstoning,
-                    delete: &deleting,
-                };
-                let done = vault.destroy_org(input.org, after.as_deref(), budget)?;
-                Ok(Destroyed {
-                    destroyed: done.destroyed,
-                    processed: done.secrets,
-                    complete: done.next.is_none(),
-                    next: done.next,
-                })
+                destroy_org(vault, input.org, after.as_deref(), &|| started.elapsed())
             }
             (Some(secrets), false, None) => destroy_listed(vault, input.org, &secrets, &in_time),
             _ => Err(Code::BrokerRequestInvalid),

@@ -1,15 +1,22 @@
 //! What a sealed gate class asks a proof for on the sidecar (plan 104 slice 25, step 15):
 //! [`gate_set`], the rule set [`crate::gate`] feeds the helper's matcher.
 //!
-//! | Sealed class | A proof is needed for |
-//! |---|---|
-//! | `payment` | Every call that is not a read: HTTP other than `GET`, `HEAD`, `OPTIONS`; SQL other than class `read`; every MCP message |
-//! | `production_deploy` | The same: every call that is not a read. Not only a deploy path: a path is the caller's text, and `/v1/deploys.json` or an escaped spelling routes to the same handler |
-//! | `destroy_data` | SQL of class `destructive` or `unknown`; an HTTP `DELETE`; an HTTP call that carries a method-override header ([`METHOD_OVERRIDE_HEADERS`]), which many servers read as the method; every MCP message |
-//! | Any other | Every call ([`UNKNOWN_CLASS`]) |
+//! One rule, the same for every class this build knows (`payment`, `production_deploy`,
+//! `destroy_data`): with a signed class sealed, every call through the secret that is not
+//! provably a read needs a proof.
 //!
-//! Every MCP message means `initialize` and `tools/list` too: this build does not read the
-//! message, so it cannot tell a read from a call that deletes.
+//! | What runs | A read when |
+//! |---|---|
+//! | An `http` call | The method is `GET`, `HEAD` or `OPTIONS` and no header is one of [`METHOD_OVERRIDE_HEADERS`], which many servers read as the method |
+//! | A `sql` call | The executor classed the statement `read`, by the rules of a write connection (`bma-exec`, `sql/facts.rs`) |
+//! | An `mcp_http` message | Never: this build does not read the message, so `initialize` and `tools/list` need a proof too |
+//!
+//! Which of the three runs is the request's `connection.kind`, the app's text. It picks the
+//! executor's path and nothing in the rules: no rule names a kind, a tag, an environment or a
+//! path, so no field the app writes takes a call out of the set (review round 3, B1: under
+//! `destroy_data` the rules used to name kinds, and an MCP secret relabelled `http` sent a
+//! `tools/call` that deletes with no proof). A sealed class this build does not know gates
+//! every call, reads too ([`UNKNOWN_CLASS`]).
 
 use bma_approval::matcher::{HttpMatch, Match};
 use bma_approval::{ConsentFromCloud, GateRule, GateSet, Level, Tier};
@@ -17,89 +24,85 @@ use bma_vault::managed::SignedGates;
 
 /// The rule that stands in for a sealed class no built-in rule has: every call needs a proof.
 pub const UNKNOWN_CLASS: &str = "sealed.unknown-class";
-/// The rule that gates an HTTP `DELETE` for a secret sealed with [`DESTROY_CLASS`]: the built-in
-/// set only knows destructive SQL.
-pub const HTTP_DELETE: &str = "sealed.destroy-http-delete";
-/// The rule that gates an HTTP call carrying one of [`METHOD_OVERRIDE_HEADERS`] for a secret
-/// sealed with [`DESTROY_CLASS`]: a `POST` the upstream runs as a `DELETE`.
-pub const HTTP_OVERRIDE: &str = "sealed.destroy-http-method-override";
-/// The rule that gates every MCP message for a secret sealed with [`DESTROY_CLASS`].
-pub const MCP_ANY: &str = "sealed.destroy-mcp";
-/// The class of destroying data.
-pub const DESTROY_CLASS: &str = "destroy_data";
-/// The class of production deploys.
-pub const DEPLOY_CLASS: &str = "production_deploy";
-/// The request headers servers take the method from instead of the request line.
+/// The request headers servers take the method from instead of the request line. The gate is
+/// handed header names in lower case with `_` read as `-` ([`crate::gate::facts_of`]).
 pub const METHOD_OVERRIDE_HEADERS: [&str; 3] = [
     "x-http-method-override",
     "x-http-method",
     "x-method-override",
 ];
 
-/// The rules a sealed set enforces: the built-in ones of its classes, read for a secret instead
-/// of a connection, relayed consent refused. The table is in the module comment.
+/// The id of the rule that asks a proof for every call of a secret sealed with `class` that is
+/// not a read.
+#[must_use]
+pub fn not_read_rule(class: &str) -> String {
+    format!("sealed.{class}.not-read")
+}
+
+/// The id of the rule that asks a proof for a call of a secret sealed with `class` that carries
+/// one of [`METHOD_OVERRIDE_HEADERS`], whatever its method.
+#[must_use]
+pub fn override_rule(class: &str) -> String {
+    format!("sealed.{class}.method-override")
+}
+
+/// The rules a sealed set enforces, relayed consent refused: two per known class, named after
+/// it, and [`UNKNOWN_CLASS`] for any other. The table is in the module comment.
 ///
-/// The built-in rules ask about the connection (its tags, its environment) and, for a deploy,
-/// about the path. Here the person sealed the class into this one secret, so those
-/// preconditions are dropped. This is wider than the helper's reading of the same classes
-/// (`docs/trust.md`, "Gates"): the helper is told about the connection, the sidecar is not, and
-/// a class that silently never matched would be a gate that is not there.
+/// This is wider than the helper's reading of the same classes (`docs/trust.md`, "Gates"): the
+/// helper is told about the connection, the sidecar is not, and a class that silently never
+/// matched would be a gate that is not there. A class keeps the tier of its built-in rules.
 #[must_use]
 pub fn gate_set(sealed: &SignedGates) -> GateSet {
     let builtin = GateSet::builtin();
-    let listed = |class: &str| sealed.classes().iter().any(|listed| listed == class);
-    let mut rules: Vec<GateRule> = builtin
-        .rules
-        .iter()
-        .filter(|rule| listed(&rule.class))
-        .cloned()
-        .map(|mut rule| {
-            rule.matches.connection = None;
-            if rule.class == DEPLOY_CLASS {
-                rule.matches.http = None;
-            }
-            rule
-        })
-        .collect();
-    let rule = |id: &str, class: &str, matches: Match, level: Level, tier: Tier| GateRule {
-        id: id.to_owned(),
+    let tier_of = |class: &str| {
+        let of_class = builtin.rules.iter().filter(|rule| rule.class == class);
+        of_class.map(|rule| rule.tier).max()
+    };
+    let rule = |id: String, class: &str, matches: Match, level: Level, tier: Tier| GateRule {
+        id,
         class: class.to_owned(),
         matches,
         level,
         tier,
         quorum: 1,
     };
-    let kind = |kind: &str| Some(vec![kind.to_owned()]);
-    if listed(DESTROY_CLASS) {
-        let delete = Match {
-            kind: kind("http"),
-            effect: Some(vec!["delete".to_owned()]),
+    let mut rules = Vec::new();
+    let mut unknown = false;
+    for class in sealed.classes() {
+        let Some(tier) = tier_of(class) else {
+            unknown = true;
+            continue;
+        };
+        let not_read = Match {
+            effect: Some(vec!["write".to_owned(), "delete".to_owned()]),
             ..Match::default()
         };
         let overridden = Match {
-            kind: kind("http"),
             http: Some(HttpMatch {
                 header_name_any: Some(METHOD_OVERRIDE_HEADERS.map(str::to_owned).to_vec()),
                 ..HttpMatch::default()
             }),
             ..Match::default()
         };
-        let mcp = Match {
-            kind: kind("mcp"),
-            ..Match::default()
-        };
-        for (id, matches) in [
-            (HTTP_DELETE, delete),
-            (HTTP_OVERRIDE, overridden),
-            (MCP_ANY, mcp),
-        ] {
-            rules.push(rule(id, DESTROY_CLASS, matches, Level::Consent, Tier::Low));
-        }
-    }
-    let known = |class: &String| builtin.rules.iter().any(|rule| rule.class == *class);
-    if !sealed.classes().iter().all(known) {
         rules.push(rule(
-            UNKNOWN_CLASS,
+            not_read_rule(class),
+            class,
+            not_read,
+            Level::Consent,
+            tier,
+        ));
+        rules.push(rule(
+            override_rule(class),
+            class,
+            overridden,
+            Level::Consent,
+            tier,
+        ));
+    }
+    if unknown {
+        rules.push(rule(
+            UNKNOWN_CLASS.to_owned(),
             "sealed",
             Match::default(),
             Level::Signed,

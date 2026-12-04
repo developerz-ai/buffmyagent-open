@@ -18,7 +18,8 @@ use bma_types::Code;
 use bma_vault::Injection;
 use mcp_support::{item_id, run, seal, wire};
 use oauth_provider::{
-    AUTH_HOST, MCP_HOST, Provider, World, binding, binding_item, call, echo, exchange_body,
+    AUTH_HOST, BINDING_ITEM, MCP_HOST, Provider, World, binding, binding_item, call, echo,
+    exchange_body,
 };
 use serde_json::{Value, json};
 
@@ -40,7 +41,12 @@ async fn exchanged(world: &World, change: impl FnOnce(&mut Value)) -> String {
 async fn a_binding_that_only_admits_the_hosts_is_refused() {
     let world = World::new(Provider::new(3600, true), echo()).await;
     let client_secret = |hosts: &[&str]| {
-        let sealed = seal(item_id(20), b"csec-otter-0001", hosts, Injection::Bearer);
+        let sealed = seal(
+            item_id(20),
+            b"csec-otter-0001",
+            hosts,
+            Injection::OauthAccessToken,
+        );
         json!({ "reference": "bma://client-secret", "item": item_id(20).to_string(),
                 "items": [wire(&sealed)] })
     };
@@ -63,6 +69,19 @@ async fn a_binding_that_only_admits_the_hosts_is_refused() {
             "case {n}"
         );
     }
+    // Exactly the two hosts, sealed to be sent as a bearer: an API key, not a connector's
+    // binding item (review round 3, B2).
+    let body = exchange_with("attempt-0009", |body| {
+        let key = seal(
+            item_id(BINDING_ITEM),
+            b"api-key-0001",
+            &EXACT,
+            Injection::Bearer,
+        );
+        body["binding"]["items"] = json!([wire(&key)]);
+    });
+    let refused = bma_exec::oauth::exchange(&world.exec, &body).await;
+    assert_eq!(refused.unwrap_err().code, Code::SecretFormatUnsupported);
     assert!(
         world.auth.requests().is_empty(),
         "the token endpoint was dialed"

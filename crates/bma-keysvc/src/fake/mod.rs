@@ -4,8 +4,8 @@
 //! Any number of instances, in one process or in several, may open one directory: every write
 //! happens under the directory's lock file, so create-only and compare-and-swap have exactly one
 //! winner, and generations come from one counter on disk. The test hooks
-//! ([`FakeKeyService::count`], [`FakeKeyService::fail_next`], [`FakeKeyService::fail_after`]) belong
-//! to the instance.
+//! ([`FakeKeyService::count`], [`FakeKeyService::fail_next`], [`FakeKeyService::fail_after`],
+//! [`FakeKeyService::hold_next`]) belong to the instance.
 
 mod disk;
 mod hooks;
@@ -72,6 +72,13 @@ impl FakeKeyService {
     /// [`KeyError::Unavailable`] until [`FakeKeyService::heal`]: a crash between two writes.
     pub fn fail_after(&self, calls: u64) {
         self.hooks.fail_after(calls);
+    }
+
+    /// TEST HOOK: the next call of `op` is counted and then waits until the returned sender is
+    /// sent on or dropped: a key service that is slow to answer, for as long as a test says.
+    #[must_use]
+    pub fn hold_next(&self, op: Op) -> std::sync::mpsc::Sender<()> {
+        self.hooks.hold_next(op)
     }
 
     /// TEST HOOK: drops every injected failure.

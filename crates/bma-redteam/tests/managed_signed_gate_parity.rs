@@ -19,9 +19,15 @@
 //! every write of that secret whatever it is tagged, `production_deploy` every write whatever
 //! its path spells (review round 2, B1: `/v1/deploys.json` reaches the deploy handler and no
 //! path rule; the escaped and `;`-parameter spellings both gates read alike), and
-//! `destroy_data` gates an HTTP `DELETE` as well as destructive SQL. Seal refuses a `payment` or `production_deploy` class on a secret
+//! `destroy_data` every write too, an HTTP `DELETE` among them. Seal refuses a `payment` or `production_deploy` class on a secret
 //! without its tag, so on real envelopes the first of these cannot differ; the gate is wider all
 //! the same, for an envelope sealed before that rule.
+//!
+//! Since review round 3 (B1) the sidecar reads every sealed class the same way: every call
+//! through the secret that is not provably a read. So with `destroy_data` alone sealed
+//! (`DESTROY_ONLY`), a write that deletes nothing is gated on the sidecar and not on the helper,
+//! whose rule knows destructive SQL only. The 48 shared probes are unchanged by that: with all
+//! three classes sealed the helper's `payment` rule already gated every one of them.
 //!
 //! Excluded, as known differences: the MCP tool name (the helper reads it, the sidecar does not,
 //! and no built-in rule matches on it) and an `mcp_http` body the helper cannot read (it
@@ -96,6 +102,48 @@ mod managed_signed_gate_parity {
         sql("UPDATE accounts SET name = 'x' WHERE id = 1", "write", &[]),
         http("DELETE", "https://api.example.com/v1/items/3", &["billing"]),
     ];
+
+    /// Calls no rule of the helper's `destroy_data` reads as destroying, with that class alone
+    /// sealed: a `POST` and a `PUT` (which an upstream may well run as a delete, and which an
+    /// MCP secret relabelled `http` sends for `tools/call`), and a SQL write.
+    const DESTROY_ONLY: [Shape; 3] = [
+        http("POST", "https://api.example.com/v1/items/3/archive", &[]),
+        http("PUT", "https://mcp.example.com/mcp", &[]),
+        sql("UPDATE accounts SET name = 'x' WHERE id = 1", "write", &[]),
+    ];
+
+    #[test]
+    fn with_destroy_data_alone_the_sidecar_gates_every_call_that_is_not_a_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let gates = Gates::sealing(dir.path(), &["destroy_data"]);
+        let refusal = |reason: &str| Err(format!("X_HELPER_APPROVAL_REFUSED {reason}"));
+        for (s, shape) in DESTROY_ONLY.iter().enumerate() {
+            for (m, mode) in MODES.into_iter().enumerate() {
+                let (on_helper, on_sidecar) = gates.decide(200 + s * 4 + m, shape, mode);
+                let at = format!("{} {} {} {mode:?}", shape.kind, shape.method, shape.target);
+                let wanted = match mode {
+                    Approval::None | Approval::ConsentOnly => refusal("missing"),
+                    Approval::Stranger => refusal("unknown_key"),
+                    Approval::Listed => Ok(true),
+                };
+                assert_eq!(on_sidecar, wanted, "{at}");
+                if matches!(mode, Approval::None | Approval::ConsentOnly) {
+                    assert_eq!(on_helper, Ok(false), "the helper gates this too: {at}");
+                }
+            }
+        }
+        // What both read as a read stays ungated on both.
+        let read = http("GET", "https://api.example.com/v1/items/3", &[]);
+        assert_eq!(
+            gates.decide(300, &read, Approval::None),
+            (Ok(false), Ok(false))
+        );
+        let select = sql("SELECT 1", "read", &[]);
+        assert_eq!(
+            gates.decide(301, &select, Approval::None),
+            (Ok(false), Ok(false))
+        );
+    }
 
     #[test]
     fn the_probe_calls_get_the_same_decision_from_the_helper_and_the_sidecar() {

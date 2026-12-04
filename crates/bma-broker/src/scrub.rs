@@ -9,11 +9,12 @@
 //!   one tenant's large value.
 
 use bma_types::Code;
+use subtle::ConstantTimeEq;
 
 use crate::error::Refusal;
 use crate::fetch::Credential;
 use crate::proxy::ProxyHop;
-use crate::redact::{Needles, copies_of, forms_for, needles_for};
+use crate::redact::{Needles, copies_of, forms_for, identity, needles_for};
 use crate::secret::SecretBytes;
 use crate::warning::Warning;
 
@@ -25,6 +26,8 @@ pub const INLINE_BUILD_MAX: usize = 4096;
 pub struct PreparedScrub {
     needles: Needles,
     warnings: Vec<Warning>,
+    /// Which credential these are the needles of (`redact::identity`).
+    identity: [u8; 32],
 }
 
 impl PreparedScrub {
@@ -35,18 +38,24 @@ impl PreparedScrub {
     ///
     /// As a call with this credential: a value too short to scrub, or one its injection refuses.
     pub fn new(credential: Credential<'_>) -> Result<Self, Refusal> {
+        let identity = identity(credential)?;
         let (needles, warnings) = needles_for(Some(credential), None)?;
-        Ok(Self { needles, warnings })
+        Ok(Self {
+            needles,
+            warnings,
+            identity,
+        })
     }
 
-    /// The needles, when they are this call's: they must replace the whole secret. Needles
-    /// prepared for another credential are never used; the call builds its own.
+    /// The needles, when they are this call's: built for the same secret under an injection
+    /// that derives the same forms, compared in constant time. Needles prepared for another
+    /// credential are never used; the call builds its own.
     pub(crate) fn for_call(
         &self,
         credential: Option<Credential<'_>>,
     ) -> Option<(Needles, Vec<Warning>)> {
-        self.needles
-            .covers(credential?.secret)
+        let theirs = identity(credential?).ok()?;
+        bool::from(self.identity.ct_eq(&theirs))
             .then(|| (self.needles.clone(), self.warnings.clone()))
     }
 }

@@ -58,6 +58,18 @@ pub fn release_info(address: &ManagedAddress, call_id: &str) -> Result<Vec<u8>, 
     canonicalize_to_bytes(&tree, "release").map_err(|_| Code::SecretValueInvalid)
 }
 
+/// Whether a value sealed with `tags`, the extension keys `listed` and signed gates (`gated`)
+/// may be wrapped to the device key `device_sha256`. A guarded tag beside the switch, and the
+/// switch beside signed gates, are refused when an envelope is sealed and again when one is
+/// opened (`bma_vault::managed::plain`); this is the third check, where the value would leave.
+/// A value under signed gates never leaves: a release would be a way around the gate.
+fn may_release(tags: &[String], listed: &[String], gated: bool, device_sha256: &str) -> bool {
+    let guarded = tags
+        .iter()
+        .any(|tag| NO_RELEASE_TAGS.contains(&tag.as_str()));
+    !guarded && !gated && listed.iter().any(|key| key == device_sha256)
+}
+
 impl ManagedVault {
     /// Wraps the active value to a listed extension key. The only way a value leaves the sidecar,
     /// and it leaves as HPKE ciphertext only that device opens.
@@ -73,14 +85,9 @@ impl ManagedVault {
         let device = check_public_key(request.device_public_key)?;
         let info = release_info(&request.address, request.call_id)?;
         let plain = self.open_plain(&request.address, request.envelope, true)?;
-        // Refused at seal already; checked again where the value would leave.
-        let guarded = plain
-            .tags
-            .iter()
-            .any(|tag| NO_RELEASE_TAGS.contains(&tag.as_str()));
-        let listed = plain.extension_keys_sha256.contains(&sha256_hex(&device));
-        // A value under signed gates never leaves: a release would be a way around the gate.
-        if guarded || !listed || plain.signed_gates.is_some() {
+        let gated = plain.signed_gates.is_some();
+        let listed = &plain.extension_keys_sha256;
+        if !may_release(&plain.tags, listed, gated, &sha256_hex(&device)) {
             return Err(Code::SecretNotGranted);
         }
         let now = self.now();
@@ -94,5 +101,35 @@ impl ManagedVault {
         let (enc, sealed) =
             self.random(|random| hpke::seal(&device, &info, &[], value.expose(), random))?;
         Ok([&[FORMAT_MANAGED, SUITE_V1][..], &enc, &sealed].concat())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review round 3 (B5): no envelope with a guarded tag beside the switch can be sealed or
+    /// opened, so no route test reaches this check. It is held here, on its own.
+    #[test]
+    fn a_guarded_tag_signed_gates_or_an_unlisted_key_release_nothing() {
+        let (device, other) = ("a".repeat(64), "b".repeat(64));
+        let listed = [device.clone()];
+        let tags =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|t| (*t).to_owned()).collect() };
+        assert!(may_release(
+            &tags(&["billing-api"]),
+            &listed,
+            false,
+            &device
+        ));
+        for tag in NO_RELEASE_TAGS {
+            assert!(
+                !may_release(&tags(&["billing-api", tag]), &listed, false, &device),
+                "{tag}"
+            );
+        }
+        assert!(!may_release(&tags(&[]), &listed, true, &device));
+        assert!(!may_release(&tags(&[]), &listed, false, &other));
+        assert!(!may_release(&tags(&[]), &[], false, &device));
     }
 }

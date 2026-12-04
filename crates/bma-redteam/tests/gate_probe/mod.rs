@@ -76,8 +76,8 @@ pub enum Approval {
     Stranger,
 }
 
-/// The helper: a trust directory with the approver pinned and the sealed classes' rules.
-fn helper(dir: &std::path::Path, approver: &Approver) -> LocalGate {
+/// The helper: a trust directory with the approver pinned and the rules of `classes`.
+fn helper(dir: &std::path::Path, approver: &Approver, classes: &[&str]) -> LocalGate {
     let key = MacKey::new([5; 32]);
     let trust = Arc::new(Trust::open(dir, key).unwrap());
     let pins = Pins {
@@ -103,7 +103,7 @@ fn helper(dir: &std::path::Path, approver: &Approver) -> LocalGate {
         rules: builtin
             .rules
             .into_iter()
-            .filter(|r| CLASSES.contains(&r.class.as_str()))
+            .filter(|r| classes.contains(&r.class.as_str()))
             .collect(),
         consent_from_cloud: ConsentFromCloud::Refuse,
         ..builtin
@@ -201,11 +201,16 @@ pub struct Gates {
 
 impl Gates {
     pub fn new(dir: &std::path::Path) -> Self {
+        Self::sealing(dir, &CLASSES)
+    }
+
+    /// Both gates with only `classes` sealed.
+    pub fn sealing(dir: &std::path::Path, classes: &[&str]) -> Self {
         let (approver, stranger) = (Approver::new(3), Approver::new(9));
         Self {
-            helper: helper(dir, &approver),
+            helper: helper(dir, &approver, classes),
             sidecar: SignedGate::new(Arc::new(Fixed)),
-            sealed: approver.gates(&CLASSES),
+            sealed: approver.gates(classes),
             approver,
             stranger,
         }

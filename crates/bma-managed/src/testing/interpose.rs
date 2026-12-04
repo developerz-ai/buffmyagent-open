@@ -2,6 +2,7 @@
 //! between two replicas is played out in a fixed order, without sleeping. It can also answer one
 //! write with an error after the write landed, as a timeout after the commit does.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bma_keysvc::{
@@ -27,6 +28,7 @@ pub struct Interposed {
     waiting: Mutex<Option<(Call, String, Step)>>,
     after_get: Mutex<Option<(String, Step)>>,
     lost_answer: Mutex<Option<String>>,
+    lists: AtomicUsize,
 }
 
 impl Interposed {
@@ -38,7 +40,14 @@ impl Interposed {
             waiting: Mutex::new(None),
             after_get: Mutex::new(None),
             lost_answer: Mutex::new(None),
+            lists: AtomicUsize::new(0),
         })
+    }
+
+    /// How many listing pages were asked for so far.
+    #[must_use]
+    pub fn lists(&self) -> usize {
+        self.lists.load(Ordering::SeqCst)
     }
 
     /// Runs `step` once, right before the next `put` to an object whose name starts with
@@ -161,6 +170,7 @@ impl KeyService for Interposed {
         token: Option<&str>,
         max: usize,
     ) -> Result<ListPage, KeyError> {
+        self.lists.fetch_add(1, Ordering::SeqCst);
         self.inner.list_page(prefix, token, max)
     }
 

@@ -49,7 +49,8 @@ pub struct ExchangeRequest {
     pub redirect_uri: String,
     /// The client id: our client ID metadata document's URL, or one the person pasted.
     pub client_id: String,
-    /// The connector's sealed item. Its sealed binding must be exactly the hosts and ports of
+    /// The connector's sealed item, sealed with the injection `oauth_access_token` (another is
+    /// `X_SECRET_FORMAT_UNSUPPORTED`). Its sealed binding must be exactly the hosts and ports of
     /// `resource` and `token_endpoint` (plan step 4), exact names, no wildcard, no other host,
     /// else `X_SECRET_BINDING_MISMATCH` before the token endpoint is dialed. The person's vault
     /// wrote it, so the app cannot widen it. The set records its item and version; every
@@ -137,8 +138,11 @@ pub enum ClientAuth {
     ClientSecretPost,
 }
 
-/// A confidential client's secret: a reference to a sealed item like any other, resolved on the
-/// executor and sent only to the token endpoint's host and port. Its sealed binding must be
+/// A confidential client's secret: a reference to a sealed item, resolved on the executor and
+/// sent only to the token endpoint's host and port. The item is sealed with the injection
+/// `oauth_access_token` (another is `X_SECRET_FORMAT_UNSUPPORTED`: a value sealed to go out as a
+/// bearer or a header is never posted as a client secret) and without signed gates
+/// (`X_HELPER_APPROVAL_REFUSED`: this message carries no proof). Its sealed binding must be
 /// exactly that host and port (no wildcard, no other host), else `X_SECRET_BINDING_MISMATCH`;
 /// per org, as for `binding`. Never answered, never in a refusal.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]

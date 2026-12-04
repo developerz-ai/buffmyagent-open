@@ -105,6 +105,7 @@ pub async fn exchange(exec: &Executor, body: &[u8]) -> Result<Value, Refusal> {
         &request.binding.wire(),
     )
     .await?;
+    client::oauth_item(&sealed)?;
     client::sealed_exactly(&sealed, &[&resource, &token_endpoint])?;
     let client = match &request.client_secret {
         Some(spec) => Some(

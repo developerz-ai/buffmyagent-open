@@ -8,9 +8,12 @@
 //! and leaves no key; the one allowed release is HPKE that only the listed device opens, once per
 //! call id on any replica.
 //!
-//! Defends 104/25 step 17. A `prod` secret with the switch on cannot be sealed at all, so the
-//! release route's own tag check is reached only through a secret without the switch here: both
-//! refusals are asserted.
+//! Defends 104/25 step 17. A `prod` secret with the switch on cannot be sealed, and an envelope
+//! that carried both would not open (`bma_vault::managed::plain` checks at both ends), so no
+//! call of the app reaches the release route's own tag check. What this file proves of a
+//! guarded tag is the seal's refusal, and that the same tag without the switch releases
+//! nothing, which the switch check alone would refuse too. The route's own tag check is held
+//! by a unit test beside it (`bma-managed`, `release.rs`, `may_release`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

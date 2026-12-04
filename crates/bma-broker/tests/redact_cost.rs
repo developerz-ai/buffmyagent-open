@@ -43,6 +43,37 @@ fn the_matcher_of_a_64_kib_secret_stays_under_a_fixed_budget() {
     assert_eq!(out, b"head [redacted] tail");
 }
 
+/// A hostile host answers one byte per frame. Every push used to scan everything held back
+/// (about 6 bytes per byte of the secret), so a body cost its length times that. The work is
+/// counted, not timed: a stream costs a small multiple of its own length.
+#[test]
+fn one_byte_chunks_cost_work_in_proportion_to_the_body() {
+    let value = large_secret(64 * 1024);
+    let secret = SecretBytes::new(value.clone());
+    let (needles, _) = Needles::build(&[&secret], &[]).unwrap();
+    let longest = 6 * value.len() as u64;
+    let body = [vec![b'a'; 1024 * 1024 - value.len() - 1], value, vec![b'z']].concat();
+    let mut redactor = Redactor::new(needles);
+    let mut out = Vec::new();
+    for (sent, byte) in body.iter().enumerate() {
+        out.extend_from_slice(&redactor.push(&[*byte]));
+        // An empty frame is free.
+        let before = redactor.scanned();
+        assert!(redactor.push(&[]).is_empty());
+        assert_eq!(redactor.scanned(), before);
+        assert!(
+            redactor.scanned() <= 3 * (sent as u64 + 1) + 2 * longest,
+            "{} bytes scanned after {} pushed",
+            redactor.scanned(),
+            sent + 1
+        );
+    }
+    out.extend_from_slice(&redactor.finish());
+    assert!(redactor.scanned() <= 4 * body.len() as u64 + 2 * longest);
+    assert_eq!(out.len(), body.len() - 64 * 1024 + "[redacted]".len());
+    assert!(out.ends_with(b"a[redacted]z"));
+}
+
 #[test]
 fn a_token_sized_secret_costs_under_two_mebibytes() {
     let secret = SecretBytes::new(large_secret(2048));
@@ -95,8 +126,11 @@ fn the_other_minimal_spellings_are_scrubbed() {
         "[redacted]"
     );
     // Text outside ASCII as UTF-16 escapes with the rest left as it is, in either hex case.
-    assert_eq!(scrubbed("p\"ässword😀", r#"p\"ässword😀"#), "[redacted]");
-    assert_eq!(scrubbed("p\"ässword😀", r#"p\"ässword😀"#), "[redacted]");
+    let lower = r#"p\"\u00e4ssword\ud83d\ude00"#;
+    assert_eq!(lower.len(), 27, "the escapes are in the test's text");
+    assert_eq!(scrubbed("p\"ässword😀", lower), "[redacted]");
+    let upper = r#"p\"\u00E4ssword\uD83D\uDE00"#;
+    assert_eq!(scrubbed("p\"ässword😀", upper), "[redacted]");
 }
 
 mod support;

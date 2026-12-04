@@ -2,6 +2,7 @@
 //! red-team crate drives them from outside. They belong to one instance and are never on disk.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::error::KeyError;
@@ -38,6 +39,8 @@ struct State {
     next: HashMap<Op, VecDeque<KeyError>>,
     /// Calls left before every call answers [`KeyError::Unavailable`].
     after: Option<u64>,
+    /// The next call of this method waits here until its sender is used or dropped.
+    held: Option<(Op, Receiver<()>)>,
 }
 
 /// Counters and injected failures. See the module comment.
@@ -52,10 +55,16 @@ impl Hooks {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Counts the call, then answers an injected failure if one is due.
+    /// Counts the call, waits if it is held, then answers an injected failure if one is due.
     pub(crate) fn enter(&self, op: Op, key: &str) -> Result<(), KeyError> {
         let mut state = self.state();
         *state.calls.entry((op, key.to_owned())).or_default() += 1;
+        if let Some((_, release)) = state.held.take_if(|(held, _)| *held == op) {
+            // Not under the lock: other calls go on, and are counted, while this one waits.
+            drop(state);
+            let _ = release.recv();
+            state = self.state();
+        }
         if let Some(error) = state.next.get_mut(&op).and_then(VecDeque::pop_front) {
             return Err(error);
         }
@@ -82,6 +91,12 @@ impl Hooks {
 
     pub(crate) fn fail_next(&self, op: Op, error: KeyError) {
         self.state().next.entry(op).or_default().push_back(error);
+    }
+
+    pub(crate) fn hold_next(&self, op: Op) -> Sender<()> {
+        let (release, held) = channel();
+        self.state().held = Some((op, held));
+        release
     }
 
     pub(crate) fn fail_after(&self, calls: u64) {

@@ -10,7 +10,8 @@
 //! Defends 104/25 steps 14 to 16. The gate runs before the executor resolves the database's
 //! address, so no database is needed: a refused `DROP` never dials. A read (`SELECT`) through the
 //! same secret matches no rule and goes past the gate (it then fails to reach the scripted host,
-//! which proves the refusals above are the gate's).
+//! which proves the refusals above are the gate's). A `SELECT` that calls a function is no read
+//! to the gate, whatever mode the app's row gives the connection (review round 3, B4).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -153,6 +154,22 @@ mod managed_signed_gate {
         let hidden = sql_call(&two, 7, at, &envelope, "DR/**/OP TABLE accounts");
         let (code, _) = refused(&two.a, &hidden).await;
         assert_eq!(code, "X_HELPER_APPROVAL_REFUSED");
+        // The row says the connection is read-only, and a `SELECT` that calls a function reads
+        // as a read there. The row is the app's: under signed gates the statement is classed
+        // as a write connection's gate reads it, where a function call may do anything.
+        for (n, sql) in [
+            (10u64, "SELECT pg_terminate_backend(42)"),
+            (11, "SELECT purge_accounts()"),
+        ] {
+            let mut by_function = sql_call(&two, n, at, &envelope, sql);
+            by_function["connection"]["scope"] = json!({ "mode": "read" });
+            let reason = refused(&two.a, &by_function).await;
+            assert_eq!(
+                reason,
+                ("X_HELPER_APPROVAL_REFUSED".into(), "missing".into()),
+                "{sql}"
+            );
+        }
         assert_eq!(
             reached(&two),
             (0, 0),

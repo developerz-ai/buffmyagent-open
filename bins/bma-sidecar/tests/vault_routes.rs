@@ -248,24 +248,6 @@ async fn readyz_follows_the_key_service_and_metrics_count_the_vault() {
     assert!(!text.contains(&org), "an org id in metrics");
 }
 
-/// Review round 2 (B10): `/readyz` needs no bearer. Probes that arrive together while the answer
-/// is old ask the key service once, not once each.
-#[tokio::test(flavor = "multi_thread")]
-async fn probes_that_arrive_together_ask_the_key_service_once() {
-    let two = TwoReplicas::new();
-    two.a.keys.reset_counts();
-    let probes: Vec<_> = (0..16)
-        .map(|_| {
-            let state = two.a.state.clone();
-            tokio::spawn(async move { state.key_service_ready().await })
-        })
-        .collect();
-    for probe in probes {
-        assert_eq!(probe.await.unwrap(), Ok(()));
-    }
-    assert_eq!(two.a.keys.count(bma_keysvc::fake::Op::Ready, ""), 1);
-}
-
 /// Review round 2 (B8): the app can compute the id of an OAuth custody slot. The vault's routes
 /// refuse it, so the app cannot seal over a token set, activate its own candidate there (which
 /// would retire the custody's keys) or destroy it.

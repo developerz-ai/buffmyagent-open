@@ -110,6 +110,43 @@ async fn a_gated_call_needs_a_proof_by_a_listed_key_and_consent_is_not_enough() 
     assert_eq!(api.requests().len(), 1);
 }
 
+/// Review round 3 (B3, B5): a `GET` that carries a method-override header is a write on many
+/// servers. The header names reach the gate from the request the executor is about to send:
+/// this is a real `/v1/exec` call, so the executor's own hand-over is what is tested.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_that_carries_a_method_override_header_needs_a_proof() {
+    let two = TwoReplicas::new();
+    let api = two.upstream("api.example.com", BOUND_IP, ok).await;
+    let approver = Approver::new(3);
+    let at = address(1, 7, 1);
+    let envelope = payments(&two, at, Some(&approver)).await;
+    let spellings = [
+        "x-http-method-override",
+        "X-HTTP-Method-Override",
+        "x_http_method_override",
+        "x-http-method",
+        "x-method-override",
+    ];
+    for (n, name) in (1u64..).zip(spellings) {
+        let mut overridden = managed_exec(n, two.now(), at, &envelope, "GET", URL);
+        overridden["request"]["headers"] = json!([["accept", "*/*"], [name, "POST"]]);
+        overridden["consent"] = json!({ "confirmed_by_user": true, "attended": true });
+        let replica = if n % 2 == 0 { &two.a } else { &two.b };
+        let refused = replica.exec(&overridden).await;
+        assert_eq!(
+            reason(&refused),
+            ("X_HELPER_APPROVAL_REFUSED", "missing"),
+            "{name}: {refused}"
+        );
+    }
+    assert!(api.requests().is_empty(), "an overridden read was sent");
+    // The same read with a header that overrides nothing runs.
+    let mut plain_read = managed_exec(9, two.now(), at, &envelope, "GET", URL);
+    plain_read["request"]["headers"] = json!([["accept", "*/*"], ["x-request-id", "r-1"]]);
+    assert_eq!(two.a.exec(&plain_read).await["status"], "ok");
+    assert_eq!(api.requests().len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_valid_proof_runs_once_and_is_refused_on_the_other_replica() {
     let two = TwoReplicas::new();

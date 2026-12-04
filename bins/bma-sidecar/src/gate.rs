@@ -6,7 +6,7 @@
 //!
 //! | Helper | Here |
 //! |---|---|
-//! | `gates.json` | The built-in human-required rules whose class the envelope lists, read for one secret: `payment` and `production_deploy` gate every call that is not a read, `destroy_data` destructive SQL, an HTTP `DELETE`, a method-override header and every MCP message ([`gate_set`]). A listed class no built-in rule has gates every call: a set this build cannot read never passes silently |
+//! | `gates.json` | One rule for every class the envelope lists: every call through the secret that is not provably a read ([`gate_set`]). A listed class no built-in rule has gates every call: a set this build cannot read never passes silently |
 //! | `pins.json` | The envelope's key fingerprints. A public key arrives with the proof (`approval.keys`, SPKI DER in base64url) and counts only if its SHA-256 is listed |
 //! | relayed consent | Never enough: every matching call needs a valid proof |
 //! | `consumed.redb` | The key store every replica shares, written by the executor's approval store right after this gate ([`crate::approvals`]) |
@@ -38,8 +38,7 @@ use bma_vault::managed::SignedGates;
 use serde_json::Value;
 
 pub use crate::gate_rules::{
-    DEPLOY_CLASS, DESTROY_CLASS, HTTP_DELETE, HTTP_OVERRIDE, MCP_ANY, METHOD_OVERRIDE_HEADERS,
-    UNKNOWN_CLASS, gate_set,
+    METHOD_OVERRIDE_HEADERS, UNKNOWN_CLASS, gate_set, not_read_rule, override_rule,
 };
 
 /// The most public keys one approval may carry: one per signature a proof may hold.
@@ -73,7 +72,13 @@ fn token_kind(kind: TokenKind) -> &'static str {
 }
 
 /// What a rule may read about the call in `input`, at `now`: the helper's mapping
-/// (`bma-daemon`, `facts.rs`), without the MCP tool name, which no built-in rule reads.
+/// (`bma-daemon`, `facts.rs`), without the MCP tool name, which no built-in rule reads, and with
+/// `_` in a header name read as `-`: CGI, WSGI and PHP servers take `x_http_method_override`
+/// for `x-http-method-override`, so the override rule must too.
+///
+/// `connection.kind` is the app's text. It says which path of the executor runs, and each path
+/// states its own effect here: an `mcp_http` message is always a write, an `http` call what its
+/// method says, a `sql` call what the executor's classifier read. No kind is a read by itself.
 #[must_use]
 pub fn facts_of(input: &GateInput<'_>, now: u64) -> Facts {
     let (canonical, request) = (input.canonical, input.request);
@@ -95,7 +100,11 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Facts {
                 .unwrap_or_default()
                 .to_ascii_lowercase(),
             path: path.split(['?', '#']).next().unwrap_or("/").to_owned(),
-            header_names: input.header_names.to_vec(),
+            header_names: input
+                .header_names
+                .iter()
+                .map(|name| name.replace('_', "-"))
+                .collect(),
         }
     });
     let sql = (kind == "sql").then(|| SqlFacts {

@@ -195,11 +195,7 @@ async fn prepare(
     } = facts::build(exec, request).await?;
     let with_hash = |refusal: Refusal| (refusal, Some(hash.clone()));
     let list_hash = crate::bulk::bind(request, &hash).map_err(with_hash)?;
-    // An unparsed statement could be a DROP: the gate sees it as destructive.
-    let gate_class = match class {
-        Class::Unknown => Class::Destructive,
-        other => other,
-    };
+    let gate_class = facts::gate_class(&sql, class, &resolved);
     exec.parts
         .gate
         .check(&GateInput {

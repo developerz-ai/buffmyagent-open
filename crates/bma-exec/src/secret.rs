@@ -107,6 +107,28 @@ pub(crate) async fn resolve_wire(
     .await
 }
 
+/// [`resolve_wire`] for a route that runs no gate (a client secret, a proxy's login): a secret
+/// under signed gates is refused there, since every call through it that is not provably a read
+/// needs a proof and such a route has none to check.
+///
+/// # Errors
+///
+/// As [`resolve_wire`], and `X_HELPER_APPROVAL_REFUSED` (`missing`) for a gated secret.
+pub(crate) async fn resolve_ungated(
+    exec: &Executor,
+    org: OrgId,
+    connection: bma_types::ConnectionId,
+    wire: &WireRef<'_>,
+) -> Result<Resolved, Refusal> {
+    let resolved = resolve_wire(exec, org, connection, wire).await?;
+    if resolved.signed_gates.is_some() {
+        return Err(Refusal::from(Code::HelperApprovalRefused)
+            .with_cause("missing")
+            .with_meta("reason", "missing"));
+    }
+    Ok(resolved)
+}
+
 /// Runs `run` on the blocking pool with this executor's resolver and value cache: a vendor
 /// source is a child process with a deadline. The cache locks itself only to look up and store,
 /// so concurrent calls never wait on each other's vendor fetch.

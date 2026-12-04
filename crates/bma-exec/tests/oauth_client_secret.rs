@@ -21,9 +21,15 @@ use serde_json::{Value, json};
 const CLIENT_SECRET: &str = "csec-otter-lantern-0001";
 const ROTATED: &str = "csec-heron-meadow-0002";
 
-/// A client secret on item `n`, sealed with `value` and bound to `host`.
+/// A client secret on item `n`, sealed with `value` and bound to `host`: an item of the OAuth
+/// kind, which no other route sends.
 fn client_secret(n: u8, value: &str, host: &str, extra: Value) -> Value {
-    let sealed = seal(item_id(n), value.as_bytes(), &[host], Injection::Bearer);
+    sealed_as(n, value, host, Injection::OauthAccessToken, extra)
+}
+
+/// [`client_secret`] sealed with another injection.
+fn sealed_as(n: u8, value: &str, host: &str, inject: Injection, extra: Value) -> Value {
+    let sealed = seal(item_id(n), value.as_bytes(), &[host], inject);
     let mut spec = json!({
         "reference": "bma://client-secret",
         "item": item_id(n).to_string(),
@@ -144,6 +150,23 @@ async fn a_client_secret_not_bound_to_the_token_endpoint_or_revoked_is_never_sen
         (
             client_secret(20, CLIENT_SECRET, AUTH_HOST, json!({ "revoked": true })),
             Code::SecretRevoked,
+        ),
+        // An API key sealed to be sent as a bearer: the person did not seal it for a token
+        // endpoint, which would get it as HTTP Basic or a form field on a path the app picks
+        // (review round 3, B2).
+        (
+            sealed_as(20, CLIENT_SECRET, AUTH_HOST, Injection::Bearer, json!({})),
+            Code::SecretFormatUnsupported,
+        ),
+        (
+            sealed_as(
+                20,
+                CLIENT_SECRET,
+                AUTH_HOST,
+                Injection::Bearer,
+                json!({ "method": "client_secret_post" }),
+            ),
+            Code::SecretFormatUnsupported,
         ),
         // A version the item was not sealed at: the signature and the cipher bind it.
         (

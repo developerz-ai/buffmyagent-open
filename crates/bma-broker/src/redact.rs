@@ -1,21 +1,22 @@
 //! The redactor: nothing of a secret leaves in a body, a header, a URL or an error.
 //!
-//! [`Needles`] holds every form a secret may come back in: raw bytes, base64, base64url with and
-//! without padding, percent-encoded (the reserved bytes, or every byte), every byte as a JSON
-//! `\u00XX` escape, the JSON string a serializer writes (`escape_forms`), lower and upper hex.
-//! Matching is Aho-Corasick, leftmost longest, on the compact automaton: its memory is a small
-//! multiple of the pattern bytes, where the dense one takes a gigabyte for a 64 KiB secret. [`Redactor`] runs it over a stream, holding back `longest needle - 1` bytes at each
-//! chunk boundary so a secret split across two chunks is still found.
+//! [`Needles`] holds every form a secret may come back in (`forms.rs` lists them). Matching is
+//! Aho-Corasick, leftmost longest, on the compact automaton: its memory is a small multiple of
+//! the pattern bytes, where the dense one takes a gigabyte for a 64 KiB secret. The automaton
+//! holds every form for as long as it lives, and is the one copy this module does not wipe.
+//!
+//! [`Redactor`] runs it over a stream. It holds back `longest needle - 1` bytes at each scan so
+//! a secret split across two chunks is still found, and scans only once as many new bytes
+//! again have come in, so a stream of tiny chunks costs in proportion to its length, not to its
+//! length times the secret's.
 
 #![allow(clippy::disallowed_methods)]
 
 use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
-use base64::Engine;
-use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use bma_types::Code;
 use bytes::Bytes;
 
-use crate::escape_forms::{escaped_whole, json_minimal};
+use crate::forms::encodings;
 use crate::secret::SecretBytes;
 use crate::warning::Warning;
 
@@ -50,7 +51,7 @@ impl Needles {
     /// A secret under [`MIN_SECRET`] bytes is [`Code::SecretValueInvalid`], the code a seal refuses it with; one under
     /// [`SHORT_SECRET`] adds a warning.
     pub fn build(secrets: &[&SecretBytes], extra: &[&[u8]]) -> Result<(Self, Vec<Warning>), Code> {
-        let mut forms: Vec<Vec<u8>> = Vec::new();
+        let mut forms: Vec<crate::escape_forms::Form> = Vec::new();
         let mut warnings = Vec::new();
         for secret in secrets {
             let value = secret.expose();
@@ -65,19 +66,20 @@ impl Needles {
         for value in extra.iter().filter(|value| value.len() >= MIN_SECRET) {
             forms.extend(encodings(value));
         }
+        // A form dropped here, empty or a duplicate, is wiped as it goes: each wipes itself.
         forms.retain(|form| !form.is_empty());
-        forms.sort();
-        forms.dedup();
+        forms.sort_by(|a, b| a.as_slice().cmp(b.as_slice()));
+        forms.dedup_by(|a, b| a.as_slice() == b.as_slice());
         if forms.is_empty() {
             return Ok((Self::none(), warnings));
         }
-        let longest = forms.iter().map(Vec::len).max().unwrap_or(0);
+        let longest = forms.iter().map(|form| form.len()).max().unwrap_or(0);
         let multiline = forms.iter().any(|form| form.contains(&b'\n'));
         let built = AhoCorasick::builder()
             .match_kind(MatchKind::LeftmostLongest)
             .kind(Some(AhoCorasickKind::ContiguousNFA))
-            .build(&forms);
-        zeroize::Zeroize::zeroize(&mut forms);
+            .build(forms.iter().map(|form| form.as_slice()));
+        drop(forms);
         let matcher = built.map_err(|_| Code::SecretFormatUnsupported)?;
         Ok((
             Self {
@@ -94,11 +96,6 @@ impl Needles {
     #[must_use]
     pub fn memory_usage(&self) -> usize {
         self.matcher.as_ref().map_or(0, AhoCorasick::memory_usage)
-    }
-
-    /// Whether these needles replace the whole of `secret`: they were built for it.
-    pub(crate) fn covers(&self, secret: &SecretBytes) -> bool {
-        self.scrub(secret.expose()) == (REDACTED.to_vec(), 1)
     }
 
     /// True when a form contains a newline (a multi-line secret, such as a PEM key): a line
@@ -149,46 +146,6 @@ impl Needles {
     }
 }
 
-fn encodings(value: &[u8]) -> Vec<Vec<u8>> {
-    let mut forms = vec![
-        value.to_vec(),
-        STANDARD.encode(value).into_bytes(),
-        STANDARD_NO_PAD.encode(value).into_bytes(),
-        URL_SAFE.encode(value).into_bytes(),
-        URL_SAFE_NO_PAD.encode(value).into_bytes(),
-        percent_encode(value, false),
-        percent_encode(value, true),
-        hex::encode(value).into_bytes(),
-        hex::encode_upper(value).into_bytes(),
-    ];
-    for engine in [&STANDARD_NO_PAD, &URL_SAFE_NO_PAD] {
-        forms.extend(embedded_base64(value, engine));
-    }
-    forms.extend(escaped_whole(value));
-    forms.extend(json_minimal(value));
-    forms
-}
-
-/// The base64 characters that depend on `value` alone when it sits inside a larger encoded text
-/// (`Bearer <secret>`, a JSON document), at each of the three byte offsets modulo 3: the
-/// characters that mix in a neighbouring byte are dropped at both ends. Forms under
-/// [`SHORT_SECRET`] characters are left out: in unrelated base64 they would match too much. So a
-/// secret of 4 or 5 bytes gets no embedded form at all; it is scrubbed only whole and in its
-/// plain encodings, under the `short_secret` warning.
-fn embedded_base64(value: &[u8], engine: &base64::engine::GeneralPurpose) -> Vec<Vec<u8>> {
-    (0..3usize)
-        .filter_map(|shift| {
-            let mut shifted = vec![0u8; shift];
-            shifted.extend_from_slice(value);
-            let encoded = engine.encode(&shifted).into_bytes();
-            let first = (8 * shift).div_ceil(6);
-            let last = 8 * shifted.len() / 6;
-            let form = encoded.get(first..last)?.to_vec();
-            (form.len() >= SHORT_SECRET).then_some(form)
-        })
-        .collect()
-}
-
 /// The secrets of a call and the forms its injections derive from them.
 type Forms<'a> = (Vec<&'a SecretBytes>, Vec<zeroize::Zeroizing<Vec<u8>>>);
 
@@ -207,6 +164,23 @@ pub(crate) fn forms_for<'a>(
         derived.push(login.pair());
     }
     Ok((secrets, derived))
+}
+
+/// Which credential a set of needles belongs to: SHA-256 over the exact secret and every form
+/// its injection derives from it (the `basic` pair, the AWS keys), each with its length before
+/// it. Two credentials have the same needles exactly when they have the same identity. A
+/// digest, so no copy of the value is kept.
+pub(crate) fn identity(credential: crate::fetch::Credential<'_>) -> Result<[u8; 32], Code> {
+    use sha2::Digest;
+    let derived = credential.injection.derived_forms(credential.secret)?;
+    let mut hash = sha2::Sha256::new();
+    let mut part = |bytes: &[u8]| {
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+    };
+    part(credential.secret.expose());
+    derived.iter().for_each(|form| part(form));
+    Ok(hash.finalize().into())
 }
 
 /// Copies of `secrets` that wipe themselves, for a matcher built on another thread (`scrub.rs`).
@@ -228,26 +202,12 @@ pub(crate) fn needles_for(
     Ok(Needles::build(&secrets, &extra)?)
 }
 
-/// Every byte but the RFC 3986 unreserved set as `%XX`, in lower or upper case hex.
-pub(crate) fn percent_encode(value: &[u8], upper: bool) -> Vec<u8> {
-    let mut out = Vec::with_capacity(value.len() * 3);
-    for byte in value {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(byte) {
-            out.push(*byte);
-        } else if upper {
-            out.extend_from_slice(format!("%{byte:02X}").as_bytes());
-        } else {
-            out.extend_from_slice(format!("%{byte:02x}").as_bytes());
-        }
-    }
-    out
-}
-
 /// Scrubs a stream. Push chunks in order, then [`Redactor::finish`].
 pub struct Redactor {
     needles: Needles,
     held: Vec<u8>,
     count: u64,
+    scanned: u64,
 }
 
 impl Redactor {
@@ -258,18 +218,25 @@ impl Redactor {
             needles,
             held: Vec::new(),
             count: 0,
+            scanned: 0,
         }
     }
 
-    /// The bytes of `chunk` (and of earlier held bytes) that can go out now.
+    /// The bytes of `chunk` and of earlier held bytes that can go out now. Nothing is scanned
+    /// until as many bytes are held as two holdbacks: each scan then lets at least half of what
+    /// it read go, so the work over a stream is at most twice its length, whatever the chunks.
     pub fn push(&mut self, chunk: &[u8]) -> Bytes {
         if self.needles.matcher.is_none() {
             return Bytes::copy_from_slice(chunk);
         }
         self.held.extend_from_slice(chunk);
         let hold = self.needles.longest.saturating_sub(1);
-        let safe = self.held.len().saturating_sub(hold);
+        if chunk.is_empty() || self.held.len() < 2 * hold {
+            return Bytes::new();
+        }
+        let safe = self.held.len() - hold;
         let mut out = Vec::with_capacity(safe);
+        self.scanned += self.held.len() as u64;
         let (count, consumed) = self.needles.replace_until(&self.held, safe, &mut out);
         self.count += count;
         self.held.drain(..consumed);
@@ -279,9 +246,16 @@ impl Redactor {
     /// The held bytes, scrubbed. The stream is over.
     pub fn finish(&mut self) -> Bytes {
         let held = std::mem::take(&mut self.held);
+        self.scanned += held.len() as u64;
         let (out, count) = self.needles.scrub(&held);
         self.count += count;
         Bytes::from(out)
+    }
+
+    /// The bytes handed to the matcher so far: what the stream has cost.
+    #[must_use]
+    pub fn scanned(&self) -> u64 {
+        self.scanned
     }
 
     /// Replacements so far.

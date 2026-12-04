@@ -21,7 +21,7 @@
     },
     "ClientSecret": {
       "additionalProperties": false,
-      "description": "A confidential client's secret: a reference to a sealed item like any other, resolved on the\nexecutor and sent only to the token endpoint's host and port. Its sealed binding must be\nexactly that host and port (no wildcard, no other host), else `X_SECRET_BINDING_MISMATCH`;\nper org, as for `binding`. Never answered, never in a refusal.",
+      "description": "A confidential client's secret: a reference to a sealed item, resolved on the executor and\nsent only to the token endpoint's host and port. The item is sealed with the injection\n`oauth_access_token` (another is `X_SECRET_FORMAT_UNSUPPORTED`: a value sealed to go out as a\nbearer or a header is never posted as a client secret) and without signed gates\n(`X_HELPER_APPROVAL_REFUSED`: this message carries no proof). Its sealed binding must be\nexactly that host and port (no wildcard, no other host), else `X_SECRET_BINDING_MISMATCH`;\nper org, as for `binding`. Never answered, never in a refusal.",
       "properties": {
         "expires_at": {
           "default": null,
@@ -115,7 +115,7 @@
         },
         "binding": {
           "$ref": "#/$defs/SealedRef",
-          "description": "The connector's sealed item. Its sealed binding must be exactly the hosts and ports of\n`resource` and `token_endpoint` (plan step 4), exact names, no wildcard, no other host,\nelse `X_SECRET_BINDING_MISMATCH` before the token endpoint is dialed. The person's vault\nwrote it, so the app cannot widen it. The set records its item and version; every\n`mcp_http` call on the connector must then carry this item, at that version or a later\none whose binding is still exact, as `connection.secret.item` (in `items`), and its\ncurrent tags are the call's.\n\nThe guarantee is per org: the vault seals no connection id yet, so another item of the\nsame org with exactly these hosts would pass. Sealing the connection id is a follow-up."
+          "description": "The connector's sealed item, sealed with the injection `oauth_access_token` (another is\n`X_SECRET_FORMAT_UNSUPPORTED`). Its sealed binding must be exactly the hosts and ports of\n`resource` and `token_endpoint` (plan step 4), exact names, no wildcard, no other host,\nelse `X_SECRET_BINDING_MISMATCH` before the token endpoint is dialed. The person's vault\nwrote it, so the app cannot widen it. The set records its item and version; every\n`mcp_http` call on the connector must then carry this item, at that version or a later\none whose binding is still exact, as `connection.secret.item` (in `items`), and its\ncurrent tags are the call's.\n\nThe guarantee is per org: the vault seals no connection id yet, so another item of the\nsame org with exactly these hosts would pass. Sealing the connection id is a follow-up."
         },
         "client_id": {
           "description": "The client id: our client ID metadata document's URL, or one the person pasted.",
@@ -409,7 +409,7 @@
               "type": "null"
             }
           ],
-          "description": "The login's sealed item (injection `proxy_basic` or `socks5_userpass`, bound to `host`\nand `port`), or null for a proxy without a login."
+          "description": "The login's sealed item (injection `proxy_basic` or `socks5_userpass`, bound to `host`\nand `port`, without signed gates), or null for a proxy without a login."
         },
         "tls_to_proxy": {
           "description": "Verified TLS to the proxy. Required with a login.",

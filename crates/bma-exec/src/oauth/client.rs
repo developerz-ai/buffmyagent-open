@@ -18,7 +18,7 @@ use crate::executor::Executor;
 use crate::oauth::form::{Form, encoded};
 use crate::oauth::message::{ClientAuth, ClientSecret};
 use crate::oauth::token::{MAX_TOKEN, copy_secret};
-use crate::secret::resolve_wire;
+use crate::secret::resolve_ungated;
 
 /// A resolved client secret and how it is sent. `Debug` prints the method only.
 pub struct ClientCredential {
@@ -41,9 +41,11 @@ impl fmt::Debug for ClientCredential {
 /// # Errors
 ///
 /// The resolver's refusals (`X_SECRET_REVOKED`, `X_SECRET_EXPIRED`,
-/// `X_SECRET_VERSION_CONFLICT`, ...), `X_HOST_NOT_BOUND` when the sealed binding does not admit
-/// the token endpoint, `X_SECRET_VALUE_INVALID` for a value that is not 1 to 4096 visible ASCII
-/// bytes.
+/// `X_SECRET_VERSION_CONFLICT`, ...), `X_HELPER_APPROVAL_REFUSED` for a secret under signed
+/// gates (this route has no proof to check), `X_SECRET_FORMAT_UNSUPPORTED` for an item not
+/// sealed for OAuth ([`oauth_item`]), `X_SECRET_BINDING_MISMATCH` when the sealed binding is not
+/// exactly the token endpoint, `X_SECRET_VALUE_INVALID` for a value that is not 1 to 4096
+/// visible ASCII bytes.
 pub(crate) async fn resolve(
     exec: &Executor,
     org: OrgId,
@@ -51,7 +53,8 @@ pub(crate) async fn resolve(
     spec: &ClientSecret,
     token_endpoint: &BoundUrl,
 ) -> Result<ClientCredential, Refusal> {
-    let resolved = resolve_wire(exec, org, connection, &spec.wire()).await?;
+    let resolved = resolve_ungated(exec, org, connection, &spec.wire()).await?;
+    oauth_item(&resolved)?;
     // Bound to exactly the token endpoint: nowhere else could it be sent.
     sealed_exactly(&resolved, &[token_endpoint])?;
     let secret = client_secret(resolved.secret)?;
@@ -59,6 +62,19 @@ pub(crate) async fn resolve(
         secret,
         method: spec.method,
     })
+}
+
+/// An item the OAuth routes may take, as a connector's binding item or as a client secret: one
+/// the person sealed with the injection `oauth_access_token`. The injection is sealed, so the app
+/// cannot offer an API key here: sealed to go out as a bearer, a header or a database password,
+/// it would reach a path of the app's choosing as HTTP Basic or a form field. The other way
+/// round holds too: the call routes refuse an item of this injection.
+pub(crate) fn oauth_item(resolved: &Resolved) -> Result<(), Refusal> {
+    if resolved.inject == Injection::OauthAccessToken {
+        Ok(())
+    } else {
+        Err(Refusal::from(Code::SecretFormatUnsupported).with_cause("not sealed for oauth"))
+    }
 }
 
 /// True when `resolved`'s sealed binding is exactly `urls`' hosts and ports: every sealed host

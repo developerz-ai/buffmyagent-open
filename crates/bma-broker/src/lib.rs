@@ -25,6 +25,7 @@ mod escape_forms;
 mod exchange;
 mod fetch;
 mod fetched;
+mod forms;
 mod headers;
 mod inject;
 mod limits;

@@ -115,24 +115,27 @@ impl Store {
     }
 
     /// [`Self::delete_under`] of everything, for as long as `go_on` says, asked before each
-    /// delete. `false`: it stopped early, and what is left is deleted by the same call again.
+    /// delete. `false`: something is left, because it stopped early or because an object was
+    /// written after it was listed (its delete, pinned to the listed generation, lost). The same
+    /// call again deletes what is left.
     pub(crate) fn delete_all_while(
         &self,
         prefix: &str,
         go_on: &dyn Fn() -> bool,
     ) -> Result<bool, Code> {
         let mut token: Option<String> = None;
+        let mut all = true;
         loop {
             let page = self.list_page(prefix, token.as_deref(), DELETE_PAGE)?;
             for listed in &page.items {
                 if !go_on() {
                     return Ok(false);
                 }
-                self.delete_if(listed.name.as_str(), listed.generation)?;
+                all &= self.delete_if(listed.name.as_str(), listed.generation)?;
             }
             match page.next {
                 Some(next) => token = Some(next),
-                None => return Ok(true),
+                None => return Ok(all),
             }
         }
     }

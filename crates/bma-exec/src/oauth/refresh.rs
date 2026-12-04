@@ -18,7 +18,7 @@ use bma_vault::managed::SignedGates;
 use crate::egress;
 use crate::executor::Executor;
 use crate::message::ExecRequest;
-use crate::oauth::client::{ClientCredential, or_sealed, sealed_exactly};
+use crate::oauth::client::{ClientCredential, oauth_item, or_sealed, sealed_exactly};
 use crate::oauth::custody::{Current, OAuthCustody, TokenKey};
 use crate::oauth::endpoint::{self, Origin};
 use crate::oauth::name_of;
@@ -189,6 +189,7 @@ pub(crate) async fn call_token(
         items: &request.items,
     };
     let sealed = resolve_wire(exec, request.org, request.connection.id, &wire).await?;
+    oauth_item(&sealed)?;
     let key = TokenKey {
         org: request.org,
         connection: request.connection.id,
