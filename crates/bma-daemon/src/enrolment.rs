@@ -249,17 +249,6 @@ impl EnrolmentCtx {
     }
 }
 
-impl EnrolmentCtx {
-    /// This org's entries, narrowed to `items` when there are any.
-    pub(crate) fn drain_scope(&self, items: Vec<bma_types::ItemId>) -> bma_broker::pool::DrainScope {
-        bma_broker::pool::DrainScope {
-            org: Some(self.org),
-            connection: None,
-            items,
-        }
-    }
-}
-
 impl Host for EnrolmentCtx {
     fn executor(&self, connection: ConnectionId) -> Arc<Executor> {
         let marks = LocalMarks::load(&self.dirs.enrolment);

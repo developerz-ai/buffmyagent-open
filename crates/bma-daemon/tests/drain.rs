@@ -1,7 +1,8 @@
 //! On a helper, evicting an item drains the executors' pools and stops a call still running with
 //! it after the hard stop (spec 104/19.7), and `exec.cancel { org, actor | grant }` stops that
 //! actor's or grant's work and nothing else (review round 2, R2-2). A paused helper still answers
-//! both, and a kill scoped to a project or to runs stops that work (review round 3, R3-4).
+//! both, and a kill scoped to a project or to runs stops that work (review round 3, R3-4): it
+//! drops the `exec` as a full kill does (`105/14`), so its outcome is unknown, never "not run".
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -46,11 +47,9 @@ async fn in_flight() -> (Arc<bma_daemon::EnrolmentCtx>, JoinHandle<Value>, World
     let material = world.seed("acme", ORG_A, Vec::new(), Some(&writers()));
     let vault = *bma_vault::hpke::Decapsulator::public_key(&material.keys().unwrap().vault);
     let ctx = world.open("acme");
-    std::fs::write(
-        ctx.dirs.enrolment.join("local.json"),
-        format!(r#"{{"connections":["{CONNECTION}"]}}"#),
-    )
-    .unwrap();
+    // The person's mark, sealed with the enrolment's key through the daemon's trust files.
+    let id = CONNECTION.parse().unwrap();
+    bma_egress::local::add(&ctx.dirs.enrolment, id, &["127.0.0.1".to_owned()]).unwrap();
     let (port, dialled) = silent_database().await;
     let item = sql_login(ORG_A, &vault, port, "app", "app", "not-a-real-password-019");
     let mut body = sql_exec(ORG_A, item, port, "SELECT 1", false);
@@ -163,7 +162,16 @@ async fn a_scoped_kill_stops_the_call(scope: KillScope, other: KillScope) {
         started.elapsed() < Duration::from_secs(2),
         "no hard stop wait"
     );
-    assert_eq!(reply["body"]["code"], "X_HELPER_PAUSED", "{reply}");
+    // Dialled already: the call is dropped as every kill drops an `exec`, and the caller is
+    // never told it did not happen (`X_HELPER_PAUSED` is a refusal, read as "not run").
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["code"], "X_HELPER_OFFLINE", "{reply}");
+    assert_eq!(
+        reply["cause"],
+        bma_daemon::dispatch::OUTCOME_UNKNOWN,
+        "{reply}"
+    );
+    assert_eq!(ctx.in_flight(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

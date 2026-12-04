@@ -8,7 +8,7 @@ use std::path::Path;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::{BoundUrl, Refusal};
-use bma_exec::message::{HttpRequest, Kind};
+use bma_exec::message::Kind;
 use bma_exec::{BodyResult, ExecRequest, ExecResult};
 
 use crate::admit::{Call, admit};
@@ -83,12 +83,16 @@ pub fn local_dial(marks: &LocalMarks, request: &ExecRequest) -> bool {
 
 /// The host a call reached: the URL's host for `http` and `mcp_http`, the row's one host for
 /// `sql`. `None` when it cannot be read (nothing is recorded then).
+///
+/// Only `url` is read, borrowed: the request carries the whole body as base64, and a copy of it
+/// here (twice per call: [`local_dial`], then the activity record) grew the daemon's peak by a
+/// body's size. The executor parses the request strictly itself, before anything is dialed.
 #[must_use]
 pub fn host_of(request: &ExecRequest) -> Option<String> {
     match request.connection.kind {
         Kind::Http | Kind::McpHttp => {
-            let http: HttpRequest = serde_json::from_value(request.request.clone()).ok()?;
-            Some(BoundUrl::parse(&http.url).ok()?.host().to_string())
+            let url = request.request.get("url")?.as_str()?;
+            Some(BoundUrl::parse(url).ok()?.host().to_string())
         }
         _ => request.connection.hosts.first().cloned(),
     }

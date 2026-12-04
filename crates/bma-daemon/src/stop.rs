@@ -56,7 +56,7 @@ pub async fn stop(ctx: &EnrolmentCtx, reason: &Shutdown) -> Vec<(&'static str, S
         // running with it is stopped after the pools' hard stop (104/19.7).
         ctx.executors.evict(items);
         if !items.is_empty() {
-            ctx.executors.drain(&ctx.drain_scope(items.clone())).await;
+            ctx.executors.drain(&drain_scope(ctx, items.clone())).await;
         }
     }
     let requests = async {
@@ -85,9 +85,10 @@ pub async fn stop(ctx: &EnrolmentCtx, reason: &Shutdown) -> Vec<(&'static str, S
             (began + STATEMENTS_GONE).saturating_duration_since(tokio::time::Instant::now());
         // The kill switch: every pooled entry of this org goes too (104/19.7). The requests were
         // cancelled above, so nothing holds an entry and the drain does not wait.
-        let org = ctx.drain_scope(Vec::new());
+        let org = drain_scope(ctx, Vec::new());
         let drained = ctx.executors.drain(&org);
-        let (unconfirmed, _) = futures_util::future::join(ctx.executors.settle(bound), drained).await;
+        let (unconfirmed, _) =
+            futures_util::future::join(ctx.executors.settle(bound), drained).await;
         tracing::debug!(target: "bma.stop", unconfirmed, ms = ms_since(began), "stop: statements settled");
         let left = ctx.flight.count().saturating_add(unconfirmed);
         let cancelled = u32::try_from(cancelled).unwrap_or(u32::MAX);
@@ -108,6 +109,15 @@ pub async fn stop(ctx: &EnrolmentCtx, reason: &Shutdown) -> Vec<(&'static str, S
     let (requests, stops) =
         futures_util::future::join(requests, futures_util::future::join_all(stops)).await;
     requests.into_iter().chain(stops).collect()
+}
+
+/// `ctx`'s org's pooled entries, narrowed to `items` when there are any.
+fn drain_scope(ctx: &EnrolmentCtx, items: Vec<bma_types::ItemId>) -> bma_broker::pool::DrainScope {
+    bma_broker::pool::DrainScope {
+        org: Some(ctx.org),
+        connection: None,
+        items,
+    }
 }
 
 /// The pools' scope of a project or runs kill.

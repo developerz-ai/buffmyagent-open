@@ -146,11 +146,18 @@ impl Follower {
                 }
                 continue;
             }
-            // A new file in its place (or none open yet): open it unless it is the one held.
+            // A new file in its place (or none open yet): open it unless it is the one held. Any
+            // event can find the path already rotated (a `MODIFY` read late), so the held file is
+            // finished first: nothing written to it before the rename is skipped.
             let held = self.file.as_ref().and_then(inode);
             if let Ok(fresh) = open_read(&self.path)
                 && inode(&fresh) != held
             {
+                if let Some(mut old) = self.file.take()
+                    && !read_new(&mut old, self.offset, out)?.1
+                {
+                    return Ok(());
+                }
                 self.file = Some(fresh);
                 self.offset = 0;
             }

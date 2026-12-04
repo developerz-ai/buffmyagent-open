@@ -27,6 +27,7 @@ mod mysql;
 mod mysql_codec;
 mod params;
 mod pg;
+mod pg_cancel;
 mod pg_codec;
 mod pg_options;
 pub mod pool;
@@ -57,8 +58,8 @@ pub use target::Tls;
 use crate::executor::{Executor, elapsed_ms};
 use crate::hooks::GateInput;
 use crate::message::{Dialect, ExecRequest, SqlRequest};
+use crate::output;
 use crate::result::{ExecFlag, ExecResult};
-use crate::{check, output, secret};
 use credential::Login;
 use target::{Session, Target};
 

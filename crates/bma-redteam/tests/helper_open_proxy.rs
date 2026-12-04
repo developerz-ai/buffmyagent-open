@@ -124,20 +124,34 @@ async fn helper_open_proxy_no_call_makes_the_helper_an_exit() {
                 &format!("127.0.0.1:{port}"),
             ),
         ),
-        // A relay asked for by a proxy or egress field.
+        // The target named as the call's proxy (`104/20`'s shape, no login), the bound
+        // connection's host as the call's URL: the helper must not dial the target for it.
         (
             "proxy field",
             with(
-                call(
-                    ORG_A,
-                    OWNER,
-                    secret_row("127.0.0.1", port),
-                    vec![item()],
-                    "GET",
-                    &url,
+                with(
+                    call(
+                        ORG_A,
+                        OWNER,
+                        secret_row("127.0.0.1", port),
+                        vec![item()],
+                        "GET",
+                        &url,
+                    ),
+                    "egress",
+                    json!({ "mode": "proxy" }),
                 ),
                 "proxy",
-                json!({ "url": format!("http://127.0.0.1:{port}") }),
+                json!({
+                    "id": "0192f0c0-aaaa-7000-8000-00000000000a",
+                    "kind": "http_connect",
+                    "host": "127.0.0.1",
+                    "port": port,
+                    "tls_to_proxy": false,
+                    "secret": null,
+                    "params": {},
+                    "fallback_direct": false,
+                }),
             ),
         ),
         // A teammate on the owner's bound, marked connection, with the switch off.

@@ -218,3 +218,51 @@ fn follow_prints_new_lines_across_a_rotation_without_polling() {
     assert_eq!(seen, expected);
     follower.join().unwrap().unwrap();
 }
+
+/// The follower is held on line 1 while the writer finishes the file and rotates: the event of
+/// line 1, read after that, finds the path already holding the new file. The old file's rest is
+/// still read first, so no line is skipped.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_late_event_after_a_rotation_still_finishes_the_old_file() {
+    let dir = state_with("acme");
+    let logs = logs_dir(dir.path(), Some("acme"));
+    let limits = Limits {
+        file_bytes: 150,
+        files: 3,
+    };
+    let mut writer = Rotating::new(logs.clone(), limits);
+    writer.write_line(b"{\"n\":0}\n").unwrap();
+    let (_, offset) = bma_control::log_read::tail(&logs.join(FILE), 10).unwrap();
+    let follower = bma_control::log_read::Follower::new(&logs, offset).unwrap();
+    writer.write_line(b"{\"n\":1}\n").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let follower = std::thread::spawn(move || {
+        follower.run(&mut |line| {
+            tx.send(line.to_owned()).unwrap();
+            if line == "{\"n\":1}" {
+                wait.recv().unwrap();
+            }
+            line != "{\"n\":20}"
+        })
+    });
+    let first = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert_eq!(first, "{\"n\":1}");
+    for n in 2..=20 {
+        writer
+            .write_line(format!("{{\"n\":{n}}}\n").as_bytes())
+            .unwrap();
+    }
+    go.send(()).unwrap();
+    let mut seen = vec![first];
+    while let Ok(line) = rx.recv_timeout(std::time::Duration::from_secs(5)) {
+        seen.push(line);
+        if seen.last().is_some_and(|l| l == "{\"n\":20}") {
+            break;
+        }
+    }
+    let expected: Vec<String> = (1..=20).map(|n| format!("{{\"n\":{n}}}")).collect();
+    assert_eq!(seen, expected);
+    follower.join().unwrap().unwrap();
+}
