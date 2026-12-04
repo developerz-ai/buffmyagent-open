@@ -19,7 +19,7 @@
 
 #[cfg(unix)]
 use std::path::Path;
-use std::path::{Component, PathBuf};
+use std::path::PathBuf;
 
 use bma_capability::Refusal;
 use bma_types::Code;
@@ -40,18 +40,17 @@ pub fn parse(host: &str) -> Result<Option<PathBuf>, Refusal> {
     let Some(text) = host.strip_prefix(UNIX_PREFIX) else {
         return Ok(None);
     };
-    let path = PathBuf::from(text);
-    // `Path::components` drops a `.`: the text is checked segment by segment too.
-    let clean = path
-        .components()
-        .all(|part| matches!(part, Component::RootDir | Component::Normal(_)))
+    // The binding names a Unix path whatever system reads it, so the text is checked as one:
+    // `/`, then segments none of which is empty, `.` or `..` (`Path` would read it per system).
+    let clean = text.starts_with('/')
         && text
             .split('/')
             .skip(1)
             .all(|segment| !matches!(segment, "" | "." | ".."));
-    if !path.is_absolute() || !clean {
+    if !clean {
         return Err(refused("not an absolute socket path"));
     }
+    let path = PathBuf::from(text);
     Ok(Some(path))
 }
 
