@@ -1430,6 +1430,13 @@
           "description": "The connection's breaker is open: the call was not sent.",
           "type": "boolean"
         },
+        "capability": {
+          "description": "`X_HELPER_UNSUPPORTED` because the place this executor runs lacks a capability: the row\nof `proto/capabilities.v1.json` that refused (104/23).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "pool": {
           "description": "The pool was full: the call was not sent.",
           "type": "boolean"

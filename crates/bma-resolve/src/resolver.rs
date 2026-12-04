@@ -8,7 +8,9 @@
 
 use std::collections::BTreeSet;
 
-use bma_broker::{BoundUrl, SecretBytes};
+#[cfg(not(target_arch = "wasm32"))]
+use bma_broker::BoundUrl;
+use bma_broker::SecretBytes;
 use bma_types::{Code, ItemId};
 use bma_vault::{Content, ExternalRef, ExternalSource, ItemBinding, ItemPlain, open_item};
 
@@ -148,6 +150,22 @@ impl Resolver<'_> {
         })
     }
 
+    /// The browser build has no vendor source: an external value is unavailable there.
+    #[cfg(target_arch = "wasm32")]
+    #[allow(clippy::unused_self)]
+    fn external(
+        &self,
+        _input: &ResolveInput<'_>,
+        _external: &ExternalRef,
+        _key: &CacheKey,
+        _cache: &Cache,
+        _now: u64,
+        _depth: usize,
+    ) -> Result<SecretBytes, Code> {
+        Err(Code::SecretSourceUnavailable)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn external(
         &self,
         input: &ResolveInput<'_>,

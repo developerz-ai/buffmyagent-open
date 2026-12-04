@@ -9,8 +9,8 @@ use bma_types::Code;
 pub const MAX_PARAM_BYTES: usize = 64;
 /// The longest template, in bytes.
 pub const MAX_TEMPLATE_BYTES: usize = 256;
-/// The longest username or password a SOCKS5 handshake can carry, and the cap for both kinds.
-pub const MAX_LOGIN_BYTES: usize = 255;
+use crate::names::is_plain;
+pub use crate::names::{MAX_LOGIN_BYTES, is_login_text};
 
 /// The parameters a call applies to its proxy's username, with the template that places them.
 /// Preset data from the app's registry; never a secret.
@@ -46,16 +46,6 @@ impl ProxyParams {
         .into_iter()
         .filter_map(|(name, value)| Some((name, value?)))
     }
-}
-
-/// Login text: 1 to [`MAX_LOGIN_BYTES`] bytes, no `:` and no control character.
-#[must_use]
-pub fn is_login_text(text: &str) -> bool {
-    (1..=MAX_LOGIN_BYTES).contains(&text.len()) && is_plain(text)
-}
-
-fn is_plain(text: &str) -> bool {
-    !text.chars().any(|c| c == ':' || c.is_control())
 }
 
 /// The username for `user` under `params`. [`Code::BrokerRequestInvalid`] for a value or a

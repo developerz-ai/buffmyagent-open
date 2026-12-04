@@ -116,7 +116,7 @@ impl Injection {
             }
         }
         if let Injection::ProxyBasic { username } | Injection::Socks5Userpass { username } = self
-            && !crate::proxy::is_login_text(username)
+            && !crate::names::is_login_text(username)
         {
             return Err(Code::SecretFormatUnsupported);
         }

@@ -147,6 +147,9 @@ pub fn write<T: Serialize>(key: &MacKey, path: &Path, value: &T) -> Result<Strin
     Ok(sha256_hex(&file))
 }
 
+// In the browser build `File` has no `Drop` (and no file is ever written): the drop is for the
+// native build, where it closes the file before the rename.
+#[cfg_attr(target_arch = "wasm32", allow(clippy::drop_non_drop))]
 fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".tmp");

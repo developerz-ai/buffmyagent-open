@@ -136,6 +136,10 @@ pub struct ResultMeta {
     /// a refusal of an approved call, `approval_spent` (ask the person to approve again).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// `X_HELPER_UNSUPPORTED` because the place this executor runs lacks a capability: the row
+    /// of `proto/capabilities.v1.json` that refused (104/23).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<String>,
 }
 
 impl ResultMeta {
@@ -145,7 +149,7 @@ impl ResultMeta {
         *self == Self::default()
     }
 
-    /// The facts a refusal's meta carries: `pool`, `breaker`, `retry_after_ms`.
+    /// The facts a refusal's meta carries: `pool`, `breaker`, `retry_after_ms`, `capability`.
     #[must_use]
     pub fn of(refusal: &Refusal) -> Self {
         let mut meta = Self::default();
@@ -154,6 +158,7 @@ impl ResultMeta {
                 "pool" => meta.pool = value == "true",
                 "breaker" => meta.breaker = value == "true",
                 "retry_after_ms" => meta.retry_after_ms = value.parse().ok(),
+                "capability" => meta.capability = Some(value.clone()),
                 _ => {}
             }
         }

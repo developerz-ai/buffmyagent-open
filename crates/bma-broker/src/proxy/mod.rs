@@ -27,10 +27,10 @@ use crate::pool::ProxyKey;
 use crate::secret::SecretBytes;
 use crate::url::BoundUrl;
 
+pub use crate::names::is_internal_name;
 pub use connect::MAX_HEAD_BYTES;
 pub(crate) use login::Login;
 pub(crate) use route::{route, screen_proxy, tunnel};
-pub use screen::is_internal_name;
 pub(crate) use screen::screen_target;
 pub use username::{
     MAX_LOGIN_BYTES, MAX_PARAM_BYTES, MAX_TEMPLATE_BYTES, ProxyParams, is_login_text, render,

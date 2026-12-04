@@ -12,6 +12,7 @@ use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use bma_types::Code;
 use bytes::Bytes;
+use zeroize::Zeroizing;
 
 use crate::secret::SecretBytes;
 use crate::warning::Warning;
@@ -159,19 +160,24 @@ fn embedded_base64(value: &[u8], engine: &base64::engine::GeneralPurpose) -> Vec
         .collect()
 }
 
-/// Every form of the target's credential and of the proxy's login.
-pub(crate) fn needles_for(
-    credential: Option<crate::fetch::Credential<'_>>,
-    proxy: Option<&crate::proxy::ProxyHop<'_>>,
+/// Every form of the target's credential and of a login (the proxy's, as its secret and its
+/// `user:password` pair). Shared by every transport.
+///
+/// # Errors
+///
+/// A credential whose derived forms cannot be read (`aws_sigv4` value), or a short secret.
+pub fn needles_for(
+    credential: Option<crate::call::Credential<'_>>,
+    login: Option<(&SecretBytes, Zeroizing<Vec<u8>>)>,
 ) -> Result<(Needles, Vec<Warning>), crate::error::Refusal> {
     let (mut secrets, mut derived) = (Vec::new(), Vec::new());
     if let Some(credential) = credential {
         secrets.push(credential.secret);
         derived.extend(credential.injection.derived_forms(credential.secret)?);
     }
-    if let Some(login) = proxy.and_then(crate::proxy::ProxyHop::login) {
-        secrets.push(login.secret);
-        derived.push(login.pair());
+    if let Some((secret, pair)) = login {
+        secrets.push(secret);
+        derived.push(pair);
     }
     if secrets.is_empty() {
         return Ok((Needles::none(), Vec::new()));

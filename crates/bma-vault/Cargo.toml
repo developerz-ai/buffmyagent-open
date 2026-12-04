@@ -15,6 +15,13 @@ crate-type = ["rlib", "cdylib"]
 # The browser build is the wasm32 build: src/wasm.rs holds its bindings (handles, never key bytes
 # as JS strings), and the browser's crypto.getRandomValues is the random source.
 
+# `bindings`: the page bindings of src/wasm*.rs (wasm32 only). On by default for the app's page
+# build; a crate that links the vault into another wasm module (the extension's core, 104/23)
+# turns it off, so that module exports only its own surface.
+[features]
+default = ["bindings"]
+bindings = []
+
 [dependencies]
 bma-canon = { path = "../bma-canon" }
 bma-types = { workspace = true }

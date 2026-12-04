@@ -72,7 +72,9 @@ pub struct ResolveInput<'a> {
     /// is refused, so a version from before a rotation is not replayed. (Rollback against the app itself needs the helper's own
     /// record of the highest version seen, slice 105.)
     pub current: &'a [(ItemId, u64)],
-    /// When a vendor source must have answered.
+    /// When a vendor source must have answered. Native only: the browser build has no vendor
+    /// source and no monotonic clock it may read.
+    #[cfg(not(target_arch = "wasm32"))]
     pub deadline: Instant,
 }
 

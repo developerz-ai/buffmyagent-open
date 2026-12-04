@@ -55,6 +55,14 @@ A pin file that fails its MAC makes every gated call refuse, consent rows includ
 
 The ledger anchors both files: it keeps the SHA-256 of the last copy the helper wrote. A deleted file, or an older copy sealed under the same key and put back, no longer matches and is treated as damaged. Deleting the ledger itself loses the anchors and the single-use records; the MAC key in the OS keystore is the root of all three.
 
+## The extension
+
+The Chrome extension runs the same broker and approval crates, built to WebAssembly (`crates/bma-core-wasm`, plan 104 slice 23). Its reduced capability set is declared by the core in `bma_broker::capability::EXTENSION` and published in `proto/capabilities.v1.json`; a call that needs anything outside it is refused with `X_HELPER_UNSUPPORTED` and `meta.capability`. The approval check is `bma_approval::Gate::check`, over trust roots the extension passes in, with its consumed-nonce store as the ledger. A task-scope proof is refused there until that store can count uses.
+
+**Honest limit.** Without address pinning and redirect inspection, the extension's host binding rests on the core's exact-host check plus the browser's own optional host permission. That is two independent checks for the host, and none for the address behind it. The browser resolves the name; the core cannot see or screen the address it reaches. It refuses IP literal targets and internal names (`localhost`, `*.local`, `*.internal`, single labels, metadata names) before `fetch` is called, and refuses every redirect, which it cannot inspect.
+
+**The service worker is inside the credential boundary.** The device key is a non-extractable WebCrypto key; item keys and secret values live in WebAssembly memory and are zeroed after the call, and the module exports no function that returns a key or a secret. One place is unavoidable: the browser's `fetch` takes its headers from JavaScript, so the core builds the `Headers` object inside the worker and the injected value exists there as a JavaScript string for the length of that call (in the URL, for a `query` injection). A JavaScript string cannot be wiped. So the worker holds secrets, briefly; pages, the popup, storage, logs and messages are outside the boundary and never see one.
+
 ## What waits on other work
 
 | Piece | Waits on |

@@ -4,7 +4,8 @@ name: ci
 # release is built for, plus the secret scan over the commits.
 #
 #   check (<os>)   bin/check: format, clippy, cargo deny, tests, vectors hash
-#   wasm           bin/wasm: the browser build of bma-vault, linted and tested in headless Chrome
+#   wasm           bin/wasm: the browser builds (bma-vault, the extension's core), linted and tested
+#                  in headless Chrome; bin/build-wasm --check-repro; the core's import allow list
 #   secrets        bin/secrets: gitleaks over the commits a pull request adds; on main, every ref
 #   sql            the `sql` kind against real Postgres and MySQL service containers (Linux only)
 #   ci             the one verdict over the jobs above
@@ -65,7 +66,7 @@ jobs:
 
   wasm:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -77,6 +78,12 @@ jobs:
         with:
           github_token: ${{ github.token }}
       - run: bin/wasm
+      # The extension's core (104/23): two clean builds give one hash, and the module it builds
+      # imports nothing outside the allow list.
+      - run: bin/build-wasm --check-repro
+      - run: cargo test --locked -p bma-workspace --test wasm_imports
+        env:
+          BMA_WASM_REQUIRED: '1'
 
   secrets:
     runs-on: ubuntu-latest

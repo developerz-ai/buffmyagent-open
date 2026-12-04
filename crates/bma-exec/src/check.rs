@@ -7,8 +7,11 @@ use bma_broker::Refusal;
 use bma_canon::RequestContext;
 use bma_types::Code;
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::executor::Executor;
-use crate::message::{ExecRequest, TokenKind};
+use serde::Deserialize;
+
+use crate::message::{ExecRequest, TokenKind, VERSION};
 
 /// A ULID: 26 characters of upper-case Crockford base32, the first at most `7`.
 #[must_use]
@@ -45,6 +48,7 @@ fn invalid(cause: &'static str) -> Refusal {
     Refusal::from(Code::BrokerRequestInvalid).with_cause(cause)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// Admits a parsed request, or refuses it before anything is resolved or dialed. The id is
 /// recorded last, so a request refused here can be corrected and sent again under its id.
 pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusal> {
@@ -61,9 +65,25 @@ pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusa
     Ok(())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 /// [`admit`] without the replay record: a batch step answered `needs_decision` is sent again as a
 /// single call under the same id.
 pub(crate) fn validate(exec: &Executor, request: &ExecRequest) -> Result<(), Refusal> {
+    validate_shape(request, exec.now())?;
+    crate::capability::admit(exec.parts.broker.profile.capabilities(), request)?;
+    crate::egress::admit(exec, request)?;
+    context(request)?;
+    Ok(())
+}
+
+/// The checks of a parsed request that need no executor: the shapes serde cannot say, the
+/// expiry at `now` (Unix seconds), the bulk shape and the list proof, the grant. Shared with the
+/// WebAssembly core; the actor is read with the canonical request ([`context`]).
+///
+/// # Errors
+///
+/// `X_BROKER_REQUEST_INVALID` naming the field, `X_BROKER_REQUEST_EXPIRED`.
+pub fn validate_shape(request: &ExecRequest, now: u64) -> Result<(), Refusal> {
     if !is_ulid(&request.id) {
         return Err(invalid("id"));
     }
@@ -73,7 +93,6 @@ pub(crate) fn validate(exec: &Executor, request: &ExecRequest) -> Result<(), Ref
     if !is_uuid(&request.project.id) {
         return Err(invalid("project"));
     }
-    let now = exec.now();
     if request.exp <= now {
         return Err(Code::BrokerRequestExpired.into());
     }
@@ -89,14 +108,16 @@ pub(crate) fn validate(exec: &Executor, request: &ExecRequest) -> Result<(), Ref
     {
         return Err(invalid("actor"));
     }
-    crate::egress::admit(exec, request)?;
-    context(request)?;
     Ok(())
 }
 
 /// The canonical request's context: who asks, for which project, until when. The actor is the
 /// agent when there is one, else the person.
-pub(crate) fn context(request: &ExecRequest) -> Result<RequestContext, Refusal> {
+///
+/// # Errors
+///
+/// `X_BROKER_REQUEST_INVALID`, cause `actor`.
+pub fn context(request: &ExecRequest) -> Result<RequestContext, Refusal> {
     let actor = &request.actor;
     let who = match (&actor.agent, &actor.person, actor.token_kind) {
         (Some(agent), _, _) if is_uuid(agent) => format!("agent:{agent}"),
@@ -118,5 +139,34 @@ pub(crate) fn context(request: &ExecRequest) -> Result<RequestContext, Refusal> 
         run,
         nonce: request.nonce.clone(),
         exp: request.exp,
+    })
+}
+
+/// The id, when it can be read, for the refusal of a message that does not parse.
+#[derive(Deserialize)]
+struct Peek {
+    v: Option<serde_json::Value>,
+    id: Option<serde_json::Value>,
+}
+
+/// Strict parse. The version is checked first, so a v2 message with fields v1 does not know is
+/// refused as unsupported, not as malformed.
+pub fn parse(bytes: &[u8]) -> Result<ExecRequest, (String, Refusal)> {
+    let peek: Peek = serde_json::from_slice(bytes)
+        .map_err(|_| (String::new(), Refusal::from(Code::BrokerRequestInvalid)))?;
+    let id = match peek.id {
+        Some(serde_json::Value::String(id)) if is_ulid(&id) => id,
+        _ => String::new(),
+    };
+    if peek.v != Some(serde_json::Value::from(VERSION)) {
+        return Err((id, Refusal::from(Code::HelperUnsupported)));
+    }
+    serde_json::from_slice(bytes).map_err(|error| {
+        // The serde message can quote the input; only its category goes out.
+        let cause = if error.is_data() { "shape" } else { "syntax" };
+        (
+            id,
+            Refusal::from(Code::BrokerRequestInvalid).with_cause(cause),
+        )
     })
 }

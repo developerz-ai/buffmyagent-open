@@ -92,7 +92,9 @@ impl PoolsConfig {
 pub(crate) fn site_of(profile: &bma_broker::Profile) -> Site {
     match profile {
         bma_broker::Profile::Cloud { .. } => Site::Sidecar,
-        bma_broker::Profile::Helper { .. } => Site::Helper,
+        // The extension has no pools (the browser owns its connections); a native executor
+        // built with its profile, for tests, sizes them as a helper.
+        bma_broker::Profile::Helper { .. } | bma_broker::Profile::Extension => Site::Helper,
     }
 }
 

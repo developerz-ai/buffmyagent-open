@@ -1,4 +1,5 @@
-//! [`Profile`]: which address classes a dial may reach, in the cloud sidecar or on a helper.
+//! [`Profile`]: which address classes a dial may reach, in the cloud sidecar, on a helper or in
+//! the browser extension, and which [`CapabilitySet`] that place declares.
 
 use std::net::IpAddr;
 use std::str::FromStr;
@@ -6,6 +7,7 @@ use std::str::FromStr;
 use bma_types::Code;
 
 use crate::addr::{AddrClass, classify, embedded_v4, in_prefix};
+use crate::capability::{CapabilitySet, EXTENSION, HELPER, SIDECAR};
 
 /// An address range, `10.42.0.0/16` or `fd00:10::/108`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +62,11 @@ pub enum Profile {
         /// The person marked this connection local at this PC (`105/18`).
         local_marked: bool,
     },
+    /// The Chrome extension (104/23): the browser resolves and dials, so nothing can be pinned
+    /// and no redirect followed. Public addresses only; its [`CapabilitySet`] is the reduced one.
+    /// A native executor built with it refuses what the WebAssembly core would, so the
+    /// refusals are tested natively too.
+    Extension,
 }
 
 impl Profile {
@@ -71,11 +78,23 @@ impl Profile {
             (Profile::Cloud { deny }, AddrClass::Public) => {
                 !deny.iter().any(|cidr| denies(cidr, ip))
             }
-            (Profile::Helper { .. }, AddrClass::Public) => true,
+            (Profile::Helper { .. } | Profile::Extension, AddrClass::Public) => true,
             (Profile::Helper { local_marked }, AddrClass::Loopback | AddrClass::Private) => {
                 *local_marked && allow_private
             }
             _ => false,
+        }
+    }
+}
+
+impl Profile {
+    /// The declared capabilities of this place (`proto/capabilities.v1.json`).
+    #[must_use]
+    pub const fn capabilities(&self) -> &'static CapabilitySet {
+        match self {
+            Profile::Cloud { .. } => &SIDECAR,
+            Profile::Helper { .. } => &HELPER,
+            Profile::Extension => &EXTENSION,
         }
     }
 }

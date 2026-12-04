@@ -2,7 +2,8 @@
 # bin/setup: everything a fresh clone needs before bin/check. Safe to run again.
 #
 #   1. The Rust toolchain pinned in rust-toolchain.toml, through rustup.
-#   2. cargo-deny, gitleaks and bun at the versions pinned in .mise.toml, through mise.
+#   2. cargo-deny, gitleaks, bun, wasm-pack, wasm-bindgen and wasm-opt at the versions pinned in
+#      .mise.toml, through mise.
 #   3. The locked dependencies, and the conformance app's (tests/conformance/app, Bun).
 #   4. The git hooks in .githooks/ (pre-push runs the secret scan).
 set -euo pipefail
@@ -21,7 +22,7 @@ command -v mise >/dev/null 2>&1 || fail 'mise is required: https://mise.jdx.dev'
 echo '→ Rust toolchain (rust-toolchain.toml)'
 rustup toolchain install --no-self-update >/dev/null || fail 'rustup could not install the pinned toolchain'
 
-echo '→ cargo-deny, gitleaks and bun (.mise.toml)'
+echo '→ cargo-deny, gitleaks, bun and the wasm tools (.mise.toml)'
 mise trust --quiet .mise.toml
 mise install --quiet || fail 'mise install failed'
 use_pinned_tools

@@ -13,50 +13,103 @@
 //! | [`pools`], [`mcp_session`], [`work`], [`bulk`] | Pools by security scope, drain, cancel, lanes, bulk item binding | 19 |
 //! | [`batch`], [`batch_message`], [`batch_record`], [`pointer`] | `exec.batch`: steps, fills, resume | 19 |
 //! | [`egress`] | `egress.mode` and the connection's own proxy | 20 |
+//! | [`capability`] | The request-level check against the place's capability set | 104/23 |
+//!
+//! The browser build (wasm32) compiles only the wire messages, `check`'s pure functions and
+//! [`capability`]: the WebAssembly core (`bma-core-wasm`) parses and answers the same messages.
 //!
 //! Nothing here has an HTTP client or a resolver of its own: every request goes through
 //! `bma_broker::Broker::fetch`, every secret through `bma_resolve::Resolver`.
 
-pub mod batch;
-mod batch_decide;
-mod batch_digest;
-pub mod batch_message;
-pub mod batch_record;
-mod batch_run;
-mod batch_step;
+// Shared with the browser build (104/23): the wire messages, the request checks that need no
+// executor, and the request-level capability check.
 pub mod bulk;
+pub mod capability;
 pub mod check;
 pub mod egress;
-mod executor;
-mod fair;
 mod flags;
-pub mod handle;
-pub mod hooks;
-pub mod http;
-mod http_build;
-mod lanes;
-pub mod mcp_http;
-pub mod mcp_session;
 pub mod message;
-pub mod oauth;
-pub mod output;
-pub mod placeholder_ref;
-pub mod pointer;
-mod pointer_url;
-pub mod pools;
 pub mod result;
 pub mod schema;
-pub mod secret;
-pub mod sql;
 mod status;
+pub mod wire;
+
+// Native only: the executor, its pools, the kinds that dial or spawn, and the resolver's runtime.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod batch;
+#[cfg(not(target_arch = "wasm32"))]
+mod batch_decide;
+#[cfg(not(target_arch = "wasm32"))]
+mod batch_digest;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod batch_message;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod batch_record;
+#[cfg(not(target_arch = "wasm32"))]
+mod batch_run;
+#[cfg(not(target_arch = "wasm32"))]
+mod batch_step;
+#[cfg(not(target_arch = "wasm32"))]
+mod egress_route;
+#[cfg(not(target_arch = "wasm32"))]
+mod executor;
+#[cfg(not(target_arch = "wasm32"))]
+mod fair;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod handle;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod hooks;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod http;
+#[cfg(not(target_arch = "wasm32"))]
+mod http_build;
+#[cfg(not(target_arch = "wasm32"))]
+mod lanes;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mcp_http;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod mcp_session;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod oauth;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod output;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod placeholder_ref;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pointer;
+#[cfg(not(target_arch = "wasm32"))]
+mod pointer_url;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pools;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod secret;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sql;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod stdio_env;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod work;
 
+/// The `sql` kind's wire parameters, without the kind (browser build).
+#[cfg(target_arch = "wasm32")]
+pub mod sql {
+    // The value rules run where the kind does: natively.
+    #[allow(dead_code)]
+    mod params;
+    pub use params::{MAX_PARAMS, Param};
+}
+
+pub use message::{ExecRequest, Kind, VERSION};
+pub use result::{BodyResult, ExecFlag, ExecResult, ExecWarning, HttpResult, ResultMeta, Status};
+
+#[cfg(not(target_arch = "wasm32"))]
 pub use batch_message::{BatchResult, ExecBatch, Outcome, StepResult};
-pub use executor::{Executor, Parts, parse};
+pub use check::parse;
+#[cfg(not(target_arch = "wasm32"))]
+pub use executor::{Executor, Parts};
+#[cfg(not(target_arch = "wasm32"))]
 pub use handle::{HandleOwner, HandleSink, MemoryHandles, Stored};
+#[cfg(not(target_arch = "wasm32"))]
 pub use hooks::{
     Admission, AllowAll, ApprovalStore, GateCheck, GateInput, GateOutcome, MemoryApprovals,
 };
-pub use message::{ExecRequest, Kind, VERSION};
-pub use result::{BodyResult, ExecFlag, ExecResult, ExecWarning, HttpResult, ResultMeta, Status};

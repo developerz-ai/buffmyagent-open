@@ -8,13 +8,20 @@
 use std::borrow::Cow;
 
 use bma_types::Code;
+#[cfg(not(target_arch = "wasm32"))]
 use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::batch_message::{BatchResult, ExecBatch};
-use crate::message::{ExecRequest, HttpRequest, SqlRequest};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::message::ExecRequest;
+use crate::message::{HttpRequest, SqlRequest};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::result::ExecResult;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::work::Cancel;
 
 /// Declares a string schema with a pattern, schema only.
@@ -151,6 +158,7 @@ pub mod b64 {
 
 /// The schema document: the messages under `$defs` (`ExecRequest`, `ExecResult`, and slice 19's
 /// `ExecBatch`, `BatchResult` and `Cancel`), `oneOf` them.
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn generate() -> Value {
     let mut generator = SchemaSettings::draft2020_12().into_generator();
@@ -170,6 +178,7 @@ pub fn generate() -> Value {
 }
 
 /// [`generate`] as the committed text: pretty, sorted keys, one trailing newline.
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn render() -> String {
     let mut text = serde_json::to_string_pretty(&generate()).unwrap_or_default();

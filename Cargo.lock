@@ -623,6 +623,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "bma-core-wasm"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bma-approval",
+ "bma-broker",
+ "bma-canon",
+ "bma-exec",
+ "bma-resolve",
+ "bma-types",
+ "bma-vault",
+ "bytes",
+ "http",
+ "js-sys",
+ "p256",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "zeroize",
+]
+
+[[package]]
 name = "bma-daemon"
 version = "0.1.0"
 dependencies = [

@@ -1,4 +1,5 @@
-//! [`Body`]: a response body as the caller reads it. Decoded, capped, scrubbed, and timed:
+//! [`Body`]: a response body as the caller reads it. Decoded, capped and scrubbed by its
+//! [`Pipe`], and timed:
 //! idle between chunks and the call's deadline. A pooled response's body holds its connection:
 //! dropped after a clean end it goes back to the pool, otherwise it is closed.
 
@@ -12,16 +13,14 @@ use hyper::body::{Body as _, Incoming};
 use tokio::time::Instant;
 
 use crate::decode::Decoder;
-use crate::limits::{DECODE_RATIO, RATIO_FLOOR};
+use crate::pipe::Pipe;
 use crate::pool::Held;
 use crate::redact::Redactor;
 
 /// A response body. Read it with [`Body::next_chunk`] or [`Body::collect`].
 pub struct Body {
     incoming: Option<Incoming>,
-    decoder: Decoder,
-    redactor: Redactor,
-    meter: Meter,
+    pipe: Pipe,
     idle: Duration,
     deadline: Instant,
     done: bool,
@@ -41,13 +40,7 @@ impl Body {
     ) -> Self {
         Self {
             incoming: Some(incoming),
-            decoder,
-            redactor,
-            meter: Meter {
-                encoded: 0,
-                decoded: 0,
-                max,
-            },
+            pipe: Pipe::new(decoder, redactor, max),
             idle,
             deadline,
             done: false,
@@ -99,7 +92,7 @@ impl Body {
     /// Replacements the redactor made in the body so far.
     #[must_use]
     pub fn redactions(&self) -> u64 {
-        self.redactor.count()
+        self.pipe.redactions()
     }
 
     /// One frame: `Some(bytes)` (maybe empty), or `None` once the stream and the redactor's
@@ -115,33 +108,18 @@ impl Body {
             tokio::time::timeout(wait, poll_fn(|cx| Pin::new(&mut *incoming).poll_frame(cx)))
                 .await
                 .map_err(|_| Code::HostTimeout)?;
-        let mut decoded = Vec::new();
         match frame {
             None => {
                 self.incoming = None;
-                // An empty body (a `HEAD`, a 204 or 304 with the GET's headers) has no stream
-                // to finish, whatever its `content-encoding` says.
-                if self.meter.encoded > 0 {
-                    let meter = &mut self.meter;
-                    self.decoder
-                        .finish(&mut |bytes| meter.take(bytes, &mut decoded))?;
-                }
-                let mut out = self.redactor.push(&decoded).to_vec();
-                out.extend_from_slice(&self.redactor.finish());
+                let out = self.pipe.finish()?;
                 self.clean = true;
-                Ok(Some(Bytes::from(out)))
+                Ok(Some(out))
             }
             Some(Err(_)) => Err(Code::HostUnreachable),
-            Some(Ok(frame)) => {
-                let Ok(data) = frame.into_data() else {
-                    return Ok(Some(Bytes::new()));
-                };
-                self.meter.encoded += data.len() as u64;
-                let meter = &mut self.meter;
-                self.decoder
-                    .push(&data, &mut |bytes| meter.take(bytes, &mut decoded))?;
-                Ok(Some(self.redactor.push(&decoded)))
-            }
+            Some(Ok(frame)) => match frame.into_data() {
+                Ok(data) => self.pipe.push(&data).map(Some),
+                Err(_) => Ok(Some(Bytes::new())),
+            },
         }
     }
 }
@@ -153,26 +131,5 @@ impl Drop for Body {
         {
             held.lease.release(held.sender);
         }
-    }
-}
-
-/// Counts encoded and decoded bytes against the cap and the ratio.
-struct Meter {
-    encoded: u64,
-    decoded: u64,
-    max: u64,
-}
-
-impl Meter {
-    /// Appends decoded `bytes` to `out`, refusing past the cap or the ratio.
-    fn take(&mut self, bytes: &[u8], out: &mut Vec<u8>) -> Result<(), Code> {
-        self.decoded += bytes.len() as u64;
-        let ratio_broken =
-            self.decoded > RATIO_FLOOR && self.decoded > self.encoded.saturating_mul(DECODE_RATIO);
-        if self.decoded > self.max || ratio_broken {
-            return Err(Code::HostResponseTooLarge);
-        }
-        out.extend_from_slice(bytes);
-        Ok(())
     }
 }

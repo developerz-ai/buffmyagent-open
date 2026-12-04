@@ -10,67 +10,110 @@
 //!   [`SafeFields`] for the binaries' logs.
 //! - Pools (104/19): [`pool`], one generic keyed pool with its bounds, breakers and metrics, and
 //!   [`Broker::fetch_pooled`], which reuses a connection only inside one security scope.
+//! - Capabilities and transports (104/23): [`CapabilitySet`] declares what the sidecar, the
+//!   helper and the browser extension can do, and [`transport::drive`] is the hop loop both the
+//!   native transport and the browser's `fetch` run under. The modules marked native in the
+//!   source are not compiled for wasm32.
 //! - Bring your own proxy (104/20): [`ProxyHop`], dialed by [`Broker::fetch_via`] and pooled
 //!   by its [`ProxyHop::pool_key`]; the [`proxy`] module holds the `CONNECT` and SOCKS5 tunnels
 //!   and the target screen.
 
+// Shared by every build, the browser's (wasm32) included: the URL, binding, scope, injection,
+// redaction, limits, taint and SigV4 rules, the capability sets and the transport-independent
+// hop loop (104/23).
 mod addr;
 mod binding;
-mod body;
-mod client;
+mod call;
+pub mod capability;
 mod decode;
-mod dial;
 mod error;
-mod exchange;
-mod fetch;
-mod fetched;
 mod headers;
 mod inject;
 pub mod inject_plan;
 mod limits;
-mod lock;
-mod log;
 pub mod method;
-pub mod pool;
+mod names;
+pub mod need;
+mod pipe;
 pub mod placeholder;
 mod profile;
-pub mod proxy;
 mod redact;
 mod redirect;
-mod resolve;
 mod scope;
 mod secret;
-pub mod sent;
 pub mod sigv4;
 pub mod sigv4_presign;
 mod taint;
 pub mod totp;
+pub mod transport;
 mod url;
 mod warning;
+
+// Native only: name resolution, sockets, TLS, pools, proxies, tokio and the log filter. None of
+// it is compiled for wasm32, where the browser's `fetch` is the transport.
+#[cfg(not(target_arch = "wasm32"))]
+mod body;
+#[cfg(not(target_arch = "wasm32"))]
+mod client;
+#[cfg(not(target_arch = "wasm32"))]
+mod dial;
+#[cfg(not(target_arch = "wasm32"))]
+mod exchange;
+#[cfg(not(target_arch = "wasm32"))]
+mod fetch;
+#[cfg(not(target_arch = "wasm32"))]
+mod fetched;
+#[cfg(not(target_arch = "wasm32"))]
+mod lock;
+#[cfg(target_arch = "wasm32")]
+#[path = "lock_wasm.rs"]
+mod lock;
+#[cfg(not(target_arch = "wasm32"))]
+mod log;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pool;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod proxy;
+#[cfg(not(target_arch = "wasm32"))]
+mod resolve;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sent;
 
 pub use self::url::{BoundUrl, Host, MAX_URL_BYTES};
 pub use addr::{AddrClass, classify};
 pub use binding::{Binding, HostPattern};
-pub use body::Body;
+pub use call::{Call, Credential};
+pub use capability::{Capability, CapabilitySet};
 pub use decode::Decoder;
-pub use dial::{CONNECT_DEADLINE, Connect, Connecting, Direct, Trust};
 pub use error::Refusal;
-pub use fetch::{Broker, Call, Credential, Fetched, USER_AGENT_VALUE};
-pub use fetched::SESSION_HEADER;
 pub use headers::{filter_request, filter_response};
 pub use inject::{Injection, Outgoing};
 pub use inject_plan::{Fields, InjectPlan, InjectRule, RequestParts};
 pub use limits::{Limits, LimitsInput};
-pub use log::{SafeFields, is_dropped};
+pub use names::{is_internal_name, is_login_text};
+pub use need::{Need, browser_forbidden, target_needs};
+pub use pipe::Pipe;
 pub use profile::{Cidr, Profile};
-pub use proxy::{ProxyHop, ProxyKind, ProxyLogin, ProxyParams, ProxySpec};
-pub use redact::{MIN_SECRET, Needles, REDACTED, Redactor, SHORT_SECRET};
+pub use redact::{MIN_SECRET, Needles, REDACTED, Redactor, SHORT_SECRET, needles_for};
 pub use redirect::{MAX_REDIRECTS, Next, next_hop};
-pub use resolve::{DNS_DEADLINE, HickoryResolve, Lookup, Resolve, Screened, screen};
 pub use scope::{Mode, Scope};
 pub use secret::SecretBytes;
 pub use taint::{Flag, TaintFacts, flags};
+pub use transport::{SESSION_HEADER, USER_AGENT_VALUE};
 pub use warning::Warning;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use body::Body;
+#[cfg(not(target_arch = "wasm32"))]
+pub use dial::{CONNECT_DEADLINE, Connect, Connecting, Direct, Trust};
+#[cfg(not(target_arch = "wasm32"))]
+pub use fetch::{Broker, Fetched};
+#[cfg(not(target_arch = "wasm32"))]
+pub use log::{SafeFields, is_dropped};
+#[cfg(not(target_arch = "wasm32"))]
+pub use proxy::{ProxyHop, ProxyKind, ProxyLogin, ProxyParams, ProxySpec};
+#[cfg(not(target_arch = "wasm32"))]
+pub use resolve::{DNS_DEADLINE, HickoryResolve, Lookup, Resolve, Screened, screen};
 
 /// The limits module's defaults and ceilings.
 pub mod limit {

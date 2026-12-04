@@ -4,16 +4,15 @@
 
 use std::time::Instant;
 
-use bma_broker::{Binding, BoundUrl, Refusal, filter_request};
+use bma_broker::{Binding, BoundUrl, Refusal};
 use bma_resolve::Resolved;
-use bma_types::Code;
 use bytes::Bytes;
 use http::Method;
 
 use crate::executor::elapsed_ms;
 use crate::http::take_body;
 use crate::message::{ExecRequest, HttpRequest};
-use crate::{check, secret};
+use crate::secret;
 
 /// A call built through step 6: what it sends and its request hash, before the gate.
 pub(crate) struct Built {
@@ -66,23 +65,10 @@ where
     binding.check(&url).map_err(|code| fail(code.into()))?;
     // 6. The canonical request, from what will be sent (the caller's headers after the deny
     // list, without what the injection writes).
-    let reserved = resolved
-        .as_ref()
-        .map(|r| r.inject.reserved_headers())
-        .unwrap_or_default();
-    let reserved: Vec<&str> = reserved.iter().map(String::as_str).collect();
-    let (kept, _) = filter_request(&http.headers, &reserved).map_err(fail)?;
-    let pairs: Vec<(&str, &str)> = kept
-        .iter()
-        .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
-        .collect();
-    let context = check::context(request).map_err(fail)?;
-    let canonical = bma_canon::http_request(&context, method.as_str(), url.as_str(), &pairs, &body)
-        .map_err(|fault| fail(Refusal::from(Code::CanonicalInvalid).with_cause(fault.field())))?;
-    let hash = canonical
-        .hash()
-        .map_err(|fault| fail(Refusal::from(Code::CanonicalInvalid).with_cause(fault.field())))?
-        .to_hex();
+    let inject = resolved.as_ref().map(|r| &r.inject);
+    let (canonical, hash) =
+        crate::wire::canonical_http(request, &method, &url, &http.headers, inject, &body)
+            .map_err(fail)?;
     Ok(Built {
         method,
         url,
