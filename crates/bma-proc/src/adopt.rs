@@ -4,7 +4,7 @@
 //! so a run's processes never reach the helper while the trampoline lives. Only when a
 //! trampoline is killed by something other than the helper do its children come here. The
 //! helper never claims them for a run (they may be any run's): the run follows what it recorded
-//! and reports itself lost when something may be missing ([`crate::group`]), and the helper
+//! and reports itself lost ([`crate::group`]), and the helper
 //! [`sweep`]s: a child of the helper that has stayed a zombie for [`ZOMBIE_GRACE`] and is not a
 //! run's trampoline is reaped. The grace leaves every process the helper started itself to the
 //! code that waits for it (each of those waits is bounded well below it).
@@ -34,11 +34,6 @@ pub(crate) fn registry() -> MutexGuard<'static, BTreeSet<i32>> {
     }
 }
 
-/// True once [`adopt_orphans`] made this process the subreaper.
-pub(crate) fn on() -> bool {
-    ON.load(Ordering::SeqCst)
-}
-
 /// Makes this process the backstop child subreaper (Linux) and starts its sweep. The daemon
 /// calls it once at start; a test process may too. `false` where the system has none: the
 /// children of a killed trampoline then go to `init`, and the run reports itself lost.
@@ -63,29 +58,6 @@ pub fn adopt_orphans() -> bool {
         }
     }
     on
-}
-
-/// True when a child of this process may belong to a run whose trampoline was killed: a live
-/// child outside this process's own session that is not a trampoline and not in `known`.
-/// Without the subreaper role nothing is seen here, and the answer is `true`.
-#[cfg(target_os = "linux")]
-pub(crate) fn unknown_children(known: &[(i32, u64)]) -> bool {
-    if !on() {
-        return true;
-    }
-    let me = rustix::process::getpid().as_raw_nonzero().get();
-    let Some(own) = crate::procfs::stat(me).map(|stat| stat.session) else {
-        return true;
-    };
-    let table = crate::procfs::table();
-    let leaders = registry().clone();
-    table.iter().any(|stat| {
-        stat.ppid == me
-            && !stat.dead
-            && stat.session != own
-            && !leaders.contains(&stat.pid)
-            && !known.contains(&(stat.pid, stat.start))
-    })
 }
 
 /// One sweep: reaps every zombie child that is not a trampoline and was a zombie, with the same

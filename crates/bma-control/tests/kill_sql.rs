@@ -141,11 +141,9 @@ async fn a_long_statement_is_gone_from_the_server_after_the_kill() {
     let material = world.seed("acme", ORG_A, Vec::new(), Some(&writers()));
     let vault = *material.keys().unwrap().vault.public_key();
     let ctx = world.open("acme");
-    std::fs::write(
-        ctx.dirs.enrolment.join("local.json"),
-        format!(r#"{{"connections":[{{"id":"{CONNECTION}","hosts":["127.0.0.1"]}}]}}"#),
-    )
-    .unwrap();
+    // The person's mark, sealed with the enrolment's key through the daemon's trust files.
+    let id = CONNECTION.parse().unwrap();
+    bma_egress::local::add(&ctx.dirs.enrolment, id, &["127.0.0.1".to_owned()]).unwrap();
     let marker = format!("g_kill_{}", std::process::id());
     let sql = format!("SELECT count(*) AS {marker} FROM generate_series(1, 100000000000) AS g");
     let item = sql_login(ORG_A, &vault, port, &database, &user, &password);

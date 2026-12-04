@@ -3,17 +3,18 @@
 //! directory. Its standard output is kept up to [`STDOUT_MAX`]; its standard error is dropped.
 //!
 //! A command ends at its timeout or at the request's `Cancel` (its group is killed), and while it
-//! runs it is held in the enrolment's [`Commands`], so a kill stops it and counts it.
+//! runs it is held in the enrolment's [`Commands`] with its request's [`Tag`], so a kill of its
+//! scope stops it and counts it (also when the kill's cancel got there first).
 
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub use crate::commands::{Commands, Tag};
 use bma_broker::{Needles, Refusal};
-use bma_capability::{Cancel, Stopped};
+use bma_capability::Cancel;
 use bma_proc::{
     Child, ChildEnv, CommandSpec, Output, Program, Sandbox, Spawner, Stdin, StopMode, Stream,
     WorkDir,
@@ -40,45 +41,6 @@ impl Ran {
     }
 }
 
-/// The runner commands of one enrolment running now.
-#[derive(Default)]
-pub struct Commands {
-    live: Mutex<HashMap<u64, Arc<Child>>>,
-    next: AtomicU64,
-}
-
-impl Commands {
-    fn hold(&self, child: &Arc<Child>) -> u64 {
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut live) = self.live.lock() {
-            live.insert(id, Arc::clone(child));
-        }
-        id
-    }
-
-    fn drop_id(&self, id: u64) {
-        if let Ok(mut live) = self.live.lock() {
-            live.remove(&id);
-        }
-    }
-
-    /// Kills every command running now, by group, and says what the kernel still shows.
-    pub async fn stop_all(&self) -> Stopped {
-        let children: Vec<Arc<Child>> = self
-            .live
-            .lock()
-            .map(|live| live.values().cloned().collect())
-            .unwrap_or_default();
-        let mut total = Stopped::default();
-        for child in children {
-            let one = child.stop(StopMode::Kill).await;
-            total.stopped = total.stopped.saturating_add(one.stopped);
-            total.survivors = total.survivors.saturating_add(one.survivors);
-        }
-        total
-    }
-}
-
 /// How commands run: the spawner, where they are held, and the request's cancel.
 pub struct How<'a> {
     /// Starts each command.
@@ -87,6 +49,8 @@ pub struct How<'a> {
     pub commands: &'a Commands,
     /// Ends each when it fires.
     pub cancel: Cancel,
+    /// The project and run of the request, for a scoped kill.
+    pub tag: Tag,
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -129,13 +93,14 @@ pub async fn run(
         },
     )?;
     let child = Arc::new(child);
-    let held = how.commands.hold(&child);
-    let ran = run_held(&child, timeout, how.cancel.clone()).await;
+    let held = how.commands.hold(&child, how.tag.clone());
+    let ran = run_held(how, &child, timeout).await;
     how.commands.drop_id(held);
     ran
 }
 
-async fn run_held(child: &Child, timeout: Duration, mut cancel: Cancel) -> Result<Ran, Refusal> {
+async fn run_held(how: &How<'_>, child: &Child, timeout: Duration) -> Result<Ran, Refusal> {
+    let mut cancel = how.cancel.clone();
     let Some(mut lines) = child.lines() else {
         return Err(Code::HelperUnsupported.into());
     };
@@ -168,7 +133,11 @@ async fn run_held(child: &Child, timeout: Duration, mut cancel: Cancel) -> Resul
         },
         () = cancel.cancelled() => "cancelled",
     };
-    child.stop(StopMode::Kill).await;
+    let stopped = child.stop(StopMode::Kill).await;
+    if cause == "cancelled" {
+        // A kill cancelled its request: its own count includes this stop.
+        how.commands.cancelled(how.tag.clone(), stopped);
+    }
     Err(Refusal::from(Code::HelperTimeout).with_cause(cause))
 }
 

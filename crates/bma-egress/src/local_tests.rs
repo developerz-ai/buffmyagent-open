@@ -29,7 +29,7 @@ fn a_host_is_exact_and_nothing_else() {
     ] {
         assert!(matches!(host(bad), Err(WriteError::Invalid)), "{bad:?}");
     }
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     assert!(matches!(
         add(dir.path(), id(A), &hosts(&["*.example.com"])),
         Err(WriteError::Invalid)
@@ -39,7 +39,7 @@ fn a_host_is_exact_and_nothing_else() {
 
 #[test]
 fn add_list_and_remove_round_trip_with_mode_0600() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     assert!(add(dir.path(), id(A), &[]).unwrap());
     assert!(!add(dir.path(), id(A), &[]).unwrap());
     assert!(add(dir.path(), id(A), &hosts(&["DB.example.com"])).unwrap());
@@ -68,12 +68,17 @@ fn add_list_and_remove_round_trip_with_mode_0600() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
-    assert_eq!(names, [LOCAL_FILE.to_owned(), format!("{LOCAL_FILE}.lock")]);
+    let expected = [
+        "consumed.redb".to_owned(),
+        LOCAL_FILE.to_owned(),
+        format!("{LOCAL_FILE}.lock"),
+    ];
+    assert_eq!(names, expected);
 }
 
 #[test]
 fn no_tls_needs_the_mark_first() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     assert!(matches!(
         set_no_tls(dir.path(), id(A), true),
         Err(WriteError::Invalid)
@@ -83,7 +88,7 @@ fn no_tls_needs_the_mark_first() {
 
 #[test]
 fn an_unreadable_file_is_never_clobbered() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     std::fs::write(dir.path().join(LOCAL_FILE), "not json").unwrap();
     assert!(matches!(
         add(dir.path(), id(A), &[]),
@@ -98,7 +103,7 @@ fn an_unreadable_file_is_never_clobbered() {
 #[cfg(unix)]
 #[test]
 fn a_symlink_in_its_place_is_unreadable_and_its_target_untouched() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     let target = dir.path().join("elsewhere.json");
     std::fs::write(&target, r#"{"connections":[]}"#).unwrap();
     std::os::unix::fs::symlink(&target, dir.path().join(LOCAL_FILE)).unwrap();
@@ -123,14 +128,14 @@ fn a_host_with_a_port_is_refused_and_ipv6_is_kept() {
     }
     assert_eq!(host("::1").unwrap(), "::1");
     assert_eq!(host("[FE80::1]").unwrap(), "fe80::1");
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     assert!(add(dir.path(), id(A), &hosts(&["127.0.0.1:5432"])).is_err());
     assert!(!dir.path().join(LOCAL_FILE).exists());
 }
 
 #[test]
 fn concurrent_edits_lose_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     let path = dir.path().to_path_buf();
     let writers: Vec<_> = (0..4)
         .map(|w| {

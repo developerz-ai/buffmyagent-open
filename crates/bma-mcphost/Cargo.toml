@@ -23,6 +23,7 @@ required-features = ["test-trampoline"]
 # (own session and group, environment from nothing). Every secret comes from bma-exec's
 # `stdio_env`; nothing here has an HTTP client or a resolver of its own.
 [dependencies]
+bma-approval = { workspace = true }
 bma-broker = { workspace = true }
 bma-canon = { workspace = true }
 bma-capability = { workspace = true }

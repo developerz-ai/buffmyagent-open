@@ -784,6 +784,20 @@ fn a_planted_env_reader_is_found() {
             "crates/i/src/lib.rs",
             "// std::env::var\nfn i() { let _ = (std::env::consts::OS, \"std::env::var\"); }\n",
         ),
+        // Only `cfg(test)` and `cfg(all(test, ...))` are test code: these items are built.
+        (
+            "crates/j/src/lib.rs",
+            "#[cfg(not(any(test, windows)))]\nfn j() { std::env::var(\"X\"); }\n",
+        ),
+        (
+            "crates/k/src/lib.rs",
+            "#[cfg(any(test, feature = \"x\"))]\nfn k() { std::env::var(\"X\"); }\n",
+        ),
+        // ... and these are test code.
+        (
+            "crates/l/src/lib.rs",
+            "#[cfg( all( test, unix ) )]\nmod t { fn t() { std::env::var(\"X\"); } }\n",
+        ),
     ] {
         let path = dir.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -799,6 +813,8 @@ fn a_planted_env_reader_is_found() {
             "crates/f/src/lib.rs",
             "crates/g/src/lib.rs",
             "crates/h/src/lib.rs",
+            "crates/j/src/lib.rs",
+            "crates/k/src/lib.rs",
         ]
     );
 }

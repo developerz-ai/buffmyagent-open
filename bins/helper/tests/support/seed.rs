@@ -107,14 +107,21 @@ pub fn enrol(world: &World, slug: &str, org: &str, pins: Vec<Pin>) -> Seeded {
     }
 }
 
+/// Opens `seeded`'s trust files with its own key (from `keys.bin`) and registers them, so the
+/// test writes `local.json` and `grants.json` sealed, as the commands at the machine do. Only
+/// while the daemon is stopped: it holds the ledger. Keep the value alive while writing.
+pub fn sealed(world: &World, seeded: &Seeded) -> std::sync::Arc<dyn bma_egress::seal::Seal> {
+    let store = bma_daemon::keystore::FileKeys::open(&world.config()).unwrap();
+    let layout = Layout::new(world.config(), world.state());
+    let (dirs, keys) = bma_daemon::install::open_keys(&layout, &seeded.slug, &store).unwrap();
+    bma_egress::seal::open_in(&dirs.enrolment, keys.filemac).unwrap()
+}
+
 /// Marks `connection` local at this machine for `seeded`, with the one host the tests' servers
-/// listen on (`127.0.0.1`).
+/// listen on (`127.0.0.1`), sealed. Before the daemon starts.
 pub fn mark_local(world: &World, seeded: &Seeded, connection: &str) {
-    let path = world
-        .config()
-        .join("enrolments")
-        .join(&seeded.slug)
-        .join("local.json");
-    let marks = format!(r#"{{"connections":[{{"id":"{connection}","hosts":["127.0.0.1"]}}]}}"#);
-    std::fs::write(path, marks).unwrap();
+    let _seal = sealed(world, seeded);
+    let dir = world.config().join("enrolments").join(&seeded.slug);
+    let id = connection.parse().unwrap();
+    bma_egress::local::add(&dir, id, &["127.0.0.1".to_owned()]).unwrap();
 }

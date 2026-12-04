@@ -10,7 +10,7 @@
 //! | Dialect | In the statement | The password |
 //! |---|---|---|
 //! | Postgres | its SCRAM-SHA-256 verifier ([`crate::scram`]), which Postgres stores as is | on stderr |
-//! | MySQL | a placeholder that is not valid SQL, so an unedited run fails (a verifier for `caching_sha2_password` depends on the server's build) | on stderr, typed in place of the placeholder |
+//! | MySQL | a placeholder that is not valid SQL, and a `<host>` placeholder in every statement, so an unedited run fails statement by statement, `--force` included (a verifier for `caching_sha2_password` depends on the server's build) | on stderr, typed in place of the placeholder |
 //!
 //! The statements go to stdout and may be piped into `psql` or `mysql`; the passwords go to
 //! stderr, so a pipe never sends one to the server.
@@ -62,13 +62,15 @@ const PG: &[&str] = &[
 ];
 
 const MYSQL: &[&str] = &[
-    "-- Run as the server's admin. Replace app with your database; narrow '%' when you can.\n",
-    "-- Not runnable as printed: type each password from stderr, in quotes, where its\n",
-    "-- placeholder is. An unedited run fails on the placeholder and creates no user.\n",
-    "CREATE USER 'agent_read'@'%' IDENTIFIED BY <agent_read password>;\n",
-    "GRANT SELECT ON app.* TO 'agent_read'@'%';\n\n",
-    "CREATE USER 'agent_write'@'%' IDENTIFIED BY <agent_write password>;\n",
-    "GRANT SELECT, INSERT, UPDATE, DELETE ON app.* TO 'agent_write'@'%';\n\n",
+    "-- Run as the server's admin. Replace app with your database.\n",
+    "-- Not runnable as printed: every statement has a placeholder. Type each password from\n",
+    "-- stderr, in quotes, where its placeholder is, and the executor's host in quotes for <host>\n",
+    "-- ('%' for any). Unedited, every statement fails, even with --force: no GRANT can create\n",
+    "-- a user without a password on a server that still allows that.\n",
+    "CREATE USER 'agent_read'@<host> IDENTIFIED BY <agent_read password>;\n",
+    "GRANT SELECT ON app.* TO 'agent_read'@<host>;\n\n",
+    "CREATE USER 'agent_write'@<host> IDENTIFIED BY <agent_write password>;\n",
+    "GRANT SELECT, INSERT, UPDATE, DELETE ON app.* TO 'agent_write'@<host>;\n\n",
     "-- Never grant FILE, SUPER, PROCESS, CREATE USER, GRANT OPTION, DROP or ALTER.\n",
 ];
 
@@ -180,7 +182,10 @@ mod tests {
                 Dialect::Postgres,
                 "GRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_read;",
             ),
-            (Dialect::Mysql, "GRANT SELECT ON app.* TO 'agent_read'@'%';"),
+            (
+                Dialect::Mysql,
+                "GRANT SELECT ON app.* TO 'agent_read'@<host>;",
+            ),
         ] {
             let roles = roles(dialect).unwrap();
             let text = &roles.statements;
@@ -223,7 +228,7 @@ mod tests {
         // The documented read grant is the one printed.
         let doc = include_str!("../../../docs/sql-roles.md");
         assert!(doc.contains("GRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_read;"));
-        assert!(doc.contains("GRANT SELECT ON app.* TO 'agent_read'@'%';"));
+        assert!(doc.contains("GRANT SELECT ON app.* TO 'agent_read'@<host>;"));
     }
 
     #[test]

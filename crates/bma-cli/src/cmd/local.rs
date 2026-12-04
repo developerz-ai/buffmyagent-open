@@ -3,16 +3,18 @@
 //! (`105/18`, `bma_egress::local`). `add` asks the person at this machine first (`cmd::confirm`);
 //! `remove` only narrows and does not. A mark names its exact hosts: a call of the connection may
 //! reach a private or loopback address only when it dials one of them. The cloud has no message
-//! that writes `local.json`; this command is the only writer. The daemon reads the file on every
-//! call, so it may run or not.
+//! that writes `local.json`; this command is the only writer. The file is sealed with the
+//! enrolment's key and anchored in its ledger (`bma_egress::seal`), which the daemon holds while it
+//! runs: stop it first, then start it again; it reads the file on every call.
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::Arc;
 
 use bma_egress::{LocalMarks, WriteError};
 use bma_types::{Code, ConnectionId};
 
-use crate::cmd::common::{layout, org_flag, out, pick_org, refused};
+use crate::cmd::common::{layout, org_flag, out, pick_org, refused, trust};
 use crate::cmd::confirm::{Confirm, Terminal};
 use crate::cmd::printable::say;
 use crate::{Command, Env, exit, usage};
@@ -43,6 +45,30 @@ pub(crate) fn enrolment_dir(env: &Env, org: Option<&str>) -> Result<PathBuf, i32
                 Code::HelperEnrolmentInvalid,
             )
         })
+}
+
+/// The enrolment directory `--org` names, with its trust files opened and registered, so
+/// `local.json` and `grants.json` are read and written sealed (`bma_egress::seal`). Keep the
+/// returned value alive while they are used. The daemon holds the ledger: it must be stopped.
+pub(crate) async fn sealed_enrolment(
+    env: &Env,
+    org: Option<&str>,
+) -> Result<(PathBuf, Arc<dyn bma_egress::seal::Seal>), i32> {
+    let dir = enrolment_dir(env, org)?;
+    let slug =
+        pick_org(env, org).map_err(|code| refused("name the enrolment with --org <slug>", code))?;
+    match trust(env, &slug).await {
+        Ok((trust, _)) => {
+            let seal: Arc<dyn bma_egress::seal::Seal> = Arc::new(trust);
+            bma_egress::seal::register(&dir, &seal);
+            Ok((dir, seal))
+        }
+        Err(Code::HelperBusy) => Err(refused(
+            "stop the daemon first: it holds the ledger the sealed files are anchored in",
+            Code::HelperBusy,
+        )),
+        Err(code) => Err(refused("the enrolment's keys could not be opened", code)),
+    }
 }
 
 /// The exit status of a refused write.
@@ -130,8 +156,8 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
         );
         return exit::USAGE;
     }
-    let dir = match enrolment_dir(env, org) {
-        Ok(dir) => dir,
+    let (dir, _seal) = match sealed_enrolment(env, org).await {
+        Ok(found) => found,
         Err(status) => return status,
     };
     let done = match (rest.as_slice(), marked) {
@@ -221,6 +247,8 @@ mod tests {
     #[test]
     fn a_mark_is_written_only_once_confirmed_at_the_machine() {
         let dir = tempfile::tempdir().unwrap();
+        let key = bma_approval::sealed::MacKey::new([7; 32]);
+        let _seal = bma_egress::seal::open_in(dir.path(), key).unwrap();
         let id = ConnectionId::from_str(A).unwrap();
         let hosts = ["nas.example.com".to_owned()];
         let refused = add_confirmed(dir.path(), id, &hosts, &Answer(false));

@@ -186,6 +186,7 @@ pub async fn remove(spawner: Spawner, config: Config, scratch: PathBuf, containe
             spawner: &spawner,
             commands: &commands,
             cancel: bma_capability::Cancel::never(),
+            tag: crate::command::Tag::default(),
         };
         let ran = run(
             &how,

@@ -19,8 +19,9 @@ use serde_json::Value;
 /// A teammate of [`sql::PERSON`].
 pub const MATE: &str = "0192f0c0-4444-7000-8000-000000000009";
 
-/// Lends the helper's executors per `local.json` in `dir`.
+/// Lends the helper's executors per `local.json` in `dir`, sealed with a test key (`seal`).
 pub struct TestHost {
+    pub seal: Arc<dyn bma_egress::seal::Seal>,
     pub dir: tempfile::TempDir,
 }
 
@@ -44,7 +45,8 @@ impl Host for TestHost {
     }
 }
 
-/// An enrolment directory whose owner (its first active pairing pin) is [`sql::PERSON`].
+/// An enrolment directory whose owner (its first active pairing pin) is [`sql::PERSON`], with a
+/// key and a ledger for its sealed files.
 pub fn host() -> Arc<TestHost> {
     let dir = tempfile::tempdir().unwrap();
     let pins = format!(
@@ -52,7 +54,9 @@ pub fn host() -> Arc<TestHost> {
         sql::PERSON
     );
     std::fs::write(dir.path().join("pins.json"), pins).unwrap();
-    Arc::new(TestHost { dir })
+    let key = bma_approval::sealed::MacKey::new([7; 32]);
+    let seal = bma_egress::seal::open_in(dir.path(), key).unwrap();
+    Arc::new(TestHost { seal, dir })
 }
 
 /// Marks the test connection local in `host`'s `local.json`, with the loopback host the tests'

@@ -1,7 +1,9 @@
 //! `buffmyagent egress grants [on|off <connection>]` and `egress activity`: the team switch and
 //! the local activity counters (`105/18`, `bma_egress::grants`, `bma_egress::activity`). Neither
 //! is ever sent to the cloud; the daemon reads the switch on every call. `grants on` asks the
-//! person at this machine first (`cmd::confirm`); `grants off` only narrows and does not.
+//! person at this machine first (`cmd::confirm`); `grants off` only narrows and does not. The
+//! switch is sealed like `local.json` (`bma_egress::seal`): the daemon must be stopped to change
+//! or list it.
 
 use std::path::Path;
 use std::str::FromStr;
@@ -11,7 +13,7 @@ use bma_types::{Code, ConnectionId};
 
 use crate::cmd::common::{org_flag, out, refused};
 use crate::cmd::confirm::{Confirm, Terminal};
-use crate::cmd::local::{enrolment_dir, write_refused};
+use crate::cmd::local::{enrolment_dir, sealed_enrolment, write_refused};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -60,9 +62,17 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
         eprintln!("{}", usage());
         return exit::USAGE;
     }
-    let dir = match enrolment_dir(env, org) {
-        Ok(dir) => dir,
-        Err(status) => return status,
+    // The switch is sealed (`bma_egress::seal`); the activity counters are not.
+    let (dir, _seal) = if rest.as_slice() == ["activity"] {
+        match enrolment_dir(env, org) {
+            Ok(dir) => (dir, None),
+            Err(status) => return status,
+        }
+    } else {
+        match sealed_enrolment(env, org).await {
+            Ok((dir, seal)) => (dir, Some(seal)),
+            Err(status) => return status,
+        }
     };
     match rest.as_slice() {
         ["grants"] => {
@@ -143,6 +153,8 @@ mod tests {
     #[test]
     fn a_grant_is_written_only_once_confirmed_at_the_machine() {
         let dir = tempfile::tempdir().unwrap();
+        let key = bma_approval::sealed::MacKey::new([7; 32]);
+        let _seal = bma_egress::seal::open_in(dir.path(), key).unwrap();
         let id = ConnectionId::from_str("0192f0c0-3333-7000-8000-000000000001").unwrap();
         let refused = grant_confirmed(dir.path(), id, &Answer(false));
         assert_eq!(refused.unwrap_err(), Code::HelperApprovalRefused);

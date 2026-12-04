@@ -149,7 +149,7 @@ pub async fn handle(ctx: &Arc<EnrolmentCtx>, frame: Value, mut request_cancel: C
     }
 }
 
-/// The answer to an `exec` dropped on a cancel: `X_HELPER_OFFLINE`, cause `outcome_unknown`. The
+/// The answer to an `exec` (or a late `mcp.call`) dropped on a cancel: `X_HELPER_OFFLINE`, cause `outcome_unknown`. The
 /// executor does not say whether the call had reached its send step, so the caller is never told
 /// it did not happen.
 fn outcome_unknown(t: &str) -> Value {
@@ -171,9 +171,16 @@ pub fn drops_on_cancel(t: &str) -> bool {
     t == "exec"
 }
 
+/// Work of `t` that may have acted by the time a cancel's grace runs out: a stdio server's
+/// `mcp.call` (its line may be written). Dropped, it answers `outcome_unknown`, as `exec`.
+#[must_use]
+pub fn may_have_acted(t: &str) -> bool {
+    t == "mcp.call"
+}
+
 /// What a cancel does to the work of `t`: fires its own cancel, then drops an `exec` at once
 /// (`None`: the outcome is unknown), lets `oauth.*` finish, and gives anything else
-/// [`CANCEL_GRACE`] to answer before it is dropped.
+/// [`CANCEL_GRACE`] to answer before it is dropped (an `mcp.call` dropped then is unknown too).
 async fn after_cancel(
     ctx: &EnrolmentCtx,
     t: &str,
@@ -190,6 +197,8 @@ async fn after_cancel(
     }
     Some(match tokio::time::timeout(CANCEL_GRACE, work).await {
         Ok(answer) => answer,
+        // A call may have reached its server: dropped, its outcome is unknown, never "not run".
+        Err(_) if may_have_acted(t) => return None,
         Err(_) if ctx.paused().is_some() => Err(Refusal::from(Code::HelperPaused)),
         Err(_) => Err(Refusal::from(Code::HelperTimeout).with_cause("stopped")),
     })

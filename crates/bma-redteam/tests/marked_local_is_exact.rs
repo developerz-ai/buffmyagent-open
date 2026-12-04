@@ -14,7 +14,7 @@ use bma_approval::Tier;
 use p256::ecdsa::SigningKey;
 use support::attack::{OWNER, bound_item, call, exec, secret_row};
 use support::exec::CONNECTION;
-use support::seed::{enrol, pin};
+use support::seed::{enrol, pin, sealed};
 use support::watch::{Counter, sockets_to};
 use support::{ORG_A, World};
 
@@ -30,11 +30,14 @@ async fn marked_local_is_exact_another_private_host_is_never_dialed() {
     );
     let marked = Counter::start().await;
     let router = Counter::start_on("127.0.0.2").await;
-    // The person marks the connection for 127.0.0.1 only: what `local add` writes once they
-    // confirm it on the terminal (a test has none, so the library writes it).
+    // The person marks the connection for 127.0.0.1 only: what `local add` writes, sealed, once
+    // they confirm it on the terminal (a test has none, so the library writes it).
     let loopback = ["127.0.0.1".to_owned()];
     let id = CONNECTION.parse().unwrap();
-    bma_egress::local::add(&world.enrolment("acme"), id, &loopback).unwrap();
+    {
+        let _seal = sealed(&world, &seeded);
+        bma_egress::local::add(&world.enrolment("acme"), id, &loopback).unwrap();
+    }
     let helper = world.start();
     let mut device = world.node.accept().await;
     device.frame("hello").await;
@@ -75,22 +78,28 @@ async fn marked_local_is_exact_another_private_host_is_never_dialed() {
         "the marked host was not dialed: {reply}"
     );
 
-    // The person removes the host: the connection stays marked, and reaches no private address.
-    let (status, _) = world
-        .cli(&[
-            "local",
-            "remove",
-            CONNECTION,
-            "--host",
-            "127.0.0.1",
-            "--org",
-            "acme",
-        ])
-        .await;
-    assert_eq!(status, 0);
+    // While it runs, the daemon holds the ledger: the command refuses, and changes nothing.
+    let remove = [
+        "local",
+        "remove",
+        CONNECTION,
+        "--host",
+        "127.0.0.1",
+        "--org",
+        "acme",
+    ];
+    assert_ne!(world.cli(&remove).await.0, 0);
+    // Stopped, the person removes the host: the connection stays marked, and reaches no private
+    // address once the helper runs again.
+    drop(device);
+    assert!(helper.stop().await.success());
+    assert_eq!(world.cli(&remove).await.0, 0);
     let (status, text) = world.cli(&["local", "list", "--org", "acme"]).await;
     assert_eq!(status, 0);
     assert!(text.contains("no host"), "{text}");
+    let helper = world.start();
+    let mut device = world.node.accept().await;
+    device.frame("hello").await;
     let before = marked.accepted();
     let own = call(
         ORG_A,

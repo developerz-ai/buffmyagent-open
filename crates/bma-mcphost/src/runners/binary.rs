@@ -36,11 +36,15 @@ fn allowed(ctx: &Ctx<'_>, path: &str) -> Result<PathBuf, Refusal> {
         .iter()
         .filter_map(|dir| std::fs::canonicalize(dir).ok())
         .any(|dir| canonical.starts_with(dir));
-    if listed {
-        Ok(canonical)
-    } else {
-        Err(refused("binary_not_listed"))
+    if !listed {
+        return Err(refused("binary_not_listed"));
     }
+    // Every directory down to the file's is owned by this user or root and writable by no one
+    // else: otherwise another user could swap the file between its hash and its start.
+    // The file itself is judged where it is hashed (`binary_owner`, `binary_writable`).
+    let dir = canonical.parent().ok_or_else(|| refused("binary"))?;
+    probe::trusted(dir).map_err(|_| refused("binary_dir"))?;
+    Ok(canonical)
 }
 
 /// The file's owner may be trusted: this user, or root. A file another user owns could be

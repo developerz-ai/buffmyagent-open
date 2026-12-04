@@ -126,7 +126,26 @@ async fn a_change_at_the_machine_applies_without_a_restart_and_a_bad_file_refuse
         .unwrap_err();
     assert_eq!(refused.cause.as_deref(), Some("runner_off"));
 
+    // A file no holder of the key wrote reads as everything off, and a command never
+    // overwrites it.
     std::fs::write(dir.join(STDIO_FILE), b"{ not json").unwrap();
+    let refused = world
+        .send("mcp.list", list_body(CONNECTION, server.clone()))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (refused.code, refused.cause.as_deref()),
+        (Code::HelperUnsupported, Some("runner_off"))
+    );
+    assert!(local::set_runner(&dir, Runner::Binary, true).is_err());
+    assert_eq!(
+        std::fs::read(dir.join(STDIO_FILE)).unwrap(),
+        b"{ not json".to_vec()
+    );
+    // Sealed, but not of this shape: everything refused.
+    let key = bma_approval::file_keys::for_dir(&dir).unwrap();
+    let sealed = bma_approval::sealed::seal(&key, b"{ not json");
+    std::fs::write(dir.join(STDIO_FILE), &sealed).unwrap();
     let refused = world
         .send("mcp.list", list_body(CONNECTION, server))
         .await
@@ -135,12 +154,8 @@ async fn a_change_at_the_machine_applies_without_a_restart_and_a_bad_file_refuse
         (refused.code, refused.cause.as_deref()),
         (Code::HelperEnrolmentInvalid, Some("stdio_json"))
     );
-    // A file that does not read is never clobbered by a command.
     assert!(local::set_runner(&dir, Runner::Binary, true).is_err());
-    assert_eq!(
-        std::fs::read(dir.join(STDIO_FILE)).unwrap(),
-        b"{ not json".to_vec()
-    );
+    assert_eq!(std::fs::read(dir.join(STDIO_FILE)).unwrap(), sealed);
 }
 
 #[test]
@@ -148,6 +163,7 @@ fn the_file_is_private_and_a_bad_pin_is_never_written() {
     let dir = scratch();
     let enrolment = dir.path().join("config");
     std::fs::create_dir_all(&enrolment).unwrap();
+    keyed(&enrolment);
     assert!(local::set_runner(&enrolment, Runner::Npx, true).unwrap());
     assert!(!local::set_runner(&enrolment, Runner::Npx, true).unwrap());
     use std::os::unix::fs::PermissionsExt;

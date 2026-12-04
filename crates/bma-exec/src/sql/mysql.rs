@@ -9,6 +9,7 @@
 //! The whole session, from the dial through `COMMIT`, runs inside the call's deadline plus
 //! [`GRACE`]: past it the cancel guard runs and the answer is `X_SQL_TIMEOUT`.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use bma_broker::{CONNECT_DEADLINE, Refusal};
@@ -127,10 +128,13 @@ pub async fn run(
     for (index, param) in params.iter().enumerate() {
         mysql_codec::add(&mut arguments, index, param)?;
     }
-    let mut guard = Some(CancelGuard::new(
-        cancel(my.options.clone(), my.id),
-        &session.cancels,
-    ));
+    // A write is not bounded by `max_execution_time`: a cancel that did not confirm is checked
+    // (and cancelled) again before it is forgotten.
+    let (again, id) = (my.options.clone(), my.id);
+    let recheck: super::guard::Recheck = Arc::new(move || Box::pin(cancel(again.clone(), id)));
+    let mut guard = Some(
+        CancelGuard::new(cancel(my.options.clone(), my.id), &session.cancels).with_recheck(recheck),
+    );
     let work = transaction(&mut my.conn, session, sql, arguments, budget, &mut guard);
     match tokio::time::timeout(left(session.until) + GRACE, work).await {
         Ok(outcome) => outcome,

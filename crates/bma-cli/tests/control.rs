@@ -65,8 +65,31 @@ async fn stop_all_pauses_offline_and_resume_clears_it() {
         exit::USAGE
     );
     assert_eq!(run(&args(&["resume", "--org"]), &env).await, exit::USAGE);
-    assert_eq!(run(&args(&["resume"]), &env).await, exit::OK);
+    // Lifting a pause widens what runs: a person says no, and it stays.
+    let resume = bma_cli::cmd::resume::run_with;
+    assert_eq!(
+        resume(&["--org", "acme"], &env, &Answer(false)).await,
+        exit::REFUSED
+    );
+    assert!(paused.exists(), "a refused resume cleared the pause");
+    assert_eq!(
+        resume(&["--org", "acme"], &env, &Answer(true)).await,
+        exit::OK
+    );
     assert!(!paused.exists());
+}
+
+/// A person at the machine who answers the same each time.
+struct Answer(bool);
+
+impl bma_cli::cmd::confirm::Confirm for Answer {
+    fn confirm(&self, _what: &[String]) -> Result<(), bma_types::Code> {
+        if self.0 {
+            Ok(())
+        } else {
+            Err(bma_types::Code::HelperApprovalRefused)
+        }
+    }
 }
 
 #[tokio::test]

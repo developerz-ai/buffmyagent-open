@@ -12,7 +12,7 @@ use std::path::Path;
 use bma_types::ConnectionId;
 
 use crate::marks::{Entry, File, LOCAL_FILE, read};
-use crate::store::{WriteError, host_text, locked, write_atomic};
+use crate::store::{WriteError, host_text, locked};
 
 /// An exact host as a mark holds it: lower case, no pattern, no port, no path. A `:` is kept
 /// only in an IPv6 address: `127.0.0.1:5432` would be saved and never match a dial.
@@ -29,7 +29,7 @@ pub fn host(text: &str) -> Result<String, WriteError> {
 }
 
 fn load(dir: &Path) -> Result<File, WriteError> {
-    match read(&dir.join(LOCAL_FILE)) {
+    match read(dir) {
         Ok(found) => Ok(found.unwrap_or_default()),
         Err(()) => Err(WriteError::Unreadable),
     }
@@ -38,8 +38,7 @@ fn load(dir: &Path) -> Result<File, WriteError> {
 fn save(dir: &Path, file: &File) -> Result<(), WriteError> {
     let mut bytes = serde_json::to_vec_pretty(file).map_err(|_| WriteError::Invalid)?;
     bytes.push(b'\n');
-    write_atomic(dir, LOCAL_FILE, &bytes)?;
-    Ok(())
+    crate::seal::write(dir, LOCAL_FILE, &bytes)
 }
 
 fn checked(hosts: &[String]) -> Result<Vec<String>, WriteError> {

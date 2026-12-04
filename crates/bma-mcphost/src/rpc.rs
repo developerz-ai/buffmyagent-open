@@ -90,8 +90,17 @@ impl Rpc {
     }
 
     pub(crate) async fn write(&self, line: String) -> Result<(), Fault> {
+        self.write_marked(line, None).await
+    }
+
+    /// Writes `line`; `begun` turns true the moment its first byte may reach the server, so a
+    /// write cut short is never reported as not written.
+    async fn write_marked(&self, line: String, begun: Option<&AtomicBool>) -> Result<(), Fault> {
         let mut guard = self.stdin.lock().await;
         let stdin = guard.as_mut().ok_or(Fault::Write)?;
+        if let Some(begun) = begun {
+            begun.store(true, Ordering::SeqCst);
+        }
         stdin
             .write_all(line.as_bytes())
             .await
@@ -146,7 +155,7 @@ impl Rpc {
         }
     }
 
-    /// The outcome, and whether the request's line was written.
+    /// The outcome, and whether the request's line began to be written.
     async fn exchange(
         &self,
         method: &str,
@@ -169,8 +178,7 @@ impl Rpc {
         );
         let written = AtomicBool::new(false);
         let exchange = async {
-            self.write(line).await?;
-            written.store(true, Ordering::SeqCst);
+            self.write_marked(line, Some(&written)).await?;
             rx.await.unwrap_or(Err(Fault::Exited))
         };
         let outcome = tokio::select! {

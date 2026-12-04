@@ -41,7 +41,7 @@ impl McpHost {
         let local = Local::load(&self.scope.dirs.enrolment)?;
         local.resolvable(body.runner, &body.package)?;
         let resolved = runners::resolve(
-            &inner.ctx(&local, &ctx.cancel),
+            &inner.ctx(&local, &ctx.cancel, &crate::command::Tag::default()),
             body.runner,
             &body.package,
             &body.version,
@@ -76,6 +76,7 @@ impl McpHost {
             limits,
             cancel: ctx.cancel.clone(),
             local: &local,
+            tag: crate::command::Tag::default(),
         }
         .server()
         .await?;
@@ -114,6 +115,10 @@ impl McpHost {
             limits,
             cancel: ctx.cancel.clone(),
             local: &local,
+            tag: crate::command::Tag {
+                project: Some(body.project.id.to_string()),
+                run: body.actor.run.clone(),
+            },
         }
         .server()
         .await?;
@@ -179,6 +184,7 @@ async fn detect(inner: Arc<Inner>) -> Vec<String> {
                 spawner: &inner.spawner,
                 commands: &inner.commands,
                 cancel: bma_capability::Cancel::never(),
+                tag: crate::command::Tag::default(),
             };
             let ran = run(
                 &how,

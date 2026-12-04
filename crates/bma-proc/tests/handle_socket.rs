@@ -59,8 +59,9 @@ async fn a_handle_from_another_run_or_another_user_is_refused() {
         let pid = run.pid();
         assert!(until(Duration::from_secs(5), || in_session(pid).len() == 3).await);
     }
-    let handle_a = handle_of(run_a.pid());
-    let handle_b = handle_of(run_b.pid());
+    // The trampoline is not dumpable: its environment is read from the program's.
+    let handle_a = handle_of(support::program_pid(run_a.pid()).await);
+    let handle_b = handle_of(support::program_pid(run_b.pid()).await);
     assert_ne!(handle_a, handle_b);
 
     // From inside run A (its leader, and a child of it): admitted, as run A.

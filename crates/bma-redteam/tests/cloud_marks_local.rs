@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use support::attack::{OWNER, bound_item, call, exec, plain_row, secret_row, with};
 use support::exec::CONNECTION;
 use support::node::envelope;
-use support::seed::{enrol, pin};
+use support::seed::{enrol, pin, sealed};
 use support::watch::Counter;
 use support::{ORG_A, World, bytes};
 
@@ -46,7 +46,10 @@ async fn cloud_marks_local_is_refused_and_leaves_the_files() {
     // writes once they confirm it on the terminal (a test has none, so the library writes it).
     let other = "0192f0c0-3333-7000-8000-0000000000ff".parse().unwrap();
     let nas = ["nas.example.com".to_owned()];
-    bma_egress::local::add(&world.enrolment("acme"), other, &nas).unwrap();
+    {
+        let _seal = sealed(&world, &seeded);
+        bma_egress::local::add(&world.enrolment("acme"), other, &nas).unwrap();
+    }
     let local = world.enrolment("acme").join("local.json");
     let grants = world.enrolment("acme").join("grants.json");
     let before = (bytes(&local), bytes(&grants));

@@ -62,11 +62,9 @@ async fn calls(ctx: &Arc<bma_daemon::EnrolmentCtx>, item: &Value, body: &str) ->
         send("exec", sql_exec(ORG_A, item.clone(), 1, &wipe, true)).await;
         n += 2;
     }
-    std::fs::write(
-        ctx.dirs.enrolment.join("local.json"),
-        format!(r#"{{"connections":[{{"id":"{CONNECTION}","hosts":["127.0.0.1"]}}]}}"#),
-    )
-    .unwrap();
+    // The person's mark, sealed with the enrolment's key through the daemon's trust files.
+    let id = CONNECTION.parse().unwrap();
+    bma_egress::local::add(&ctx.dirs.enrolment, id, &["127.0.0.1".to_owned()]).unwrap();
     for _ in 0..10 {
         // Marked local: the password is opened and the dial to a closed port fails.
         send("exec", sql_exec(ORG_A, item.clone(), 1, &read, false)).await;

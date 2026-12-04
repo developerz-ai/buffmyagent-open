@@ -4,11 +4,16 @@
 //! waited for at most [`REQUESTS_GONE`], and the executors' value cache emptied; then every
 //! capability is told at once, so one slow capability does not hold up the others' stops, while
 //! the server-side cancels of dropped SQL statements are awaited until [`STATEMENTS_GONE`] after
-//! the stop began, and every pooled entry of the org is drained (104/19.7). Row `requests`: a request still running, or a statement not confirmed gone
-//! from its server, is a survivor.
+//! the stop began and every pooled entry of the org is drained (104/19.7). Row `requests`: a
+//! request still running, or a statement not confirmed gone from its server, is a survivor.
 //!
 //! A project or run kill cancels only the requests whose body names that project or run (and
-//! waits for them, bounded the same), and answers their own `requests` row.
+//! waits for them, bounded the same), stops that work in the pools and drains a killed project's
+//! pooled connections (104/19), then settles the server-side cancels of that project's or run's
+//! SQL statements (and of any untagged one) until [`STATEMENTS_GONE`], and answers its own
+//! `requests` row: a statement not confirmed gone is a survivor there too.
+//!
+//! An evict drops the items' cached values and drains their pooled entries (104/19.7).
 
 use bma_capability::{KillScope, Shutdown, Stopped};
 
@@ -41,6 +46,11 @@ pub async fn stop(ctx: &EnrolmentCtx, reason: &Shutdown) -> Vec<(&'static str, S
         // A project or run kill cancels the requests naming it and waits for them, bounded.
         cancelled = ctx.flight.cancel_scope(scope);
         let _ = tokio::time::timeout(REQUESTS_GONE, ctx.flight.idle_scope(scope)).await;
+        // Then the pools' own record of that work stops too, and a project's pooled connections
+        // are drained (104/19): the requests are gone, so the drain does not wait on them.
+        if let Some(scope) = work_scope(reason) {
+            ctx.executors.kill(ctx.org, &scope).await;
+        }
     } else if let Shutdown::Evict(items) = reason {
         // A revoked or rotated item: its pooled connections and sessions go, and a call still
         // running with it is stopped after the pools' hard stop (104/19.7).
@@ -48,14 +58,17 @@ pub async fn stop(ctx: &EnrolmentCtx, reason: &Shutdown) -> Vec<(&'static str, S
         if !items.is_empty() {
             ctx.executors.drain(&ctx.drain_scope(items.clone())).await;
         }
-    } else if let Some(scope) = work_scope(reason) {
-        // A kill scoped to a project or to runs stops that work in the pools now (104/19).
-        ctx.executors.kill(ctx.org, &scope).await;
     }
     let requests = async {
         if let Shutdown::Kill(scope @ (KillScope::Project(_) | KillScope::Runs(_))) = reason {
-            let cancelled = u32::try_from(cancelled).unwrap_or(u32::MAX);
-            let left = u32::try_from(ctx.flight.count_scope(scope)).unwrap_or(u32::MAX);
+            // A dropped SQL call frees its slot at once: its server-side cancel, settled for this
+            // scope, says whether the statement is gone.
+            let bound =
+                (began + STATEMENTS_GONE).saturating_duration_since(tokio::time::Instant::now());
+            let unconfirmed = ctx.executors.settle_scope(bound, scope).await;
+            let left = ctx.flight.count_scope(scope).saturating_add(unconfirmed);
+            let cancelled = u32::try_from(cancelled.max(left)).unwrap_or(u32::MAX);
+            let left = u32::try_from(left).unwrap_or(u32::MAX);
             let stopped = cancelled.saturating_sub(left);
             return Some((
                 "requests",

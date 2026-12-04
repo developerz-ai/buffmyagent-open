@@ -7,6 +7,7 @@
 //! ```
 //!
 //! 1. `setsid()`: the run leads a new session (the run-handle gate of slice 08 requires it).
+//!    Linux: then not dumpable, so the program cannot trace its trampoline.
 //! 2. Linux: become a child subreaper: every descendant that loses its parent, an escapee that
 //!    calls `setsid()` included, is re-parented here, so every process of the run stays a
 //!    descendant of this run's trampoline and of no other.
@@ -129,6 +130,14 @@ fn start(cwd: &Path, sandbox: Sandbox, program: &Path, rest: &[OsString]) -> i32
 
     if rustix::process::setsid().is_err() {
         return refuse("a new session could not be made");
+    }
+    // Not dumpable: no other process of the user can trace it, read its memory or make it
+    // rename itself or exit. The program, started by `exec`, is dumpable again.
+    #[cfg(target_os = "linux")]
+    if rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable)
+        .is_err()
+    {
+        return refuse("the run's parent could not be protected");
     }
     #[cfg(target_os = "linux")]
     if rustix::process::set_child_subreaper(Some(rustix::process::getpid())).is_err() {

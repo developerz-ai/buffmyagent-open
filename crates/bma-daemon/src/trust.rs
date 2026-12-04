@@ -54,6 +54,17 @@ impl std::fmt::Debug for Trust {
     }
 }
 
+/// `local.json` and `grants.json` are sealed with this enrolment's key and anchored in its ledger
+/// (`bma_egress::seal`): the daemon registers its trust files when it opens the enrolment.
+impl bma_egress::seal::Seal for Trust {
+    fn key(&self) -> &MacKey {
+        &self.key
+    }
+    fn ledger(&self) -> &Consumed {
+        &self.ledger
+    }
+}
+
 impl Trust {
     /// Opens `enrolment_dir` under `key`.
     ///

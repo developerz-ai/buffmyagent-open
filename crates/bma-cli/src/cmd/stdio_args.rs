@@ -24,8 +24,8 @@ pub enum Action {
     Registry(String, bool),
     /// Print the approved pins.
     Pins,
-    /// Approve a pin.
-    Add(Approval),
+    /// Approve a pin; the literal values as typed, by name, to show the person.
+    Add(Approval, Vec<(String, String)>),
     /// Forget a connection's pins.
     Remove(ConnectionId),
 }
@@ -79,17 +79,24 @@ impl Action {
                     version,
                     integrity,
                 );
+                let mut literals = Vec::new();
                 let mut flags = flags.iter();
                 while let Some(flag) = flags.next() {
                     match *flag {
                         "--arg" => approval.args.push((*flags.next()?).to_owned()),
-                        "--env" => approval.env.push(var(flags.next()?)?),
+                        "--env" => {
+                            let word = flags.next()?;
+                            if let Some((name, value)) = word.split_once('=') {
+                                literals.push((name.to_owned(), value.to_owned()));
+                            }
+                            approval.env.push(var(word)?);
+                        }
                         "--lock" => approval.lock = Some((*flags.next()?).to_owned()),
                         "--install-scripts" => approval.install_scripts = true,
                         _ => return None,
                     }
                 }
-                Self::Add(approval)
+                Self::Add(approval, literals)
             }
             _ => return None,
         })
@@ -112,14 +119,14 @@ impl Action {
                     "{org}: docker may pull from {registry} on your network"
                 )]
             }
-            Self::Add(approval) => approval_lines(org, approval),
+            Self::Add(approval, literals) => approval_lines(org, approval, literals),
             _ => return None,
         };
         Some(lines)
     }
 }
 
-fn approval_lines(org: &str, approval: &Approval) -> Vec<String> {
+fn approval_lines(org: &str, approval: &Approval, literals: &[(String, String)]) -> Vec<String> {
     let mut lines = vec![
         format!("{org}: connection {} may run", approval.connection),
         format!(
@@ -141,7 +148,11 @@ fn approval_lines(org: &str, approval: &Approval) -> Vec<String> {
     ];
     for var in &approval.env {
         lines.push(match (&var.value_sha256, var.item) {
-            (Some(hash), _) => format!("  variable {} = a value with sha256 {hash}", var.name),
+            (Some(hash), _) => match literals.iter().find(|(name, _)| *name == var.name) {
+                // Shown as typed (made printable when shown): the person reads the value itself.
+                Some((_, value)) => format!("  variable {} = {value}", var.name),
+                None => format!("  variable {} = a value with sha256 {hash}", var.name),
+            },
             (None, Some(item)) => format!("  variable {} = secret item {item}", var.name),
             (None, None) => format!("  variable {} = a secret sealed for it", var.name),
         });
@@ -181,15 +192,19 @@ mod tests {
             "HOST=api.example.com",
         ]);
         flagged.extend(["--lock", "ab", "--install-scripts"]);
-        let Some(Action::Add(approval)) = Action::parse(&flagged) else {
+        let Some(Action::Add(approval, literals)) = Action::parse(&flagged) else {
             panic!("did not parse")
         };
         assert_eq!(approval.args, ["--stdio"]);
         assert_eq!(approval.env[0], Var::secret("API_TOKEN", None));
         assert_eq!(approval.env[1], Var::literal("HOST", "api.example.com"));
         assert_eq!(approval.lock.as_deref(), Some("ab"));
-        let shown = Action::Add(approval).widens("acme").unwrap().join("\n");
-        assert!(shown.contains("install scripts RUN") && shown.contains("HOST = a value"));
+        let shown = Action::Add(approval, literals)
+            .widens("acme")
+            .unwrap()
+            .join("\n");
+        assert!(shown.contains("install scripts RUN"), "{shown}");
+        assert!(shown.contains("HOST = api.example.com"), "{shown}");
         for line in [
             ["runners", "off", "npx"].as_slice(),
             &["pins", "remove", id],

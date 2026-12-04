@@ -6,7 +6,7 @@
 //! |---|---|
 //! | missing | nothing on |
 //! | `{ "connections": [uuid] }`, no other field | those connections on |
-//! | anything else | nothing on ([`Grants::unreadable`] says so) |
+//! | anything else: unsealed, tampered or rolled back ([`crate::seal`]), not that shape | nothing on ([`Grants::unreadable`] says so) |
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -14,7 +14,8 @@ use std::path::Path;
 use bma_types::ConnectionId;
 use serde::{Deserialize, Serialize};
 
-use crate::store::{WriteError, locked, read_bounded, write_atomic};
+use crate::seal::{self, Read};
+use crate::store::{WriteError, locked};
 
 /// The file name inside the enrolment's directory.
 pub const GRANTS_FILE: &str = "grants.json";
@@ -28,9 +29,11 @@ struct File {
     connections: Vec<ConnectionId>,
 }
 
-fn read(path: &Path) -> Result<Option<File>, ()> {
-    let Some(bytes) = read_bounded(path, MAX_BYTES)? else {
-        return Ok(None);
+fn read(dir: &Path) -> Result<Option<File>, ()> {
+    let bytes = match seal::read(dir, GRANTS_FILE, MAX_BYTES) {
+        Read::Missing => return Ok(None),
+        Read::Body(bytes) => bytes,
+        Read::Tampered => return Err(()),
     };
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
     if !value.is_object() {
@@ -50,7 +53,7 @@ impl Grants {
     /// Reads `grants.json` in `enrolment_dir`. Never fails: see the module table.
     #[must_use]
     pub fn load(enrolment_dir: &Path) -> Self {
-        match read(&enrolment_dir.join(GRANTS_FILE)) {
+        match read(enrolment_dir) {
             Ok(file) => Self {
                 on: file.unwrap_or_default().connections.into_iter().collect(),
                 unreadable: false,
@@ -92,7 +95,7 @@ pub fn set(dir: &Path, connection: ConnectionId, on: bool) -> Result<bool, Write
 }
 
 fn set_unlocked(dir: &Path, connection: ConnectionId, on: bool) -> Result<bool, WriteError> {
-    let mut file = match read(&dir.join(GRANTS_FILE)) {
+    let mut file = match read(dir) {
         Ok(found) => found.unwrap_or_default(),
         Err(()) => return Err(WriteError::Unreadable),
     };
@@ -104,6 +107,6 @@ fn set_unlocked(dir: &Path, connection: ConnectionId, on: bool) -> Result<bool, 
     }
     let mut bytes = serde_json::to_vec_pretty(&file).map_err(|_| WriteError::Invalid)?;
     bytes.push(b'\n');
-    write_atomic(dir, GRANTS_FILE, &bytes)?;
+    seal::write(dir, GRANTS_FILE, &bytes)?;
     Ok(true)
 }

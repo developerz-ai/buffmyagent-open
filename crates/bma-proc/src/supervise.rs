@@ -79,6 +79,24 @@ pub fn program_end(name: &str) -> Option<ProgramEnd> {
     }
 }
 
+/// Whether a trampoline's `/proc/<pid>/stat` text says its program still runs: the same
+/// process (`leader_start`), alive, and named `bmaP` or not named yet (the program is starting).
+#[cfg(target_os = "linux")]
+pub(crate) fn program_running_in(stat_text: &str, leader_start: u64) -> bool {
+    let Some(stat) = crate::procfs::parse(stat_text) else {
+        return false;
+    };
+    let name = stat_text
+        .find('(')
+        .zip(stat_text.rfind(')'))
+        .and_then(|(open, close)| stat_text.get(open + 1..close));
+    let ended = matches!(
+        name.and_then(program_end),
+        Some(ProgramEnd::Exited(_) | ProgramEnd::Signalled(_))
+    );
+    stat.start == leader_start && !stat.dead && !ended
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,5 +112,25 @@ mod tests {
         for other in ["sh", "bmaQ1", "bmaX", "bmaXx", "", "bma", "bmaP-"] {
             assert_eq!(program_end(other), None, "{other}");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_reused_pid_or_an_ended_program_is_not_running() {
+        let line = |name: &str, state: &str, start: u64| {
+            format!("700 ({name}) {state} 1 700 700 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {start} 0 0")
+        };
+        assert!(program_running_in(&line("bmaP701", "S", 50), 50));
+        assert!(
+            program_running_in(&line("buffmyagent", "S", 50), 50),
+            "not named yet"
+        );
+        assert!(
+            !program_running_in(&line("bmaP701", "S", 90), 50),
+            "another process"
+        );
+        assert!(!program_running_in(&line("bmaX0", "S", 50), 50));
+        assert!(!program_running_in(&line("bmaS9", "S", 50), 50));
+        assert!(!program_running_in(&line("bmaP701", "Z", 50), 50));
     }
 }

@@ -99,3 +99,31 @@ fn a_lost_run_always_reports_one_unknown_survivor() {
     assert_eq!(tracker.unknown(), 1);
     assert!(!tracker.finished);
 }
+
+#[test]
+fn once_the_leader_is_reaped_the_session_is_never_matched_again() {
+    let mut tracker = Tracker::new(500, 100, Some(LEADER), &[]);
+    // The program, left in the session when its trampoline died.
+    let program = stat(501, 1, 500, 110);
+    tracker.members_in(&[stat(500, 1, 500, 100), program]);
+    tracker.leader_reaped(false);
+    // A newcomer in session 500 (only possible once 500 is free): never the run's, even while
+    // the recorded program still lives in that session.
+    let table = [program, stat(900, 1, 500, 900), stat(901, 900, 500, 901)];
+    assert_eq!(pids(tracker.members_in(&table)), [501]);
+}
+
+#[test]
+fn a_member_is_counted_once_even_past_the_record_cap() {
+    let mut tracker = Tracker::new(500, 100, Some(LEADER), &[]);
+    let many = RECORDED_MAX + 1000;
+    let mut table: Vec<Stat> = vec![stat(500, 1, 500, 100)];
+    for n in 0..many {
+        let pid = 1000 + i32::try_from(n).unwrap();
+        table.push(stat(pid, 500, 500, 200));
+    }
+    for _ in 0..3 {
+        tracker.members_in(&table);
+    }
+    assert_eq!(tracker.seen(), many + 1, "the leader and each member, once");
+}

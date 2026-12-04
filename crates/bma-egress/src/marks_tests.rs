@@ -11,10 +11,12 @@ fn id(text: &str) -> ConnectionId {
     ConnectionId::from_str(text).unwrap()
 }
 
+/// `text` sealed and anchored as the person's file: what is checked is its shape.
 fn with(text: &str) -> (tempfile::TempDir, LocalMarks) {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join(LOCAL_FILE), text).unwrap();
+    let (dir, seal) = crate::seal::test_dir();
+    crate::seal::write(dir.path(), LOCAL_FILE, text.as_bytes()).unwrap();
     let marks = LocalMarks::load(dir.path());
+    drop(seal);
     (dir, marks)
 }
 
@@ -24,7 +26,7 @@ fn rows(hosts: &[&str]) -> Vec<String> {
 
 #[test]
 fn a_missing_file_marks_nothing() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     let marks = LocalMarks::load(dir.path());
     assert_eq!(marks.loaded(), Loaded::Missing);
     assert!(!marks.is_marked(id(A)));
@@ -98,7 +100,7 @@ fn anything_unexpected_marks_nothing_and_says_so() {
 
 #[test]
 fn a_directory_in_its_place_is_unreadable() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     std::fs::create_dir(dir.path().join(LOCAL_FILE)).unwrap();
     assert_eq!(LocalMarks::load(dir.path()).loaded(), Loaded::Unreadable);
 }

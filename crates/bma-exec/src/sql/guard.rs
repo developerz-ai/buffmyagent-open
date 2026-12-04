@@ -3,19 +3,22 @@
 //! `KILL QUERY` on the first one's session). It runs when the deadline passes ([`CancelGuard::fire`])
 //! and when the call's future is dropped mid-statement (the tunnel request was cancelled): its
 //! `Drop` hands the cancel to the runtime and records it in the executor's [`Cancels`], so a
-//! kill can wait for it ([`Cancels::settle`]). `fire` records it the same way before it waits, so
-//! a call dropped mid-cancel leaves it in [`Cancels`] too. A statement that finished disarms it.
+//! kill can wait for it ([`Cancels::settle_where`]). `fire` records it the same way before it
+//! waits, so a call dropped mid-cancel leaves it in [`Cancels`] too. A statement that finished
+//! disarms it.
 //!
 //! A cancel answers `true` only once the server shows the session no longer running a
 //! statement: a kill that cannot confirm that counts the statement as a survivor, never done.
+//! Each cancel carries the [`Tag`] of its call (project and run), so a project or run kill counts
+//! its own. The outcomes are shared: a settle never takes a cancel out of [`Cancels`], so two kills
+//! at once both count it, and a kill dropped while it waits loses nothing.
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use futures_util::FutureExt;
-use tokio::task::JoinHandle;
+use tokio::sync::watch;
 
 /// How long a cancel may take.
 pub const CANCEL_DEADLINE: Duration = Duration::from_secs(5);
@@ -26,10 +29,11 @@ pub const CANCEL_CONNECT: Duration = Duration::from_secs(2);
 /// How often a cancel asks the server again whether the statement is still running.
 pub const CANCEL_RECHECK: Duration = Duration::from_millis(100);
 
-/// How long a cancel that did not confirm counts as a survivor: the longest call deadline
-/// (`bma_broker::limits::DEADLINE_MS`). Past it the server's own timeout, which every statement
-/// is run under (`statement_timeout`, MySQL's `max_execution_time` for a `SELECT`), has ended it.
-/// A MySQL write is not covered by `max_execution_time`: an old failure of one is forgotten too.
+/// How long a cancel that did not confirm counts as a survivor before it is forgotten: the
+/// longest call deadline (`bma_broker::limits::DEADLINE_MS`). Past it the server's own timeout,
+/// which every Postgres statement runs under (`statement_timeout`), has ended it. A MySQL write
+/// is not covered by `max_execution_time`: a MySQL cancel carries a recheck, which runs again
+/// instead of the failure being forgotten, and only a confirmation removes it.
 pub const FAILED_KEPT: Duration = Duration::from_secs(600);
 
 /// The most failures kept: older ones go first.
@@ -37,30 +41,113 @@ const FAILED_MAX: usize = 1024;
 
 type Task = Pin<Box<dyn Future<Output = bool> + Send>>;
 
-/// The cancels that dropped calls handed to the runtime and that may still be running, and the
-/// count of those that already ended without confirming. Shared by an executor and its siblings;
-/// cloning shares it.
-#[derive(Clone, Debug, Default)]
-pub struct Cancels {
-    inner: Arc<Mutex<Pending>>,
+/// Makes the cancel again: a MySQL failure is checked (and cancelled) again before it is
+/// forgotten.
+pub type Recheck = Arc<dyn Fn() -> Task + Send + Sync>;
+
+/// The call a cancel belongs to: its request's `project.id` and `actor.run`. An untagged cancel
+/// (no project) is counted by every kill.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tag {
+    /// The project.
+    pub project: Option<String>,
+    /// The run.
+    pub run: Option<String>,
 }
 
-#[derive(Debug, Default)]
+/// The tag of `request`'s cancels.
+#[must_use]
+pub fn tag_of(request: &crate::message::ExecRequest) -> Tag {
+    Tag {
+        project: Some(request.project.id.clone()),
+        run: request.actor.run.clone(),
+    }
+}
+
+/// The cancels handed to the runtime and not yet confirmed: running, or ended without
+/// confirming. Shared by an executor and its siblings; cloning shares it. [`Cancels::tagged`]
+/// gives a handle whose cancels carry one call's [`Tag`].
+#[derive(Clone, Default)]
+pub struct Cancels {
+    inner: Arc<Mutex<Pending>>,
+    tag: Tag,
+}
+
+impl std::fmt::Debug for Cancels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Cancels")
+            .field("tag", &self.tag)
+            .finish_non_exhaustive()
+    }
+}
+
+struct Entry {
+    tag: Tag,
+    /// `None` while the cancel runs, then whether it confirmed.
+    outcome: watch::Receiver<Option<bool>>,
+    /// When it ended without confirming.
+    failed_at: Option<tokio::time::Instant>,
+    recheck: Option<Recheck>,
+}
+
+#[derive(Default)]
 struct Pending {
     /// Every cancel handed to the runtime, ever.
     handed: u64,
-    running: Vec<JoinHandle<bool>>,
-    /// When each cancel that did not confirm ended.
-    failed: Vec<tokio::time::Instant>,
+    entries: Vec<Entry>,
+}
+
+/// Runs `task` on `runtime`, bounded by [`CANCEL_DEADLINE`]; the receiver tells its outcome.
+fn run(runtime: &tokio::runtime::Handle, task: Task) -> watch::Receiver<Option<bool>> {
+    let (tell, told) = watch::channel(None);
+    runtime.spawn(async move {
+        let gone = tokio::time::timeout(CANCEL_DEADLINE, task)
+            .await
+            .unwrap_or(false);
+        let _ = tell.send(Some(gone));
+    });
+    told
 }
 
 impl Pending {
-    /// Forgets failures older than [`FAILED_KEPT`], and the oldest past [`FAILED_MAX`].
-    fn age(&mut self, now: tokio::time::Instant) {
-        self.failed
-            .retain(|at| now.saturating_duration_since(*at) <= FAILED_KEPT);
-        let over = self.failed.len().saturating_sub(FAILED_MAX);
-        self.failed.drain(..over);
+    /// Forgets confirmed cancels; dates the failures; a failure older than [`FAILED_KEPT`] is
+    /// checked again when it has a recheck, else forgotten; the oldest past [`FAILED_MAX`] go.
+    fn tidy(&mut self, now: tokio::time::Instant) {
+        let runtime = tokio::runtime::Handle::try_current().ok();
+        self.entries.retain_mut(|entry| {
+            let outcome = *entry.outcome.borrow();
+            match outcome {
+                Some(true) => return false,
+                Some(false) if entry.failed_at.is_none() => entry.failed_at = Some(now),
+                _ => {}
+            }
+            let Some(at) = entry.failed_at else {
+                return true;
+            };
+            if now.saturating_duration_since(at) <= FAILED_KEPT {
+                return true;
+            }
+            match (&entry.recheck, &runtime) {
+                (Some(recheck), Some(runtime)) => {
+                    entry.outcome = run(runtime, recheck());
+                    entry.failed_at = None;
+                    true
+                }
+                (Some(_), None) => true,
+                (None, _) => false,
+            }
+        });
+        let failed = self
+            .entries
+            .iter()
+            .filter(|e| e.failed_at.is_some())
+            .count();
+        let mut over = failed.saturating_sub(FAILED_MAX);
+        self.entries.retain(|entry| {
+            let drop = over > 0 && entry.failed_at.is_some();
+            over -= usize::from(drop);
+            !drop
+        });
     }
 }
 
@@ -69,25 +156,13 @@ impl Cancels {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Records `handle`, first settling the cancels that already ended: one that confirmed its
-    /// statement gone is forgotten, one that did not is counted as a failure until it ages out.
-    fn push(&self, handle: JoinHandle<bool>) {
-        let now = tokio::time::Instant::now();
-        let mut pending = self.pending();
-        let mut failed = 0;
-        pending.running.retain_mut(|handle| {
-            if !handle.is_finished() {
-                return true;
-            }
-            if !matches!((&mut *handle).now_or_never(), Some(Ok(true))) {
-                failed += 1;
-            }
-            false
-        });
-        pending.failed.extend(std::iter::repeat_n(now, failed));
-        pending.age(now);
-        pending.handed = pending.handed.saturating_add(1);
-        pending.running.push(handle);
+    /// The same cancels, recording those it hands over with `tag`.
+    #[must_use]
+    pub fn tagged(&self, tag: Tag) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            tag,
+        }
     }
 
     /// How many cancels were handed to the runtime so far.
@@ -96,63 +171,85 @@ impl Cancels {
         self.pending().handed
     }
 
-    /// Hands `task` to the runtime, bounded by [`CANCEL_DEADLINE`], and records it. `None`
-    /// outside a runtime (nothing can run it then).
-    fn spawn(&self, task: Task) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+    /// Hands `task` to the runtime and records it with this handle's tag. `None` outside a
+    /// runtime (nothing can run it then).
+    fn spawn(&self, task: Task, recheck: Option<Recheck>) -> Option<watch::Receiver<Option<bool>>> {
         let runtime = tokio::runtime::Handle::try_current().ok()?;
-        let (tell, told) = tokio::sync::oneshot::channel();
-        let handle = runtime.spawn(async move {
-            let gone = tokio::time::timeout(CANCEL_DEADLINE, task)
-                .await
-                .unwrap_or(false);
-            let _ = tell.send(gone);
-            gone
+        let outcome = run(&runtime, task);
+        let mut pending = self.pending();
+        pending.tidy(tokio::time::Instant::now());
+        pending.handed = pending.handed.saturating_add(1);
+        pending.entries.push(Entry {
+            tag: self.tag.clone(),
+            outcome: outcome.clone(),
+            failed_at: None,
+            recheck,
         });
-        self.push(handle);
-        Some(told)
+        Some(outcome)
     }
 
-    /// Waits, at most `bound` in all, for every pending cancel. Answers how many statements
-    /// are not confirmed gone: a cancel that failed in the last [`FAILED_KEPT`], or one still
-    /// running at the bound. Nothing is forgotten by being reported: a failure leaves only by
-    /// age, a running cancel only once it ends (confirmed, or then counted as a failure), so a
-    /// second kill counts the same survivors again.
+    /// [`Cancels::settle_where`] over every cancel.
     pub async fn settle(&self, bound: Duration) -> usize {
-        let running = std::mem::take(&mut self.pending().running);
+        self.settle_where(bound, &|_| true).await
+    }
+
+    /// Waits, at most `bound` in all, for the cancels whose tag `within` admits. Answers how many
+    /// of them are not confirmed gone: still running at the bound, or failed in the last
+    /// [`FAILED_KEPT`] (a MySQL one until a recheck confirms it). Nothing is taken out while it
+    /// waits: a concurrent settle counts the same, and dropping this one loses nothing.
+    pub async fn settle_where(
+        &self,
+        bound: Duration,
+        within: &(dyn Fn(&Tag) -> bool + Sync),
+    ) -> usize {
         let until = tokio::time::Instant::now() + bound;
-        let mut still = Vec::new();
-        let mut failed = 0;
-        for mut handle in running {
-            match tokio::time::timeout_at(until, &mut handle).await {
-                Ok(Ok(true)) => {}
-                Ok(_) => failed += 1,
-                Err(_) => still.push(handle),
-            }
+        let waiting: Vec<watch::Receiver<Option<bool>>> = {
+            let mut pending = self.pending();
+            pending.tidy(tokio::time::Instant::now());
+            pending
+                .entries
+                .iter()
+                .filter(|entry| within(&entry.tag))
+                .map(|entry| entry.outcome.clone())
+                .collect()
+        };
+        for mut outcome in waiting {
+            let _ = tokio::time::timeout_at(until, outcome.wait_for(Option::is_some)).await;
         }
-        let now = tokio::time::Instant::now();
         let mut pending = self.pending();
-        pending.failed.extend(std::iter::repeat_n(now, failed));
-        pending.age(now);
-        let count = pending.failed.len() + still.len() + pending.running.len();
-        pending.running.extend(still);
-        count
+        pending.tidy(tokio::time::Instant::now());
+        pending
+            .entries
+            .iter()
+            .filter(|entry| within(&entry.tag))
+            .count()
     }
 }
 
 /// Cancels a running statement unless disarmed.
 pub struct CancelGuard {
     task: Option<Task>,
+    recheck: Option<Recheck>,
     cancels: Cancels,
 }
 
 impl CancelGuard {
-    /// Arms `cancel`, recorded in `cancels` if it is ever handed to the runtime. It is not polled
-    /// until it fires.
+    /// Arms `cancel`, recorded in `cancels` (with its tag) if it is ever handed to the runtime.
+    /// It is not polled until it fires.
     pub fn new(cancel: impl Future<Output = bool> + Send + 'static, cancels: &Cancels) -> Self {
         Self {
             task: Some(Box::pin(cancel)),
+            recheck: None,
             cancels: cancels.clone(),
         }
+    }
+
+    /// [`CancelGuard::new`] with a recheck that a failure runs again instead of being forgotten
+    /// (MySQL: a write is not bounded by the server's own timeout).
+    #[must_use]
+    pub fn with_recheck(mut self, recheck: Recheck) -> Self {
+        self.recheck = Some(recheck);
+        self
     }
 
     /// The statement finished: nothing to cancel.
@@ -164,16 +261,22 @@ impl CancelGuard {
     /// and is recorded in [`Cancels`] before the wait: if this call is dropped meanwhile (a kill),
     /// a settle still waits for it.
     pub async fn fire(mut self) {
-        if let Some(told) = self.task.take().and_then(|task| self.cancels.spawn(task)) {
-            let _ = told.await;
+        let recheck = self.recheck.take();
+        if let Some(mut outcome) = self
+            .task
+            .take()
+            .and_then(|task| self.cancels.spawn(task, recheck))
+        {
+            let _ = outcome.wait_for(Option::is_some).await;
         }
     }
 }
 
 impl Drop for CancelGuard {
     fn drop(&mut self) {
+        let recheck = self.recheck.take();
         if let Some(task) = self.task.take()
-            && self.cancels.spawn(task).is_some()
+            && self.cancels.spawn(task, recheck).is_some()
         {
             tracing::debug!(target: "bma.stop", "sql: cancel handed to the runtime");
         }
@@ -193,80 +296,5 @@ pub fn left_ms(until: Instant) -> u128 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn dropped(cancels: &Cancels, outcome: Option<bool>) {
-        let cancel = async move {
-            match outcome {
-                Some(gone) => gone,
-                None => std::future::pending().await,
-            }
-        };
-        drop(CancelGuard::new(cancel, cancels));
-    }
-
-    #[tokio::test]
-    async fn a_kill_counts_every_cancel_not_confirmed_as_a_survivor() {
-        let cancels = Cancels::default();
-        dropped(&cancels, Some(true));
-        dropped(&cancels, Some(false));
-        dropped(&cancels, None);
-        let mut disarmed = CancelGuard::new(async { false }, &cancels);
-        disarmed.disarm();
-        drop(disarmed);
-        assert_eq!(cancels.settle(Duration::from_millis(200)).await, 2);
-        // Neither statement is known gone: a second kill still counts both.
-        assert_eq!(cancels.settle(Duration::from_millis(200)).await, 2);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_cancel_running_at_the_bound_is_counted_until_it_ends() {
-        let cancels = Cancels::default();
-        let (tell, told) = tokio::sync::oneshot::channel::<bool>();
-        drop(CancelGuard::new(
-            async move { told.await.unwrap_or(false) },
-            &cancels,
-        ));
-        assert_eq!(cancels.settle(Duration::from_millis(10)).await, 1);
-        assert_eq!(cancels.settle(Duration::from_millis(10)).await, 1);
-        // It confirms later: no survivor any more.
-        tell.send(true).unwrap();
-        assert_eq!(cancels.settle(Duration::from_millis(10)).await, 0);
-    }
-
-    #[tokio::test]
-    async fn a_failed_cancel_is_kept_for_the_next_settle() {
-        let cancels = Cancels::default();
-        dropped(&cancels, Some(false));
-        tokio::task::yield_now().await;
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        // A later drop prunes only the confirmed ones.
-        dropped(&cancels, Some(true));
-        assert_eq!(cancels.settle(Duration::from_secs(5)).await, 1);
-    }
-
-    #[tokio::test]
-    async fn a_fire_dropped_while_it_cancels_is_still_waited_for() {
-        let cancels = Cancels::default();
-        // The cancel never confirms; the call that fired it goes away mid-cancel (the kill).
-        let guard = CancelGuard::new(std::future::pending(), &cancels);
-        let firing = tokio::spawn(guard.fire());
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        firing.abort();
-        let _ = firing.await;
-        assert_eq!(cancels.handed(), 1);
-        assert_eq!(cancels.settle(Duration::from_millis(50)).await, 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_old_failure_is_not_a_survivor_of_a_later_kill() {
-        let cancels = Cancels::default();
-        dropped(&cancels, Some(false));
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        dropped(&cancels, Some(true));
-        // Past the longest call, the server's own timeout ended that statement.
-        tokio::time::sleep(FAILED_KEPT + Duration::from_secs(1)).await;
-        assert_eq!(cancels.settle(Duration::from_secs(1)).await, 0);
-    }
-}
+#[path = "guard_tests.rs"]
+mod tests;

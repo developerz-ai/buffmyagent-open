@@ -241,9 +241,12 @@ async fn a_stderr_flood_stays_in_a_64_kib_ring() {
         .await
         .unwrap();
     assert_eq!(text_of(&answer), "flooded");
-    let tail = world.mcp.servers()[0].stderr_tail();
-    assert!(tail.len() <= 64 * 1024);
-    assert!(String::from_utf8_lossy(&tail).contains("TAIL-OF-STDERR"));
+    // Standard error is its own pipe, read by its own task: the reply on standard output may
+    // arrive before the last of it is in the ring.
+    let server = world.mcp.servers()[0].clone();
+    let tail_seen = || String::from_utf8_lossy(&server.stderr_tail()).contains("TAIL-OF-STDERR");
+    assert!(support::procs::until(std::time::Duration::from_secs(5), tail_seen).await);
+    assert!(server.stderr_tail().len() <= 64 * 1024);
     assert!(!answer.contains_key("stderr"));
 }
 

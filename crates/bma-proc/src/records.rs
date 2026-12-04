@@ -85,18 +85,29 @@ impl Records {
         }
     }
 
-    /// Writes `record`, returning its file.
+    /// Writes `record` whole, returning its file.
     pub(crate) fn write(&self, record: &Record) -> Result<PathBuf, Code> {
         if !valid_run(&record.run) {
             return Err(Code::HelperPathRefused);
         }
         std::fs::create_dir_all(&self.dir).map_err(|_| Code::HelperPathRefused)?;
         private(&self.dir, 0o700);
-        let file = self.dir.join(format!("{}.json", record.run));
+        let file = self.file(&record.run);
         let text = serde_json::to_vec(record).map_err(|_| Code::HelperPathRefused)?;
-        std::fs::write(&file, text).map_err(|_| Code::HelperPathRefused)?;
-        private(&file, 0o600);
+        crate::record_file::create(&file, &text).map_err(|_| Code::HelperPathRefused)?;
         Ok(file)
+    }
+
+    /// Replaces `record`'s file with it, only when the file is still there (a run's own
+    /// updates): `false` once a stop or a recovery removed it.
+    pub(crate) fn replace(&self, record: &Record) -> Result<bool, Code> {
+        let text = serde_json::to_vec(record).map_err(|_| Code::HelperPathRefused)?;
+        crate::record_file::replace(&self.file(&record.run), &text)
+            .map_err(|_| Code::HelperPathRefused)
+    }
+
+    fn file(&self, run: &str) -> PathBuf {
+        self.dir.join(format!("{run}.json"))
     }
 
     /// Every record left, read and checked.
@@ -106,9 +117,17 @@ impl Records {
         };
         entries
             .filter_map(Result::ok)
-            .filter_map(|entry| std::fs::read(entry.path()).ok())
-            .filter_map(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
-            .filter(|record| valid_run(&record.run) && record.pid > 1 && record.group == record.pid)
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+            .filter_map(|entry| {
+                let record = std::fs::read(entry.path())
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok())
+                    .filter(|r| valid_run(&r.run) && r.pid > 1 && r.group == r.pid);
+                if record.is_none() {
+                    tracing::warn!("a run record could not be read: it is left for a person");
+                }
+                record
+            })
             .collect()
     }
 
@@ -119,7 +138,7 @@ impl Records {
         for record in self.list() {
             let stopped = stop_left(&record).await;
             if stopped.survivors == 0 {
-                let _ = std::fs::remove_file(self.dir.join(format!("{}.json", record.run)));
+                let _ = std::fs::remove_file(self.file(&record.run));
             }
             out.push(Recovered {
                 run: record.run,

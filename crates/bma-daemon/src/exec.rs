@@ -224,6 +224,24 @@ impl Executors {
     pub async fn settle(&self, bound: std::time::Duration) -> usize {
         self.plain.settle_cancels(bound).await
     }
+
+    /// [`Executors::settle`] for the statements of `scope` only: their call's project or run, and
+    /// every untagged one (counting another scope's statement is the honest direction).
+    pub async fn settle_scope(
+        &self,
+        bound: std::time::Duration,
+        scope: &bma_capability::KillScope,
+    ) -> usize {
+        let within = |tag: &bma_exec::sql::CancelTag| match scope {
+            _ if tag.project.is_none() => true,
+            bma_capability::KillScope::All => true,
+            bma_capability::KillScope::Project(project) => tag.project.as_ref() == Some(project),
+            bma_capability::KillScope::Runs(runs) => {
+                tag.run.as_ref().is_some_and(|run| runs.contains(run))
+            }
+        };
+        self.plain.settle_cancels_where(bound, &within).await
+    }
 }
 
 #[cfg(test)]

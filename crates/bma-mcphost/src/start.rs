@@ -63,6 +63,8 @@ pub(crate) struct Start<'a> {
     pub(crate) cancel: Cancel,
     /// What the person allowed here, read for this message.
     pub(crate) local: &'a Local,
+    /// The request's project and run, for a kill of their scope.
+    pub(crate) tag: crate::command::Tag,
 }
 
 impl Start<'_> {
@@ -87,7 +89,12 @@ impl Start<'_> {
             .acquire(&key, fingerprint, |place, register| async move {
                 let dir = {
                     let _one = inner.installs.lock().await;
-                    runners::install(&inner.ctx(self.local, &self.cancel), self.pin, &lock).await?
+                    runners::install(
+                        &inner.ctx(self.local, &self.cancel, &self.tag),
+                        self.pin,
+                        &lock,
+                    )
+                    .await?
                 };
                 let cwd = fresh_dir(&inner.work, "srv")?;
                 let slug = cwd
@@ -107,7 +114,7 @@ impl Start<'_> {
                     };
                     let env = secret_env::build(&exec, &inner.config, &home, &input).await?;
                     let launch = runners::launch(
-                        &inner.ctx(self.local, &self.cancel),
+                        &inner.ctx(self.local, &self.cancel, &self.tag),
                         self.pin,
                         &dir,
                         &env.names,

@@ -16,7 +16,7 @@ use p256::ecdsa::SigningKey;
 use support::attack::{MATE, OWNER, bound_item, call, exec, plain_row, secret_row};
 use support::exec::CONNECTION;
 use support::pki::{Handler, serve};
-use support::seed::{enrol, mark_local, pin};
+use support::seed::{enrol, mark_local, pin, sealed};
 use support::watch::Counter;
 use support::{ORG_A, World};
 
@@ -67,10 +67,19 @@ async fn helper_cross_user_served_only_with_the_switch_on_and_bound_hosts() {
     assert_eq!(code, None, "{reply}");
     assert_eq!(served.load(Ordering::SeqCst), 1);
 
-    // The person turns the switch on at the machine (what `egress grants on` writes once they
-    // confirm it on the terminal; a test has none); the daemon reads it on the next call.
-    let id = CONNECTION.parse().unwrap();
-    bma_egress::grants::set(&world.enrolment("acme"), id, true).unwrap();
+    // The person turns the switch on at the machine: the daemon is stopped (it holds the ledger
+    // the sealed file is anchored in), the switch written as `egress grants on` writes it once
+    // they confirm it on the terminal (a test has none), and the daemon started again.
+    drop(device);
+    assert!(helper.stop().await.success());
+    {
+        let _seal = sealed(&world, &seeded);
+        let id = CONNECTION.parse().unwrap();
+        bma_egress::grants::set(&world.enrolment("acme"), id, true).unwrap();
+    }
+    let helper = world.start();
+    let mut device = world.node.accept().await;
+    device.frame("hello").await;
     let (code, reply) = exec(&mut device, bound(MATE)).await;
     assert_eq!(code, None, "{reply}");
     assert_eq!(reply["body"]["http"]["status"], 200, "{reply}");
@@ -88,7 +97,8 @@ async fn helper_cross_user_served_only_with_the_switch_on_and_bound_hosts() {
         &wide,
     );
     let (code, reply) = exec(&mut device, off_binding).await;
-    assert!(code.is_some(), "{reply}");
+    // Refused by the sealed binding (its port), not by anything that comes later.
+    assert_eq!(code.as_deref(), Some("X_HOST_NOT_BOUND"), "{reply}");
     let unbound = call(
         ORG_A,
         MATE,
@@ -102,11 +112,20 @@ async fn helper_cross_user_served_only_with_the_switch_on_and_bound_hosts() {
     assert_eq!(reply["body"]["meta"]["reason"], "unbound", "{reply}");
     assert_eq!(other.accepted(), 0);
 
-    // Off again: refused again.
-    let (status, _) = world
-        .cli(&["egress", "grants", "off", CONNECTION, "--org", "acme"])
-        .await;
-    assert_eq!(status, 0);
+    // Off again, with the real command (it does not ask: it only narrows), the daemon stopped
+    // first: refused again.
+    let off = ["egress", "grants", "off", CONNECTION, "--org", "acme"];
+    assert_ne!(
+        world.cli(&off).await.0,
+        0,
+        "changed while the daemon holds the ledger"
+    );
+    drop(device);
+    assert!(helper.stop().await.success());
+    assert_eq!(world.cli(&off).await.0, 0);
+    let helper = world.start();
+    let mut device = world.node.accept().await;
+    device.frame("hello").await;
     let (code, _) = exec(&mut device, bound(MATE)).await;
     assert_eq!(code.as_deref(), Some("X_SECRET_NOT_GRANTED"));
     assert_eq!(served.load(Ordering::SeqCst), 2);

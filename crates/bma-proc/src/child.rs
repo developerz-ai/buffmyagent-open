@@ -48,6 +48,7 @@ pub struct Child {
     stdin: Mutex<Option<tokio::process::ChildStdin>>,
     ladder: Ladder,
     record: Option<std::path::PathBuf>,
+    start: u64,
 }
 
 pub(crate) fn start(
@@ -71,6 +72,11 @@ pub(crate) fn start(
         }),
         &[],
     )));
+    // Until the reaper thread owns the trampoline, a failure kills the run and reaps it.
+    let guard = crate::reaper::Abort {
+        pid,
+        tracker: Some(Arc::clone(&tracker)),
+    };
     let piped = (started_child.stdout.take(), started_child.stderr.take());
     let stdin = started_child.stdin.take();
     // The std handle is never waited on: the reaper thread below owns the pid.
@@ -90,6 +96,7 @@ pub(crate) fn start(
             Some(Recording {
                 records: records.clone(),
                 record,
+                gone: false,
             })
         }
         None => None,
@@ -100,8 +107,11 @@ pub(crate) fn start(
         .name(format!("bma-proc-reap-{pid}"))
         .spawn(move || watch(pid, started, &exit_tx, &watched, recording))
         .map_err(|_| Code::HelperUnsupported)?;
+    guard.disarm();
+    // From here a failure drops the `Child`, which kills the run; its thread reaps it.
     let mut child = Child {
         pid,
+        start: start_ticks,
         started,
         tracker,
         exit,
@@ -169,18 +179,14 @@ impl Child {
         if self.exited().is_some() {
             return false;
         }
+        // Once the trampoline is reaped its pid may name another process.
+        if crate::reaper::lock(&self.tracker).is_leader_reaped() {
+            return false;
+        }
         #[cfg(target_os = "linux")]
         {
-            use crate::supervise::{ProgramEnd, program_end};
-            match crate::procfs::comm(self.pid)
-                .as_deref()
-                .and_then(program_end)
-            {
-                Some(ProgramEnd::Exited(_) | ProgramEnd::Signalled(_)) => false,
-                // Running, or not named yet (the program is starting), or a zombie trampoline
-                // whose exit is about to be sent.
-                _ => crate::procfs::stat(self.pid).is_some_and(|stat| !stat.dead),
-            }
+            std::fs::read_to_string(format!("/proc/{}/stat", self.pid))
+                .is_ok_and(|text| crate::supervise::program_running_in(&text, self.start))
         }
         #[cfg(not(target_os = "linux"))]
         true

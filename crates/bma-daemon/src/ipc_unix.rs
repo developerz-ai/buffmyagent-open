@@ -12,7 +12,7 @@ use tokio::io::{AsyncWriteExt, BufReader, Interest};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 
-use super::{ControlPlane, MAX_LINE, Opening, admit_peer, opening};
+use super::{ControlPlane, MAX_LINE, Opening, admit_peer, opening, peer_answer};
 use crate::runs::Runs;
 use crate::state::private_dir;
 
@@ -72,7 +72,11 @@ async fn connection(
     control: Arc<dyn ControlPlane>,
     runs: Arc<Runs>,
 ) -> Result<(), Code> {
-    admit_peer(peer_of(&stream)?, own_uid())?;
+    let peer = peer_of(&stream)?;
+    admit_peer(peer, own_uid())?;
+    // Read now, while the process that connected is the one at the other end.
+    let handles = runs.handles();
+    let inside = handles.inside_a_run(handles.observe(peer));
     match peek_opening(&stream).await? {
         Opening::Run => {
             serve_run(stream, runs.handles(), |admitted| {
@@ -80,7 +84,7 @@ async fn connection(
             })
             .await
         }
-        Opening::Control => control_line(stream, control.as_ref()).await,
+        Opening::Control => control_line(stream, control.as_ref(), inside).await,
         Opening::Unknown | Opening::Short => Err(Code::HelperUnsupported),
     }
 }
@@ -124,7 +128,11 @@ struct ControlLine {
     cmd: String,
 }
 
-async fn control_line(stream: UnixStream, control: &dyn ControlPlane) -> Result<(), Code> {
+async fn control_line(
+    stream: UnixStream,
+    control: &dyn ControlPlane,
+    inside: bool,
+) -> Result<(), Code> {
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     let mut lines = bma_shim::LineReader::with_max(&mut read, MAX_LINE);
@@ -135,13 +143,20 @@ async fn control_line(stream: UnixStream, control: &dyn ControlPlane) -> Result<
         return Err(Code::HelperUnsupported);
     };
     let line = serde_json::from_slice::<ControlLine>(&text).ok();
-    let answer = match &line {
-        Some(line) => match control.answer_async(&line.cmd) {
+    let own = line
+        .as_ref()
+        .and_then(|line| peer_answer(&line.cmd, inside));
+    let answered_here = own.is_some();
+    let answer = match (&line, own) {
+        (_, Some(answer)) => answer,
+        (Some(line), None) => match control.answer_async(&line.cmd) {
             Some(work) => work.await,
             None => control.answer(&line.cmd),
         },
-        None => serde_json::json!({ "ok": false, "code": Code::HelperUnsupported }),
+        (None, None) => serde_json::json!({ "ok": false, "code": Code::HelperUnsupported }),
     };
+    // What the daemon answered itself has no after-effect.
+    let line = line.filter(|_| !answered_here);
     let text = format!("{answer}\n");
     let written = write.write_all(text.as_bytes()).await;
     let _ = write.shutdown().await;

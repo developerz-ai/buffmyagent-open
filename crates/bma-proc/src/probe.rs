@@ -8,9 +8,12 @@
 //!
 //! Another user must not be able to put a file there either: [`trusted`] refuses a file, or any
 //! directory above it, owned by neither this user nor root, writable by others (a sticky `/tmp`
-//! included), or writable by a group other than this user's own primary group. The exception is
-//! for the private group most systems give each user (umask 002 makes `~/.local/bin` 0775);
-//! where the primary group is shared, its members are trusted like the user (stated residual).
+//! included), or writable by a group. One exception: this user's primary group when no other user
+//! is in it, the private group most systems give each user (umask 002 makes `~/.local/bin`
+//! 0775). Membership is read from `/etc/group` (members listed) and `/etc/passwd` (accounts with
+//! it as their primary group); when either cannot be read, or another user is in the group, a
+//! group-writable entry is refused. Users from a directory service (LDAP, `sssd`) are not in
+//! those files: a group shared only there still counts as private (stated residual).
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -149,7 +152,7 @@ pub fn trusted(path: &Path) -> Result<(), Code> {
 }
 
 /// One entry: owned by this user or root; unless it is a link, writable by no one else (a group
-/// other than this user's primary group included).
+/// other than this user's private primary group included).
 #[cfg(unix)]
 fn check_entry(meta: &std::fs::Metadata) -> Result<(), Code> {
     use std::os::unix::fs::MetadataExt;
@@ -158,11 +161,60 @@ fn check_entry(meta: &std::fs::Metadata) -> Result<(), Code> {
     let owner_ok = meta.uid() == uid || meta.uid() == 0;
     let link = meta.file_type().is_symlink();
     let others_write = meta.mode() & 0o002 != 0;
-    let group_write = meta.mode() & 0o020 != 0 && meta.gid() != gid;
+    let group_write = meta.mode() & 0o020 != 0 && !(meta.gid() == gid && private_group());
     if !owner_ok || (!link && (others_write || group_write)) {
         return Err(Code::HelperPathRefused);
     }
     Ok(())
+}
+
+/// Whether this user's primary group has no other member, read once from the system files.
+#[cfg(unix)]
+fn private_group() -> bool {
+    static PRIVATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PRIVATE.get_or_init(|| {
+        let read = |path: &str| std::fs::read_to_string(path).ok();
+        match (read("/etc/group"), read("/etc/passwd")) {
+            (Some(group), Some(passwd)) => group_is_private(
+                rustix::process::getuid().as_raw(),
+                rustix::process::getgid().as_raw(),
+                &group,
+                &passwd,
+            ),
+            _ => false,
+        }
+    })
+}
+
+/// Whether group `gid` has no member but user `uid`, given the texts of `/etc/group` and
+/// `/etc/passwd`: no other name in its member list, no other account with it as primary group.
+/// A user or a group the texts do not hold is not private.
+#[cfg(unix)]
+pub(crate) fn group_is_private(uid: u32, gid: u32, group: &str, passwd: &str) -> bool {
+    let fields = |line: &str| line.split(':').map(str::to_owned).collect::<Vec<_>>();
+    let accounts: Vec<Vec<String>> = passwd.lines().map(fields).collect();
+    let number = |field: Option<&String>| field.and_then(|f| f.parse::<u32>().ok());
+    let Some(me) = accounts
+        .iter()
+        .find(|a| number(a.get(2)) == Some(uid))
+        .and_then(|a| a.first().cloned())
+    else {
+        return false;
+    };
+    let others_have_it = accounts
+        .iter()
+        .any(|a| number(a.get(3)) == Some(gid) && number(a.get(2)) != Some(uid));
+    let line = group
+        .lines()
+        .map(fields)
+        .find(|g| number(g.get(2)) == Some(gid));
+    let Some(line) = line else {
+        return false;
+    };
+    let listed_others = line
+        .get(3)
+        .is_some_and(|members| members.split(',').any(|m| !m.is_empty() && m != me));
+    !others_have_it && !listed_others
 }
 
 /// Not a Unix system: ownership is not read here (owner-blocked, like the rest of runs).

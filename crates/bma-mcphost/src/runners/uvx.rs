@@ -154,7 +154,7 @@ pub async fn resolve(ctx: &Ctx<'_>, package: &str, version: &str) -> Result<Reso
         ctx.ledger
             .observe(Runner::Uvx, &name, &version, &integrities)?;
         Ok(Resolved {
-            lock: crate::lock::uv(&lock),
+            lock: crate::lock::uv(&lock).ok_or_else(|| unpinned("lock_source"))?,
             bins: vec![name.clone()],
             name,
             version,
@@ -180,7 +180,7 @@ pub async fn install(ctx: &Ctx<'_>, pin: &Pin, rule: &LockRule) -> Result<PathBu
     };
     let result = async {
         let lock = compile(ctx, &work, &pin.package, &pin.version, pin.install_scripts).await?;
-        let digest = crate::lock::uv(&lock);
+        let digest = crate::lock::uv(&lock).ok_or_else(|| unpinned("lock_source"))?;
         check_lock(rule, &digest)?;
         let integrity = pin.integrity.text();
         if !hashes_of(&lock, &pin.package, &pin.version).contains(&integrity) {

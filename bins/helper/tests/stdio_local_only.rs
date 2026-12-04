@@ -78,7 +78,12 @@ async fn no_message_writes_stdio_json_and_an_unapproved_pin_starts_nothing() {
     assert_eq!(code, 1);
     assert!(said.contains("outside a helper run"), "{said}");
     assert!(!enrolment.join("stdio.json").exists());
-    // A person approves at the machine: the same library functions the command calls.
+    // A person approves at the machine: the same library functions the command calls, with the
+    // enrolment's MAC key the command reads from the keystore.
+    let store = bma_daemon::keystore::FileKeys::create(&world.config()).unwrap();
+    let layout = bma_daemon::Layout::new(world.config(), world.state());
+    let (dirs, keys) = bma_daemon::install::open_keys(&layout, "acme", &store).unwrap();
+    bma_approval::file_keys::install(&dirs.enrolment, std::sync::Arc::new(keys.filemac));
     bma_mcphost::local::set_runner(&enrolment, Runner::Npx, true).unwrap();
     let mut approval = Approval::new(
         CONNECTION.parse().unwrap(),

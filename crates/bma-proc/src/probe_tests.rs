@@ -127,3 +127,34 @@ fn a_link_in_a_directory_others_can_write_is_refused_even_to_a_good_file() {
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(at(&fine.join("via")).is_ok());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_primary_group_is_ours_only_when_no_other_user_is_in_it() {
+    let passwd = "root:x:0:0::/root:/bin/sh\nme:x:1000:1000::/home/me:/bin/sh\n";
+    let group = "root:x:0:\nme:x:1000:\nstaff:x:50:me,other\n";
+    assert!(
+        group_is_private(1000, 1000, group, passwd),
+        "a private group"
+    );
+    // Another member listed in /etc/group, or another account with it as primary group.
+    assert!(!group_is_private(1000, 1000, "me:x:1000:other\n", passwd));
+    assert!(!group_is_private(
+        1000,
+        1000,
+        "me:x:1000:me,other\n",
+        passwd
+    ));
+    let shared = format!("{passwd}other:x:1001:1000::/home/other:/bin/sh\n");
+    assert!(!group_is_private(1000, 1000, group, &shared));
+    // Listing only ourselves is still private; a group or a user that cannot be found is not.
+    assert!(group_is_private(1000, 1000, "me:x:1000:me\n", passwd));
+    assert!(!group_is_private(1000, 1000, "staff:x:50:\n", passwd));
+    assert!(!group_is_private(
+        1000,
+        1000,
+        group,
+        "root:x:0:0::/root:/bin/sh\n"
+    ));
+    assert!(!group_is_private(1000, 1000, "", ""));
+}

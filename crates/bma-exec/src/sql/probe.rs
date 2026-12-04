@@ -94,7 +94,7 @@ pub(super) async fn checked(
         login: &login,
         read_only: true,
         until,
-        cancels: exec.cancels.clone(),
+        cancels: exec.cancels.tagged(super::guard::tag_of(request)),
     };
     let read_connection = request.connection.scope.mode == Mode::Read;
     let report = run(dialect, &session, read_connection).await?;

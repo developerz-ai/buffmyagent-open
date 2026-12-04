@@ -56,6 +56,8 @@ base64 = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tracing-subscriber = { workspace = true }
+# A real Postgres for the scoped kill (`tests/kill_sql_scoped.rs`).
+sqlx = { workspace = true, features = ["postgres", "runtime-tokio"] }
 
 [lints]
 workspace = true

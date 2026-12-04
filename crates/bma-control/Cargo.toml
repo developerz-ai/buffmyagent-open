@@ -45,6 +45,8 @@ bma-control = { workspace = true, features = ["test-trampoline"] }
 base64 = { workspace = true }
 bma-approval = { workspace = true }
 bma-daemon = { workspace = true }
+# The sealed marks the SQL kill tests seed (`bma_egress::local`).
+bma-egress = { workspace = true }
 # Linked so the kill's fan-out reaches the stdio host's registration as in the binary.
 bma-mcphost = { workspace = true }
 bma-pairing = { workspace = true }

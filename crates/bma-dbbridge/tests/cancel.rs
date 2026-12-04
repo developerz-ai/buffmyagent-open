@@ -1,5 +1,5 @@
 //! `105/07` step 6: a request that goes away cancels the running query on the server. The call
-//! is dropped mid-statement, as the daemon drops a call whose tunnel request was cancelled. The
+//! is dropped mid-statement (once the server shows it running), as the daemon drops a call whose tunnel request was cancelled. The
 //! executor handed exactly one cancel to the runtime and it confirmed the statement gone (a
 //! settle counts no survivor), and the server runs no query of it (`pg_stat_activity`, MySQL's
 //! processlist). Postgres would also end `pg_sleep` on its own once it sees the client gone
@@ -15,7 +15,13 @@ use db_support::sql::{self, Login, admin};
 use db_support::{host, mark};
 use serde_json::json;
 
-async fn dropped_after_a_second(host: &db_support::TestHost, call: serde_json::Value) {
+/// Runs `call`, waits until the server shows it running (`started`, at most 30 s: how fast a
+/// loaded machine starts it is not the contract), then drops it.
+async fn dropped_once_running(
+    host: &db_support::TestHost,
+    call: serde_json::Value,
+    mut started: impl AsyncFnMut() -> bool,
+) {
     let id: bma_types::ConnectionId = sql::CONNECTION.parse().unwrap();
     let executor = bma_capability::Host::executor(host, id);
     assert_eq!(executor.cancels_handed(), 0);
@@ -23,7 +29,17 @@ async fn dropped_after_a_second(host: &db_support::TestHost, call: serde_json::V
         let executor = std::sync::Arc::clone(&executor);
         tokio::spawn(async move { sql::run(&executor, &call).await })
     };
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !started().await {
+        if running.is_finished() {
+            panic!("the call ended before it was dropped: {:?}", running.await);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the statement never started"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     running.abort();
     assert!(running.await.unwrap_err().is_cancelled());
     assert_eq!(executor.cancels_handed(), 1, "no cancel was handed over");
@@ -64,7 +80,9 @@ async fn a_dropped_postgres_call_leaves_no_running_query() {
     let running = format!(
         "SELECT count(*) FROM pg_stat_activity WHERE usename = '{role}' AND state = 'active'"
     );
-    dropped_after_a_second(&host, call).await;
+    // The statement itself: the call's own setup queries are active for a moment too.
+    let sleeping = format!("{running} AND query LIKE '%pg_sleep%'");
+    dropped_once_running(&host, call, async || pg.count(&sleeping).await > 0).await;
     assert_eq!(pg.count(&running).await, 0, "the query still runs");
     pg.exec(&format!("DROP ROLE {role}")).await;
 }
@@ -99,9 +117,10 @@ async fn a_dropped_mysql_call_leaves_no_running_query() {
     let host = host();
     mark(&host);
     let running = format!(
-        "SELECT count(*) FROM information_schema.PROCESSLIST WHERE USER = '{user}' AND COMMAND = 'Query'"
+        "SELECT count(*) FROM information_schema.PROCESSLIST WHERE USER = '{user}' AND COMMAND IN ('Query', 'Execute')"
     );
-    dropped_after_a_second(&host, call).await;
+    let sleeping = format!("{running} AND INFO LIKE '%SLEEP%'");
+    dropped_once_running(&host, call, async || my.count(&sleeping).await > 0).await;
     assert_eq!(my.count(&running).await, 0, "the query still runs");
     my.exec(&format!("DROP USER '{user}'@'%'; DROP DATABASE {database}"))
         .await;

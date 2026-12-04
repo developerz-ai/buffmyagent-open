@@ -171,21 +171,12 @@ pub fn docker_registry(image: &str) -> Option<&str> {
     (first.contains(['.', ':']) || host == "localhost").then_some(first)
 }
 
-/// A registry on the person's own network: `localhost`, an IP literal, a single label, or a
-/// `.local`, `.internal`, `.localhost`, `.lan` or `.home.arpa` name. Docker would dial it from
-/// this machine, so only a registry the person listed here may be named.
+/// Docker Hub, as an image may name it: the only registry a pin may use unless the person
+/// listed another at this machine.
 #[must_use]
-pub fn is_private_registry(registry: &str) -> bool {
-    let host = registry.trim_start_matches('[');
-    let host = match host.split_once(']') {
-        Some((literal, _)) => literal,
-        None => host.split_once(':').map_or(host, |(host, _)| host),
-    };
-    let host = host.to_ascii_lowercase();
-    host.parse::<std::net::IpAddr>().is_ok()
-        || host == "localhost"
-        || !host.contains('.')
-        || [".local", ".internal", ".localhost", ".lan", ".home.arpa"]
-            .iter()
-            .any(|suffix| host.ends_with(suffix))
+pub fn is_docker_hub(registry: &str) -> bool {
+    matches!(
+        registry,
+        "docker.io" | "index.docker.io" | "registry-1.docker.io"
+    )
 }

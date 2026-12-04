@@ -17,6 +17,13 @@ if [ "$mode" = never ]; then
 fi
 reply() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
 text() { reply "$1" "{\"content\":[{\"type\":\"text\",\"text\":\"$2\"}],\"isError\":false}"; }
+if [ "$mode" = deaf ]; then
+  # Answers initialize, then reads nothing more: a large call's line fills the pipe.
+  IFS= read -r line
+  id=$(printf '%s\n' "$line" | sed -n 's/^{"jsonrpc":"2.0","id":\([0-9]*\),.*/\1/p')
+  reply "$id" '{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1.0.0"}}'
+  exec sleep 300
+fi
 while IFS= read -r line; do
   printf '%s\n' "$line" >> seen.log
   id=$(printf '%s\n' "$line" | sed -n 's/^{"jsonrpc":"2.0","id":\([0-9]*\),.*/\1/p')
@@ -80,7 +87,7 @@ pub fn script(path: &Path, text: &str) {
 pub const NODE: &str = "#!/bin/sh\nexec /bin/sh \"$@\"\n";
 
 /// `npm`: `pack` copies the fixture tarball, `install --package-lock-only` writes a lock with the
-/// integrity in `@FIX@/integrity`, `ci` copies the package and runs its install script unless
+/// integrity in `@FIX@/integrity` (and the entries in `@FIX@/extra`, a leading comma each), `ci` copies the package and runs its install script unless
 /// `--ignore-scripts` is on the argv.
 pub const NPM: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> '@LOG@'
@@ -88,7 +95,7 @@ printf 'userconfig=%s globalconfig=%s\n' "$npm_config_userconfig" "$npm_config_g
 case "$1" in
   pack) cp '@FIX@/pkg.tgz' "$4/example-server-1.0.0.tgz"; echo '[]' ;;
   install)
-    printf '{"lockfileVersion":3,"packages":{"":{},"node_modules/example-server":{"version":"1.0.0","integrity":"%s"}}}' "$(cat '@FIX@/integrity')" > package-lock.json ;;
+    printf '{"lockfileVersion":3,"packages":{"":{},"node_modules/example-server":{"version":"1.0.0","resolved":"https://registry.npmjs.org/example-server/-/example-server-1.0.0.tgz","integrity":"%s"}%s}}' "$(cat '@FIX@/integrity')" "$(cat '@FIX@/extra' 2>/dev/null)" > package-lock.json ;;
   ci)
     mkdir -p node_modules && cp -R '@FIX@/package' node_modules/example-server
     case " $* " in *" --ignore-scripts "*) ;; *) /bin/sh node_modules/example-server/install.sh ;; esac ;;

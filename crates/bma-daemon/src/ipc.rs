@@ -105,6 +105,71 @@ pub async fn ask(socket: &std::path::Path, cmd: &str) -> Result<serde_json::Valu
         .map_err(|_| Code::HelperOffline)
 }
 
+/// The control line a command sends before it widens what the helper may do: the daemon answers
+/// `{ "ok": true, "in_run": <bool> }` from the asking process's session (`SO_PEERCRED`) against
+/// the sessions of the runs it holds.
+pub const IN_A_RUN: &str = "am-i-in-a-run";
+
+/// A control line that widens what may run (`resume` lifts a kill's pause): refused when the
+/// asker is inside a run.
+#[must_use]
+pub fn widens(cmd: &str) -> bool {
+    cmd.split_whitespace().next() == Some("resume")
+}
+
+/// The daemon's own answer to `cmd` from a peer that is (`inside`) or is not in a run it holds:
+/// [`IN_A_RUN`], or a refusal of a line that [`widens`] from inside. `None`: the control plane
+/// answers.
+#[must_use]
+pub fn peer_answer(cmd: &str, inside: bool) -> Option<serde_json::Value> {
+    if cmd == IN_A_RUN {
+        return Some(serde_json::json!({ "ok": true, "in_run": inside }));
+    }
+    (inside && widens(cmd)).then(|| {
+        tracing::warn!("a process inside a helper run asked to resume: refused");
+        serde_json::json!({ "ok": false, "code": Code::HelperApprovalRefused.as_str() })
+    })
+}
+
+/// Whether the process asking is inside a helper run, as the daemon at `socket` sees it.
+/// `Some(false)` when no daemon runs (no run can either); `None` when it could not be told (a
+/// daemon that did not answer, or answered something else). Blocking, for a confirmation.
+#[cfg(unix)]
+#[must_use]
+pub fn in_a_run_blocking(socket: &std::path::Path) -> Option<bool> {
+    use std::io::{BufRead, BufReader, Write};
+    let mut stream = match std::os::unix::net::UnixStream::connect(socket) {
+        Ok(stream) => stream,
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::InvalidInput
+            ) =>
+        {
+            return Some(false);
+        }
+        Err(_) => return None,
+    };
+    let wait = Some(std::time::Duration::from_secs(10));
+    stream.set_read_timeout(wait).ok()?;
+    stream.set_write_timeout(wait).ok()?;
+    let line = serde_json::json!({ "cmd": IN_A_RUN }).to_string();
+    stream.write_all(format!("{line}\n").as_bytes()).ok()?;
+    let mut answer = String::new();
+    BufReader::new(stream).read_line(&mut answer).ok()?;
+    let answer: serde_json::Value = serde_json::from_str(&answer).ok()?;
+    (answer["ok"] == true).then(|| answer["in_run"].as_bool())?
+}
+
+/// Windows: no daemon socket is built, so nothing proves the asker is outside a run.
+#[cfg(not(unix))]
+#[must_use]
+pub fn in_a_run_blocking(_socket: &std::path::Path) -> Option<bool> {
+    None
+}
+
 /// Why a control line got no answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unanswered {
@@ -157,17 +222,18 @@ pub async fn ask_control(
     serde_json::from_str(&answer).map_err(|_| Unanswered::Unconfirmed)
 }
 
-/// Windows: not built.
+/// Windows: not built. Nothing can tell whether a daemon runs, so the answer is never "nothing
+/// runs".
 ///
 /// # Errors
 ///
-/// Always [`Unanswered::NotRunning`].
+/// Always [`Unanswered::Unconfirmed`].
 #[cfg(not(unix))]
 pub async fn ask_control(
     _socket: &std::path::Path,
     _cmd: &str,
 ) -> Result<serde_json::Value, Unanswered> {
-    Err(Unanswered::NotRunning)
+    Err(Unanswered::Unconfirmed)
 }
 
 /// Windows: not built.

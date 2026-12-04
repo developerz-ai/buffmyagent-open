@@ -11,6 +11,7 @@ A gated call runs on the helper only with an approval the helper can check itsel
 | Approver keys (pins) | `pins.json` in the enrolment's state directory, sealed with an HMAC under a key in the OS keystore, mode 0600 | Pairing, a signature by a key already pinned, or a person at the machine (`buffmyagent approvers`) |
 | The gate set | `gates.json`, sealed the same way | A `bma.gate-change.v1` signed by a pinned `high` key, a person at the machine (`buffmyagent gates`), or an unsigned config that only adds rules |
 | Single use | `consumed.redb` | Written before a released request is sent; survives a restart |
+| Local marks, team switch | `local.json`, `grants.json`, sealed and anchored the same way | A person at the machine, with the daemon stopped (`buffmyagent local`, `buffmyagent egress grants`) |
 
 A key the cloud names that the pin file does not hold counts as nothing. A cloud config that drops, narrows or lowers a rule is refused whole, and may only add rules one revision at a time. Every change is saved only if the set on disk is still the one it was computed from.
 
@@ -56,6 +57,14 @@ A `consent` rule trusts the cloud's relay of the `confirmed_by_user` flag. Again
 A pin file that fails its MAC makes every gated call refuse, consent rows included, until a person runs `buffmyagent pair` or `buffmyagent approvers repair`. Ungated calls keep running. A gate file that fails its MAC makes every call need a `high` approval until a person sets the gates again.
 
 The ledger anchors both files: it keeps the SHA-256 of the last copy the helper wrote. A deleted file, or an older copy sealed under the same key and put back, no longer matches and is treated as damaged. Deleting the ledger itself loses the anchors and the single-use records; the MAC key in the OS keystore is the root of all three.
+
+## Local marks and the team switch
+
+`local.json` (the connections a person marked as on their own network, with the exact hosts each may reach) and `grants.json` (the connections teammates may run on this PC) widen what the helper does, so they are kept like the pins: sealed with the enrolment's MAC key and anchored in the ledger. A file that is not sealed, fails its MAC, or is not the copy the helper last wrote (an older, wider copy put back) marks and grants nothing, and `doctor` says `unreadable`. Plain files written before this change are not migrated: they read as damaged, and the person runs `buffmyagent local add` and `buffmyagent egress grants on` again. The ledger has one writer, so these commands change the files only while the daemon is stopped.
+
+`local add` and `egress grants on` also ask the person on the controlling terminal (`bma-cli`'s `cmd::confirm`); `local remove` and `egress grants off` only narrow and do not ask.
+
+What these stop: an accident, a piped `yes`, an agent that follows the rules, the cloud (no message writes either file), and a process that writes the file instead of asking but cannot read the MAC key. What they do not stop: a process of this user that can read the MAC key. Kept in the OS keystore, the keystore's own rules decide whether another program of the same user can read it; kept in `keys.bin`, the fallback when no keystore answers, any process of this user can read it and seal its own file. Nor do they stop a helper run until `105/12`'s sandbox denies runs the config directory and the keystore, or a program that answers the terminal question through a pseudo-terminal. The owner the team switch compares with is read from `enrolment.json` and `pins.json` without their MAC: a process that can write those files can name another owner.
 
 ## What waits on other work
 

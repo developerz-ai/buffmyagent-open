@@ -27,6 +27,7 @@ zeroize = { workspace = true }
 rustix = { workspace = true, features = ["fs", "net"] }
 
 [dev-dependencies]
+bma-approval = { workspace = true }
 bma-resolve = { workspace = true }
 bma-vault = { workspace = true }
 sqlx = { workspace = true, features = ["postgres", "mysql", "runtime-tokio", "tls-rustls-aws-lc-rs"] }

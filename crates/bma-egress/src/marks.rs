@@ -8,7 +8,7 @@
 //! |---|---|
 //! | missing | nothing marked |
 //! | `{ "connections": [{ "id": uuid, "hosts": [host] }], "no_tls": [uuid] }`, no other field | those marks |
-//! | anything else: not JSON, an unknown field, a bad id or host, an id twice, unreadable | nothing marked, and [`Loaded::Unreadable`] for `doctor` |
+//! | anything else: unsealed, tampered or rolled back ([`crate::seal`]), not JSON, an unknown field, a bad id or host, an id twice, unreadable | nothing marked, and [`Loaded::Unreadable`] for `doctor` |
 //!
 //! A mark with no hosts admits no private address: the person names each host with `local add
 //! <connection> --host <host>`. Nothing the cloud sends widens a mark: hosts are compared exactly,
@@ -25,7 +25,8 @@ use std::path::Path;
 use bma_types::ConnectionId;
 use serde::{Deserialize, Serialize};
 
-use crate::store::{host_text, read_bounded};
+use crate::seal::{self, Read};
+use crate::store::host_text;
 
 /// The file name inside the enrolment's directory.
 pub const LOCAL_FILE: &str = "local.json";
@@ -96,7 +97,7 @@ impl LocalMarks {
     /// Reads `local.json` in `enrolment_dir`. Never fails: see the module table.
     #[must_use]
     pub fn load(enrolment_dir: &Path) -> Self {
-        match read(&enrolment_dir.join(LOCAL_FILE)) {
+        match read(enrolment_dir) {
             Ok(None) => Self::default(),
             Ok(Some(file)) => Self {
                 connections: file
@@ -192,11 +193,13 @@ impl LocalMarks {
     }
 }
 
-/// Reads and checks the file: `Ok(None)` when missing, `Err(())` for anything in the table's
-/// last row. Hosts come back lower case.
-pub(crate) fn read(path: &Path) -> Result<Option<File>, ()> {
-    let Some(bytes) = read_bounded(path, MAX_BYTES)? else {
-        return Ok(None);
+/// Reads and checks the file of the enrolment in `dir`: `Ok(None)` when missing, `Err(())` for
+/// anything in the table's last row. Hosts come back lower case.
+pub(crate) fn read(dir: &Path) -> Result<Option<File>, ()> {
+    let bytes = match seal::read(dir, LOCAL_FILE, MAX_BYTES) {
+        Read::Missing => return Ok(None),
+        Read::Body(bytes) => bytes,
+        Read::Tampered => return Err(()),
     };
     // An object only: serde would also read a struct from an array of its fields.
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ())?;

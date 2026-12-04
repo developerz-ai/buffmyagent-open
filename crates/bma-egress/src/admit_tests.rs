@@ -18,7 +18,7 @@ fn call(person: Option<&str>, open: bool, has_secret: bool) -> Call<'_> {
 }
 
 fn granted(on: bool) -> Grants {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     if on {
         crate::grants::set(dir.path(), ConnectionId::from_str(A).unwrap(), true).unwrap();
     }
@@ -127,7 +127,7 @@ fn sealed_file(dir: &std::path::Path, name: &str, body: &str) {
 
 #[test]
 fn the_owner_comes_from_the_first_active_pairing_pin() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     assert_eq!(Owner::load(dir.path()), Owner::Unknown);
     let pins = [
         (MATE, "phone-9", false),
@@ -143,7 +143,7 @@ fn the_owner_comes_from_the_first_active_pairing_pin() {
 #[test]
 fn a_revoked_owner_is_not_the_owner_after_another_person_pairs() {
     // A paired, was revoked (a tombstone is kept forever), then B paired this helper again.
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     pins_file(dir.path(), &[(OWNER, "pair", true), (MATE, "pair", false)]);
     assert_eq!(Owner::load(dir.path()), Owner::Known(MATE.into()));
     // Revoked and nobody paired since: no owner.
@@ -153,7 +153,7 @@ fn a_revoked_owner_is_not_the_owner_after_another_person_pairs() {
 
 #[test]
 fn the_owner_recorded_at_enrolment_wins_over_the_pins() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     // A teammate's phone paired by QR after the enrolment, the enrolment's own pin revoked.
     pins_file(dir.path(), &[(OWNER, "pair", true), (MATE, "pair", false)]);
     let record = format!(r#"{{"helper_id":"h","org":"o","owner":"{OWNER}"}}"#);
@@ -170,7 +170,7 @@ fn the_owner_recorded_at_enrolment_wins_over_the_pins() {
 
 #[test]
 fn an_unreadable_grants_file_turns_nothing_on() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     std::fs::write(dir.path().join(crate::GRANTS_FILE), format!(r#"["{A}"]"#)).unwrap();
     let grants = Grants::load(dir.path());
     assert!(grants.unreadable());

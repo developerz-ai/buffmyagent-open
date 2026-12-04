@@ -1,5 +1,6 @@
 //! The writers of `stdio.json`, for `buffmyagent stdio` at the machine only: no message type
-//! reaches them. Each reads the file, changes one thing, and writes it whole by atomic rename
+//! reaches them. Each reads the file, changes one thing, seals it under the enrolment's key
+//! (`bma_approval::file_keys`: none installed, nothing is written) and writes it whole by atomic rename
 //! (a new file, mode 0600, synced, then renamed over the old one). A file that does not read is
 //! never clobbered; a value that is not valid is never written. The read, the edit and the write
 //! run under an exclusive lock on `.stdio.json.lock` beside it, so two writers at once never lose
@@ -12,18 +13,22 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use bma_types::ConnectionId;
 
-use crate::local::{Approval, File, STDIO_FILE, read};
+use crate::local::{Approval, File, Read, STDIO_FILE, read};
 use crate::pin::Runner;
 
 /// Why `stdio.json` was not written.
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
-    /// The file is there but could not be read: fix or remove it first.
-    #[error("stdio.json could not be read: fix or remove it first")]
+    /// The file is there but could not be read, or was not sealed by this helper: remove it
+    /// first.
+    #[error("stdio.json could not be read or was not sealed by this helper: remove it first")]
     Unreadable,
     /// The pin, path or name is not one a server may run with.
     #[error("not an exact pin, an absolute directory or an allowed variable name")]
     Invalid,
+    /// No key of this enrolment is at hand to seal the file.
+    #[error("the enrolment's keys could not be read: stdio.json is sealed under them")]
+    NoKey,
     /// The disk refused.
     #[error("stdio.json could not be written")]
     Io(#[from] io::Error),
@@ -39,15 +44,18 @@ fn change(dir: &Path, edit: impl FnOnce(&mut File) -> bool) -> Result<bool, Writ
     }
     let lock = options.open(dir.join(format!(".{STDIO_FILE}.lock")))?;
     lock.lock()?;
-    let mut file = read(dir)
-        .map_err(|()| WriteError::Unreadable)?
-        .unwrap_or_default();
+    let key = bma_approval::file_keys::for_dir(dir).ok_or(WriteError::NoKey)?;
+    let mut file = match read(dir).map_err(|()| WriteError::Unreadable)? {
+        Read::Missing => File::default(),
+        Read::Sealed(file) => file,
+        Read::Tampered => return Err(WriteError::Unreadable),
+    };
     if !edit(&mut file) {
         return Ok(false);
     }
     let mut bytes = serde_json::to_vec_pretty(&file).map_err(|_| WriteError::Invalid)?;
     bytes.push(b'\n');
-    write_atomic(dir, &bytes)?;
+    write_atomic(dir, &bma_approval::sealed::seal(&key, &bytes))?;
     Ok(true)
 }
 

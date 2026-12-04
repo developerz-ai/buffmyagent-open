@@ -25,6 +25,7 @@
 pub mod approval;
 pub mod capability;
 pub mod command;
+pub mod commands;
 pub mod config;
 pub mod digest;
 pub mod env;

@@ -20,7 +20,7 @@ use bma_proc::{Ladder, OutputLimits, Records, Spawner, StopMode};
 use bma_resolve::resolver::EXPIRY_SKEW_SECONDS;
 use bma_types::{Code, ConnectionId};
 
-use crate::command::Commands;
+use crate::command::{Commands, Tag};
 use crate::config::Config;
 use crate::ledger::Ledger;
 use crate::local::Local;
@@ -119,7 +119,7 @@ impl McpHost {
 }
 
 impl Inner {
-    pub(crate) fn ctx<'a>(&'a self, local: &'a Local, cancel: &Cancel) -> Ctx<'a> {
+    pub(crate) fn ctx<'a>(&'a self, local: &'a Local, cancel: &Cancel, tag: &Tag) -> Ctx<'a> {
         Ctx {
             spawner: &self.spawner,
             config: &self.config,
@@ -129,17 +129,16 @@ impl Inner {
             binary_dirs: local.binary_dirs(),
             commands: &self.commands,
             cancel: cancel.clone(),
+            tag: tag.clone(),
         }
     }
 
-    /// The kill switch: the servers of `scope`; for everything, the runner commands too.
+    /// The kill switch: the servers and the runner commands of `scope`.
     pub(crate) async fn kill(&self, scope: &KillScope) -> Stopped {
         let mut total = self.pool.kill(scope).await;
-        if *scope == KillScope::All {
-            let commands = self.commands.stop_all().await;
-            total.stopped = total.stopped.saturating_add(commands.stopped);
-            total.survivors = total.survivors.saturating_add(commands.survivors);
-        }
+        let commands = self.commands.stop_scope(scope).await;
+        total.stopped = total.stopped.saturating_add(commands.stopped);
+        total.survivors = total.survivors.saturating_add(commands.survivors);
         total
     }
 

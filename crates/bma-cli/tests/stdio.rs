@@ -32,6 +32,11 @@ fn env() -> (tempfile::TempDir, Env) {
             .create(dir.path().join(sub))
             .unwrap();
     }
+    // As `buffmyagent stdio` does from the keystore: the file is sealed under this key.
+    bma_approval::file_keys::install(
+        &dir.path().join("config/enrolments/acme"),
+        std::sync::Arc::new(bma_approval::sealed::MacKey::new([5; 32])),
+    );
     let env = Env {
         origin: "https://app.example.com".into(),
         config_dir: dir.path().join("config"),

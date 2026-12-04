@@ -90,7 +90,12 @@ impl EnrolmentCtx {
         options: &Options,
     ) -> Result<Arc<Self>, Code> {
         let (dirs, keys) = open_keys(layout, slug, store)?;
+        // The capabilities' own sealed files (`stdio.json`) are sealed under the same key.
+        bma_approval::file_keys::install(&dirs.enrolment, Arc::new(keys.filemac.clone()));
         let trust = Arc::new(Trust::open(&dirs.enrolment, keys.filemac)?);
+        // The sealed marks and grants of this enrolment are read with these keys.
+        let seal: Arc<dyn bma_egress::seal::Seal> = trust.clone();
+        bma_egress::seal::register(&dirs.enrolment, &seal);
         trust.purge(SystemClock.now());
         let record = trust.record()?;
         let org: OrgId = record

@@ -1,7 +1,8 @@
 //! The thread around a run's trampoline: [`watch`] scans the run every [`SCAN_EVERY`] while
-//! the trampoline lives (recording its members, so a trampoline killed by a hostile child still
-//! leaves a list to stop), then reads how the program ended from the trampoline's name, reaps
-//! the trampoline and reports the exit. [`drop_run`] kills what a dropped [`crate::Child`] had.
+//! the trampoline lives and once more while it is a zombie (recording its members, so a
+//! trampoline killed by a hostile child still leaves a list to stop), then reads how the program
+//! ended from the trampoline's name, reaps the trampoline and reports the exit. [`drop_run`]
+//! kills what a dropped [`crate::Child`] had; [`Abort`] what a failed start had.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -19,6 +20,8 @@ pub(crate) const SCAN_EVERY: Duration = Duration::from_secs(5);
 pub(crate) struct Recording {
     pub(crate) records: Records,
     pub(crate) record: Record,
+    /// The record was removed (by a stop or a recovery): never written again.
+    pub(crate) gone: bool,
 }
 
 pub(crate) fn lock(tracker: &Mutex<Tracker>) -> std::sync::MutexGuard<'_, Tracker> {
@@ -36,11 +39,16 @@ pub(crate) fn scan(tracker: &Mutex<Tracker>, recording: Option<&mut Recording>) 
         tracker.recorded()
     };
     if let Some(recording) = recording
+        && !recording.gone
         && members != recording.record.members
     {
         recording.record.members = members;
-        if recording.records.write(&recording.record).is_err() {
-            tracing::warn!("a run's record could not be brought up to date");
+        // Only a record that is still there is replaced: a stop or a recovery that removed it
+        // is never undone.
+        match recording.records.replace(&recording.record) {
+            Ok(true) => {}
+            Ok(false) => recording.gone = true,
+            Err(_) => tracing::warn!("a run's record could not be brought up to date"),
         }
     }
 }
@@ -77,12 +85,16 @@ pub(crate) fn watch(
         WaitId::Pid(raw),
         WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
     ) {}
-    // A zombie now: its name and its CPU time are still readable.
+    // A zombie now: its pid, so the session id, is still this run's. Record every member
+    // while the session is matched; its name and its CPU time are still readable.
+    scan(tracker, recording.as_mut());
     let end = crate::procfs::comm(pid)
         .as_deref()
         .and_then(crate::supervise::program_end);
     let wall = started.elapsed();
     let cpu = leader_cpu(pid);
+    // From the reap on, the pid and the session id may name other processes.
+    lock(tracker).leader_reaped(false);
     let status = {
         // Reaped and forgotten in one critical section: a pid reused after the reap is never
         // taken for this trampoline.
@@ -97,10 +109,12 @@ pub(crate) fn watch(
         status
     };
     let killed_by = status.and_then(|status| status.terminating_signal());
+    // Any end of the trampoline the helper did not cause leaves the run lost: the trampoline
+    // exits by its own rule only once it has no child left (and, not dumpable, no other
+    // process of the user can make it do anything else).
     let foreign = killed_by.is_some() && !lock(tracker).leader_killed();
-    let lost = foreign && crate::adopt::unknown_children(&lock(tracker).recorded());
-    lock(tracker).leader_reaped(lost);
-    if lost {
+    if foreign {
+        lock(tracker).leader_reaped(true);
         tracing::warn!("a run's trampoline was killed: processes of the run may be left");
     }
     scan(tracker, recording.as_mut());
@@ -187,5 +201,37 @@ pub(crate) fn drop_run(tracker: &Mutex<Tracker>, record: Option<&std::path::Path
     }
     if let Some(record) = record {
         let _ = std::fs::remove_file(record);
+    }
+}
+
+/// Kills and reaps a trampoline whose run never got its `Child`.
+pub(crate) struct Abort {
+    pub(crate) pid: i32,
+    pub(crate) tracker: Option<std::sync::Arc<Mutex<Tracker>>>,
+}
+
+impl Abort {
+    pub(crate) fn disarm(mut self) {
+        self.tracker = None;
+    }
+}
+
+impl Drop for Abort {
+    fn drop(&mut self) {
+        let Some(tracker) = self.tracker.take() else {
+            return;
+        };
+        tracing::warn!("a run failed to start after its trampoline did: killing it");
+        {
+            let mut tracker = lock(&tracker);
+            tracker.kill_now();
+            tracker.kill_leader();
+        }
+        let mut leaders = crate::adopt::registry();
+        if let Some(pid) = rustix::process::Pid::from_raw(self.pid) {
+            use rustix::process::{WaitOptions, waitpid};
+            while let Err(rustix::io::Errno::INTR) = waitpid(Some(pid), WaitOptions::empty()) {}
+        }
+        leaders.remove(&self.pid);
     }
 }

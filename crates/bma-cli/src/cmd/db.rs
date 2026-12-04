@@ -18,7 +18,7 @@ use bma_exec::message::Dialect;
 use bma_types::{Code, ConnectionId};
 
 use crate::cmd::common::{org_flag, out, refused};
-use crate::cmd::local::enrolment_dir;
+use crate::cmd::local::sealed_enrolment;
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -97,8 +97,8 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
                 eprintln!("buffmyagent: not a connection id");
                 return exit::USAGE;
             };
-            let dir = match enrolment_dir(env, org) {
-                Ok(dir) => dir,
+            let (dir, _seal) = match sealed_enrolment(env, org).await {
+                Ok(found) => found,
                 Err(status) => return status,
             };
             let marks = LocalMarks::load(&dir);

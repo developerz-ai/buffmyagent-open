@@ -48,6 +48,7 @@ use serde::Serialize;
 
 pub use calls::PURE_FUNCTIONS;
 pub use classify::{Class, EXPLAIN_PLAN_ONLY, MAX_OBJECTS, classify_for};
+pub use guard::Tag as CancelTag;
 pub use params::{MAX_PARAMS, Param};
 pub use probe::WRITE_WARNING;
 pub use rows::{BYTES_HINT, DEFAULT_ROWS, MAX_ROWS, NEXT_HINT, PREVIEW_ROWS};
@@ -126,7 +127,7 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
         // Step 4: a `read` runs in a read-only transaction on a write connection too.
         read_only: request.connection.scope.mode == Mode::Read || prepared.class == Class::Read,
         until,
-        cancels: exec.cancels.clone(),
+        cancels: exec.cancels.tagged(guard::tag_of(request)),
     };
     let (sql, params) = (&prepared.sql.sql, &prepared.params);
     let budget = collect::budget(request, prepared.max_rows);

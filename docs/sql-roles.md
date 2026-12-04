@@ -21,7 +21,7 @@ A function called from a `SELECT` can write (`SELECT my_func()`, `SELECT lo_unli
 
 Run these as the database's owner, not through an agent. Replace `app`, `public` and the passwords: a placeholder in angle brackets is not valid SQL, so a block run unedited fails instead of creating a role with a published password.
 
-`buffmyagent db role postgres` (or `mysql`) prints the same blocks with a new password for each role, made on your machine. The statements go to stdout and the passwords to stderr, so `buffmyagent db role postgres | psql ...` never sends a password to the server, where a failed statement would be logged. The Postgres statements carry each password's SCRAM-SHA-256 verifier, which Postgres stores as is, and `REVOKE CREATE ON SCHEMA public FROM PUBLIC`. The MySQL statements keep the placeholders: type each password from stderr, in quotes, where its placeholder is.
+`buffmyagent db role postgres` (or `mysql`) prints the same blocks with a new password for each role, made on your machine. The statements go to stdout and the passwords to stderr, so `buffmyagent db role postgres | psql ...` never sends a password to the server, where a failed statement would be logged. The Postgres statements carry each password's SCRAM-SHA-256 verifier, which Postgres stores as is, and `REVOKE CREATE ON SCHEMA public FROM PUBLIC`. The MySQL statements keep the placeholders: type each password from stderr, in quotes, where its placeholder is, and the host where `<host>` is.
 
 A read connection:
 
@@ -49,14 +49,14 @@ Do not grant `CREATE` on the schema, `TRUNCATE`, ownership of any table, `pg_rea
 ## MySQL users
 
 ```sql
-CREATE USER 'agent_read'@'%' IDENTIFIED BY <a long password>;
-GRANT SELECT ON app.* TO 'agent_read'@'%';
+CREATE USER 'agent_read'@<host> IDENTIFIED BY <a long password>;
+GRANT SELECT ON app.* TO 'agent_read'@<host>;
 
-CREATE USER 'agent_write'@'%' IDENTIFIED BY <another long password>;
-GRANT SELECT, INSERT, UPDATE, DELETE ON app.* TO 'agent_write'@'%';
+CREATE USER 'agent_write'@<host> IDENTIFIED BY <another long password>;
+GRANT SELECT, INSERT, UPDATE, DELETE ON app.* TO 'agent_write'@<host>;
 ```
 
-Do not grant `FILE`, `SUPER`, `PROCESS`, `CREATE USER`, `GRANT OPTION`, `DROP` or `ALTER`. Narrow `'%'` to the executor's address when you can.
+Do not grant `FILE`, `SUPER`, `PROCESS`, `CREATE USER`, `GRANT OPTION`, `DROP` or `ALTER`. `<host>` is the executor's address in quotes, or `'%'` for any; narrow it when you can. Every statement carries a placeholder on purpose: run unedited, even with `mysql --force`, none succeeds, so no `GRANT` line can create a user without a password on a server that still lets `GRANT` create accounts.
 
 "Test connection" (`probe`) reports `is_superuser`, `can_create`, `can_write_any` and the server version, in a read-only session. A read connection whose role can write, create or administer gets a warning pointing here. It does not block.
 

@@ -197,6 +197,16 @@ impl Executor {
         self.cancels.settle(bound).await
     }
 
+    /// [`Executor::settle_cancels`] for the cancels whose call `within` admits (its project and
+    /// run): a project or run kill counts its own statements.
+    pub async fn settle_cancels_where(
+        &self,
+        bound: std::time::Duration,
+        within: &(dyn Fn(&sql::CancelTag) -> bool + Sync),
+    ) -> usize {
+        self.cancels.settle_where(bound, within).await
+    }
+
     /// How many server-side cancels this executor and its siblings handed to the runtime so far
     /// (a statement past its deadline, a dropped call), for `doctor` and tests.
     #[must_use]

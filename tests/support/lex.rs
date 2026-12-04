@@ -106,8 +106,8 @@ pub fn split(text: &str) -> Split {
     Split { code, literals }
 }
 
-/// `code` (from [`split`]) without its test items: each item under a `#[cfg(...)]` that names
-/// `test` (and not `not(test)`), to its `;` or the end of its braces.
+/// `code` (from [`split`]) without its test items: each item under `#[cfg(test)]` or
+/// `#[cfg(all(test, ...))]`, to its `;` or the end of its braces.
 pub fn without_tests(code: &str) -> String {
     let mut out = String::new();
     let mut rest = code;
@@ -117,7 +117,15 @@ pub fn without_tests(code: &str) -> String {
             break;
         };
         let attribute = &after[..=close];
-        let test = attribute.contains("test") && !attribute.contains("not(test");
+        // Only `cfg(test)` and `cfg(all(test, ...))` mark test code: `any(test, x)` or
+        // `not(any(test, x))` are built outside tests too.
+        let inner: String = attribute
+            .trim_start_matches("#[cfg(")
+            .trim_end_matches(")]")
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        let test = inner == "test" || inner.starts_with("all(test,");
         if !test {
             out.push_str(&rest[..at + close + 1]);
             rest = &rest[at + close + 1..];

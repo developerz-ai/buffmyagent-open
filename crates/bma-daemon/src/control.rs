@@ -107,6 +107,11 @@ pub fn doctor(
         .map(|ctx| {
             let gate = ctx.trust().gate();
             let marks = bma_egress::LocalMarks::load(&ctx.dirs.enrolment);
+            let grants = if bma_egress::Grants::load(&ctx.dirs.enrolment).unreadable() {
+                "unreadable"
+            } else {
+                "ok"
+            };
             json!({
                 "org": ctx.slug,
                 "tunnel": crate::tunnel::state_word(ctx),
@@ -115,7 +120,9 @@ pub fn doctor(
                 "messages": ctx.link.messages(),
                 "pins": if gate.pins().is_some() { "ok" } else { "tampered" },
                 "gates": if gate.gates().is_some() { "ok" } else { "tampered" },
+                // `unreadable`: unsealed, tampered or put back from an older copy (`bma_egress::seal`).
                 "local_marks": format!("{:?}", marks.loaded()).to_lowercase(),
+                "grants": grants,
                 "dropped_frames": ctx.drops.total(),
                 "capabilities": ctx.capabilities().iter().map(|b| b.registration.name).collect::<Vec<_>>(),
                 "paused": ctx.paused(),

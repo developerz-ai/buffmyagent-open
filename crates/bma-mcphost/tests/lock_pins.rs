@@ -80,6 +80,7 @@ fn concurrent_writers_never_lose_a_change() {
     let dir = scratch();
     let enrolment = dir.path().join("config");
     std::fs::create_dir_all(&enrolment).unwrap();
+    keyed(&enrolment);
     let threads: Vec<_> = (0..16u8)
         .map(|n| {
             let enrolment = enrolment.clone();

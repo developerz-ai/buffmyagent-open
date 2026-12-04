@@ -10,7 +10,10 @@
 //!
 //! Every npm invocation carries `--ignore-scripts` (dropped only for the `ci` of a pin that
 //! allows install scripts) and `--prefix <its own directory>`, so no project `.npmrc` of a parent
-//! directory is read; the user and global config files are empty files in the private `HOME`.
+//! directory is read; the user and global config files are empty files in the private `HOME`,
+//! and `npm_config_git` names a program that does not exist, so a git dependency fails. A lock
+//! entry with no integrity or fetched from anywhere but the package's own registry over https is
+//! refused before anything installs ([`crate::lock`]).
 
 use std::path::Path;
 use std::time::Duration;
@@ -182,7 +185,9 @@ fn npm_env(ctx: &Ctx<'_>, home: &Path, scripts: bool) -> Result<bma_proc::ChildE
     std::fs::write(&npmrc, b"").map_err(|_| Code::HelperPathRefused)?;
     let mut env = base(ctx.config, home)?
         .listed("npm_config_userconfig", &npmrc)?
-        .listed("npm_config_globalconfig", &npmrc)?;
+        .listed("npm_config_globalconfig", &npmrc)?
+        // A git dependency fails: there is no git here.
+        .listed("npm_config_git", home.join("no-git-here"))?;
     if !scripts {
         env = env.listed("npm_config_ignore_scripts", "true")?;
     }
@@ -229,7 +234,10 @@ async fn full_lock(
     let lock: Value =
         serde_json::from_slice(&read_capped(&dir.join("package-lock.json"), LOCK_MAX)?)
             .map_err(|_| failed("npm_lock"))?;
-    crate::lock::npm(&lock).ok_or_else(|| failed("npm_lock"))
+    crate::lock::npm(&lock, &format!("node_modules/{name}")).ok_or_else(|| {
+        tracing::warn!("an npm lock names a source its digest cannot bind: refused");
+        unpinned("lock_source")
+    })
 }
 
 fn check_root(dir: &Path, pin: &Pin) -> Result<(), Refusal> {

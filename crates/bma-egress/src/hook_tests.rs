@@ -35,7 +35,7 @@ fn request(hosts: &[&str], url: &str, fallback: Value, kind: &str) -> ExecReques
 }
 
 fn marked(hosts: &[&str]) -> (tempfile::TempDir, LocalMarks) {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     let hosts: Vec<String> = hosts.iter().map(|h| (*h).to_owned()).collect();
     let id = ConnectionId::from_str(A).unwrap();
     crate::local::add(dir.path(), id, &hosts).unwrap();
@@ -102,7 +102,7 @@ fn a_mark_with_no_hosts_admits_no_private_address() {
 #[test]
 fn a_teammate_needs_a_row_that_names_hosts() {
     // With no row hosts the resolver compares nothing: the frame could pick any item of the org.
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, _seal) = crate::seal::test_dir();
     let id = ConnectionId::from_str(A).unwrap();
     crate::grants::set(dir.path(), id, true).unwrap();
     let mut empty = request(&[], "https://api.example.com/", json!([]), "http");

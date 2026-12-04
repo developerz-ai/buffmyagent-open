@@ -4,8 +4,13 @@
 //! and `handle.*`. A `resume` from the cloud changes nothing until signed resume statements land
 //! (`108/08`); this command, run by the person at the machine, clears it. With the daemon running
 //! it asks the daemon (which tells the cloud at once); with it down it removes the stored pause.
+//!
+//! Lifting a pause widens what runs, so the person confirms it at the terminal
+//! ([`crate::cmd::confirm`]), and the daemon refuses the line from a process inside a run it
+//! holds.
 
 use crate::cmd::common::{layout, org_flag, out, refused};
+use crate::cmd::confirm::{Confirm, Terminal};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -16,8 +21,13 @@ inventory::submit! {
     }
 }
 
-/// Runs `resume`.
+/// Runs `resume`, asking the controlling terminal first.
 pub async fn run(args: &[&str], env: &Env) -> i32 {
+    run_with(args, env, &Terminal::of(env)).await
+}
+
+/// Runs `resume`, confirmed by `confirm`.
+pub async fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
     let (org, rest) = org_flag(args);
     if !rest.is_empty() || (args.contains(&"--org") && org.is_none()) {
         eprintln!("{}", usage());
@@ -28,6 +38,13 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
         && !enrolled.iter().any(|slug| slug == org)
     {
         return refused("no such enrolment", bma_types::Code::HelperEnrolmentInvalid);
+    }
+    let what = org.map_or_else(
+        || "lift the pause a kill set, on every enrolment of this machine".to_owned(),
+        |org| format!("lift the pause a kill set, on {org}"),
+    );
+    if let Err(code) = confirm.confirm(&[what]) {
+        return refused("not resumed", code);
     }
     let cmd = org.map_or_else(|| "resume".to_owned(), |org| format!("resume {org}"));
     match bma_daemon::ipc::ask_control(&env.daemon_socket, &cmd).await {

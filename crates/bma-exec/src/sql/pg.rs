@@ -273,8 +273,9 @@ pub(super) async fn cancel(options: PgConnectOptions, pid: i32, started: String)
         .execute(&mut connection)
         .await;
         tokio::time::sleep(CANCEL_RECHECK).await;
-        // No row: the session ended. A null state (not visible to this role) is not a
-        // confirmation. The same role always sees its own sessions.
+        // No row: the session ended. Only an idle state confirms: a null state (not visible to
+        // this role), `disabled` (`track_activities = off`: shown running or not) or any other
+        // is not a confirmation. The same role always sees its own sessions.
         let state: Result<Option<Option<String>>, _> = sqlx::query_scalar(
             "SELECT state FROM pg_stat_activity WHERE pid = $1 AND backend_start::text = $2",
         )
@@ -284,7 +285,14 @@ pub(super) async fn cancel(options: PgConnectOptions, pid: i32, started: String)
         .await;
         match state {
             Ok(None) => break true,
-            Ok(Some(Some(state))) if state != "active" => break true,
+            Ok(Some(Some(state)))
+                if matches!(
+                    state.as_str(),
+                    "idle" | "idle in transaction" | "idle in transaction (aborted)"
+                ) =>
+            {
+                break true;
+            }
             Ok(_) => {}
             Err(_) => break false,
         }

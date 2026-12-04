@@ -613,6 +613,7 @@ dependencies = [
  "bma-types",
  "bma-vault",
  "inventory",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -630,6 +631,7 @@ dependencies = [
  "bma-capability",
  "bma-control",
  "bma-daemon",
+ "bma-egress",
  "bma-mcphost",
  "bma-pairing",
  "bma-proc",
@@ -681,6 +683,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sqlx",
  "tempfile",
  "thiserror",
  "tokio",
@@ -695,6 +698,7 @@ name = "bma-dbbridge"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "bma-approval",
  "bma-broker",
  "bma-capability",
  "bma-egress",
@@ -719,6 +723,7 @@ name = "bma-egress"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "bma-approval",
  "bma-broker",
  "bma-capability",
  "bma-exec",
@@ -835,6 +840,7 @@ name = "bma-mcphost"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "bma-approval",
  "bma-broker",
  "bma-canon",
  "bma-capability",

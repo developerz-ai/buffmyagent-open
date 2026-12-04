@@ -33,11 +33,14 @@ pub fn refused(what: &str, code: Code) -> i32 {
     exit::REFUSED
 }
 
-/// True when a daemon answers on the socket.
+/// False only when no daemon can be running: no socket, or nobody listening on it. A socket that
+/// accepts and does not answer may be a busy or stuck daemon, so it counts as running and a
+/// command that must not run beside one refuses (`ipc::ask_control`).
 pub async fn daemon_running(env: &Env) -> bool {
-    bma_daemon::ipc::ask(&env.daemon_socket, "status")
-        .await
-        .is_ok()
+    !matches!(
+        bma_daemon::ipc::ask_control(&env.daemon_socket, "status").await,
+        Err(bma_daemon::ipc::Unanswered::NotRunning)
+    )
 }
 
 /// The keystore the daemon reads, opened off the async threads.

@@ -24,7 +24,12 @@ async fn a_server_whose_program_exited_is_not_reused_while_a_leftover_holds_its_
         (Code::HelperOffline, Some("outcome_unknown"))
     );
     let old = world.mcp.servers()[0].pid();
-    let work = world.workdir_of(old);
+    // The program has exited and its trampoline is not dumpable: the one server's working
+    // directory is found under the host's state.
+    let servers = world.scope.dirs.state.join("mcp/work");
+    let mut dirs = std::fs::read_dir(&servers).unwrap().flatten();
+    let work = dirs.next().unwrap().path();
+    assert!(dirs.next().is_none(), "one server");
     let leftover = pid_in(&work.join("abandoned.pid")).await;
     assert!(running(leftover) && running(old), "the run lives on");
     assert!(

@@ -99,6 +99,8 @@ mod tests {
 
     fn marks(hosts: Option<&[&str]>) -> (tempfile::TempDir, LocalMarks) {
         let dir = tempfile::tempdir().unwrap();
+        let key = bma_approval::sealed::MacKey::new([7; 32]);
+        let _seal = bma_egress::seal::open_in(dir.path(), key).unwrap();
         let id = ConnectionId::from_str(A).unwrap();
         if let Some(hosts) = hosts {
             let hosts: Vec<String> = hosts.iter().map(|h| (*h).to_owned()).collect();

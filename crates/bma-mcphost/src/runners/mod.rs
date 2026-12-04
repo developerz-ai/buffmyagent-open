@@ -23,7 +23,7 @@ use bma_proc::{Program, Spawner, probe};
 use bma_types::Code;
 use sha2::{Digest, Sha256};
 
-use crate::command::{Commands, How};
+use crate::command::{Commands, How, Tag};
 use crate::config::Config;
 use crate::ledger::Ledger;
 use crate::local::LockRule;
@@ -47,6 +47,8 @@ pub struct Ctx<'a> {
     pub commands: &'a Commands,
     /// The request's cancel: a runner command ends when it fires.
     pub cancel: Cancel,
+    /// The request's project and run, for a scoped kill.
+    pub tag: Tag,
 }
 
 impl Ctx<'_> {
@@ -57,6 +59,7 @@ impl Ctx<'_> {
             spawner: self.spawner,
             commands: self.commands,
             cancel: self.cancel.clone(),
+            tag: self.tag.clone(),
         }
     }
 

@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = { workspace = true }
+bma-approval = { workspace = true }
 bma-broker = { workspace = true }
 bma-capability = { workspace = true }
 bma-exec = { workspace = true }

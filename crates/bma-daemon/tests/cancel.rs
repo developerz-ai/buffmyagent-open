@@ -48,11 +48,9 @@ async fn stopped_exec(
     let material = world.seed("acme", ORG_A, Vec::new(), Some(&writers()));
     let vault = *bma_vault::hpke::Decapsulator::public_key(&material.keys().unwrap().vault);
     let ctx = world.open("acme");
-    std::fs::write(
-        ctx.dirs.enrolment.join("local.json"),
-        format!(r#"{{"connections":[{{"id":"{CONNECTION}","hosts":["127.0.0.1"]}}]}}"#),
-    )
-    .unwrap();
+    // The person's mark, sealed with the enrolment's key through the daemon's trust files.
+    let id = CONNECTION.parse().unwrap();
+    bma_egress::local::add(&ctx.dirs.enrolment, id, &["127.0.0.1".to_owned()]).unwrap();
     let (port, dialled, closed) = silent_database().await;
     let item = sql_login(ORG_A, &vault, port, "app", "app", "not-a-real-password-009");
     let (source, cancel) = Cancel::pair();

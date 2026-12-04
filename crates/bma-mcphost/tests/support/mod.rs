@@ -84,6 +84,8 @@ pub struct World {
     /// Lock digests resolved so far, by `runner package version`.
     pub locks: std::collections::HashMap<String, String>,
     pub cleanup: procs::Cleanup,
+    /// The enrolment's sealed egress files' key and ledger, kept alive while the world is.
+    pub egress_seal: Arc<dyn bma_egress::seal::Seal>,
 }
 
 /// Short pool numbers for tests; the spec's own are checked in `pool.rs`.
@@ -92,6 +94,14 @@ pub fn test_limits() -> PoolLimits {
         start_timeout: Duration::from_secs(5),
         ..PoolLimits::default()
     }
+}
+
+/// Installs the enrolment MAC key `stdio.json` is sealed under, for `enrolment`.
+pub fn keyed(enrolment: &std::path::Path) {
+    bma_approval::file_keys::install(
+        enrolment,
+        Arc::new(bma_approval::sealed::MacKey::new([7; 32])),
+    );
 }
 
 pub fn scratch() -> tempfile::TempDir {
@@ -142,6 +152,14 @@ impl World {
             host: weak,
         };
         std::fs::create_dir_all(&scope.dirs.enrolment).unwrap();
+        // As the daemon does when it opens the enrolment: `stdio.json`, `local.json` and
+        // `grants.json` are sealed under this key.
+        keyed(&scope.dirs.enrolment);
+        let egress_seal = bma_egress::seal::open_in(
+            &scope.dirs.enrolment,
+            bma_approval::sealed::MacKey::new([7; 32]),
+        )
+        .unwrap();
         seed_owner(&scope.dirs.enrolment);
         let mcp = McpHost::new(&scope, Some(config));
         let mut world = Self {
@@ -157,6 +175,7 @@ impl World {
             approves: true,
             locks: std::collections::HashMap::new(),
             cleanup: procs::Cleanup::default(),
+            egress_seal,
         };
         world.enable_runners();
         world
@@ -218,7 +237,9 @@ impl World {
 
     /// The working directory of the live server with leader `pid`.
     pub fn workdir_of(&self, pid: i32) -> PathBuf {
-        std::fs::read_link(format!("/proc/{pid}/cwd")).unwrap()
+        // Through the program: the trampoline `pid` is not dumpable, its links are not ours.
+        let program = procs::program_of(pid).unwrap_or(pid);
+        std::fs::read_link(format!("/proc/{program}/cwd")).unwrap()
     }
 }
 

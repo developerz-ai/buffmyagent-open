@@ -8,8 +8,12 @@
 //! | `runners` | none | a runner not listed is `X_HELPER_UNSUPPORTED`, cause `runner_off`, `mcp.resolve` included |
 //! | `binary_dirs` | none | where a `binary` pin may sit; none refuses that runner |
 //! | `require_local_pins` | `true` | a server runs only at a pin approved here (an owner may relax it by hand) |
-//! | `registries` | none | docker registries on the person's network (`localhost`, IP literals, single labels, `.local`, `.internal`) a pin may name |
+//! | `registries` | none | docker registries besides Docker Hub a pin may name; any other is `X_HOST_PRIVATE_ADDRESS` cause `registry` |
 //! | `pins` | none | approved pins per connection ([`crate::approval`]): runner, package, version, integrity, args, install scripts, every variable, the lock digest |
+//!
+//! The file is sealed under the enrolment's MAC key (`bma_approval::sealed`): one any other process
+//! wrote, or changed, reads as everything off ([`Local::tampered`]) and is never overwritten. The
+//! key is the one installed in `bma_approval::file_keys` for the enrolment's directory.
 //!
 //! A pin the cloud sends that differs from every approval of its connection in any of those
 //! fields is `X_HELPER_MCP_UNPINNED`, cause `not_approved_here`. A file that is there but does
@@ -24,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::approval::Approval;
 use crate::message::ServerSpec;
-use crate::names::{docker_registry, is_private_registry};
+use crate::names::{docker_registry, is_docker_hub};
 use crate::pin::{Pin, Runner};
 
 /// The file name inside the enrolment's directory.
@@ -64,14 +68,25 @@ impl Default for File {
     }
 }
 
-/// Reads `dir/stdio.json`: `Ok(None)` when missing, `Err(())` for anything that is not a plain
-/// file of this shape within [`MAX_BYTES`].
-pub(crate) fn read(dir: &Path) -> Result<Option<File>, ()> {
-    use std::io::Read;
+/// What reading `stdio.json` found.
+pub(crate) enum Read {
+    /// No file: everything off.
+    Missing,
+    /// A sealed file of this shape.
+    Sealed(File),
+    /// A file that is not sealed under the enrolment's key (or no key is installed): it may
+    /// have been written by any process of this user. Everything off; never overwritten.
+    Tampered,
+}
+
+/// Reads `dir/stdio.json`; `Err(())` for a link, anything that is not a plain file within
+/// [`MAX_BYTES`], or a sealed body that is not of this shape.
+pub(crate) fn read(dir: &Path) -> Result<Read, ()> {
+    use std::io::Read as _;
     let path = dir.join(STDIO_FILE);
     let meta = match std::fs::symlink_metadata(&path) {
         Ok(meta) => meta,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Read::Missing),
         Err(_) => return Err(()),
     };
     if !meta.file_type().is_file() || meta.len() > MAX_BYTES {
@@ -84,35 +99,61 @@ pub(crate) fn read(dir: &Path) -> Result<Option<File>, ()> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(());
     }
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    let Some(key) = bma_approval::file_keys::for_dir(dir) else {
+        return Ok(Read::Tampered);
+    };
+    let Some(body) = bma_approval::sealed::open(&key, &bytes) else {
+        return Ok(Read::Tampered);
+    };
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| ())?;
     if !value.is_object() {
         return Err(());
     }
-    serde_json::from_value(value).map(Some).map_err(|_| ())
+    serde_json::from_value(value)
+        .map(Read::Sealed)
+        .map_err(|_| ())
 }
 
 /// What a person allowed at this machine, read once for one message.
 #[derive(Clone, Debug, Default)]
 pub struct Local {
     file: File,
+    tampered: bool,
 }
 
 impl Local {
-    /// Reads `stdio.json` in `enrolment_dir`. Missing: everything off.
+    /// Reads `stdio.json` in `enrolment_dir`. Missing, not sealed under the enrolment's key, or
+    /// changed since it was sealed: everything off.
     ///
     /// # Errors
     ///
     /// `X_HELPER_ENROLMENT_INVALID`, cause `stdio_json`, for a file that does not read.
     pub fn load(enrolment_dir: &Path) -> Result<Self, Refusal> {
         match read(enrolment_dir) {
-            Ok(file) => Ok(Self {
-                file: file.unwrap_or_default(),
+            Ok(Read::Missing) => Ok(Self::default()),
+            Ok(Read::Sealed(file)) => Ok(Self {
+                file,
+                tampered: false,
             }),
+            Ok(Read::Tampered) => {
+                tracing::warn!("stdio.json is not sealed by this helper: every runner is off");
+                Ok(Self {
+                    file: File::default(),
+                    tampered: true,
+                })
+            }
             Err(()) => {
                 tracing::warn!("stdio.json could not be read: every stdio server is refused");
                 Err(Refusal::from(Code::HelperEnrolmentInvalid).with_cause("stdio_json"))
             }
         }
+    }
+
+    /// The file is there but not sealed by this helper (or no key is installed): it reads as
+    /// everything off until a person writes it again with `buffmyagent stdio` after removing it.
+    #[must_use]
+    pub fn tampered(&self) -> bool {
+        self.tampered
     }
 
     /// The runner was turned on here.
@@ -164,8 +205,8 @@ impl Local {
         &self.file.registries
     }
 
-    /// `runner` is on, and for `docker` the image's registry is not on the person's network
-    /// unless listed here.
+    /// `runner` is on, and for `docker` the image's registry is Docker Hub or one the person
+    /// listed here: nothing else (a name is no proof of where it resolves).
     ///
     /// # Errors
     ///
@@ -174,7 +215,7 @@ impl Local {
         self.runner(runner)?;
         if runner == Runner::Docker
             && let Some(registry) = docker_registry(package)
-            && is_private_registry(registry)
+            && !is_docker_hub(registry)
             && !self.file.registries.iter().any(|listed| listed == registry)
         {
             return Err(Refusal::from(Code::HostPrivateAddress).with_cause("registry"));

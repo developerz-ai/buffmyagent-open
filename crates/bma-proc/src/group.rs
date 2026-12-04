@@ -7,8 +7,8 @@
 //! counts):
 //!
 //! 1. the leader, and every process of its session that started no earlier than it, while the
-//!    session is the run's: once the leader was reaped and a scan finds the session empty, the
-//!    session is never matched again (its id may be reused),
+//!    leader lives: once it is reaped its pid, the session id, may be reused, so the session is
+//!    never matched again (the scan made while it was a zombie recorded every member),
 //! 2. every process recorded before, alive with the same start time,
 //! 3. every descendant of those, by parent id, to a fixed point.
 //!
@@ -16,10 +16,10 @@
 //! one thread: it is alive ([`crate::procfs`]). Once the leader was reaped and a scan finds no
 //! member, the run is finished for good.
 //!
-//! A trampoline killed by something other than the helper leaves its children to the helper (the
-//! backstop subreaper, [`crate::adopt`]) or to `init`. The run then follows what it recorded and
-//! what is still in its session; when the helper cannot tell whether anything else of the run
-//! lives, the run is `lost`: every count reports one survivor more, never a silent done.
+//! A trampoline ended by anything but the helper leaves its children to the helper (the backstop
+//! subreaper, [`crate::adopt`]) or to `init`. The run then follows what it recorded, by pid and
+//! start time, and their descendants; and it is `lost` for good: every count reports one
+//! survivor more, never a silent done, since what it never saw may still run.
 //!
 //! A kill freezes (`SIGSTOP`) every member but the leader, again and again until a pass finds
 //! nothing new (a stopped process cannot fork), then sends `SIGKILL` to them. The leader keeps
@@ -28,13 +28,15 @@
 //! Other Unix systems have no `/proc`: the group is signalled with `kill(-pgid)` and a survivor
 //! is counted when the group still answers (owner-blocked: macOS).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::signal::send;
 pub(crate) use crate::signal::{Member, Sig};
 
 /// Members a record or a tracker keeps at most: a fork bomb cannot grow them without bound.
 pub(crate) const RECORDED_MAX: usize = 4096;
+/// Distinct members a tracker remembers having counted; past it, `stopped` stops growing.
+const COUNTED_MAX: usize = 65_536;
 /// How many freeze passes a kill makes before it signals what it has.
 const FREEZE_PASSES: usize = 512;
 
@@ -48,6 +50,8 @@ pub(crate) struct Tracker {
     seen: HashMap<i32, u64>,
     /// Distinct members ever found.
     ever: usize,
+    /// Every member counted in `ever`, once each.
+    counted: HashSet<(i32, u64)>,
     session_open: bool,
     leader_reaped: bool,
     leader_killed: bool,
@@ -73,6 +77,7 @@ impl Tracker {
             leader,
             floor,
             ever: seen.len(),
+            counted: seen.iter().map(|(pid, start)| (*pid, *start)).collect(),
             seen,
             // Without its leader, a session id proves nothing: it may be reused.
             session_open: leader.is_some(),
@@ -83,11 +88,17 @@ impl Tracker {
         }
     }
 
-    /// The leader was reaped. `lost` when it died of a signal the helper did not send while
-    /// processes it could not attribute may live.
+    /// The leader is reaped (or about to be): the session is never matched again. `lost` when
+    /// it ended by a signal the helper did not send.
     pub(crate) fn leader_reaped(&mut self, lost: bool) {
         self.leader_reaped = true;
+        self.session_open = false;
         self.lost |= lost;
+    }
+
+    /// Whether the leader was reaped: its pid may name another process from then on.
+    pub(crate) fn is_leader_reaped(&self) -> bool {
+        self.leader_reaped
     }
 
     /// The helper sent the leader its `SIGKILL`.
@@ -130,7 +141,6 @@ impl Tracker {
         }
         let in_session =
             |stat: &crate::procfs::Stat| stat.session == self.session && stat.start >= self.floor;
-        let session_alive = table.iter().any(|stat| in_session(stat) && !stat.dead);
         let mut found: HashMap<i32, crate::procfs::Stat> = table
             .iter()
             .filter(|stat| {
@@ -151,7 +161,9 @@ impl Tracker {
             }
         }
         for stat in found.values() {
-            if self.seen.insert(stat.pid, stat.start) != Some(stat.start) {
+            self.seen.insert(stat.pid, stat.start);
+            let key = (stat.pid, stat.start);
+            if self.counted.len() < COUNTED_MAX && self.counted.insert(key) {
                 self.ever += 1;
             }
         }
@@ -172,9 +184,6 @@ impl Tracker {
                 start: stat.start,
             })
             .collect();
-        if self.leader_reaped && !session_alive {
-            self.session_open = false;
-        }
         self.finished = self.leader_reaped && alive.is_empty() && !self.lost;
         alive
     }

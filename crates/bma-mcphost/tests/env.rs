@@ -62,7 +62,8 @@ async fn the_child_holds_only_the_listed_variables_and_the_secret_nowhere_else()
     let secret = canary();
     let body = with_secret(&world, &secret, CONNECTION, CONNECTION);
     world.send("mcp.call", body).await.unwrap();
-    let pid = world.mcp.servers()[0].pid();
+    // The server program: its trampoline is not dumpable.
+    let pid = support::procs::program_of(world.mcp.servers()[0].pid()).unwrap();
     let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
     let vars: Vec<(String, String)> = environ
         .split(|b| *b == 0)

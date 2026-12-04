@@ -9,10 +9,13 @@
 
 use std::path::Path;
 
+use std::sync::Arc;
+
+use bma_daemon::install::open_keys;
 use bma_mcphost::local::{self, Local, STDIO_FILE, WriteError};
 use bma_types::Code;
 
-use crate::cmd::common::{org_flag, out, refused};
+use crate::cmd::common::{keystore, layout, org_flag, out, pick_org, refused};
 use crate::cmd::confirm::{Confirm, Terminal};
 use crate::cmd::local::enrolment_dir;
 use crate::cmd::printable::say;
@@ -34,9 +37,26 @@ inventory::submit! {
     }
 }
 
-/// Runs `stdio`, asking the controlling terminal before a change that widens what may run.
+/// Runs `stdio`, asking the controlling terminal before a change that widens what may run. The
+/// enrolment's MAC key is read from the keystore so the file is sealed under it.
 pub async fn run(args: &[&str], env: &Env) -> i32 {
+    install_key(env, org_flag(args).0).await;
     run_with(args, env, &Terminal::of(env))
+}
+
+/// Installs the MAC key of the enrolment `org` names, from the keystore. Without it,
+/// nothing is written and the file reads as everything off.
+async fn install_key(env: &Env, org: Option<&str>) {
+    let Ok(slug) = pick_org(env, org) else { return };
+    let Ok(store) = keystore(env).await else {
+        return;
+    };
+    let layout = layout(env);
+    let opened =
+        tokio::task::spawn_blocking(move || open_keys(&layout, &slug, store.as_ref())).await;
+    if let Ok(Ok((dirs, keys))) = opened {
+        bma_approval::file_keys::install(&dirs.enrolment, Arc::new(keys.filemac));
+    }
 }
 
 /// Runs `stdio` with `confirm` asked before a change that widens what may run.
@@ -68,7 +88,7 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
         Action::Dir(path, false) => local::remove_binary_dir(&dir, Path::new(&path)),
         Action::Registry(registry, true) => local::add_registry(&dir, &registry),
         Action::Registry(registry, false) => local::remove_registry(&dir, &registry),
-        Action::Add(approval) => local::add_pin(&dir, &approval),
+        Action::Add(approval, _) => local::add_pin(&dir, &approval),
         Action::Remove(connection) => local::remove_pins(&dir, connection),
     };
     match written {
@@ -80,9 +100,15 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
 }
 
 fn print(dir: &Path, what: &Action) -> i32 {
-    let Ok(settings) = Local::load(dir) else {
+    let settings = Local::load(dir)
+        .ok()
+        .filter(|settings| !settings.tampered());
+    let Some(settings) = settings else {
         return refused(
-            &format!("{STDIO_FILE} could not be read: nothing runs until it is fixed"),
+            &format!(
+                "{STDIO_FILE} could not be read or was not sealed by this helper: nothing runs \
+                 until it is removed and written again"
+            ),
             Code::HelperEnrolmentInvalid,
         );
     };
@@ -129,8 +155,12 @@ fn write_refused(error: &WriteError) -> i32 {
             exit::USAGE
         }
         WriteError::Unreadable => refused(
-            &format!("{STDIO_FILE} could not be read: fix or remove it first"),
+            &format!("{STDIO_FILE} could not be read or was not sealed here: remove it first"),
             Code::HelperEnrolmentInvalid,
+        ),
+        WriteError::NoKey => refused(
+            "the enrolment's keys could not be read from the keystore",
+            Code::HelperKeystoreUnavailable,
         ),
         WriteError::Io(_) => refused(
             &format!("{STDIO_FILE} could not be written"),
