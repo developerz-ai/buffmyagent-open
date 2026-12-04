@@ -113,8 +113,9 @@ async fn a_stop_drops_the_exec_and_its_connection() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_project_kill_drops_that_projects_exec_only_and_counts_it() {
     type Rows = Vec<(&'static str, bma_capability::Stopped)>;
-    let rows: Arc<std::sync::Mutex<Option<(Rows, Rows)>>> = Arc::default();
-    let record = Arc::clone(&rows);
+    // The kills answer after the exec was dropped: their rows are waited for, not assumed to be
+    // there when the exec's own answer arrives.
+    let (record, rows) = oneshot::channel::<(Rows, Rows)>();
     stopped_exec(move |ctx, source| {
         let ctx = Arc::clone(ctx);
         tokio::spawn(async move {
@@ -125,11 +126,14 @@ async fn a_project_kill_drops_that_projects_exec_only_and_counts_it() {
             assert_eq!(ctx.in_flight(), 1);
             let ours = KillScope::Project(support::exec::PROJECT.into());
             let ours = ctx.stop(&Shutdown::Kill(ours)).await;
-            *record.lock().unwrap() = Some((other, ours));
+            let _ = record.send((other, ours));
         });
     })
     .await;
-    let (other, ours) = rows.lock().unwrap().take().unwrap();
+    let (other, ours) = tokio::time::timeout(Duration::from_secs(30), rows)
+        .await
+        .expect("both kills answered")
+        .expect("the kills ran to their end");
     let requests = |rows: &Rows| {
         rows.iter()
             .find(|(name, _)| *name == "requests")

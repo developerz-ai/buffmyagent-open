@@ -149,6 +149,31 @@ jobs:
       - run: cargo test --locked -p bma-dbbridge --test local_pg --test local_mysql --test cancel --test probe --test roles_pg --test roles_mysql
       - run: cargo test --locked -p bma-control --test kill_sql
 
+  # TEMPORARY: removed before merge. The full test suite four times on macOS on one head, every
+  # failing test reported (--no-fail-fast), to find the flakes a single run misses.
+  macos-soak:
+    name: macos-soak (${{ matrix.attempt }})
+    strategy:
+      fail-fast: false
+      matrix:
+        attempt: [1, 2, 3, 4]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          github_token: ${{ github.token }}
+      - run: (cd tests/conformance/app && bun install --frozen-lockfile --silent)
+      - run: cargo test --workspace --locked --no-fail-fast
+
   # THE REQUIRED CHECK. Green only when every job above succeeded: a skipped or cancelled job is
   # not a pass. It runs when a job is red, because a skipped verdict reads as no verdict.
   ci:
