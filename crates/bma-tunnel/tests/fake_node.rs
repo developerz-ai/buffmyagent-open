@@ -96,7 +96,7 @@ async fn stopping_closes_normally_and_never_redials() {
     let (listener, link) = listen().await;
     let device = connect(link, "device-z");
     let mut node = accept(&listener).await;
-    let hello = json!({ "type": "hello", "heartbeatMs": 60_000, "maxFrameBytes": 262_144 });
+    let hello = json!({ "type": "hello", "v": 1, "heartbeatMs": 60_000, "maxFrameBytes": 262_144 });
     node.send(Message::text(hello.to_string())).await.unwrap();
     until(&device.handle, UP, online).await;
     device.handle.stop();
