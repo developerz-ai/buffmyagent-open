@@ -23,7 +23,7 @@ pub enum ReconnectReason {
 /// A frame a node sends a device.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeFrame {
-    /// First frame on every socket. A hello without `v` is a node from before the field: 1.
+    /// First frame on every socket. It always names `v`; a hello without it is refused.
     Hello {
         v: u64,
         heartbeat_ms: u64,
@@ -99,10 +99,9 @@ fn non_negative(value: &Value) -> Option<u64> {
 fn decode_hello(raw: &Map<String, Value>) -> Option<NodeFrame> {
     let heartbeat_ms = positive(raw.get("heartbeatMs")?)?;
     let max_frame_bytes = usize::try_from(positive(raw.get("maxFrameBytes")?)?).ok()?;
-    let v = match raw.get("v") {
-        None => 1,
-        Some(v) => whole(v).filter(|v| *v >= 1)?,
-    };
+    // Required since the framework's 32.0.0: a node's hello names its wire version, and one
+    // without `v` is refused (the published `hello-without-v-closes` fixture).
+    let v = whole(raw.get("v")?).filter(|v| *v >= 1)?;
     Some(NodeFrame::Hello {
         v,
         heartbeat_ms,

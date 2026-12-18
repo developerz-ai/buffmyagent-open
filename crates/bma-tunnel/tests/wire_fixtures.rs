@@ -61,13 +61,10 @@ fn a_long_decimal_survives_decode_and_encode_exactly() {
 
 #[test]
 fn node_frames_decode_to_their_fields() {
+    // A hello names its wire version: one without `v` is refused (framework 32.0.0).
     assert_eq!(
         decode_node_frame(r#"{"type":"hello","heartbeatMs":10000,"maxFrameBytes":262144}"#),
-        Some(NodeFrame::Hello {
-            v: 1,
-            heartbeat_ms: 10_000,
-            max_frame_bytes: 262_144
-        })
+        None
     );
     assert_eq!(
         decode_node_frame(r#"{"type":"hello","v":1.0,"heartbeatMs":1500.5,"maxFrameBytes":9}"#),
