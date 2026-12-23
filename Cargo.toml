@@ -154,6 +154,31 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# The dependencies the tests spend their time in: ciphers, hashes, curves, brotli, JSON. Optimized,
+# they halve the test run. Only these: optimizing every dependency adds minutes to a cold build.
+[profile.dev.package]
+aes = { opt-level = 2 }
+aes-gcm = { opt-level = 2 }
+cipher = { opt-level = 2 }
+ctr = { opt-level = 2 }
+ghash = { opt-level = 2 }
+polyval = { opt-level = 2 }
+universal-hash = { opt-level = 2 }
+hybrid-array = { opt-level = 2 }
+inout = { opt-level = 2 }
+subtle = { opt-level = 2 }
+sha2 = { opt-level = 2 }
+argon2 = { opt-level = 2 }
+blake2 = { opt-level = 2 }
+crypto-bigint = { opt-level = 2 }
+primefield = { opt-level = 2 }
+primeorder = { opt-level = 2 }
+elliptic-curve = { opt-level = 2 }
+p256 = { opt-level = 2 }
+brotli = { opt-level = 2 }
+brotli-decompressor = { opt-level = 2 }
+serde_json = { opt-level = 2 }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
