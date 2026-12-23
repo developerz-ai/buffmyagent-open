@@ -164,6 +164,25 @@ proptest! {
         }
     }
 
+    /// Lengths around the bound, in characters that may grow when they are escaped.
+    #[test]
+    fn prop_url_a_long_url_is_refused_or_parses_again(
+        host in labels().prop_flat_map(host_of),
+        grow in "[\"'<>]{0,64}",
+        times in 0usize..200,
+        fill in 0usize..8192,
+        query in any::<bool>(),
+    ) {
+        let mark = if query { "?" } else { "" };
+        let input = format!("https://{host}/{mark}{}{}", grow.repeat(times), "a".repeat(fill));
+        let Ok(url) = BoundUrl::parse(&input) else { return Ok(()) };
+        prop_assert!(url.as_str().len() <= bma_broker::MAX_URL_BYTES);
+        let again = BoundUrl::parse(url.as_str());
+        prop_assert_eq!(again.as_ref(), Ok(&url));
+        let rebuilt = BoundUrl::parse(&format!("https://{}{}", url.authority(), url.path_and_query()));
+        prop_assert_eq!(rebuilt.as_ref(), Ok(&url));
+    }
+
     #[test]
     fn prop_url_admits_matches_the_reference(
         (input, patterns) in url_and_patterns(),
@@ -208,4 +227,17 @@ fn prop_url_regression_mapped_ipv6_authority_is_the_same_host() {
     assert_eq!(url.authority(), "[::ffff:127.0.0.1]");
     let rebuilt = format!("https://{}{}", url.authority(), url.path_and_query());
     assert_eq!(BoundUrl::parse(&rebuilt).unwrap(), url);
+}
+
+/// The `url_parse` fuzz target's find (corpus `escapes-past-the-longest-url`): 4025 bytes as
+/// written, 12025 once each `'` of the query is `%27`. It was accepted and then refused when read
+/// again. An accepted URL always parses again, so this one is refused.
+#[test]
+fn prop_url_regression_escapes_count_toward_the_longest_url() {
+    let input = format!("https://api.example.com/?{}", "'".repeat(4000));
+    assert_eq!(input.len(), 4025);
+    assert_eq!(
+        BoundUrl::parse(&input).unwrap_err(),
+        bma_types::Code::HostUrlInvalid
+    );
 }

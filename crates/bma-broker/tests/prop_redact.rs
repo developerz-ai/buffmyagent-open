@@ -11,7 +11,7 @@ mod spellings;
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
-use bma_broker::{Needles, Redactor, SecretBytes};
+use bma_broker::{Needles, REDACTED, Redactor, SecretBytes};
 use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;
 
@@ -46,6 +46,21 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
         .any(|window| window == needle)
+}
+
+/// What came out besides the placeholders. A secret may be a word of the placeholder itself
+/// (`redacted`): that text is the redactor's own, not a leak of the body.
+fn besides_placeholders(mut out: &[u8]) -> Vec<&[u8]> {
+    let mut pieces = Vec::new();
+    while let Some(at) = out
+        .windows(REDACTED.len())
+        .position(|window| window == REDACTED)
+    {
+        pieces.push(&out[..at]);
+        out = &out[at + REDACTED.len()..];
+    }
+    pieces.push(out);
+    pieces
 }
 
 /// Pushes `body` cut at `cuts` (offsets into it, any order) through a redactor over `secret`.
@@ -100,8 +115,9 @@ proptest! {
         cuts in prop::collection::vec(any::<usize>(), 0..12),
     ) {
         let (out, count) = redact(&secret, &body, &cuts);
+        let pieces = besides_placeholders(&out);
         for form in encodings(&secret) {
-            prop_assert!(!contains(&out, &form), "an encoding survived");
+            prop_assert!(!pieces.iter().any(|piece| contains(piece, &form)), "an encoding survived");
         }
         let present = encodings(&secret).iter().any(|form| contains(&body, form));
         prop_assert_eq!(count > 0, present);
@@ -172,6 +188,26 @@ fn prop_redact_regression_embedded_base64_is_scrubbed_in_any_chunking() {
             redact(&secret, &body, &[cut]),
             (whole.clone(), 1),
             "cut at {cut}"
+        );
+    }
+}
+
+/// The `redact_stream` fuzz target's find of 2026-12-12 (corpus `secret-is-the-placeholder-word`):
+/// the secret `redacted`. Every one of the body's is replaced; the word that is left is the
+/// placeholder's own, so the oracle reads what is outside the placeholders.
+#[test]
+fn prop_redact_regression_a_secret_that_is_the_placeholder_word() {
+    let body = b"key=redacted; [redacted] redacte".as_slice();
+    for cut in 0..=body.len() {
+        let (out, count) = redact(b"redacted", body, &[cut]);
+        assert_eq!(
+            (String::from_utf8(out.clone()).unwrap(), count),
+            ("key=[redacted]; [[redacted]] redacte".to_owned(), 2),
+            "cut at {cut}"
+        );
+        assert_eq!(
+            besides_placeholders(&out),
+            [b"key=".as_slice(), b"; [", b"] redacte"],
         );
     }
 }

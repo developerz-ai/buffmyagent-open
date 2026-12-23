@@ -5,7 +5,7 @@
 
 use std::net::IpAddr;
 
-use bma_broker::{Binding, BoundUrl, Host, HostPattern};
+use bma_broker::{Binding, BoundUrl, Host, HostPattern, MAX_URL_BYTES};
 use bma_types::Code;
 
 fn refused(input: &str) -> Code {
@@ -28,6 +28,37 @@ fn bad_bytes_are_refused_before_anything_else() {
     ] {
         assert_eq!(refused(input), Code::HostUrlInvalid, "{input:?}");
     }
+}
+
+/// The bound is on what is sent, not only on what was read: the parser sends `"` as `%22`, a join
+/// adds the base's path, and an IPv4-mapped host prints longer than it was written.
+#[test]
+fn a_url_that_is_too_long_once_escaped_is_refused() {
+    let base = "https://api.example.com/?";
+    let room = MAX_URL_BYTES - base.len();
+    let longest = format!("{base}{}{}", "\"".repeat(room / 3), "a".repeat(room % 3));
+    let url = BoundUrl::parse(&longest).unwrap();
+    assert_eq!(url.as_str().len(), MAX_URL_BYTES);
+    assert_eq!(BoundUrl::parse(url.as_str()).unwrap(), url);
+    assert_eq!(refused(&format!("{longest}a")), Code::HostUrlInvalid);
+
+    let folder =
+        BoundUrl::parse(&format!("https://api.example.com/{}/", "a".repeat(8000))).unwrap();
+    assert!(folder.join(&"b".repeat(100)).is_ok());
+    assert_eq!(
+        folder.join(&"b".repeat(200)).unwrap_err(),
+        Code::HostUrlInvalid
+    );
+
+    let mapped = "https://[::ffff:7f00:1]/";
+    let room = MAX_URL_BYTES - "https://[::ffff:127.0.0.1]/".len();
+    let url = BoundUrl::parse(&format!("{mapped}{}", "a".repeat(room))).unwrap();
+    let rebuilt = format!("https://{}{}", url.authority(), url.path_and_query());
+    assert_eq!(BoundUrl::parse(&rebuilt).unwrap(), url);
+    assert_eq!(
+        refused(&format!("{mapped}{}", "a".repeat(room + 1))),
+        Code::HostUrlInvalid
+    );
 }
 
 #[test]
