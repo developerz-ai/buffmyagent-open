@@ -155,7 +155,8 @@ debug = "line-tables-only"
 debug = false
 
 # The dependencies the tests spend their time in: ciphers, hashes, curves, brotli, JSON. Optimized,
-# they halve the test run. Only these: optimizing every dependency adds minutes to a cold build.
+# they take a third off the test run in CI (120 s to 84 s). Only these: optimizing every dependency
+# takes 20 s more off and adds over two minutes to a cold build (measured 2026-12-23).
 [profile.dev.package]
 aes = { opt-level = 2 }
 aes-gcm = { opt-level = 2 }
