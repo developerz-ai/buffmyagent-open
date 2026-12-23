@@ -2,7 +2,7 @@
 # bin/setup: everything a fresh clone needs before bin/check. Safe to run again.
 #
 #   1. The Rust toolchain pinned in rust-toolchain.toml, through rustup.
-#   2. cargo-deny, gitleaks and bun at the versions pinned in .mise.toml, through mise.
+#   2. cargo-deny, cargo-nextest, gitleaks and bun at the versions pinned in .mise.toml, through mise.
 #   3. The locked dependencies, and the conformance app's (tests/conformance/app, Bun).
 #   4. The git hooks in .githooks/ (pre-push runs the secret scan).
 set -euo pipefail
@@ -21,11 +21,11 @@ command -v mise >/dev/null 2>&1 || fail 'mise is required: https://mise.jdx.dev'
 echo '→ Rust toolchain (rust-toolchain.toml)'
 rustup toolchain install --no-self-update >/dev/null || fail 'rustup could not install the pinned toolchain'
 
-echo '→ cargo-deny, gitleaks and bun (.mise.toml)'
+echo '→ cargo-deny, cargo-nextest, gitleaks and bun (.mise.toml)'
 mise trust --quiet .mise.toml
 mise install --quiet || fail 'mise install failed'
 use_pinned_tools
-need cargo cargo-deny gitleaks bun
+need cargo cargo-deny cargo-nextest gitleaks bun
 
 echo '→ locked dependencies'
 cargo fetch --locked >/dev/null || fail 'cargo fetch --locked failed: Cargo.lock and the manifests disagree, or the registry is unreachable'
