@@ -12,7 +12,8 @@ use std::net::IpAddr;
 use bma_types::Code;
 use url::Url;
 
-/// The longest URL the broker accepts, in bytes.
+/// The longest URL the broker accepts, in bytes: as given, and as sent, where the parser's escapes
+/// count (`"` is sent as `%22`).
 pub const MAX_URL_BYTES: usize = 8192;
 const MAX_LABEL: usize = 63;
 const MAX_NAME: usize = 253;
@@ -46,7 +47,8 @@ pub struct BoundUrl {
 
 impl BoundUrl {
     /// Parses `input`. Refusals, in order: bytes ([`Code::HostUrlInvalid`]), scheme
-    /// ([`Code::HostScheme`]), credentials in the URL, then the host ([`Code::HostUrlInvalid`]).
+    /// ([`Code::HostScheme`]), credentials in the URL, the host, then the length once escaped
+    /// ([`Code::HostUrlInvalid`]).
     pub fn parse(input: &str) -> Result<Self, Code> {
         refuse_bytes(input)?;
         let url = Url::parse(input).map_err(|_| Code::HostUrlInvalid)?;
@@ -58,7 +60,6 @@ impl BoundUrl {
     pub fn join(&self, location: &str) -> Result<Self, Code> {
         refuse_bytes(location)?;
         let url = self.url.join(location).map_err(|_| Code::HostUrlInvalid)?;
-        refuse_bytes(url.as_str())?;
         Self::from_url(url)
     }
 
@@ -82,7 +83,19 @@ impl BoundUrl {
         }
         url.set_fragment(None);
         let port = url.port_or_known_default().ok_or(Code::HostUrlInvalid)?;
-        Ok(Self { url, host, port })
+        let url = Self { url, host, port };
+        // The input was measured before the parser escaped it, and a join adds the base's path:
+        // measure what is sent, so an accepted URL is one that parses again.
+        if url.sent_len() > MAX_URL_BYTES {
+            return Err(Code::HostUrlInvalid);
+        }
+        Ok(url)
+    }
+
+    /// The bytes of `https://<authority><path and query>`, the parts a call is made of. Never
+    /// shorter than [`BoundUrl::as_str`]: an IPv4-mapped host prints longer in the authority.
+    fn sent_len(&self) -> usize {
+        "https://".len() + self.authority().len() + self.path_and_query().len()
     }
 
     /// The normalized host.

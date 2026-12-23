@@ -12,7 +12,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
-use bma_broker::{Needles, Redactor, SecretBytes};
+use bma_broker::{Needles, REDACTED, Redactor, SecretBytes};
 use libfuzzer_sys::fuzz_target;
 
 fn percent(value: &[u8], upper: bool) -> Vec<u8> {
@@ -49,6 +49,21 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
+/// What came out besides the placeholders. A secret may be a word of the placeholder itself
+/// (`redacted`): that text is the redactor's own, not a leak of the body.
+fn besides_placeholders(mut out: &[u8]) -> Vec<&[u8]> {
+    let mut pieces = Vec::new();
+    while let Some(at) = out
+        .windows(REDACTED.len())
+        .position(|window| window == REDACTED)
+    {
+        pieces.push(&out[..at]);
+        out = &out[at + REDACTED.len()..];
+    }
+    pieces.push(out);
+    pieces
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((&len, rest)) = data.split_first() else {
         return;
@@ -82,9 +97,10 @@ fuzz_target!(|data: &[u8]| {
         from = cut;
     }
     out.extend_from_slice(&redactor.finish());
-    let forms = encodings(secret);
-    for form in &forms {
-        assert!(!contains(&out, form), "an encoding of the secret came out");
+    let pieces = besides_placeholders(&out);
+    for form in encodings(secret) {
+        let leaked = pieces.iter().any(|piece| contains(piece, &form));
+        assert!(!leaked, "an encoding of the secret came out");
     }
     assert_eq!(out, whole, "the chunking changed the output");
 });

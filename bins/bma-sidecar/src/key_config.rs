@@ -134,6 +134,14 @@ fn hex32(text: &str) -> Option<[u8; 32]> {
 mod tests {
     use super::*;
 
+    /// An absolute directory on the system the tests run on: `/tmp/keys` names no drive, so it is
+    /// not one on Windows.
+    const FAKE_DIR: &str = if cfg!(windows) {
+        r"C:\tmp\keys"
+    } else {
+        "/tmp/keys"
+    };
+
     fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
             .iter()
@@ -188,7 +196,7 @@ mod tests {
     fn the_fake_starts_only_in_development_or_test() {
         let base = [
             ("KEY_SERVICE", "fake"),
-            ("KEY_SERVICE_FAKE_DIR", "/tmp/keys"),
+            ("KEY_SERVICE_FAKE_DIR", FAKE_DIR),
             ("ENTRY_KEY_IDS", "entry-dev"),
             ("ENTRY_ROOT_PUBLIC_KEY", ROOT),
         ];
@@ -207,7 +215,7 @@ mod tests {
             let mut vars = vars(&base);
             vars.insert("BROKER_ENV".into(), env.into());
             let config = VaultConfig::from_vars(&vars).unwrap().unwrap();
-            assert_eq!(config.service, KeyServiceConfig::Fake("/tmp/keys".into()));
+            assert_eq!(config.service, KeyServiceConfig::Fake(FAKE_DIR.into()));
         }
     }
 
@@ -216,7 +224,7 @@ mod tests {
         for env in [None, Some("development"), Some("test"), Some("production")] {
             let mut vars = vars(&[
                 ("KEY_SERVICE", "fake"),
-                ("KEY_SERVICE_FAKE_DIR", "/tmp/keys"),
+                ("KEY_SERVICE_FAKE_DIR", FAKE_DIR),
                 ("ENTRY_KEY_IDS", "entry-dev"),
                 ("ENTRY_ROOT_PUBLIC_KEY", ROOT),
             ]);
