@@ -57,7 +57,7 @@ jobs:
       # The toolchain pinned in rust-toolchain.toml, with rustfmt and clippy.
       - run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # cargo-deny and gitleaks at the versions pinned in .mise.toml.
+      # cargo-deny, cargo-nextest and gitleaks at the versions pinned in .mise.toml.
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           # mise reads GitHub release metadata; unauthenticated, a shared runner address hits

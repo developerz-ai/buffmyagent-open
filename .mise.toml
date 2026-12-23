@@ -4,6 +4,8 @@
 [tools]
 cargo-deny = "0.22.0"
 gitleaks = "8.30.1"
+# The test runner of bin/test.
+"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.151"
 # The conformance app for bma-tunnel (tests/conformance/app) runs an Ultimate node on Bun.
 bun = "1.5.0"
 # The browser build of bma-vault: `bin/wasm` runs its tests in headless Chrome.

@@ -76,8 +76,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fuzz
-          key: ${{ matrix.target }}
+          # The cache holds the dependencies, the same for every target: one entry, one saver.
+          shared-key: fuzz
+          save-if: ${{ strategy.job-index == 0 }}
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
+      # The inputs earlier nights found (bin/fuzz writes them to work/), so a night goes on from
+      # the coverage of the last one instead of the committed seeds. Saved by a green job only.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/work/${{ matrix.target }}
+          key: fuzz-work-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-work-${{ matrix.target }}-
       - env:
           TARGET: ${{ matrix.target }}
           MINUTES: ${{ inputs.minutes || '20' }}

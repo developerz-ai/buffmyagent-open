@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
-# bin/test: the tests. Arguments go to cargo test:
+# bin/test: the tests, on cargo-nextest: each test in its own process, the test files side by side
+# instead of one after another. Arguments go to `cargo nextest run`:
 #
-#   bin/test                     # every crate
+#   bin/test                     # every crate, then the doc tests (nextest runs none)
 #   bin/test -p bma-types        # one crate
 #   bin/test --test codes        # one test file, in every crate that has it
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . bin/lib.sh
 use_pinned_tools
-need cargo
+need cargo cargo-nextest
+
+if [ "$#" -eq 0 ]; then
+  # Every failure in one run, not the first alone.
+  cargo nextest run --workspace --locked --no-fail-fast
+  exec cargo test --workspace --locked --doc
+fi
 
 # Every crate, unless the arguments name one: cargo ignores -p when --workspace is given.
 scope=--workspace
@@ -17,4 +24,4 @@ for arg in "$@"; do
     -p | -p?* | --package | --package=*) scope= ;;
   esac
 done
-exec cargo test ${scope:+"$scope"} --locked "$@"
+exec cargo nextest run ${scope:+"$scope"} --locked "$@"

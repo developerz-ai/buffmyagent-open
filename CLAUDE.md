@@ -12,7 +12,7 @@ This file is the contract for anyone, person or agent, who changes this reposito
 |---|---|
 | Set up a fresh clone | `bin/setup` |
 | The gate, the same one CI runs | `bin/check` |
-| Tests only | `bin/test` (arguments go to `cargo test`) |
+| Tests only | `bin/test` (arguments go to `cargo nextest run`: `bin/test -p bma-types`, `bin/test --test codes`) |
 | Inner loop | `bin/dev` (type-checks every crate and test, then runs the sidecar with a bearer drawn for the run; `--check` stops after the type-check) |
 | Vectors hash | `bin/vectors --check` |
 | The browser build of the vault | `bin/wasm` (needs Chrome; CI runs it as the `wasm` job) |
@@ -20,11 +20,11 @@ This file is the contract for anyone, person or agent, who changes this reposito
 | Key service smoke test | `bin/keysvc-smoke --fake` (the file-backed fake, no network) or `bin/keysvc-smoke --project <id>` (a real key service; `docs/key-service.md`) |
 | Fuzz | `bin/fuzz [--target <name>] [--minutes <n>]` (pinned nightly and cargo-fuzz; exit 75 when missing) |
 
-`bin/check` runs `cargo fmt --check`, `cargo clippy` with warnings as errors, `cargo deny check`, `cargo test --workspace --locked` and `bin/vectors --check`. Run it before every commit. Exit code 75 means the environment cannot run the gate: run `bin/setup`.
+`bin/check` runs `cargo fmt --check`, `cargo clippy` with warnings as errors, `cargo deny check`, `bin/test` and `bin/vectors --check`. Run it before every commit. Exit code 75 means the environment cannot run the gate: run `bin/setup`.
 
 ## Disk and build cache
 
-A Rust target directory is the biggest thing a checkout owns. The dev and test profiles keep line tables only (`[profile.dev]` in `Cargo.toml`), so a backtrace still names file and line and the directory stays a fraction of a full-debuginfo one.
+A Rust target directory is the biggest thing a checkout owns. The dev and test profiles keep line tables only (`[profile.dev]` in `Cargo.toml`), so a backtrace still names file and line and the directory stays a fraction of a full-debuginfo one. Dependencies are optimized (`opt-level = 2`), because the tests push megabytes through the ciphers.
 
 - One target directory per lane: `export CARGO_TARGET_DIR=$HOME/.cache/bma-target/<lane>`, and `rm -rf` it when the lane ends. Never share one between lanes running at once.
 - `sccache` is optional: `export RUSTC_WRAPPER=sccache` in your shell, never in a committed file, so a contributor without it still builds.
