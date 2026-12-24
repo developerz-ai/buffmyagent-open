@@ -393,6 +393,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.3",
  "hkdf",
+ "icu_properties",
  "p256",
  "sha2 0.11.3",
  "unicode-general-category",
