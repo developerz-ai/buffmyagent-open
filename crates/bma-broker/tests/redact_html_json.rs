@@ -102,3 +102,18 @@ fn every_form_split_at_every_offset_is_scrubbed() {
         }
     }
 }
+
+/// The page and URL forms double what the matcher holds, so they stop at 16 KiB of secrets in
+/// one call. The other forms are looked for whatever the size.
+#[test]
+fn a_very_long_secret_is_looked_for_in_the_plain_forms_only() {
+    use bma_broker::WEB_FORMS_MAX;
+    for (length, as_page) in [(WEB_FORMS_MAX, true), (WEB_FORMS_MAX + 1, false)] {
+        let numbered: String = (0..length).map(|n| format!("{n}&")).collect();
+        let value = &numbered[..length];
+        let needles = needles(value);
+        let page = value.replace('&', "&amp;");
+        assert_eq!(needles.scrub_str(&page).0 == "[redacted]", as_page);
+        assert_eq!(needles.scrub_str(value).0, "[redacted]");
+    }
+}

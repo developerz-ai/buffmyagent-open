@@ -106,7 +106,7 @@ pub use names::{is_internal_name, is_login_text};
 pub use need::{Need, browser_forbidden, target_needs};
 pub use pipe::Pipe;
 pub use profile::{Cidr, Profile};
-pub use redact::{MIN_SECRET, Needles, REDACTED, Redactor, SHORT_SECRET};
+pub use redact::{MIN_SECRET, Needles, REDACTED, Redactor, SHORT_SECRET, WEB_FORMS_MAX};
 pub use redirect::{MAX_REDIRECTS, Next, next_hop};
 pub use scope::{Mode, Scope};
 pub use secret::SecretBytes;

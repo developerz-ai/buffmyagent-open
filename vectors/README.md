@@ -45,7 +45,7 @@ The file is generated elsewhere and copied here unchanged. `canonical-request.sh
 | Path | Whose | Run by |
 |---|---|---|
 | `forms/*.json` | The application's (`packages/domain/src/forms/fixtures`, `form_version: 1`), copied unchanged by `bin/vectors <checkout>` | `crates/bma-vault/tests/form_fixtures.rs`: every field's forced-secret verdict, and each form sealed with its `inject/` rules |
-| `forced-secret.json` | Written here: the types and words of the forced-secret rule, how a name or label splits into words, and cases. The application copies it by hash and runs the same cases against `forms/visibility.ts` | The same test, against `bma_vault::managed::forced` |
+| `forced-secret.json` | Written here, and it is the rule: the types, the words and joined forms, how a name or label splits into words, which labels a form may have, which request headers carry a credential, and cases of each. The verdicts are written by `cargo test -p bma-vault --test form_fixtures -- --ignored`, then `bin/vectors --pin-forms`. The application copies it by hash and runs the same cases against `forms/visibility.ts` | The same test, against `bma_vault::managed::forced` |
 | `inject/<form>.json` | Written here: the rule list of each form fixture, which fields it seals and which stay plain | The same test, and the broker's reader (`bma-resolve`, `tests/form_rules.rs`) |
 | `inject/rejects.json` | Written here: rule lists and entries a page must not build, each with the check that refuses it | `crates/bma-managed/tests/forms.rs` |
 

@@ -128,6 +128,11 @@ async fn the_test_route_runs_one_get_through_a_candidate_and_nothing_else_does()
     let keys: Vec<&String> = answer.as_object().unwrap().keys().collect();
     assert_eq!(keys, ["status", "summary"]);
     assert_eq!(api.requests().len(), 1);
+    // Its id runs once, in a test or an ordinary call.
+    let again = two.b.outcome("/v1/vault/test", &test).await;
+    assert_eq!(again, Err("X_BROKER_REQUEST_REPLAYED".to_owned()));
+    let again = two.b.exec(&test["call"]).await;
+    assert_eq!(again["code"], "X_BROKER_REQUEST_REPLAYED", "{again}");
     // The test left the candidate a candidate: it still opens for no ordinary call.
     let after = two
         .b
