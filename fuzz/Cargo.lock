@@ -231,6 +231,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "bma-approval"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bma-canon",
+ "bma-types",
+ "hmac",
+ "p256",
+ "redb",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "subtle",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "bma-broker"
 version = "0.1.0"
 dependencies = [
@@ -283,6 +301,7 @@ name = "bma-exec"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "bma-approval",
  "bma-broker",
  "bma-canon",
  "bma-resolve",
@@ -1901,6 +1920,15 @@ checksum = "76009fbe0614077fc1a2ce255e3a1881a2e3a3527097d5dc6d8212c585e7e38b"
 dependencies = [
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "redb"
+version = "5.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef6032b210f6fbd634cb44e40f960d25b7b48f93f7e6a7d4b4e30692f5c7717c"
+dependencies = [
+ "libc",
 ]
 
 [[package]]
