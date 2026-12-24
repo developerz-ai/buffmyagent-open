@@ -142,6 +142,7 @@ pub fn context(nonce: &str) -> RequestContext {
         run: Some(RUN.to_owned()),
         nonce: nonce.to_owned(),
         exp: EXP,
+        secrets: Vec::new(),
     }
 }
 

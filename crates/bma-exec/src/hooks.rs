@@ -10,50 +10,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use bma_broker::Refusal;
-use bma_canon::CanonicalRequest;
 use bma_types::{Code, OrgId};
-use bma_vault::managed::SignedGates;
-use serde_json::Value;
 
-use crate::message::{Consent, ExecRequest};
+pub use crate::gate_facts::GateInput;
+use crate::message::ExecRequest;
 use crate::result::ExecResult;
-
-/// What the gate sees: the canonical request the executor built, the sealed tags, the relayed
-/// consent, the approval proof and, for SQL, the statement class.
-pub struct GateInput<'a> {
-    /// The whole request, read only: its id, actor (token kind, client, run), project and
-    /// connection, for a gate that binds an approval to them (`105/05`'s `CallContext`). For the
-    /// `http` and `mcp_http` kinds its `request` (the kind request) has been moved out before the
-    /// gate runs and reads as `null`: the gate reads the call from `canonical` and `body`.
-    pub request: &'a ExecRequest,
-    /// The canonical request of the call about to be sent.
-    pub canonical: &'a CanonicalRequest,
-    /// The sealed item's tags; empty without a secret.
-    pub tags: &'a [String],
-    /// What the client relayed.
-    pub consent: &'a Consent,
-    /// The approval proof, opaque here.
-    pub approval: Option<&'a Value>,
-    /// The SQL class (`read`, `write`, `ddl`, `destructive`, `admin`, `unknown`), for SQL only.
-    /// For a secret under signed gates it is the class by the rules of a write connection,
-    /// whatever mode the row gives (`sql/facts.rs`, `gate_class`).
-    pub sql_class: Option<&'a str>,
-    /// The item list hash of a bulk call (`bma_canon::list_hash`, hex), when the call is one
-    /// item of one (slice 19). A proof that claims to cover a list is refused before the gate.
-    pub list_hash: Option<&'a str>,
-    /// The body about to be sent, decoded: the very buffer the executor sends (`http`,
-    /// `mcp_http`; empty when there is none). `None` for SQL.
-    pub body: Option<&'a [u8]>,
-    /// The gates sealed with the call's managed secret (104/25 step 14), from the opened
-    /// envelope only: nothing in the request sets or clears them. `None` without a secret, for
-    /// a private item, and for a managed one sealed without them. The sidecar's gate enforces
-    /// them; a helper's gate reads its own trust files instead.
-    pub signed_gates: Option<&'a SignedGates>,
-    /// The names of the caller's headers about to be sent, lowercase, never a value (`http`,
-    /// `mcp_http`; empty for SQL). A gate reads them for what a header can change about a call:
-    /// `x-http-method-override` turns a `POST` into a `DELETE` on many servers.
-    pub header_names: &'a [String],
-}
 
 /// What the gate decided when it lets a call pass.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

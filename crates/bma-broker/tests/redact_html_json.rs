@@ -6,8 +6,8 @@
 
 mod spellings;
 
-use bma_broker::{Needles, Redactor, SecretBytes};
-use spellings::{GO, GSON, LINE_SEPARATORS, all, escaped, html_safe};
+use bma_broker::{Needles, Redactor, SecretBytes, WEB_FORMS_MAX};
+use spellings::{GO, GSON, LINE_SEPARATORS, all, escaped, html_safe, web};
 
 const VALUES: &[&str] = &[
     // A base64 token: its padding is what Gson escapes.
@@ -36,6 +36,26 @@ fn a_secret_in_each_html_safe_json_spelling_is_scrubbed() {
                     "{name} upper={upper} {value:?}"
                 );
             }
+        }
+    }
+}
+
+/// A page, a query string or a form field a framework wrote the value into.
+#[test]
+fn a_secret_in_a_page_or_a_url_is_scrubbed() {
+    for value in [
+        "blue & green horse!",
+        "a'b\"c`d=e/f+g h~i*(j)",
+        "é<x>&amp; y",
+    ] {
+        let needles = needles(value);
+        for (name, echoed) in web(value) {
+            let page = format!("<p title=\"x\">{echoed}</p>");
+            assert_eq!(
+                needles.scrub_str(&page).0,
+                "<p title=\"x\">[redacted]</p>",
+                "{name}: {echoed}"
+            );
         }
     }
 }
@@ -80,5 +100,34 @@ fn every_form_split_at_every_offset_is_scrubbed() {
                 );
             }
         }
+    }
+}
+
+/// The page and URL forms double what the matcher holds, so they stop at 16 KiB of secrets in
+/// one call. The other forms are looked for whatever the size.
+#[test]
+fn a_very_long_secret_is_looked_for_in_the_plain_forms_only() {
+    for (length, as_page) in [(WEB_FORMS_MAX, true), (WEB_FORMS_MAX + 1, false)] {
+        let numbered: String = (0..length).map(|n| format!("{n}&")).collect();
+        let value = &numbered[..length];
+        let needles = needles(value);
+        let page = value.replace('&', "&amp;");
+        assert_eq!(needles.scrub_str(&page).0 == "[redacted]", as_page);
+        assert_eq!(needles.scrub_str(value).0, "[redacted]");
+    }
+}
+
+/// The limit is of secret bytes: plain text a rule writes beside a secret does not count, and a
+/// page that shows the whole of it shows no secret.
+#[test]
+fn plain_text_beside_a_secret_leaves_every_spelling_looked_for() {
+    let secret = "made&up<words>0001";
+    let rendered = format!("{}{secret}", "plain ".repeat(WEB_FORMS_MAX / 6));
+    let value = SecretBytes::new(secret.as_bytes().to_vec());
+    let (needles, _) = Needles::build(&[&value], &[rendered.as_bytes()]).unwrap();
+    for echoed in ["made&amp;up&lt;words&gt;0001", "made%26up%3Cwords%3E0001"] {
+        assert_eq!(needles.scrub_str(echoed).0, "[redacted]");
+        let page = format!("{}{echoed}", "plain ".repeat(WEB_FORMS_MAX / 6));
+        assert!(!needles.scrub_str(&page).0.contains(echoed));
     }
 }

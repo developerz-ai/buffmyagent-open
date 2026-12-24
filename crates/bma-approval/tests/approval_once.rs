@@ -5,9 +5,12 @@
 
 mod support;
 
+use std::collections::BTreeMap;
+
 use bma_approval::consumed::Consumed;
 use bma_approval::sealed::Opened;
 use bma_approval::{Gate, GateSet, Reason, Refusal, Tier, Verdict};
+use bma_canon::{CanonicalRequest, SecretRole, SecretUse};
 use support::{
     Approver, EXP, NOW, call, ledger, payment_facts, pins, post, post_with, request_proof,
 };
@@ -91,6 +94,44 @@ fn one_body_byte_changed_is_a_hash_mismatch() {
         gate(&ana).check(&call(&sent, &facts, Some(&forged)), &ledger, NOW),
         Err(Refusal::approval(Reason::BadSignature))
     );
+}
+
+#[test]
+fn another_plain_value_or_item_version_is_a_hash_mismatch() {
+    // What a sealed form's rules write, and the version they are read from: the request itself
+    // (URL, headers, body) is the same.
+    let ana = Approver::new(1, "ana");
+    let request = |version: u64, tenant: &str| {
+        let mut request = post(b"{\"amount\":5000}");
+        let item = "0192f0c0-5555-7000-8000-000000000005".to_owned();
+        request.secrets = vec![SecretUse {
+            fields: Some(BTreeMap::from([("tenant".to_owned(), tenant.to_owned())])),
+            ..SecretUse::new(SecretRole::Connection, item, version)
+        }];
+        request
+    };
+    let approved = request(1, "tenant-a");
+    let proof = request_proof(
+        &approved,
+        vec![ana.p256(&approved.canonical_bytes().unwrap())],
+    );
+    assert!(
+        proof
+            .canonical
+            .contains(r#""fields":{"tenant":"tenant-a"}"#)
+    );
+    let facts = payment_facts();
+    let (ledger, _) = ledger("once-field");
+    let check =
+        |sent: &CanonicalRequest| gate(&ana).check(&call(sent, &facts, Some(&proof)), &ledger, NOW);
+    for sent in [
+        request(1, "tenant-b"),
+        request(2, "tenant-a"),
+        post(b"{\"amount\":5000}"),
+    ] {
+        assert_eq!(check(&sent), Err(Refusal::approval(Reason::HashMismatch)));
+    }
+    assert!(check(&approved).is_ok());
 }
 
 #[test]

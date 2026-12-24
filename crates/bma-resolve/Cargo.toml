@@ -14,7 +14,8 @@ publish.workspace = true
 [dependencies]
 bma-broker = { path = "../bma-broker" }
 bma-types = { workspace = true }
-bma-vault = { path = "../bma-vault" }
+# The vault's browser page bindings are the page's, not the resolver's.
+bma-vault = { path = "../bma-vault", default-features = false }
 # The 1Password service account token's payload is base64url: its sign-in host is checked.
 base64 = { workspace = true }
 # The `bws` JSON: only ids, names and the one field asked for are kept.

@@ -1,0 +1,36 @@
+{
+  "form_version": 1,
+  "fields": [
+    {
+      "name": "address",
+      "label": "Email address",
+      "type": "email",
+      "required": true,
+      "visibility": "agent",
+      "pattern": "^[^@\\s]{1,64}@[^@\\s]{1,255}$"
+    },
+    {
+      "name": "imap_host",
+      "label": "IMAP server",
+      "type": "host",
+      "required": true,
+      "visibility": "agent"
+    },
+    {
+      "name": "app_password",
+      "label": "App password",
+      "type": "password",
+      "required": true,
+      "visibility": "secret",
+      "help": "An app password made for this connection, not your account password.",
+      "inject": { "kind": "basic_auth" }
+    },
+    {
+      "name": "signing_key",
+      "label": "Signing key",
+      "type": "key_file",
+      "required": false,
+      "visibility": "secret"
+    }
+  ]
+}

@@ -58,9 +58,83 @@ pub fn escaped(value: &[u8]) -> Vec<Vec<u8>> {
     forms
 }
 
+/// What a web framework writes when it echoes `value` in a page (`&`, `<` and `>` first, then the
+/// quotes) or in a URL or a form field (what each encoder keeps, and what a space becomes).
+pub fn web(value: &str) -> Vec<(&'static str, String)> {
+    let html = |rest: &[(char, &str)]| {
+        let mut out = value
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        for (from, to) in rest {
+            out = out.replace(*from, to);
+        }
+        out
+    };
+    let url = |kept: &str, space: &str, upper: bool| {
+        let each = |byte: u8| match byte {
+            b' ' => space.to_owned(),
+            _ if byte.is_ascii_alphanumeric() || kept.contains(char::from(byte)) => {
+                char::from(byte).to_string()
+            }
+            _ if upper => format!("%{byte:02X}"),
+            _ => format!("%{byte:02x}"),
+        };
+        value.bytes().map(each).collect::<String>()
+    };
+    vec![
+        ("html text", html(&[])),
+        (
+            "html attribute",
+            value.replace('&', "&amp;").replace('"', "&quot;"),
+        ),
+        ("php 7", html(&[('"', "&quot;")])),
+        ("rails", html(&[('"', "&quot;"), ('\'', "&#39;")])),
+        ("python", html(&[('"', "&quot;"), ('\'', "&#x27;")])),
+        ("php 8.1", html(&[('"', "&quot;"), ('\'', "&#039;")])),
+        ("xml", html(&[('"', "&quot;"), ('\'', "&apos;")])),
+        ("go", html(&[('"', "&#34;"), ('\'', "&#39;")])),
+        (
+            "go template",
+            html(&[('+', "&#43;"), ('"', "&#34;"), ('\'', "&#39;")]),
+        ),
+        (
+            "handlebars",
+            html(&[
+                ('=', "&#x3D;"),
+                ('"', "&quot;"),
+                ('\'', "&#x27;"),
+                ('`', "&#x60;"),
+            ]),
+        ),
+        (
+            "mustache",
+            html(&[
+                ('=', "&#x3D;"),
+                ('/', "&#x2F;"),
+                ('"', "&quot;"),
+                ('\'', "&#39;"),
+                ('`', "&#x60;"),
+            ]),
+        ),
+        (
+            "owasp",
+            html(&[('/', "&#x2F;"), ('"', "&quot;"), ('\'', "&#x27;")]),
+        ),
+        ("encodeURIComponent", url("-_.!~*'()", "%20", true)),
+        ("encodeURI", url("-_.!~*'();/?:@&=+$,#", "%20", true)),
+        ("go PathEscape", url("-_.~$&+=:@", "%20", true)),
+        ("python quote", url("-_.~/", "%20", true)),
+        ("URLSearchParams", url("*-._", "+", true)),
+        ("quote_plus", url("-_.~", "+", true)),
+        ("php urlencode", url("-_.", "+", true)),
+        (".net", url("-_.!*()", "+", false)),
+    ]
+}
+
 /// Every form the redactor is documented to find: the plain encodings (raw, base64 and
-/// base64url with and without padding, hex in both cases, percent-encoded where reserved) and
-/// [`escaped`].
+/// base64url with and without padding, hex in both cases, percent-encoded where reserved),
+/// [`escaped`] and, for text, [`web`].
 pub fn all(value: &[u8]) -> Vec<Vec<u8>> {
     use base64::Engine;
     use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
@@ -90,6 +164,9 @@ pub fn all(value: &[u8]) -> Vec<Vec<u8>> {
         reserved(true),
     ];
     forms.extend(escaped(value));
+    if let Ok(text) = std::str::from_utf8(value) {
+        forms.extend(web(text).into_iter().map(|(_, form)| form.into_bytes()));
+    }
     forms.sort();
     forms.dedup();
     forms

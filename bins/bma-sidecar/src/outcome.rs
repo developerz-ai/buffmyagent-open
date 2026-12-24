@@ -9,6 +9,7 @@ use axum::extract::State;
 use axum::response::Response;
 use bma_broker::Refusal;
 use bma_exec::message::Dialect;
+use bma_exec::result::ResultMeta;
 use bma_exec::{Status, sql};
 use bma_types::Code;
 use http::StatusCode;
@@ -20,7 +21,7 @@ use crate::metrics::OK;
 use crate::routes::{counted, parse};
 
 /// The answer of a route that returns a value or a refusal: `status` as in `ExecResult`, then
-/// `result` when `ok`, else `code` and `cause`.
+/// `result` when `ok`, else `code`, `cause` and `meta`.
 #[derive(Serialize)]
 pub struct Outcome {
     /// `ok`, `refused` or `error`.
@@ -31,6 +32,9 @@ pub struct Outcome {
     pub cause: Option<String>,
     /// The value, when `ok`.
     pub result: Option<Value>,
+    /// Facts about a refusal the caller acts on. Absent when there is none.
+    #[serde(skip_serializing_if = "ResultMeta::is_empty")]
+    pub meta: ResultMeta,
 }
 
 pub(crate) fn outcome(
@@ -46,10 +50,12 @@ pub(crate) fn outcome(
             code: None,
             cause: None,
             result: Some(result),
+            meta: ResultMeta::default(),
         },
         Err(refusal) => Outcome {
             status: Status::of(refusal.code),
             code: Some(refusal.code),
+            meta: ResultMeta::of(&refusal),
             cause: refusal.cause,
             result: None,
         },

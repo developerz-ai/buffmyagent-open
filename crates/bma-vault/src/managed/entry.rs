@@ -10,6 +10,11 @@
 //! `{"ctx":"bma-managed/v1/entry","key_id":…,"org":…,"secret":…,"version":…}`. `key_id` is the
 //! entry key's id, not the data key's `dk_id`.
 //!
+//! An entry made from a setup link (slice 27, point 11) adds `"link"`, the link's single-use
+//! id, and `"request"`, the setup request's id or null, to `info` ([`EntryLink`]). Such an entry
+//! is bound to the request it answers: forwarded with another request or link id it does not
+//! open, and the sidecar takes one entry per link.
+//!
 //! The entry private key rests as `entry/<key id>`, wrapped by the root with the additional data
 //! [`entry_key_aad`]; once unwrapped it is a [`crate::hpke::KeyPair::from_secret_bytes`].
 
@@ -38,6 +43,15 @@ pub struct EntryInfo {
     pub key_id: String,
 }
 
+/// The setup link an entry came from: part of its `info`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntryLink {
+    /// The link's single-use id.
+    pub link: String,
+    /// The setup request the link belongs to, or `None` (a renewal, a field asked again).
+    pub request: Option<String>,
+}
+
 impl EntryInfo {
     /// The HPKE `info` bytes.
     ///
@@ -46,12 +60,25 @@ impl EntryInfo {
     /// `X_SECRET_VALUE_INVALID` for a version outside 1 to 2^53 - 1 or a key id that is not a
     /// segment.
     pub fn to_bytes(&self) -> Result<Vec<u8>, Code> {
+        self.to_bytes_from(None)
+    }
+
+    /// The HPKE `info` bytes of an entry that came from `link`; [`Self::to_bytes`] without one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::to_bytes`], and for a link or request id that is not a segment.
+    pub fn to_bytes_from(&self, link: Option<&EntryLink>) -> Result<Vec<u8>, Code> {
         segment(&self.key_id)?;
-        let tree = self.address.members(vec![
-            ("ctx", text(ENTRY_CTX)),
-            ("key_id", text(&self.key_id)),
-        ])?;
-        canonical(&tree, Code::SecretValueInvalid)
+        let mut all = vec![("ctx", text(ENTRY_CTX)), ("key_id", text(&self.key_id))];
+        if let Some(from) = link {
+            let request = match &from.request {
+                Some(id) => text(segment(id)?),
+                None => bma_canon::Json::Null,
+            };
+            all.extend([("link", text(segment(&from.link)?)), ("request", request)]);
+        }
+        canonical(&self.address.members(all)?, Code::SecretValueInvalid)
     }
 }
 
@@ -85,6 +112,27 @@ pub fn seal_entry(
     seal_entry_with_ephemeral(entry, info, plain, &ephemeral)
 }
 
+/// [`seal_entry`] for an entry that came from a setup link: `link` enters the `info`.
+///
+/// # Errors
+///
+/// As [`seal_entry`].
+pub fn seal_linked_entry(
+    entry: &EntryPublic,
+    (info, link): (&EntryInfo, Option<&EntryLink>),
+    plain: &ManagedPlain,
+    ephemeral: &KeyPair,
+) -> Result<Vec<u8>, Code> {
+    if info.key_id != entry.key_id() {
+        return Err(Code::SecretEntryKeyStale);
+    }
+    let text = plain::encode(plain)?;
+    let info = info.to_bytes_from(link)?;
+    let (enc, sealed) =
+        hpke::seal_with_ephemeral(entry.public_key(), &info, &[], &text, ephemeral)?;
+    Ok([&[FORMAT_MANAGED, SUITE_V1][..], &enc, &sealed].concat())
+}
+
 /// [`seal_entry`] with a given ephemeral key: for known-answer vectors only.
 ///
 /// # Errors
@@ -96,13 +144,7 @@ pub fn seal_entry_with_ephemeral(
     plain: &ManagedPlain,
     ephemeral: &KeyPair,
 ) -> Result<Vec<u8>, Code> {
-    if info.key_id != entry.key_id() {
-        return Err(Code::SecretEntryKeyStale);
-    }
-    let text = plain::encode(plain)?;
-    let (enc, sealed) =
-        hpke::seal_with_ephemeral(entry.public_key(), &info.to_bytes()?, &[], &text, ephemeral)?;
-    Ok([&[FORMAT_MANAGED, SUITE_V1][..], &enc, &sealed].concat())
+    seal_linked_entry(entry, (info, None), plain, ephemeral)
 }
 
 /// Opens an entry with the entry key named by `info.key_id`, for the address the app forwarded.
@@ -117,6 +159,20 @@ pub fn open_entry(
     info: &EntryInfo,
     bytes: &[u8],
 ) -> Result<ManagedPlain, Code> {
+    open_linked_entry(receiver, (info, None), bytes)
+}
+
+/// [`open_entry`] for an entry the app forwarded with a setup link: it opens only if it was
+/// sealed for exactly that link and request.
+///
+/// # Errors
+///
+/// As [`open_entry`]; `X_SECRET_DECRYPT_FAILED` for another link or request, or none.
+pub fn open_linked_entry(
+    receiver: &dyn Decapsulator,
+    (info, link): (&EntryInfo, Option<&EntryLink>),
+    bytes: &[u8],
+) -> Result<ManagedPlain, Code> {
     let rest = match bytes {
         [FORMAT_MANAGED, SUITE_V1, rest @ ..] => rest,
         [_, _, ..] => return Err(Code::SecretFormatUnsupported),
@@ -129,7 +185,9 @@ pub fn open_entry(
         return Err(Code::SecretDecryptFailed);
     }
     let enc: &PublicKeyBytes = enc;
-    let info = info.to_bytes().map_err(|_| Code::SecretDecryptFailed)?;
+    let info = info
+        .to_bytes_from(link)
+        .map_err(|_| Code::SecretDecryptFailed)?;
     let text = hpke::open(receiver, enc, &info, &[], sealed)?;
     plain::decode(&text)
 }

@@ -118,7 +118,7 @@ pub async fn run(
                 return Err(Refusal::from(Code::SecretFormatUnsupported)
                     .with_cause("oauth token set outside custody"));
             }
-            placeholder_ref::check(placeholder.as_ref(), &resolved.inject)?;
+            placeholder_ref::check(placeholder.as_ref(), resolved)?;
         } else if placeholder.is_some() {
             return Err(Code::SecretReferenceInvalid.into());
         }
@@ -134,11 +134,7 @@ pub async fn run(
     };
     let started = Instant::now();
     let hash = Some(prepared.request_hash.clone());
-    // Slice 20: resolved after the target's binding admitted the URL, as for `http`.
-    let login = match egress::login(exec, request).await {
-        Ok(login) => login,
-        Err(refusal) => return output::refused(request, &refusal, hash),
-    };
+    let login = prepared.login.take();
     let hop = match egress::hop(request, login.as_ref()) {
         Ok(hop) => hop,
         Err(refusal) => return output::refused(request, &refusal, hash),

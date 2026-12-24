@@ -95,6 +95,7 @@ pub(crate) async fn post(
                 credential,
                 // Pinned: a redirect is never re-sent anywhere.
                 approval: true,
+                plan: None,
                 gate_matched: false,
                 limits,
                 session_tainted: false,

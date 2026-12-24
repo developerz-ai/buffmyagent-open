@@ -72,6 +72,7 @@ fn gated_on(
         run: None,
         nonce: request.nonce.clone(),
         exp: request.exp,
+        secrets: Vec::new(),
     };
     let canonical = http_request(&context, method, url, &[], b"{}").unwrap();
     let input = GateInput {

@@ -88,11 +88,16 @@ impl ManagedKeys for ManagedVault {
             secret: item.address.item,
             version: item.address.version,
         };
-        let plain = self.open_plain(&address, &item.ciphertext, false)?;
-        Ok(Opened {
-            signed_gates: plain.signed_gates.clone(),
-            extension_keys_sha256: plain.extension_keys_sha256.clone(),
-            plain: plain.into_item_plain(),
-        })
+        self.open_plain(&address, &item.ciphertext, false)
+            .map(opened)
+    }
+}
+
+/// An opened plaintext as the resolver takes it.
+pub(crate) fn opened(plain: ManagedPlain) -> Opened {
+    Opened {
+        signed_gates: plain.signed_gates.clone(),
+        extension_keys_sha256: plain.extension_keys_sha256.clone(),
+        plain: plain.into_item_plain(),
     }
 }

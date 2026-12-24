@@ -84,3 +84,24 @@ pub fn inline_body(result: &Value) -> Vec<u8> {
         .and_then(|text| URL_SAFE_NO_PAD.decode(text).ok())
         .unwrap_or_default()
 }
+
+const DOC: &str = include_str!("../../../proto/sidecar.v1.openapi.json");
+
+/// The operations of `proto/sidecar.v1.openapi.json`, read from the file: `(METHOD, path)`.
+///
+/// # Panics
+///
+/// When the file is not an OpenAPI document.
+#[must_use]
+pub fn documented() -> Vec<(String, String)> {
+    let doc: Value = serde_json::from_str(DOC).expect("JSON");
+    let mut found = Vec::new();
+    for (path, item) in doc["paths"].as_object().expect("an object") {
+        for method in item.as_object().expect("an object").keys() {
+            found.push((method.to_uppercase(), path.clone()));
+        }
+    }
+    // Destroying last, so every other route meets the secret alive.
+    found.sort_by_key(|(_, path)| path == "/v1/vault/destroy");
+    found
+}

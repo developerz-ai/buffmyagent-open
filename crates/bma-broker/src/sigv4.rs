@@ -14,8 +14,8 @@ use zeroize::Zeroizing;
 /// The largest body whose SHA-256 goes into the signature. Above it the payload is unsigned.
 pub const MAX_SIGNED_PAYLOAD: usize = 16 * 1024 * 1024;
 
-const ALGORITHM: &str = "AWS4-HMAC-SHA256";
-const UNSIGNED: &str = "UNSIGNED-PAYLOAD";
+pub(crate) const ALGORITHM: &str = "AWS4-HMAC-SHA256";
+pub(crate) const UNSIGNED: &str = "UNSIGNED-PAYLOAD";
 /// Header names this module writes. A caller header with one of these names is refused.
 const RESERVED: [&str; 5] = ["host", "authorization", "x-amz-date", X_SHA, X_TOKEN];
 const X_SHA: &str = "x-amz-content-sha256";
@@ -163,7 +163,7 @@ pub fn sign_parts(
     })
 }
 
-fn hmac(key: &[u8], data: &[u8]) -> Result<Zeroizing<[u8; 32]>, Code> {
+pub(crate) fn hmac(key: &[u8], data: &[u8]) -> Result<Zeroizing<[u8; 32]>, Code> {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key)
         .map_err(|_| Code::SecretFormatUnsupported)?;
     mac.update(data);
@@ -173,7 +173,7 @@ fn hmac(key: &[u8], data: &[u8]) -> Result<Zeroizing<[u8; 32]>, Code> {
 }
 
 /// `YYYYMMDDTHHMMSSZ` and `YYYYMMDD` from Unix seconds, in UTC.
-fn timestamp(seconds: u64) -> (String, String) {
+pub(crate) fn timestamp(seconds: u64) -> (String, String) {
     let days = seconds / 86_400;
     let rest = seconds % 86_400;
     // Howard Hinnant's civil_from_days, for days since 1970-01-01 (never negative here).
@@ -261,7 +261,7 @@ fn canonical_query(query: &str) -> String {
 }
 
 /// Percent-encodes every byte outside `A-Z a-z 0-9 - _ . ~`, with uppercase hex.
-fn encode(bytes: &[u8]) -> String {
+pub(crate) fn encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {

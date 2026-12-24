@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# bin/build-wasm: the browser core (crates/bma-core-wasm, plan 104 slice 23) as the extension
+# ships it: one .wasm and its JavaScript glue, both hashed. The extension package pins the
+# printed SHA-256 of the .wasm.
+#
+#   bin/build-wasm                  # build into target/bma-core-wasm/ and print both hashes
+#   bin/build-wasm --check-repro    # build twice, in two clean target directories, and fail
+#                                   # unless both builds give the same bytes
+#
+# Reproducible by construction: locked dependencies, the release profile (one codegen unit, thin
+# LTO; symbols are left for wasm-bindgen to read the features and stripped by wasm-opt), paths
+# remapped out of the binary, a fixed SOURCE_DATE_EPOCH, no
+# compiler cache, wasm-bindgen of the exact version Cargo.lock pins, then `wasm-opt -Oz`. No
+# wasm-bindgen snippet is allowed: the glue loads nothing at run time but the .wasm beside it.
+#
+# Needs wasm-bindgen (the CLI, at the version of the wasm-bindgen crate in Cargo.lock) and
+# wasm-opt (binaryen), both pinned in .mise.toml: run bin/setup.
+#
+# Exit codes: 0 built (and reproducible), 1 a build failed or two builds differ, 2 usage, 75 the
+# environment cannot run it (a tool missing or at another version).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+
+usage() {
+  echo 'usage: bin/build-wasm [--check-repro]' >&2
+  exit 2
+}
+
+repro=0
+case "${1:-}" in
+  '') ;;
+  --check-repro) repro=1 ;;
+  *) usage ;;
+esac
+[ "$#" -le 1 ] || usage
+
+use_pinned_tools
+need cargo rustup wasm-bindgen wasm-opt
+
+pinned="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)"
+have="$(wasm-bindgen --version | awk '{ print $2 }')"
+[ "$have" = "$pinned" ] \
+  || unavailable "wasm-bindgen $have is on PATH, Cargo.lock pins $pinned: run bin/setup (or: cargo install wasm-bindgen-cli --version $pinned --locked)"
+rustup target add wasm32-unknown-unknown >/dev/null
+
+ROOT="$(pwd)"
+OUT="$ROOT/target/bma-core-wasm"
+NAME=bma_core
+
+# One build into $2, from target directory $1. Prints nothing on success.
+build() {
+  local target_dir="$1" out="$2"
+  rm -rf "$out"
+  mkdir -p "$out"
+  env -u RUSTC_WRAPPER \
+    CARGO_TARGET_DIR="$target_dir" \
+    CARGO_INCREMENTAL=0 \
+    CARGO_PROFILE_RELEASE_STRIP=none \
+    CARGO_PROFILE_RELEASE_DEBUG=0 \
+    SOURCE_DATE_EPOCH=1700000000 \
+    RUSTFLAGS="--remap-path-prefix=$ROOT=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$HOME=/home" \
+    cargo build --quiet --locked --release --target wasm32-unknown-unknown -p bma-core-wasm
+  wasm-bindgen --target web --no-typescript --out-name "$NAME" --out-dir "$out" \
+    "$target_dir/wasm32-unknown-unknown/release/bma_core_wasm.wasm"
+  if [ -e "$out/snippets" ]; then
+    echo 'build-wasm: the glue has snippets: no JavaScript may be loaded at run time' >&2
+    return 1
+  fi
+  # The features rustc enables for wasm32 by default; nothing newer.
+  wasm-opt -Oz --strip-debug --strip-producers --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext \
+    --enable-mutable-globals --enable-reference-types --enable-multivalue \
+    -o "$out/${NAME}_bg.opt.wasm" "$out/${NAME}_bg.wasm"
+  mv "$out/${NAME}_bg.opt.wasm" "$out/${NAME}_bg.wasm"
+}
+
+hashes() {
+  printf '%s  %s\n' "$(sha256_of "$1/${NAME}_bg.wasm")" "${NAME}_bg.wasm"
+  printf '%s  %s\n' "$(sha256_of "$1/${NAME}.js")" "${NAME}.js"
+}
+
+if [ "$repro" -eq 0 ]; then
+  build "${CARGO_TARGET_DIR:-$ROOT/target}" "$OUT" || exit 1
+  hashes "$OUT" | tee "$OUT/SHA256SUMS"
+  echo "build-wasm: the extension pins sha256 $(sha256_of "$OUT/${NAME}_bg.wasm") (target/bma-core-wasm/)"
+  exit 0
+fi
+
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+echo '→ build 1 of 2 (clean target directory)'
+build "$scratch/t1" "$scratch/o1" || exit 1
+echo '→ build 2 of 2 (another clean target directory)'
+build "$scratch/t2" "$scratch/o2" || exit 1
+first="$(hashes "$scratch/o1")"
+second="$(hashes "$scratch/o2")"
+if [ "$first" != "$second" ]; then
+  echo 'build-wasm: two builds of one commit differ' >&2
+  printf 'build 1:\n%s\nbuild 2:\n%s\n' "$first" "$second" >&2
+  exit 1
+fi
+rm -rf "$OUT"
+mkdir -p "$(dirname "$OUT")"
+cp -R "$scratch/o1" "$OUT"
+printf '%s\n' "$first" | tee "$OUT/SHA256SUMS"
+echo "✓ build-wasm: two builds, one hash: sha256 $(sha256_of "$OUT/${NAME}_bg.wasm")"

@@ -1,4 +1,6 @@
-//! `ManagedPlain`: what an entry and an envelope hold, the JCS of
+//! `ManagedPlain`: what an entry and an envelope hold, the JCS of one of two shapes.
+//!
+//! One value (slice 25):
 //!
 //! ```text
 //! { "binding": {…}, "entered_at": 1893456000, "entered_by": "<user uuid>",
@@ -6,32 +8,37 @@
 //!   "signed_gates": null | {…}, "tags": ["prod"], "value": "<base64url>" }
 //! ```
 //!
-//! `binding`, `inject` and `tags` are written and read by the private vault's item codec (one
-//! spelling, one set of rules for both vaults): the codec sees them beside a stand-in value, and
-//! the real value never passes through it. Slice 27 adds `fields` beside `value` as another
-//! [`ManagedContent`].
+//! A sealed credential form (slice 27): `fields`, `form`, `inject` as a rule list and `request`
+//! in place of `value` and the single `inject` ([`super::fields`], [`super::inject_rules`]).
+//!
+//! ```text
+//! { "binding": {…}, "entered_at": …, "entered_by": …, "entry_nonce": …,
+//!   "extension_keys_sha256": […], "fields": { "<name>": "<base64url>" },
+//!   "form": [ { "label": …, "name": …, "type": … } ], "inject": [ rule ],
+//!   "request": null | "<id>", "signed_gates": null | {…}, "tags": […] }
+//! ```
+//!
+//! A text is one shape or the other by its member set (`plain_codec`). A single value sealed
+//! before slice 27 reads as it always did.
 
 use std::fmt;
 
-use bma_canon::{Json, canonicalize_into};
+use bma_canon::Json;
 use bma_types::Code;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use super::fields::{self, SealedFields};
 use super::gates::SignedGates;
-use super::json::{
-    canonical, integer, is_sha256_hex, is_sorted_set, members, number, object, parse, string,
-    strings, text, texts,
-};
+use super::json::{canonical, is_sha256_hex, is_sorted_set, parse};
 use super::names::segment;
 use crate::format::MAX_INTEGER;
 use crate::plain::{Content, Injection, ItemBinding, ItemPlain, SecretValue};
-use crate::plain_json::scrub;
 use crate::random::{Random, array};
-use crate::{b64, plain_json, plain_read};
+use crate::{b64, plain_json};
 
-/// Room for the largest plaintext, so the text never grows and leaves a copy in freed memory.
-const PLAIN_CAPACITY: usize = 192 * 1024;
+pub(crate) use super::plain_codec::{decode, encode};
+
 /// The fewest characters of an entry nonce: 16 bytes in base64url.
 pub const MIN_NONCE_LEN: usize = 22;
 /// The most extension keys.
@@ -40,34 +47,25 @@ pub const MAX_EXTENSION_KEYS: usize = 16;
 /// the seal and the release read. `production` is the tag the built-in deploy gate keys on
 /// (`bma-approval`), so it is guarded beside `prod`.
 pub const NO_RELEASE_TAGS: [&str; 4] = ["prod", "production", "payments", "deploy"];
-/// The item codec's stand-in for the value: four zero bytes.
-const STAND_IN: &str = "AAAAAA";
-const MEMBERS: [&str; 9] = [
-    "binding",
-    "entered_at",
-    "entered_by",
-    "entry_nonce",
-    "extension_keys_sha256",
-    "inject",
-    "signed_gates",
-    "tags",
-    "value",
-];
 
-/// What is sealed. One value now; slice 27 adds named fields.
+/// What is sealed.
 pub enum ManagedContent {
-    /// One secret value, `value` in JCS.
+    /// One secret value, `value` in JCS, attached by [`ManagedPlain::inject`].
     Value(SecretValue),
+    /// The sealed fields of a credential form, with the rules that place them. The plaintext's
+    /// `inject` is then [`Injection::Rules`].
+    Fields(SealedFields),
 }
 
 /// The plaintext of an entry and of an envelope. Holds a secret: zeroized on drop, no `Clone`,
 /// and `Debug` leaves the value out.
 pub struct ManagedPlain {
-    /// The value.
+    /// The value, or the fields.
     pub content: ManagedContent,
     /// Where it may go. The executor enforces this copy, not the AAD's.
     pub binding: ItemBinding,
-    /// How it is attached.
+    /// How a single value is attached; [`Injection::Rules`] for a sealed form, whose rules are
+    /// in its content.
     pub inject: Injection,
     /// `prod`, `production`, `payments`, `deploy` and free tags.
     pub tags: Vec<String>,
@@ -103,14 +101,27 @@ impl ManagedPlain {
     /// `entered_by` and `entered_at`. The value moves; nothing is copied.
     #[must_use]
     pub fn into_item_plain(self) -> ItemPlain {
-        let ManagedContent::Value(value) = self.content;
+        let content = match self.content {
+            ManagedContent::Value(value) => Content::Value(value),
+            ManagedContent::Fields(fields) => Content::Fields(fields),
+        };
         ItemPlain {
-            content: Content::Value(value),
+            content,
             binding: self.binding,
             inject: self.inject,
             tags: self.tags,
             created_by: self.entered_by,
             created_at: self.entered_at,
+        }
+    }
+
+    /// The setup request a sealed form answers; `None` for a single value and for a form
+    /// entered without one.
+    #[must_use]
+    pub fn request(&self) -> Option<&str> {
+        match &self.content {
+            ManagedContent::Value(_) => None,
+            ManagedContent::Fields(fields) => fields.request.as_deref(),
         }
     }
 }
@@ -128,35 +139,45 @@ pub fn new_entry_nonce(random: &mut dyn Random) -> Result<String, Code> {
 /// The sealed field names, sorted: `["value"]` for one value.
 #[must_use]
 pub fn field_names(plain: &ManagedPlain) -> Vec<String> {
-    match plain.content {
+    match &plain.content {
         ManagedContent::Value(_) => vec!["value".to_owned()],
+        ManagedContent::Fields(fields) => fields.names(),
     }
 }
 
-/// SHA-256 of the JCS of `inject`, as sealed.
+/// SHA-256 of the JCS of `inject`, as sealed: the one injection of a value, the rule list of a
+/// form.
 ///
 /// # Errors
 ///
 /// `X_SECRET_VALUE_INVALID` when the item rules refuse a field.
 pub fn inject_sha256(plain: &ManagedPlain) -> Result<[u8; 32], Code> {
+    if let ManagedContent::Fields(fields) = &plain.content {
+        return fields.rules.sha256();
+    }
     let parts = item_parts(plain)?;
     let inject = member(&parts, "inject").ok_or(Code::SecretValueInvalid)?;
     Ok(Sha256::digest(canonical(inject, Code::SecretValueInvalid)?).into())
 }
 
-fn member<'a>(json: &'a Json, name: &str) -> Option<&'a Json> {
+pub(crate) fn member<'a>(json: &'a Json, name: &str) -> Option<&'a Json> {
     let Json::Object(found) = json else {
         return None;
     };
     found.iter().find(|(key, _)| key == name).map(|(_, v)| v)
 }
 
-/// The item codec's tree of the shared parts, beside a stand-in value: checks every item rule.
-fn item_parts(plain: &ManagedPlain) -> Result<Json, Code> {
+/// The item codec's tree of the shared parts, beside a stand-in value (and, for a form, a
+/// stand-in injection): checks every item rule.
+pub(crate) fn item_parts(plain: &ManagedPlain) -> Result<Json, Code> {
+    let inject = match plain.content {
+        ManagedContent::Value(_) => plain.inject.clone(),
+        ManagedContent::Fields(_) => Injection::Bearer,
+    };
     let stand_in = ItemPlain {
         content: Content::Value(SecretValue::new(Zeroizing::new(vec![0; 4]))?),
         binding: plain.binding.clone(),
-        inject: plain.inject.clone(),
+        inject,
         tags: plain.tags.clone(),
         created_by: plain.entered_by.clone(),
         created_at: plain.entered_at,
@@ -171,7 +192,15 @@ pub(crate) fn check(plain: &ManagedPlain) -> Result<(), Code> {
         .tags
         .iter()
         .any(|tag| NO_RELEASE_TAGS.contains(&tag.as_str()));
-    let ok = segment(&plain.entry_nonce).is_ok()
+    // A form's injection is its rule list, and only a form's.
+    let content = match &plain.content {
+        ManagedContent::Value(_) => plain.inject != Injection::Rules,
+        ManagedContent::Fields(sealed) => {
+            plain.inject == Injection::Rules && fields::check(sealed).is_ok()
+        }
+    };
+    let ok = content
+        && segment(&plain.entry_nonce).is_ok()
         && plain.entry_nonce.len() >= MIN_NONCE_LEN
         && keys.len() <= MAX_EXTENSION_KEYS
         && is_sorted_set(keys)
@@ -182,90 +211,4 @@ pub(crate) fn check(plain: &ManagedPlain) -> Result<(), Code> {
         && !(plain.signed_gates.is_some() && !keys.is_empty())
         && plain.entered_at <= MAX_INTEGER;
     ok.then_some(()).ok_or(Code::SecretValueInvalid)
-}
-
-/// The JCS bytes, after checking every rule.
-pub(crate) fn encode(plain: &ManagedPlain) -> Result<Zeroizing<Vec<u8>>, Code> {
-    check(plain)?;
-    let parts = item_parts(plain)?;
-    let part = |name| {
-        member(&parts, name)
-            .cloned()
-            .ok_or(Code::SecretValueInvalid)
-    };
-    let ManagedContent::Value(value) = &plain.content;
-    let mut tree = object(vec![
-        ("binding", part("binding")?),
-        ("entered_at", integer(plain.entered_at)),
-        ("entered_by", text(&plain.entered_by)),
-        ("entry_nonce", text(&plain.entry_nonce)),
-        ("extension_keys_sha256", texts(&plain.extension_keys_sha256)),
-        ("inject", part("inject")?),
-        (
-            "signed_gates",
-            SignedGates::to_json(plain.signed_gates.as_ref()),
-        ),
-        ("tags", part("tags")?),
-        (
-            "value",
-            Json::String(std::mem::take(&mut *b64::encode(value.expose()))),
-        ),
-    ]);
-    let mut out = Zeroizing::new(String::with_capacity(PLAIN_CAPACITY));
-    let written = canonicalize_into(&tree, "managed", &mut out);
-    scrub(&mut tree);
-    written.map_err(|_| Code::SecretValueInvalid)?;
-    Ok(Zeroizing::new(std::mem::take(&mut *out).into_bytes()))
-}
-
-/// The plaintext of JCS bytes, in its one spelling only.
-///
-/// # Errors
-///
-/// `X_SECRET_VALUE_INVALID` for a value under 4 bytes (or over 64 KiB) or a managed rule broken
-/// (an extension switch on a `prod` secret or beside signed gates); `X_SECRET_FORMAT_UNSUPPORTED`
-/// for anything else.
-pub(crate) fn decode(bytes: &[u8]) -> Result<ManagedPlain, Code> {
-    let mut tree = parse(bytes, Code::SecretFormatUnsupported)?;
-    let plain = read(&tree);
-    scrub(&mut tree);
-    let plain = plain?;
-    check(&plain)?;
-    let again = encode(&plain).map_err(|_| Code::SecretFormatUnsupported)?;
-    (again[..] == *bytes)
-        .then_some(plain)
-        .ok_or(Code::SecretFormatUnsupported)
-}
-
-fn read(tree: &Json) -> Result<ManagedPlain, Code> {
-    let refused = Code::SecretFormatUnsupported;
-    let m = members(tree, &MEMBERS).ok_or(refused)?;
-    let value = match m[8] {
-        Json::String(encoded) => b64::decode(encoded).ok_or(refused)?,
-        _ => return Err(refused),
-    };
-    let value = SecretValue::new(value)?;
-    let mut stand_in = object(vec![
-        ("binding", m[0].clone()),
-        ("created_at", m[1].clone()),
-        ("created_by", m[2].clone()),
-        ("inject", m[5].clone()),
-        ("kind", text("value")),
-        ("tags", m[7].clone()),
-        ("value", text(STAND_IN)),
-    ]);
-    let item = canonical(&stand_in, refused).and_then(|text| plain_read::decode(&text));
-    scrub(&mut stand_in);
-    let item = item?;
-    Ok(ManagedPlain {
-        content: ManagedContent::Value(value),
-        binding: item.binding,
-        inject: item.inject,
-        tags: item.tags,
-        signed_gates: SignedGates::from_json(m[6]).ok_or(refused)?,
-        extension_keys_sha256: strings(m[4]).ok_or(refused)?,
-        entry_nonce: string(m[3]).ok_or(refused)?,
-        entered_by: item.created_by,
-        entered_at: number(m[1], MAX_INTEGER).ok_or(refused)?,
-    })
 }

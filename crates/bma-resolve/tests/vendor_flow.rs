@@ -48,6 +48,12 @@ fn an_external_reference_reads_its_source_with_the_adapter_token() {
         .resolve(&keyring, &input(&op(item_id(2)), &[], &row, &items))
         .unwrap();
     assert_eq!(resolved.secret.expose(), FETCHED);
+    // Both are named: the reference's item and the one whose token read it.
+    assert_eq!(resolved.item_id, item_id(2));
+    assert_eq!(
+        resolved.adapter,
+        Some((item_id(9), items[1].address.version))
+    );
     assert_eq!(
         *world.op.calls.borrow(),
         [("agents/example/credential".to_owned(), TOKEN.to_vec())]

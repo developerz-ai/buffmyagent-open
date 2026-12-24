@@ -1,9 +1,9 @@
-//! An approver's key and the gate change statements it signs, as a phone would.
+//! An approver's key and the statements it signs, as a phone would.
 
 use bma_vault::OsRandom;
 use bma_vault::format::sha256_hex;
 use bma_vault::managed::plain::new_entry_nonce;
-use bma_vault::managed::{GateChange, ManagedAddress, SignedGates};
+use bma_vault::managed::{CarryStatement, GateChange, ManagedAddress, SignedGates};
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use p256::pkcs8::EncodePublicKey;
@@ -63,6 +63,25 @@ pub fn gate_change_until(
         address,
         signed_gates,
         nonce: new_entry_nonce(&mut OsRandom).unwrap(),
+        exp,
+    }
+    .to_bytes()
+    .unwrap()
+}
+
+/// The statement that lets `entry` raise `fields` of the secret at `address` (the version the
+/// carry makes), until `exp` (Unix seconds).
+#[must_use]
+pub fn carry_statement(
+    address: ManagedAddress,
+    fields: &[&str],
+    entry: &[u8],
+    exp: u64,
+) -> Vec<u8> {
+    CarryStatement {
+        address,
+        fields: fields.iter().map(|name| (*name).to_owned()).collect(),
+        entry_sha256: sha256_hex(entry),
         exp,
     }
     .to_bytes()

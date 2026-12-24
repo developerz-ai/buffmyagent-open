@@ -12,7 +12,7 @@ use crate::plain::{
     Content, ExternalRef, ExternalSource, Injection, ItemBinding, ItemPlain, SecretValue,
 };
 use crate::plain_json::{encode, scrub};
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "bindings"))]
 use crate::plain_rules as rules;
 
 /// The members named by `keys`, then `optional`, of an object, refusing a missing required one
@@ -200,7 +200,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<ItemPlain, Code> {
 
 /// An injection from its JSON text, `{"kind":"bearer"}` and the like: for the browser binding,
 /// which builds a plaintext from form fields.
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "bindings"))]
 pub(crate) fn inject_from_text(text: &str) -> Result<Injection, Code> {
     let tree = parse_json_text(text, "inject").map_err(|_| Code::SecretValueInvalid)?;
     read_inject(&tree)

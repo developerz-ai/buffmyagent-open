@@ -136,6 +136,24 @@ pub struct ResultMeta {
     /// a refusal of an approved call, `approval_spent` (ask the person to approve again).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// `X_HELPER_UNSUPPORTED` because the place this executor runs lacks a capability: the row
+    /// of `proto/capabilities.v1.json` that refused (104/23).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability: Option<String>,
+    /// A sealed form's field or one-time code the call named where no rule writes it (104/27):
+    /// its name, never a value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    /// The kind of place `field` was named in: `body`, `header`, `json`, `query_name`, ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// The places `field` may be named in (`header:authorization`, `json:/auth/token`), or
+    /// `none`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed: Vec<String>,
+    /// The place a sealed form's rule could not be written to, or that two rules write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<String>,
 }
 
 impl ResultMeta {
@@ -145,7 +163,8 @@ impl ResultMeta {
         *self == Self::default()
     }
 
-    /// The facts a refusal's meta carries: `pool`, `breaker`, `retry_after_ms`.
+    /// The facts a refusal's meta carries that a caller can act on: the members of this type but
+    /// `reason`.
     #[must_use]
     pub fn of(refusal: &Refusal) -> Self {
         let mut meta = Self::default();
@@ -154,10 +173,41 @@ impl ResultMeta {
                 "pool" => meta.pool = value == "true",
                 "breaker" => meta.breaker = value == "true",
                 "retry_after_ms" => meta.retry_after_ms = value.parse().ok(),
+                "capability" => meta.capability = Some(value.clone()),
+                "field" => meta.field = Some(value.clone()),
+                "at" => meta.at = Some(value.clone()),
+                "allowed" => meta.allowed.push(value.clone()),
+                "position" => meta.position = Some(value.clone()),
                 _ => {}
             }
         }
         meta
+    }
+}
+
+impl ResultMeta {
+    /// The facts as a refusal carries them: what [`ResultMeta::of`] reads back. For an answer
+    /// that is made from another's result.
+    #[must_use]
+    pub fn pairs(&self) -> Vec<(&'static str, String)> {
+        let flag = |on: bool| on.then(|| "true".to_owned());
+        let allowed = self.allowed.iter().cloned().map(Some);
+        [
+            ("pool", flag(self.pool)),
+            ("breaker", flag(self.breaker)),
+            (
+                "retry_after_ms",
+                self.retry_after_ms.map(|ms| ms.to_string()),
+            ),
+            ("capability", self.capability.clone()),
+            ("field", self.field.clone()),
+            ("at", self.at.clone()),
+            ("position", self.position.clone()),
+        ]
+        .into_iter()
+        .chain(allowed.map(|place| ("allowed", place)))
+        .filter_map(|(name, value)| value.map(|value| (name, value)))
+        .collect()
     }
 }
 
@@ -182,6 +232,9 @@ pub struct ExecResult {
     pub body: Option<BodyResult>,
     /// The `sql` result.
     pub sql: Option<SqlResult>,
+    /// The `s3_presign` link (104/28): a capability, never logged. Absent for any other kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presign: Option<crate::presign_message::PresignResult>,
     /// Taint flags.
     pub flags: Vec<ExecFlag>,
     /// Warnings.
@@ -216,11 +269,20 @@ impl ExecResult {
             http: None,
             body: None,
             sql: None,
+            presign: None,
             flags: Vec::new(),
             warnings: Vec::new(),
             redactions: 0,
             request_hash: None,
             timing_ms: Timing::default(),
+        }
+    }
+
+    /// Says that an input of the call was filled from another call's output (a step, or the app's
+    /// own graph), whatever kind ran it and wherever.
+    pub fn mark_tainted_input(&mut self, tainted_input: bool) {
+        if tainted_input && !self.flags.contains(&ExecFlag::TaintedInput) {
+            self.flags.push(ExecFlag::TaintedInput);
         }
     }
 

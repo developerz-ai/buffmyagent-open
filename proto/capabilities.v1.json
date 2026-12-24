@@ -1,0 +1,187 @@
+{
+  "about": "The capability sets of the places a broker runs (plan 104 slice 23). Generated from bma_broker::capability; copied by hash into the app, which asks it whether a connection can use a mode. The executor refuses a call outside its set with X_HELPER_UNSUPPORTED and meta.capability, one of `capabilities`.",
+  "browser_forbidden_headers": [
+    "accept-charset",
+    "accept-encoding",
+    "access-control-request-headers",
+    "access-control-request-method",
+    "connection",
+    "content-length",
+    "cookie",
+    "cookie2",
+    "date",
+    "dnt",
+    "expect",
+    "host",
+    "keep-alive",
+    "origin",
+    "referer",
+    "set-cookie",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "via"
+  ],
+  "browser_forbidden_prefixes": [
+    "proxy-",
+    "sec-"
+  ],
+  "capabilities": [
+    "kinds",
+    "event_streams",
+    "address_pinning",
+    "redirect_recheck",
+    "private_targets",
+    "proxy_hop",
+    "egress_modes",
+    "injection_kinds",
+    "browser_header_rules",
+    "user_agent",
+    "client_certificates",
+    "vendor_adapters",
+    "pools",
+    "watches",
+    "batches",
+    "response_cap",
+    "tls_roots"
+  ],
+  "sets": {
+    "extension": {
+      "address_pinning": false,
+      "batches": false,
+      "browser_header_rules": true,
+      "client_certificates": false,
+      "egress_modes": [
+        "cloud",
+        "helper"
+      ],
+      "event_streams": {
+        "max_ms": 0
+      },
+      "injection_kinds": [
+        "bearer",
+        "basic",
+        "header",
+        "aws_sigv4"
+      ],
+      "kinds": [
+        "http"
+      ],
+      "pools": false,
+      "private_targets": "no",
+      "proxy_hop": false,
+      "redirect_recheck": false,
+      "response_cap": {
+        "max_bytes": 8388608,
+        "max_ms": 120000
+      },
+      "tls_roots": "browser",
+      "user_agent": false,
+      "vendor_adapters": [],
+      "watches": false
+    },
+    "helper": {
+      "address_pinning": true,
+      "batches": false,
+      "browser_header_rules": false,
+      "client_certificates": false,
+      "egress_modes": [
+        "cloud",
+        "helper",
+        "proxy"
+      ],
+      "event_streams": {
+        "max_ms": null
+      },
+      "injection_kinds": [
+        "bearer",
+        "basic",
+        "header",
+        "query",
+        "aws_sigv4",
+        "oauth_access_token",
+        "sql_password",
+        "proxy_basic",
+        "socks5_userpass",
+        "path",
+        "json_body",
+        "form_body",
+        "sql_login",
+        "totp"
+      ],
+      "kinds": [
+        "http",
+        "sql",
+        "mcp_http",
+        "s3_presign"
+      ],
+      "pools": true,
+      "private_targets": "with_local_mark",
+      "proxy_hop": true,
+      "redirect_recheck": true,
+      "response_cap": {
+        "max_bytes": 67108864,
+        "max_ms": null
+      },
+      "tls_roots": "bundled",
+      "user_agent": true,
+      "vendor_adapters": [
+        "op",
+        "bw"
+      ],
+      "watches": false
+    },
+    "sidecar": {
+      "address_pinning": true,
+      "batches": true,
+      "browser_header_rules": false,
+      "client_certificates": false,
+      "egress_modes": [
+        "cloud",
+        "proxy"
+      ],
+      "event_streams": {
+        "max_ms": null
+      },
+      "injection_kinds": [
+        "bearer",
+        "basic",
+        "header",
+        "query",
+        "aws_sigv4",
+        "oauth_access_token",
+        "sql_password",
+        "proxy_basic",
+        "socks5_userpass",
+        "path",
+        "json_body",
+        "form_body",
+        "sql_login",
+        "totp"
+      ],
+      "kinds": [
+        "http",
+        "sql",
+        "mcp_http",
+        "s3_presign"
+      ],
+      "pools": true,
+      "private_targets": "no",
+      "proxy_hop": true,
+      "redirect_recheck": true,
+      "response_cap": {
+        "max_bytes": 67108864,
+        "max_ms": null
+      },
+      "tls_roots": "bundled",
+      "user_agent": true,
+      "vendor_adapters": [
+        "op",
+        "bw"
+      ],
+      "watches": false
+    }
+  },
+  "v": 1
+}

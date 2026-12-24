@@ -6,6 +6,11 @@
 //!   "secret": …, "signed_gates": null | {…}, "version": 3 }
 //! ```
 //!
+//! A sealed credential form (slice 27) adds `"request": null | "<setup request id>"`, and its
+//! `field_names` are the sealed fields, sorted. So the hosts, the rules (`inject_sha256`), the
+//! set of sealed fields and the request cannot change without the values being typed again. A
+//! single value has no `request` member: its bytes are those of slice 25.
+//!
 //! The envelope carries these bytes in clear, so the sidecar can read the gates and hosts before
 //! it opens anything. The same facts are sealed inside the plaintext, and an envelope opens only
 //! when both copies agree; the executor enforces the copy inside.
@@ -19,11 +24,30 @@ use super::json::{
     canonical, hex_array, integer, is_sha256_hex, is_sorted_set, number, parse, string, strings,
     text, texts,
 };
-use super::plain::{self, ManagedPlain};
+use super::names::segment;
+use super::plain::{self, ManagedContent, ManagedPlain};
 use crate::format::hex;
 
 /// The context of the envelope's AAD.
 pub const ITEM_CTX: &str = "bma-managed/v1/item";
+
+/// Which plaintext an envelope holds, as its authenticated data says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// One value: no `request` member.
+    Value,
+    /// A sealed form, and the setup request it answers or `None`.
+    Form(Option<String>),
+}
+
+impl Shape {
+    fn of(plain: &ManagedPlain) -> Self {
+        match &plain.content {
+            ManagedContent::Value(_) => Self::Value,
+            ManagedContent::Fields(fields) => Self::Form(fields.request.clone()),
+        }
+    }
+}
 
 /// The authenticated data of one envelope.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +66,8 @@ pub struct EnvelopeAad {
     pub signed_gates: Option<SignedGates>,
     /// The extension keys the value may be released to, sorted; empty when the switch is off.
     pub extension_keys_sha256: Vec<String>,
+    /// One value, or a sealed form with its request.
+    pub shape: Shape,
 }
 
 impl EnvelopeAad {
@@ -60,6 +86,7 @@ impl EnvelopeAad {
             field_names: plain::field_names(plain),
             signed_gates: plain.signed_gates.clone(),
             extension_keys_sha256: plain.extension_keys_sha256.clone(),
+            shape: Shape::of(plain),
         })
     }
 
@@ -71,6 +98,7 @@ impl EnvelopeAad {
             && plain::field_names(plain) == self.field_names
             && plain.signed_gates == self.signed_gates
             && plain.extension_keys_sha256 == self.extension_keys_sha256
+            && Shape::of(plain) == self.shape
     }
 
     /// The JCS bytes.
@@ -80,7 +108,7 @@ impl EnvelopeAad {
     /// `X_SECRET_VALUE_INVALID` for a version outside 1 to 2^53 - 1.
     pub fn to_bytes(&self) -> Result<Vec<u8>, Code> {
         let ports = self.ports.iter().map(|port| integer(u64::from(*port)));
-        let tree = self.address.members(vec![
+        let mut all = vec![
             ("ctx", text(ITEM_CTX)),
             ("extension_keys_sha256", texts(&self.extension_keys_sha256)),
             ("field_names", texts(&self.field_names)),
@@ -91,8 +119,15 @@ impl EnvelopeAad {
                 "signed_gates",
                 SignedGates::to_json(self.signed_gates.as_ref()),
             ),
-        ])?;
-        canonical(&tree, Code::SecretValueInvalid)
+        ];
+        if let Shape::Form(request) = &self.shape {
+            let id = match request {
+                Some(id) => text(segment(id)?),
+                None => bma_canon::Json::Null,
+            };
+            all.push(("request", id));
+        }
+        canonical(&self.address.members(all)?, Code::SecretValueInvalid)
     }
 
     /// SHA-256 of [`Self::to_bytes`]: what the pointer records.
@@ -113,7 +148,7 @@ impl EnvelopeAad {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, Code> {
         let refused = Code::SecretFormatUnsupported;
         let tree = parse(bytes, refused)?;
-        let extra = [
+        let value = [
             "ctx",
             "extension_keys_sha256",
             "field_names",
@@ -122,7 +157,15 @@ impl EnvelopeAad {
             "ports",
             "signed_gates",
         ];
-        let (address, m) = ManagedAddress::from_object(&tree, &extra).ok_or(refused)?;
+        let form = [&value[..], &["request"]].concat();
+        let (address, m) = ManagedAddress::from_object(&tree, &value)
+            .or_else(|| ManagedAddress::from_object(&tree, &form))
+            .ok_or(refused)?;
+        let shape = match m.get(7) {
+            None => Shape::Value,
+            Some(bma_canon::Json::Null) => Shape::Form(None),
+            Some(id) => Shape::Form(Some(string(id).ok_or(refused)?)),
+        };
         if string(m[0]).as_deref() != Some(ITEM_CTX) {
             return Err(refused);
         }
@@ -144,6 +187,7 @@ impl EnvelopeAad {
                 .ok_or(refused)?,
             ports,
             signed_gates: SignedGates::from_json(m[6]).ok_or(refused)?,
+            shape,
         };
         let shaped = is_sorted_set(&aad.field_names)
             && is_sorted_set(&aad.extension_keys_sha256)

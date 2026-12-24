@@ -105,6 +105,6 @@ pub fn external_plain() -> ItemPlain {
 pub fn value_of(plain: &ItemPlain) -> &[u8] {
     match &plain.content {
         Content::Value(value) => value.expose(),
-        Content::External(_) => panic!("not a value item"),
+        _ => panic!("not a value item"),
     }
 }

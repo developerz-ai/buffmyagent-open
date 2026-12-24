@@ -45,9 +45,13 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-pub use bma_managed::testing::{Approver, address, gate_change, plain};
+pub use bma_managed::testing::{
+    Approver, TestField, address, carry_statement, form, form_plain, gate_change, plain,
+    sealed_fields,
+};
 pub use calls::{
-    activate_body, exec_request, managed_exec, managed_item, request_proof, sealed_of, with_body,
+    activate_body, context_of, exec_request, form_proof, managed_exec, managed_item, proof_of,
+    request_proof, sealed_of, with_body,
 };
 pub use support::{BOUND_IP, Net, OTHER_IP, Pki, Recorded, Server, THIRD_IP, reply};
 

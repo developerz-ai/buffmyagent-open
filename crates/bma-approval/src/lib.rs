@@ -13,6 +13,9 @@
 //! | [`change`] | Gate and approver changes arriving over the tunnel |
 //! | [`sealed`], [`store`], [`local`] | `pins.json` and `gates.json` on disk, and the local commands |
 //!
+//! The browser build (wasm32, 104/23) has no files: `consumed`, `store` and `local` are native
+//! only, and the extension's core passes its own ledger to [`Gate::check`].
+//!
 //! Who owns which bytes: the canonical request is `102/04`'s (`bma-canon`); `ApprovalProof`,
 //! `bma.task-scope.v1`, `bma.gate-change.v1` and match language v1 are `106/01`'s; the device
 //! statements and QR pairing are `108/01`'s, and `108/08` adds them to this crate.
@@ -20,6 +23,7 @@
 pub mod approvers;
 pub mod change;
 pub mod check;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod consumed;
 pub mod encoding;
 mod eval;
@@ -28,6 +32,7 @@ pub mod file_keys;
 pub mod gates;
 pub mod glob;
 pub mod ledger;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod local;
 pub mod matcher;
 pub mod pins;
@@ -36,6 +41,7 @@ pub mod reason;
 pub mod sealed;
 pub mod sig;
 pub mod statement;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod store;
 pub mod webauthn;
 

@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "form": "forms/s3.json",
+  "about": "SigV4. `access_key_id` is forced secret by its name (the word `key`), so it is sealed too. Region and service are literal text of the rule.",
+  "sealed": [
+    "access_key_id",
+    "secret_access_key"
+  ],
+  "plain": [
+    "bucket",
+    "create_only",
+    "endpoint",
+    "path_style",
+    "prefix",
+    "public_links",
+    "region"
+  ],
+  "inject": [
+    {
+      "kind": "sigv4",
+      "access_key_id": "access_key_id",
+      "region": "eu-west-1",
+      "secret_access_key": "secret_access_key",
+      "service": "s3"
+    }
+  ]
+}

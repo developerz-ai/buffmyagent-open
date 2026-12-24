@@ -80,7 +80,7 @@ fn tagged_verdict(
 ) -> (bma_approval::Facts, Result<Verdict, bma_approval::Refusal>) {
     let org = OrgId::from_str(ORG_A).unwrap();
     let call = call(tool);
-    let canonical = canonical(org, &call).unwrap();
+    let canonical = canonical(org, &call, Vec::new()).unwrap();
     let request = exec_request(org, &call);
     let params = tool_params(&call).unwrap();
     let body = wire_body(&params);

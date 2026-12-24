@@ -5,7 +5,11 @@
 
 mod common;
 
-use bma_canon::{CanonicalRequest, Json, canonicalize, parse_json_text};
+use std::collections::BTreeMap;
+
+use bma_canon::{
+    CanonicalRequest, Json, SecretRole, SecretUse, canonicalize, is_unseen, parse_json_text,
+};
 use common::{context, post};
 use proptest::prelude::*;
 
@@ -15,6 +19,11 @@ fn base() -> CanonicalRequest {
 
 fn uuid() -> impl Strategy<Value = String> {
     "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+}
+
+fn plain_fields() -> impl Strategy<Value = BTreeMap<String, String>> {
+    let shown = r"\PC{0,64}".prop_map(|text: String| text.replace(is_unseen, ""));
+    prop::collection::btree_map("[a-z][a-z0-9_]{0,31}", shown, 0..=20)
 }
 
 /// One field of the base request changed to another valid value.
@@ -54,6 +63,15 @@ fn one_field_changed() -> impl Strategy<Value = CanonicalRequest> {
         }),
         "[A-Za-z0-9_-]{21}[AQgw]".prop_map(|nonce| CanonicalRequest { nonce, ..base() }),
         (1u64..=9_007_199_254_740_991).prop_map(|exp| CanonicalRequest { exp, ..base() }),
+        (uuid(), 1u64..=9_007_199_254_740_991, plain_fields()).prop_map(
+            |(item, version, fields)| CanonicalRequest {
+                secrets: vec![SecretUse {
+                    fields: Some(fields),
+                    ..SecretUse::new(SecretRole::Connection, item, version)
+                }],
+                ..base()
+            }
+        ),
     ]
 }
 

@@ -8,13 +8,20 @@
 use std::borrow::Cow;
 
 use bma_types::Code;
+#[cfg(not(target_arch = "wasm32"))]
 use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::batch_message::{BatchResult, ExecBatch};
-use crate::message::{ExecRequest, HttpRequest, SqlRequest};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::message::ExecRequest;
+use crate::message::{HttpRequest, SqlRequest};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::result::ExecResult;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::work::Cancel;
 
 /// Declares a string schema with a pattern, schema only.
@@ -100,6 +107,52 @@ pub struct LimitsSchema {
     deadline_ms: Option<u64>,
 }
 
+/// `connection.fields`: what `form::admit_plain` takes. `maxLength` counts characters where the
+/// executor counts bytes, so it is the looser of the two.
+pub struct PlainFields;
+
+/// `bma_canon::is_unseen` as a pattern: each character is one of the three spaces, or none of the
+/// categories, the property and the symbol the rule names.
+const SHOWN: &str =
+    "^(?:[ \\u00a0\\u202f]|[^\\p{C}\\p{Z}\\p{Default_Ignorable_Code_Point}\\u2800])*$";
+
+impl JsonSchema for PlainFields {
+    fn schema_name() -> Cow<'static, str> {
+        "PlainFields".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "Plain values by field name. Every character of a value shows: no control, format, private use or unassigned character, no line or paragraph separator, no default-ignorable character, no U+2800, and no white space but U+0020, U+00A0 and U+202F. The pattern is ECMA-262 and needs the `u` flag. The executor refuses two things more: a value over 4096 bytes of UTF-8 (`maxLength` counts characters), and a character its own version of Unicode does not have.",
+            "type": "object",
+            "maxProperties": bma_canon::MAX_FIELDS,
+            "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+            "additionalProperties": {
+                "type": "string",
+                "maxLength": bma_canon::MAX_FIELD_VALUE,
+                "pattern": SHOWN,
+            },
+        })
+    }
+}
+
+/// `connection.s3` is there for kind `s3_presign`, and for no other.
+pub fn s3_with_its_kind(schema: &mut Schema) {
+    let object = schema.ensure_object();
+    object.insert(
+        "if".to_owned(),
+        serde_json::json!({ "properties": { "kind": { "const": "s3_presign" } } }),
+    );
+    object.insert(
+        "then".to_owned(),
+        serde_json::json!({ "required": ["s3"], "properties": { "s3": { "type": "object" } } }),
+    );
+    object.insert(
+        "else".to_owned(),
+        serde_json::json!({ "properties": { "s3": { "type": "null" } } }),
+    );
+}
+
 /// Open shapes, schema only.
 pub mod opaque {
     use schemars::JsonSchema;
@@ -120,6 +173,8 @@ pub mod opaque {
         Http(HttpRequest),
         /// `sql`.
         Sql(SqlRequest),
+        /// `s3_presign`.
+        S3Presign(crate::presign_message::PresignRequest),
     }
 }
 
@@ -151,6 +206,7 @@ pub mod b64 {
 
 /// The schema document: the messages under `$defs` (`ExecRequest`, `ExecResult`, and slice 19's
 /// `ExecBatch`, `BatchResult` and `Cancel`), `oneOf` them.
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn generate() -> Value {
     let mut generator = SchemaSettings::draft2020_12().into_generator();
@@ -170,6 +226,7 @@ pub fn generate() -> Value {
 }
 
 /// [`generate`] as the committed text: pretty, sorted keys, one trailing newline.
+#[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn render() -> String {
     let mut text = serde_json::to_string_pretty(&generate()).unwrap_or_default();
