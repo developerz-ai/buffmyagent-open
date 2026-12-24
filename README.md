@@ -1,10 +1,26 @@
 # buffmyagent-open
 
-Open-source parts of BuffMyAgent: the credential broker core and the desktop helper.
+[![ci](https://github.com/developerz-ai/buffmyagent-open/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/developerz-ai/buffmyagent-open/actions/workflows/ci.yml)
+[![Rust 1.100](https://img.shields.io/badge/Rust-1.100-b7410e?logo=rust&logoColor=white)](rust-toolchain.toml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-444)](LICENSE)
+[![maintained by developerz.ai](https://img.shields.io/badge/maintained_by-developerz.ai-e8590c)](https://developerz.ai)
 
-The broker lets an AI agent call an API or a database without ever holding the secret. It resolves the credential, checks that the request goes only to the host the credential is bound to, and makes the call itself. The code that touches credentials is public so that anyone can read it.
+The parts of [BuffMyAgent](https://buffmyagent.com) that touch a credential, in the open.
 
-Status: bootstrap. The workspace, the gate and the shared types exist. The broker, the vault and the binaries arrive crate by crate.
+An AI agent can call an API, a database or an MCP server through the broker without ever holding the secret. The broker resolves the credential, checks that the request goes only to the host the credential is bound to, makes the call itself, and takes the secret out of the answer. The same code runs in the cloud and on your own machine. It is public so that anyone can check it.
+
+## Status
+
+In development, before the first beta.
+
+| Part | State |
+|---|---|
+| The broker: HTTP, SQL and MCP calls, host binding, redaction, approvals | Built |
+| The private vault, sealed in the browser, and the managed vault | Built |
+| The helper for Linux: enrolment, daemon, local databases, stdio MCP servers, kill switch | Built |
+| Sandboxes for what the helper starts, signed updates, installers | Not built yet |
+
+There is no helper to download yet. A release here marks a version of the source.
 
 ## Start
 
@@ -15,28 +31,69 @@ bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 
 `bin/setup` needs [rustup](https://rustup.rs) and [mise](https://mise.jdx.dev).
 
+## Where to look first
+
+| To check that | Read |
+|---|---|
+| a secret goes only to its own host, after a redirect too | `crates/bma-broker` |
+| an approval counts for one exact request, once | `crates/bma-canon`, `crates/bma-approval`, [docs/trust.md](docs/trust.md) |
+| a private vault opens only for the keys it was sealed to | `crates/bma-vault` |
+| the helper writes only skills and agents under `.claude` | `crates/bma-paths` |
+| hostile servers and proxies are refused | `crates/bma-redteam` |
+| these rules hold across the workspace | `tests/workspace_policy.rs` |
+
 ## Layout
+
+### The broker
+
+| Path | Holds |
+|---|---|
+| `crates/bma-broker` | The core: host binding and URL rules, the one HTTP client (address screening, redirects), secret memory, injection, redaction, limits and taint flags |
+| `crates/bma-canon` | The canonical request an approval binds to: RFC 8785 text, SHA-256 hash, builders from a prepared HTTP, SQL or MCP call |
+| `crates/bma-exec` | The executor the cloud and the helper share: one request in, one result out, for HTTP, SQL and MCP |
+| `crates/bma-resolve` | Turns a `bma://`, `op://` or `bw://` reference into the value and its sealed binding, on the executor |
+| `crates/bma-approval` | Trust roots: pinned approver keys, the local gate set, approval verification, single use |
+
+### The vaults
+
+| Path | Holds |
+|---|---|
+| `crates/bma-vault` | The private vault format: items sealed client-side, key wraps to recipients, key envelopes, recipient attestations. Built native and to WebAssembly |
+| `crates/bma-managed` | The managed vault: seal, activate, open, destroy and rotate over the key service |
+| `crates/bma-keysvc` | The key service behind the managed vault. See [docs/key-service.md](docs/key-service.md) |
+
+### The helper
+
+| Path | Holds |
+|---|---|
+| `crates/bma-cli` | The `buffmyagent` command tree |
+| `crates/bma-daemon` | The daemon: one enrolment per org, its tunnel, dispatch, keys and local socket |
+| `crates/bma-pairing` | Enrolment: the pairing phrase a person compares once, signed calls with the helper's identity key, and what is pinned |
+| `crates/bma-tunnel` | The client for the control plane's device socket: dial out, beat, answer, pace, redial |
+| `crates/bma-shim` | The stdio MCP server desktop clients launch: forwards to the hub's `/mcp`, signs in with OAuth and the OS keystore |
+| `crates/bma-capability` | What a helper can do, one crate per capability, found at link time |
+| `crates/bma-dbbridge` | Databases on the person's machine or network |
+| `crates/bma-mcphost` | MCP servers that speak only stdio, pinned to exact versions |
+| `crates/bma-egress` | Which calls may leave through this machine, and for whom |
+| `crates/bma-handles` | Results too large to answer inline, encrypted, kept on the helper for a day at most |
+| `crates/bma-proc` | Process supervision, run trees and workspaces |
+| `crates/bma-paths` | Path containment: the only writer under `.claude` |
+| `crates/bma-control` | Kill switch, local logs, doctor and report |
+| `crates/bma-sandbox` | A stub: the sandbox for each operating system |
+| `crates/bma-update` | A stub: the signed update client |
+
+### Shared, binaries and proof
 
 | Path | Holds |
 |---|---|
 | `crates/bma-types` | Identifiers and the refusal code list shared by every crate |
 | `crates/bma-proto` | The helper message protocol v1: envelope, versioning, sizes, chunked transfers |
-| `crates/bma-tunnel` | The helper's client for the control plane's device socket: dial out, beat, answer, pace, redial |
-| `crates/bma-broker` | The broker core: host binding and URL rules, the one HTTP client (address screening, redirects), secret memory, injection, redaction, limits and taint flags |
-| `crates/bma-canon` | The canonical request an approval binds to: RFC 8785 text, SHA-256 hash, builders from a prepared HTTP, SQL or MCP call |
-| `crates/bma-vault` | The private vault format: items sealed client-side, key wraps to recipients, key envelopes, recipient attestations. Built native and to WebAssembly |
-| `crates/bma-resolve` | Turns a `bma://`, `op://` or `bw://` reference into the value and its sealed binding, on the executor |
-| `crates/bma-shim` | The stdio MCP server desktop clients launch: forwards to the hub's `/mcp`, signs in with OAuth and the OS keystore, and in a headless run relays to the daemon, which holds the run's token |
-| `crates/bma-cli` | The helper's command tree |
-| `bins/helper` | The `buffmyagent` command |
-| `crates/bma-approval` | Trust roots on the helper: pinned approver keys, the local gate set, approval verification, single use. See [docs/trust.md](docs/trust.md) |
-| `crates/bma-pairing` | Enrolment: the pairing phrase a person compares once, signed calls with the helper's identity key, and what is pinned |
-| `docs/` | What the helper trusts and why |
-| `proto/` | The helper protocol's JSON Schema, generated from `bma-proto`, its hash and examples |
-| `vectors/` | The canonical request vectors every implementation must reproduce, copied by hash, and the vault format's known answers |
-| `tests/workspace_policy.rs` | Rules over the whole workspace |
-| `tests/conformance/app` | A minimal Ultimate node on Bun that `bma-tunnel` is tested against |
+| `crates/bma-redteam` | Hostile servers, proxies and control planes, run against the real binaries |
+| `bins/` | `helper`, the `buffmyagent` command, and `bma-sidecar`, the cloud executor. See [bins/README.md](bins/README.md) |
+| `proto/` | The JSON Schemas and the sidecar's OpenAPI document, each pinned by its hash |
+| `vectors/` | The canonical request vectors every implementation must reproduce, and the vault format's known answers |
 | `fuzz/` | cargo-fuzz targets, run with `bin/fuzz` |
+| `docs/` | What the helper trusts and why, the key service, SQL roles, adapters |
 
 ## Contributing
 

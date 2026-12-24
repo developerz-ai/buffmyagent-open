@@ -13,6 +13,7 @@
 //!   appears in library code only in the files `clippy.toml` names, and `clippy.toml` still names
 //!   the methods.
 //! - No file under `crates/` is longer than 300 lines.
+//! - `README.md` has one row per crate: it is what a reader who came to check the code sees first.
 //! - Every action a workflow uses is pinned by a full commit id. A tag or a branch can be moved to
 //!   new code after it was reviewed.
 //! - The release image builds the sidecar alone (`-p bma-sidecar`) with no cargo feature, the
@@ -344,6 +345,39 @@ fn no_file_under_crates_is_longer_than_300_lines() {
         [],
         "files over {MAX_LINES} lines"
     );
+}
+
+/// The crates whose table row is missing from `readme`, or is there more than once.
+fn without_one_row(readme: &str, crates: &[String]) -> Vec<String> {
+    let rows = |name: &str| {
+        let row = format!("| `crates/{name}` |");
+        readme.lines().filter(|line| line.starts_with(&row)).count()
+    };
+    let odd = crates.iter().filter(|name| rows(name) != 1);
+    odd.cloned().collect()
+}
+
+#[test]
+fn a_planted_missing_or_doubled_readme_row_is_found() {
+    let crates = ["bma-one", "bma-two", "bma-three"].map(String::from);
+    let readme = "| `crates/bma-one` | a |\n| `crates/bma-three` | b |\n| `crates/bma-three` | c |\n\
+                  See `crates/bma-two`.\n";
+    assert_eq!(without_one_row(readme, &crates), ["bma-two", "bma-three"]);
+}
+
+#[test]
+fn the_readme_has_one_row_per_crate() {
+    let readme = fs::read_to_string(root().join("README.md")).unwrap();
+    let entries = fs::read_dir(root().join("crates")).unwrap();
+    let mut crates: Vec<String> = entries
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().join("Cargo.toml").is_file())
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    crates.sort();
+    // The read is not empty: it found the crate this workspace starts with.
+    assert!(crates.contains(&"bma-types".to_owned()));
+    assert_eq!(without_one_row(&readme, &crates), Vec::<String>::new());
 }
 
 /// The library files that may read a secret's bytes or parse a URL. A resolver crate may too.
