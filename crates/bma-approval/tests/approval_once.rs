@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use bma_approval::consumed::Consumed;
 use bma_approval::sealed::Opened;
 use bma_approval::{Gate, GateSet, Reason, Refusal, Tier, Verdict};
-use bma_canon::{CanonicalRequest, FormCall};
+use bma_canon::{CanonicalRequest, SecretRole, SecretUse};
 use support::{
     Approver, EXP, NOW, call, ledger, payment_facts, pins, post, post_with, request_proof,
 };
@@ -103,11 +103,11 @@ fn another_plain_value_or_item_version_is_a_hash_mismatch() {
     let ana = Approver::new(1, "ana");
     let request = |version: u64, tenant: &str| {
         let mut request = post(b"{\"amount\":5000}");
-        request.form = Some(FormCall {
-            item: "0192f0c0-5555-7000-8000-000000000005".to_owned(),
-            version,
-            fields: BTreeMap::from([("tenant".to_owned(), tenant.to_owned())]),
-        });
+        let item = "0192f0c0-5555-7000-8000-000000000005".to_owned();
+        request.secrets = vec![SecretUse {
+            fields: Some(BTreeMap::from([("tenant".to_owned(), tenant.to_owned())])),
+            ..SecretUse::new(SecretRole::Connection, item, version)
+        }];
         request
     };
     let approved = request(1, "tenant-a");

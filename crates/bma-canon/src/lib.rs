@@ -1,5 +1,5 @@
 //! The canonical request: the fields an approval binds to, their RFC 8785 text and its SHA-256
-//! hash. Twelve are always there; `form` only on a call through a sealed credential form.
+//! hash. Twelve are always there; `secrets` on every call that uses one.
 //!
 //! The executor builds the request from the call it is about to send ([`http_request`],
 //! [`sql_request`], [`mcp_request`]), never from what it was told the call is. A verifier reads
@@ -8,11 +8,10 @@
 //!
 //! `vectors/canonical-request.json` is the contract with the five other implementations, and
 //! the TypeScript reference in the product repository decided every rule this crate ports. The
-//! rule of `form` was decided here: `vectors/canonical-form.json` is its contract.
+//! rule of `secrets` was decided here: `vectors/canonical-secrets.json` is its contract.
 
 mod context;
 mod fault;
-mod form;
 mod hash;
 mod http;
 mod jcs;
@@ -25,16 +24,15 @@ mod path;
 mod raw;
 mod request;
 mod rules;
+mod secrets;
 mod sql;
 mod sql_body;
+mod unseen;
 mod url;
 mod url_ipv6;
 
 pub use context::RequestContext;
 pub use fault::Fault;
-pub use form::{
-    FormCall, MAX_FIELD_NAME, MAX_FIELD_VALUE, MAX_FIELDS, is_field_name, is_field_value,
-};
 pub use hash::{RequestHash, list_hash};
 pub use http::http_request;
 pub use jcs::{
@@ -52,6 +50,11 @@ pub use parts::{
 };
 pub use request::CanonicalRequest;
 pub use rules::{KEYS, MAX_EXP, validate_json};
+pub use secrets::{
+    ItemVersion, MAX_FIELD_NAME, MAX_FIELD_VALUE, MAX_FIELDS, MAX_SECRETS, SecretRole, SecretUse,
+    is_field_name, is_field_value,
+};
 pub use sql::sql_request;
 pub use sql_body::{SqlParam, SqlType, sql_body_sha256};
+pub use unseen::{is_space, is_unseen};
 pub use url::{http_url_rule, mcp_url_rule, sql_url_rule, url_rule};

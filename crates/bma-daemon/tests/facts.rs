@@ -41,7 +41,7 @@ fn facts_for(request: &bma_exec::ExecRequest, method: &str) -> bma_approval::Fac
         run: None,
         nonce: request.nonce.clone(),
         exp: request.exp,
-        form: None,
+        secrets: Vec::new(),
     };
     let canonical =
         http_request(&context, method, "https://mcp.example.com/mcp", &[], body).unwrap();

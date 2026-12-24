@@ -90,7 +90,10 @@ fn call(server: Value, nonce: &str, exp: u64) -> CallBody {
 }
 
 fn proof(key: &SigningKey, call: &CallBody) -> ApprovalProof {
-    let bytes = canonical(org(), call).unwrap().canonical_bytes().unwrap();
+    let bytes = canonical(org(), call, Vec::new())
+        .unwrap()
+        .canonical_bytes()
+        .unwrap();
     let spki = key.verifying_key().to_public_key_der().unwrap().into_vec();
     let signature: Ecdsa = key.sign(&bytes);
     ApprovalProof {
@@ -112,7 +115,7 @@ fn proof(key: &SigningKey, call: &CallBody) -> ApprovalProof {
 }
 
 fn check(gate: &Gate, call: &CallBody, proof: &ApprovalProof) -> Result<Verdict, Code> {
-    let canonical = canonical(org(), call).unwrap();
+    let canonical = canonical(org(), call, Vec::new()).unwrap();
     let request = exec_request(org(), call);
     let body = wire_body(&tool_params(call).unwrap());
     let input = gate_input(&request, &canonical, body.as_bytes(), &[]);
@@ -190,8 +193,13 @@ fn a_proof_for_one_server_configuration_releases_no_other() {
 #[test]
 fn the_server_digest_is_in_the_canonical_url_and_stable() {
     let server = json!({ "runner": "npx", "package": "example-server", "version": "1.0.0" });
-    let one = canonical(org(), &call(server.clone(), &nonce(), now() + 300)).unwrap();
-    let two = canonical(org(), &call(server, &nonce(), now() + 300)).unwrap();
+    let one = canonical(
+        org(),
+        &call(server.clone(), &nonce(), now() + 300),
+        Vec::new(),
+    )
+    .unwrap();
+    let two = canonical(org(), &call(server, &nonce(), now() + 300), Vec::new()).unwrap();
     assert_eq!(one.url, two.url);
     let prefix = format!("mcp+https://stdio-{CONNECTION}.invalid/");
     let path = one.url.strip_prefix(&prefix).unwrap();

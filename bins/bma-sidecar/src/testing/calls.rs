@@ -4,7 +4,7 @@
 use bma_approval::ApprovalProof;
 use bma_approval::approvers::{Format, Signature};
 use bma_approval::proof::ProofKind;
-use bma_canon::{CanonicalRequest, FormCall, RequestContext};
+use bma_canon::{CanonicalRequest, RequestContext, SecretRole, SecretUse};
 use bma_managed::Sealed;
 use bma_managed::testing::Approver;
 use bma_vault::managed::{DkId, ManagedAddress};
@@ -114,8 +114,9 @@ pub fn sealed_of(answer: &Value) -> Sealed {
     }
 }
 
-/// The canonical request's context of an exec `request`, as the app builds it. A call through a
-/// sealed form names in `covered` the plain values of its row (`connection.fields`) that it uses.
+/// The canonical request's context of an exec `request`, as the app builds it: the connection's
+/// secret by item and version, when it has one. A call through a sealed form names in `covered`
+/// the plain values of its row (`connection.fields`) that it uses.
 #[must_use]
 pub fn context_of(request: &Value, covered: Option<&[&str]>) -> RequestContext {
     let text = |value: &Value| value.as_str().unwrap().to_owned();
@@ -130,17 +131,28 @@ pub fn context_of(request: &Value, covered: Option<&[&str]>) -> RequestContext {
         run: None,
         nonce: text(&request["nonce"]),
         exp: request["exp"].as_u64().unwrap(),
-        form: covered.map(|names| FormCall {
-            item: text(&request["items"][0]["item_id"]),
-            version: request["items"][0]["version"].as_u64().unwrap(),
-            fields: names
-                .iter()
-                .map(|name| {
+        secrets: request["items"]
+            .as_array()
+            .and_then(|items| items.first())
+            .map(|item| {
+                let version = item["version"].as_u64().unwrap();
+                let role = SecretRole::Connection;
+                let value = |name: &&str| {
                     let value = &request["connection"]["fields"][*name];
                     ((*name).to_owned(), text(value))
-                })
-                .collect(),
-        }),
+                };
+                // An upstream sign-in: the item is the connector's binding item.
+                let reference = request["connection"]["secret"]["reference"].as_str();
+                let name = reference.and_then(|reference| reference.strip_prefix("bma://"));
+                let token_set = name.filter(|name| name.starts_with("oauth-"));
+                SecretUse {
+                    token_set: token_set.map(str::to_owned),
+                    fields: covered.map(|names| names.iter().map(value).collect()),
+                    ..SecretUse::new(role, text(&item["item_id"]), version)
+                }
+            })
+            .into_iter()
+            .collect(),
     }
 }
 

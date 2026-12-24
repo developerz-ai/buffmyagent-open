@@ -8,7 +8,7 @@ use std::str::FromStr;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::{Binding, HostPattern, Refusal, filter_request};
-use bma_canon::{CanonicalRequest, FormCall};
+use bma_canon::{CanonicalRequest, SecretUse};
 use bma_resolve::{Reference, Resolved, SealedItem, SecretRef, VaultKind};
 use bma_types::{Code, OrgId};
 use bma_vault::ItemAddress;
@@ -161,7 +161,7 @@ pub fn reserved_headers(resolved: Option<&Resolved>) -> Vec<String> {
 
 /// Step 6: the canonical request of an `http` call and its hex hash, from what will be sent:
 /// the caller's headers after the deny list, without the `reserved` ones the secret writes, and
-/// what a sealed form adds (`form`).
+/// the `secrets` the call uses.
 ///
 /// # Errors
 ///
@@ -171,7 +171,7 @@ pub fn canonical_http(
     request: &ExecRequest,
     draft: &Draft,
     reserved: &[String],
-    form: Option<FormCall>,
+    secrets: Vec<SecretUse>,
 ) -> Result<(CanonicalRequest, String), Refusal> {
     let reserved: Vec<&str> = reserved.iter().map(String::as_str).collect();
     let (kept, _) = filter_request(&draft.headers, &reserved)?;
@@ -179,7 +179,7 @@ pub fn canonical_http(
         .iter()
         .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
         .collect();
-    let context = crate::check::context(request, form)?;
+    let context = crate::check::context(request, secrets)?;
     let invalid =
         |fault: bma_canon::Fault| Refusal::from(Code::CanonicalInvalid).with_cause(fault.field());
     let (method, url) = (draft.method.as_str(), draft.url.as_str());

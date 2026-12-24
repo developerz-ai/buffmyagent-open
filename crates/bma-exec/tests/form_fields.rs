@@ -1,6 +1,6 @@
-//! What the canonical request shows of a call through a sealed form: the item version its rules
-//! are read from, and by name what a rule reads and what a placeholder was filled with. Never a
-//! sealed field, and nothing on a call that uses no form.
+//! What the canonical request shows of the secrets a call uses: each by item, version and role,
+//! and through a sealed form by name what a rule reads and what a placeholder was filled with.
+//! Never a sealed field, and nothing on a call that uses no secret.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -12,7 +12,7 @@ use bma_exec::ExecRequest;
 use bma_exec::call_build::{Draft, assemble};
 use bma_exec::form::admit_plain;
 use bma_exec::wire::parse_owned;
-use bma_resolve::{Resolved, ResolvedForm};
+use bma_resolve::{Resolved, ResolvedForm, SignIn};
 use bma_types::ItemId;
 use serde_json::{Value, json};
 
@@ -57,6 +57,8 @@ fn item(version: u64, rules: &str, password: &str, row: &[(&str, &str)]) -> Reso
         extension_keys_sha256: Vec::new(),
         answered_by: 0,
         form: Some(form),
+        adapter: None,
+        sign_in: None,
     }
 }
 
@@ -82,7 +84,7 @@ fn canonical(item: Option<&Resolved>, headers: &Value, body: &str) -> (Value, St
         "headers": headers, "body_b64": body });
     let (request, limits) = (request(), Limits::default());
     let draft = Draft::read(&request, parse_owned(http).unwrap(), None, &limits).unwrap();
-    let call = assemble(&request, draft, item, &limits, NOW).unwrap();
+    let call = assemble(&request, draft, item, None, &limits, NOW).unwrap();
     let text = call.canonical.canonical_text().unwrap();
     for sealed in ["sealed-user-name", "password", "short-words", "\"user\""] {
         assert!(!text.contains(sealed), "{sealed} is in {text}");
@@ -99,8 +101,8 @@ fn a_field_a_rule_reads_is_shown_and_another_value_is_another_hash() {
     let (acme, hash) = call(1, "acme");
     let id = ItemId::from_u128(7).to_string();
     assert_eq!(
-        acme["form"],
-        json!({ "fields": { "tenant": "acme" }, "item": id, "version": 1 })
+        acme["secrets"],
+        json!([{ "fields": { "tenant": "acme" }, "item": id, "use": "connection", "version": 1 }])
     );
     assert_ne!(hash, call(1, "globex").1);
     assert_ne!(hash, call(2, "acme").1, "another version's rules");
@@ -111,33 +113,101 @@ fn a_field_a_rule_reads_is_shown_and_another_value_is_another_hash() {
 fn a_field_a_placeholder_was_filled_with_is_shown_wherever_it_went() {
     let row = [("note", "n-1"), ("tenant", "t")];
     let item = item(1, KEY_RULE, "short-words", &row);
-    // A `proxy-` header is outside the header digest: only `form` shows this value.
+    // A `proxy-` header is outside the header digest: only `secrets` shows this value.
     let headers = json!([["proxy-note", "{{note}}"]]);
     let in_header = canonical(Some(&item), &headers, "{}").0;
-    assert_eq!(in_header["form"]["fields"], json!({ "note": "n-1" }));
+    assert_eq!(in_header["secrets"][0]["fields"], json!({ "note": "n-1" }));
     let headers = json!([["content-type", "application/json"]]);
     let in_body = canonical(Some(&item), &headers, r#"{"a":"{{tenant}}"}"#).0;
-    assert_eq!(in_body["form"]["fields"], json!({ "tenant": "t" }));
+    assert_eq!(in_body["secrets"][0]["fields"], json!({ "tenant": "t" }));
 }
 
 #[test]
 fn what_a_call_does_not_use_changes_nothing() {
     let bare = item(1, KEY_RULE, "short-words", &[]);
     let (text, hash) = canonical(Some(&bare), &json!([]), "{}");
-    assert_eq!(text["form"]["fields"], json!({}));
+    assert_eq!(text["secrets"][0]["fields"], json!({}));
     // A plain value nothing reads is not sent; and neither a sealed value nor its length shows.
     let row = [("note", "n-1"), ("tenant", "acme")];
     let unread = item(1, KEY_RULE, "a-longer-row-of-made-up-words", &row);
     assert_eq!(canonical(Some(&unread), &json!([]), "{}"), (text, hash));
 }
 
-#[test]
-fn a_call_through_no_form_has_no_such_member() {
-    let mut single = item(1, KEY_RULE, "short-words", &[]);
+/// A single sealed value: the item and version, and no `fields`.
+fn single(id: u128, version: u64) -> Resolved {
+    let mut single = item(version, KEY_RULE, "short-words", &[]);
     single.form = None;
     single.inject = Injection::Bearer;
     single.secret = SecretBytes::new(b"made-up-bearer-words".to_vec());
-    let (with_a_secret, hash) = canonical(Some(&single), &json!([]), "{}");
-    assert!(with_a_secret.get("form").is_none());
-    assert_eq!(canonical(None, &json!([]), "{}"), (with_a_secret, hash));
+    single.item_id = ItemId::from_u128(id);
+    single
+}
+
+#[test]
+fn a_single_value_is_named_by_item_and_version_and_no_secret_by_nothing() {
+    let named = |id, version| canonical(Some(&single(id, version)), &json!([]), "{}");
+    let (text, hash) = named(7, 1);
+    let id = ItemId::from_u128(7).to_string();
+    assert_eq!(
+        text["secrets"],
+        json!([{ "item": id, "use": "connection", "version": 1 }])
+    );
+    assert_ne!(hash, named(8, 1).1, "another secret");
+    assert_ne!(hash, named(7, 2).1, "another version");
+    let (none, without) = canonical(None, &json!([]), "{}");
+    assert!(none.get("secrets").is_none());
+    assert_ne!(hash, without);
+}
+
+#[test]
+fn a_managers_reference_and_a_sign_in_name_what_stands_behind_them() {
+    let shown = |secret: &Resolved| canonical(Some(secret), &json!([]), "{}").0["secrets"].clone();
+    let mut fetched = single(7, 3);
+    fetched.adapter = Some((ItemId::from_u128(9), 4));
+    assert_eq!(
+        shown(&fetched)[0]["adapter"],
+        json!({ "item": ItemId::from_u128(9).to_string(), "version": 4 })
+    );
+    // The token set's own version (3) rises with each refresh: the binding item's is shown.
+    let mut token = single(7, 3);
+    let token_set = format!("oauth-{}", "0a".repeat(20));
+    token.sign_in = Some(SignIn {
+        token_set: token_set.clone(),
+        binding_version: 2,
+    });
+    let id = ItemId::from_u128(7).to_string();
+    assert_eq!(
+        shown(&token),
+        json!([{ "item": id, "token_set": token_set, "use": "connection", "version": 2 }])
+    );
+    token.version = 4;
+    assert_eq!(
+        shown(&token)[0]["version"],
+        2,
+        "a refresh is the same sign-in"
+    );
+}
+
+#[test]
+fn the_login_of_a_proxy_is_named_beside_the_connections_secret() {
+    let http = json!({ "method": "GET", "url": "https://api.example.com/v1/items" });
+    let (request, limits) = (request(), Limits::default());
+    let hash = |own: Option<&Resolved>, login: Option<&Resolved>| {
+        let draft = Draft::read(&request, parse_owned(http.clone()).unwrap(), None, &limits);
+        let call = assemble(&request, draft.unwrap(), own, login, &limits, NOW).unwrap();
+        let text = call.canonical.canonical_text().unwrap();
+        (serde_json::from_str::<Value>(&text).unwrap(), call.hash)
+    };
+    let (own, login) = (single(7, 1), single(8, 1));
+    let (text, both) = hash(Some(&own), Some(&login));
+    assert_eq!(text["secrets"][1]["use"], "proxy");
+    assert_eq!(text["secrets"][1]["item"], ItemId::from_u128(8).to_string());
+    assert_ne!(
+        both,
+        hash(Some(&login), Some(&own)).1,
+        "the roles are told apart"
+    );
+    assert_ne!(both, hash(Some(&own), Some(&single(8, 2))).1);
+    assert_ne!(both, hash(Some(&own), None).1);
+    assert_eq!(hash(None, Some(&login)).0["secrets"][0]["use"], "proxy");
 }

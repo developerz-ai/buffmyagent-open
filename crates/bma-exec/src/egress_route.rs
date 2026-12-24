@@ -181,18 +181,17 @@ pub(crate) fn hop<'a>(
     Way::of(request).hop(login)
 }
 
-/// [`http::send`] through `request`'s own proxy, or direct. The login is resolved here, after
-/// the target's binding admitted the URL, and goes to the proxy only.
+/// [`http::send`] through `request`'s own proxy, or direct. The login `prepared` holds goes to
+/// the proxy only.
 ///
 /// # Errors
 ///
-/// The resolver's, the hop's and the broker's refusals.
+/// The hop's and the broker's refusals.
 pub(crate) async fn send(
     exec: &Executor,
     request: &ExecRequest,
     prepared: &http::Prepared,
 ) -> Result<Fetched, Refusal> {
-    let login = login(exec, request).await?;
-    let hop = hop(request, login.as_ref())?;
+    let hop = hop(request, prepared.login.as_ref())?;
     http::send(exec, request, prepared, hop.as_ref()).await
 }

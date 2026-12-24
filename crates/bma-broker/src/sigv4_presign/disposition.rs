@@ -39,13 +39,17 @@ pub(super) fn value(name: &str) -> String {
     )
 }
 
-/// What a link asks for beside its object, as its query carries it: the lifetime, and the name a
-/// download is saved under. The canonical request's query, so a person approves both.
+/// What a link allows beside its object, as the canonical request's query names it: the lifetime,
+/// the size of an upload (a signed header, which the header digest leaves out with every other
+/// `content-length`) and the name a download is saved under. So a person approves all three.
 #[must_use]
 pub fn asked_query(spec: &PresignSpec<'_>) -> String {
-    let lifetime = format!("X-Amz-Expires={}", spec.seconds);
-    match spec.download_name {
-        None => lifetime,
-        Some(name) => format!("{lifetime}&{PARAMETER}={}", encode(value(name).as_bytes())),
+    let mut query = format!("X-Amz-Expires={}", spec.seconds);
+    if let Some(upload) = &spec.upload {
+        query.push_str(&format!("&content-length={}", upload.content_length));
     }
+    if let Some(name) = spec.download_name {
+        query.push_str(&format!("&{PARAMETER}={}", encode(value(name).as_bytes())));
+    }
+    query
 }

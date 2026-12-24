@@ -112,7 +112,7 @@ async fn http(core: &Inner, request: &mut ExecRequest, now_ms: u64) -> Result<Ex
         reserved,
         canonical,
         hash,
-    } = assemble(request, draft, resolved.as_ref(), &limits, now).map_err(bare)?;
+    } = assemble(request, draft, resolved.as_ref(), None, &limits, now).map_err(bare)?;
     let with_hash = |refusal: Refusal| (refusal, Some(hash.clone()));
     let list_hash = bma_exec::bulk::bind(request, &hash).map_err(with_hash)?;
     let header_names = draft.header_names(&reserved);
@@ -170,7 +170,7 @@ async fn http(core: &Inner, request: &mut ExecRequest, now_ms: u64) -> Result<Ex
     let landed = drive(&mut transport, &EXTENSION, &call, &mut warnings)
         .await
         .map_err(|refusal| with_hash(scrub_refusal(refusal, &needles)))?;
-    let head = Head::of(&landed.answer.headers, &landed.url, &needles);
+    let head = Head::of(&landed, &needles);
     // The browser decodes the body itself: the pipe's decoder is the identity. An encoding it
     // passed through is refused: what is not read is not scrubbed.
     let sent_as = landed.answer.headers.get(CONTENT_ENCODING);

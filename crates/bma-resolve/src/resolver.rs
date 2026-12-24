@@ -119,6 +119,7 @@ impl Resolver<'_> {
         let binding = convert::binding(&plain.binding)?;
         let inject = convert::injection(&plain.inject)?;
         let mut form = None;
+        let mut adapter = None;
         let secret = match (&reference.reference, plain.content) {
             // A sealed form: its values go to the plan, never through `secret`.
             (Reference::Bma { .. }, Content::Fields(fields)) => {
@@ -132,11 +133,13 @@ impl Resolver<'_> {
             (Reference::Op { .. }, Content::External(external))
                 if external.source == ExternalSource::Op =>
             {
+                adapter = Some(Self::sealed(input, external.adapter_item)?.address);
                 self.external(input, &external, &key, cache, now, depth)?
             }
             (Reference::Bw { .. }, Content::External(external))
                 if external.source == ExternalSource::Bw =>
             {
+                adapter = Some(Self::sealed(input, external.adapter_item)?.address);
                 self.external(input, &external, &key, cache, now, depth)?
             }
             _ => return Err(Code::SecretReferenceInvalid),
@@ -155,6 +158,8 @@ impl Resolver<'_> {
             extension_keys_sha256: opened.extension_keys_sha256,
             answered_by: 0,
             form,
+            adapter: adapter.map(|address| (address.item, address.version)),
+            sign_in: None,
         })
     }
 

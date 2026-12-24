@@ -41,6 +41,7 @@ mod message_sql;
 pub mod presign_message;
 pub mod result;
 pub mod schema;
+pub mod secret_use;
 mod status;
 pub mod wire;
 

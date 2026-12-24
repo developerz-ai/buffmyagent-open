@@ -5,7 +5,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_approval::ledger::CLOCK_SKEW;
 use bma_broker::Refusal;
-use bma_canon::{FormCall, RequestContext};
+use bma_canon::{RequestContext, SecretUse};
 use bma_types::Code;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -80,7 +80,7 @@ pub(crate) fn validate(exec: &Executor, request: &ExecRequest) -> Result<(), Ref
     validate_shape(request, exec.now())?;
     crate::capability::admit(exec.parts.broker.profile.capabilities(), request)?;
     crate::egress::admit(exec, request)?;
-    context(request, None)?;
+    context(request, Vec::new())?;
     Ok(())
 }
 
@@ -142,13 +142,13 @@ pub fn exp_within_ceiling(exp: u64, now: u64) -> Result<(), Refusal> {
 }
 
 /// The canonical request's context: who asks, for which project, until when. The actor is the
-/// agent when there is one, else the person. `form` is what a call through a sealed form
-/// adds (`form::form_call`).
+/// agent when there is one, else the person. `secrets` is every secret the call uses
+/// (`secret_use`).
 ///
 /// # Errors
 ///
 /// `X_BROKER_REQUEST_INVALID`, cause `actor`.
-pub fn context(request: &ExecRequest, form: Option<FormCall>) -> Result<RequestContext, Refusal> {
+pub fn context(request: &ExecRequest, secrets: Vec<SecretUse>) -> Result<RequestContext, Refusal> {
     let actor = &request.actor;
     let who = match (&actor.agent, &actor.person, actor.token_kind) {
         (Some(agent), _, _) if is_uuid(agent) => format!("agent:{agent}"),
@@ -170,7 +170,7 @@ pub fn context(request: &ExecRequest, form: Option<FormCall>) -> Result<RequestC
         run,
         nonce: request.nonce.clone(),
         exp: request.exp,
-        form,
+        secrets,
     })
 }
 

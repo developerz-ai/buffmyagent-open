@@ -35,6 +35,8 @@ pub struct Prepared {
     pub body: Bytes,
     /// The resolved secret, if the connection has one.
     pub resolved: Option<Resolved>,
+    /// The resolved login of the call's proxy, if it has one.
+    pub login: Option<Resolved>,
     /// The binding enforced: the sealed one, or the row's for a connection without a secret.
     pub binding: Binding,
     /// Hex SHA-256 of the canonical request.
@@ -97,6 +99,7 @@ where
     let Built {
         call,
         resolved,
+        login,
         resolve_ms,
     } = built.map_err(|refusal| (refusal, None))?;
     let Assembled {
@@ -141,6 +144,7 @@ where
         headers,
         body,
         resolved,
+        login,
         binding,
         request_hash: hash,
         gate,

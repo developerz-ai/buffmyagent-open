@@ -106,6 +106,7 @@ async fn the_gate_sees_the_object_url_and_an_overwrite_as_destroying_data() {
     offline(&world, kind("HEAD", &key)).await;
     let seen = world.gate.seen.lock().unwrap().clone();
     let url = format!("https://{HOST}/{BUCKET}/{key}?X-Amz-Expires=600");
+    let sized = format!("{url}&content-length=5");
     let effects: Vec<_> = seen
         .iter()
         .map(|s| (s.method.as_str(), s.effect.as_str()))
@@ -114,7 +115,8 @@ async fn the_gate_sees_the_object_url_and_an_overwrite_as_destroying_data() {
         effects,
         [("PUT", "write"), ("PUT", "delete"), ("HEAD", "read")]
     );
-    assert!(seen.iter().all(|s| s.url == url), "{seen:?}");
+    let urls: Vec<_> = seen.iter().map(|s| s.url.as_str()).collect();
+    assert_eq!(urls, [&sized, &sized, &url]);
     // The same request hash twice only for the same call: create and replace differ.
     assert_ne!(created.request_hash, replaced.request_hash);
 }
@@ -133,6 +135,27 @@ async fn the_request_hash_names_the_links_lifetime() {
     let ten = hash_for(10).await;
     assert_eq!(ten, hash_for(10).await);
     assert_ne!(ten, hash_for(60).await);
+}
+
+/// The size too, which the header digest leaves out as the transport's own.
+#[tokio::test]
+async fn the_request_hash_names_an_uploads_size() {
+    let world = world(Arc::new(Fixed(NOW)), false);
+    let asked = async |length: u64| {
+        let mut asked = upload(&format!("{PREFIX}report.txt"), false);
+        asked["content_length"] = json!(length);
+        let result = offline(&world, asked).await;
+        link(&result);
+        result.request_hash.unwrap()
+    };
+    let five = asked(5).await;
+    assert_eq!(five, asked(5).await);
+    assert_ne!(five, asked(5_000_000).await);
+    let seen = world.gate.seen.lock().unwrap()[0].url.clone();
+    assert!(
+        seen.ends_with("?X-Amz-Expires=600&content-length=5"),
+        "{seen}"
+    );
 }
 
 #[tokio::test]

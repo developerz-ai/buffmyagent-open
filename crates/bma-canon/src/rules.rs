@@ -2,12 +2,12 @@
 //! reads a request as JSON, so the rules judge JSON values, in the reference's order.
 
 use crate::fault::{Fault, refuse};
-use crate::form::{FORM, form_rule};
 use crate::jcs::Json;
 use crate::raw::js_key_order;
+use crate::secrets::{SECRETS, secrets_rule};
 use crate::url::url_rule;
 
-/// The twelve keys that are always present, in the order the rules run. `form` is the one key
+/// The twelve keys that are always present, in the order the rules run. `secrets` is the one key
 /// a request may have beside them.
 pub const KEYS: [&str; 12] = [
     "v",
@@ -115,7 +115,7 @@ fn field_rule(key: &str, value: &Json) -> Option<&'static str> {
 }
 
 /// Checks a parsed request against every field rule. Refuses naming the first field that breaks
-/// one: an unknown key first, then each key in [`KEYS`] order, then `form`, the URL last.
+/// one: an unknown key first, then each key in [`KEYS`] order, then `secrets`, the URL last.
 /// Nothing is repaired.
 ///
 /// # Errors
@@ -128,7 +128,7 @@ pub fn validate_json(input: &Json) -> Result<(), Fault> {
     let ordered = js_key_order(members);
     if let Some((key, _)) = ordered
         .iter()
-        .find(|(key, _)| key != FORM && !KEYS.contains(&key.as_str()))
+        .find(|(key, _)| key != SECRETS && !KEYS.contains(&key.as_str()))
     {
         return refuse(key.as_str(), "unknown key");
     }
@@ -149,8 +149,8 @@ pub fn validate_json(input: &Json) -> Result<(), Fault> {
             return refuse(key, phrase);
         }
     }
-    if let Some(phrase) = get(FORM).and_then(form_rule) {
-        return refuse(FORM, phrase);
+    if let Some(phrase) = get(SECRETS).and_then(secrets_rule) {
+        return refuse(SECRETS, phrase);
     }
     let (Some(Json::String(url)), Some(Json::String(method))) = (get("url"), get("method")) else {
         return refuse("url", "not a string");

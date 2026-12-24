@@ -142,6 +142,28 @@ async fn an_approval_of_a_link_names_the_file_it_is_saved_as() {
 }
 
 #[tokio::test]
+async fn an_approval_of_an_upload_names_its_size() {
+    let world = managed(&["destroy_data"]).await;
+    let key = format!("{PREFIX}a.txt");
+    let proof = |call: &Value, size: u64| {
+        let url = format!("https://{HOST}/{BUCKET}/{key}?X-Amz-Expires=600&content-length={size}");
+        let headers = [("content-type", "text/plain"), ("if-none-match", "*")];
+        let context = context_of(call, None);
+        let canonical = bma_canon::http_request(&context, "PUT", &url, &headers, b"").unwrap();
+        proof_of(&Approver::new(4), &canonical)
+    };
+    let mut larger = world.call(put(&key, false));
+    larger["request"]["content_length"] = json!(5_000_000);
+    larger["approval"] = proof(&larger, 5);
+    let refused = world.two.a.exec(&larger).await;
+    assert_eq!(refused["cause"], "hash_mismatch", "{refused}");
+    let mut call = world.call(put(&key, false));
+    call["approval"] = proof(&call, 5);
+    let answer = world.two.a.exec(&call).await;
+    assert_eq!(answer["status"], "ok", "{answer}");
+}
+
+#[tokio::test]
 async fn out_of_scope_requests_are_refused_before_signing() {
     let world = managed(&[]).await;
     let cases = [

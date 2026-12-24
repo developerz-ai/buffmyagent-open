@@ -180,6 +180,8 @@ mod tests {
                 rules: serde_json::from_str(rules).unwrap(),
                 plain_names: vec!["database".to_owned(), "username".to_owned()],
             }),
+            adapter: None,
+            sign_in: None,
         }
     }
 

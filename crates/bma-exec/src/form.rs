@@ -5,16 +5,17 @@
 //! the form's plain values (`connection.fields`). In step order:
 //!
 //! 1. [`admit_plain`], right after the item is opened: a plain value is accepted only for a field
-//!    the sealed form lists and does not force to be secret. So the app cannot hand in a value
-//!    under a sealed field's name, nor keep a password on its row.
+//!    the form lists and does not seal. So the app cannot hand in a value under a sealed field's
+//!    name. Which fields must be sealed was asked when the entry was sealed.
 //! 2. [`fill`], after the sealed binding admitted the URL: a `{{name}}` of a sealed field (or of
 //!    a one-time code) anywhere but the exact position a rule fills refuses the call
 //!    (`X_SECRET_REFERENCE_INVALID`, with the allowed positions and never the agent's text), and
 //!    a `{{name}}` of a plain field is replaced wherever it stands. The scope, the binding, the
 //!    canonical request and the gate then judge the filled request.
-//! 3. [`form_call`]: every plain field a rule reads or a placeholder was filled with goes into
-//!    the canonical request by name and value, with the item version the rules are read from, so
-//!    an approval covers what the rules will write. A sealed field is never among them.
+//! 3. [`used_fields`]: every plain field a rule reads or a placeholder was filled with goes into
+//!    the canonical request by name and value, beside the item and version the rules are read
+//!    from (`secret_use`), so an approval covers what the rules will write. A sealed field is
+//!    never among them.
 //! 4. The rules themselves run in the broker, on every hop, after the binding admitted that hop
 //!    (`bma_broker::InjectPlan`, `Call::plan`).
 
@@ -23,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bma_broker::inject_plan::{RequestBody, RequestParts};
 use bma_broker::placeholder::{check_placeholders, fill_agent_placeholders};
 use bma_broker::{BoundUrl, Limits, Refusal};
-use bma_canon::{FormCall, MAX_FIELDS, is_field_value};
+use bma_canon::{MAX_FIELDS, is_field_value};
 use bma_resolve::{Resolved, ResolvedForm};
 use bma_types::Code;
 use bytes::Bytes;
@@ -55,9 +56,9 @@ pub fn admit_row(
 /// # Errors
 ///
 /// `X_SECRET_BINDING_MISMATCH` for a value under a name the sealed form does not list as a plain
-/// field (a sealed field, a field forced to be secret, an unknown name), with `meta.field` when
+/// field (a sealed field, an unknown name), with `meta.field` when
 /// the name is one the form knows; `X_BROKER_REQUEST_INVALID` for too many values, one too long,
-/// or one with a control character ([`bma_canon::is_field_value`]).
+/// or one with a character that does not show ([`bma_canon::is_field_value`]).
 pub fn admit_plain(
     form: &mut ResolvedForm,
     plain: &BTreeMap<String, String>,
@@ -130,22 +131,18 @@ pub fn fill(
     Ok((draft, filled))
 }
 
-/// What a call through `resolved` adds to its canonical request, or `None` when it is no sealed
-/// form: the item version the rules are read from, and by name every plain field the call uses,
-/// which is each one a rule reads and each one in `filled` (the placeholders replaced). One
-/// function for every kind and every executor. A plain field that is not in it reaches nothing:
-/// the rules read no other, and no placeholder of it was in the request.
+/// By name every plain field a call through `form` uses: each one a rule reads and each one in
+/// `filled` (the placeholders replaced). One function for every kind and every executor. A plain
+/// field that is not in it reaches nothing: the rules read no other, and no placeholder of it was
+/// in the request.
 ///
 /// # Errors
 ///
 /// `X_SECRET_FORMAT_UNSUPPORTED` for a rule whose template does not parse.
-pub fn form_call(
-    resolved: &Resolved,
+pub fn used_fields(
+    form: &ResolvedForm,
     filled: BTreeSet<String>,
-) -> Result<Option<FormCall>, Refusal> {
-    let Some(form) = &resolved.form else {
-        return Ok(None);
-    };
+) -> Result<BTreeMap<String, String>, Refusal> {
     let mut names = filled;
     for rule in &form.rules {
         names.extend(rule.reads()?);
@@ -155,11 +152,7 @@ pub fn form_call(
         let value = form.fields.agent(&name)?.to_owned();
         Some((name, value))
     });
-    Ok(Some(FormCall {
-        item: resolved.item_id.to_string(),
-        version: resolved.version,
-        fields: used.collect(),
-    }))
+    Ok(used.collect())
 }
 
 #[cfg(test)]

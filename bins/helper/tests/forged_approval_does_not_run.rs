@@ -18,7 +18,7 @@ use bma_approval::encoding::b64u;
 use bma_approval::proof::ProofKind;
 use bma_approval::sig::key_id;
 use bma_approval::{ApprovalProof, Tier};
-use bma_canon::RequestContext;
+use bma_canon::{RequestContext, SecretRole, SecretUse};
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature as Ecdsa, SigningKey};
 use p256::pkcs8::EncodePublicKey;
@@ -67,7 +67,11 @@ fn proof(key: &SigningKey, call: &Value, port: u16, database: &str) -> Value {
         run: None,
         nonce: call["nonce"].as_str().unwrap().to_owned(),
         exp: call["exp"].as_u64().unwrap(),
-        form: None,
+        secrets: vec![SecretUse::new(
+            SecretRole::Connection,
+            call["items"][0]["item_id"].as_str().unwrap().to_owned(),
+            call["items"][0]["version"].as_u64().unwrap(),
+        )],
     };
     let url = format!("postgres://127.0.0.1:{port}/{database}");
     let sql = call["request"]["sql"].as_str().unwrap();

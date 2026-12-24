@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use bma_broker::{Needles, Refusal, SecretBytes};
+use bma_canon::SecretUse;
 use bma_exec::Executor;
 use bma_exec::message::{Vault, WireItem};
 use bma_exec::stdio_env::{EnvVar, StdioEnv, child_env};
@@ -111,15 +112,27 @@ async fn resolve(
     Ok((vars, resolved))
 }
 
-/// The sealed tags of every secret `input` names, for the gate. The values are resolved as for a
-/// start (same binding, revocation, expiry and version checks) and dropped at once.
+/// What the gate reads of the secrets of a call.
+pub struct Seen {
+    /// Their sealed tags.
+    pub tags: Vec<String>,
+    /// Each by variable, item and version, for the canonical request.
+    pub uses: Vec<SecretUse>,
+}
+
+/// The tags and the versions of every secret `input` names, for the gate. The values are
+/// resolved as for a start (same binding, revocation, expiry and version checks) and dropped at
+/// once.
 ///
 /// # Errors
 ///
 /// As [`build`]: a secret that does not resolve has no tags anyone may trust.
-pub async fn tags(exec: &Executor, input: &EnvInput<'_>) -> Result<Vec<String>, Refusal> {
+pub async fn seen(exec: &Executor, input: &EnvInput<'_>) -> Result<Seen, Refusal> {
     let (_, resolved) = resolve(exec, input).await?;
-    Ok(resolved.tags)
+    Ok(Seen {
+        tags: resolved.tags,
+        uses: resolved.uses,
+    })
 }
 
 /// Builds a server's environment.

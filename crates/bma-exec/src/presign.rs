@@ -11,7 +11,7 @@
 //! | 3 | Every limit that reads only the request (`object_url`), the object URL parsed once and equal to the text that is signed, the connection's scope |
 //! | 4 | The sealed secret, refused unless it is `aws_sigv4` with service `s3`; its region is the one signed |
 //! | 5 | The sealed binding names the object's host exactly: the endpoint (path style) or `<bucket>.<endpoint>` |
-//! | 6 | The canonical request: the method, the object URL with the link's `X-Amz-Expires` and `response-content-disposition`, the headers the link signs, no body. So an approval names the lifetime too: one given for ten minutes releases no link of seven days, one given for a read releases no link, and the name a file is saved under is the one a person saw |
+//! | 6 | The canonical request: the method, the object URL with the link's `X-Amz-Expires`, an upload's `content-length` and a download's `response-content-disposition`, the other headers the link signs, the S3 key by item and version, no body. So an approval holds for one lifetime, one size, one name and one key |
 //! | 7 | The gate: a `PUT` with `overwrite` reads as `delete` ([`gate_effect`]), so the destroying-data gate matches it. 7b: an approval is spent |
 //! | 8 | Signing, with the executor's clock. An overwrite is signed without `if-none-match: *` only here, after the gate |
 //!
@@ -25,6 +25,7 @@ use bma_broker::sigv4_presign::{
     AddressStyle, PresignMethod, PresignSpec, Upload, asked_query, object_url, presign_sealed,
 };
 use bma_broker::{BoundUrl, Injection, Refusal};
+use bma_canon::SecretRole;
 use bma_types::Code;
 use sha2::{Digest, Sha256};
 
@@ -33,7 +34,7 @@ use crate::hooks::GateInput;
 use crate::message::ExecRequest;
 use crate::presign_message::{PresignAudit, PresignRequest, PresignResult, S3Connection};
 use crate::result::ExecResult;
-use crate::{check, output, secret};
+use crate::{check, output, secret, secret_use};
 
 type Refused = (Refusal, Option<String>);
 
@@ -103,8 +104,9 @@ fn upload(asked: &PresignRequest) -> Result<Upload<'_>, Refusal> {
     })
 }
 
-/// The headers a link signs besides `host`, lowercase and sorted: what the uploader must send,
-/// and what the canonical request carries.
+/// The headers a link signs besides `host`, lowercase and sorted: what the uploader must send.
+/// The canonical request's header digest covers each but `content-length`, which
+/// [`asked_query`] names in the URL.
 #[must_use]
 pub fn signed_headers(upload: Option<&Upload<'_>>) -> Vec<(String, String)> {
     let Some(up) = upload else {
@@ -182,14 +184,17 @@ async fn sign(exec: &Executor, request: &ExecRequest) -> Result<ExecResult, Refu
     if !resolved.binding.names_exactly(&url) {
         return Err(bare(Code::HostNotBound));
     }
-    // 6. The canonical request of what the link allows.
+    // 6. The canonical request of what the link allows: the object, the lifetime, an upload's size
+    // and a download's name in the URL, every other signed header in the digest.
     let headers = signed_headers(spec.upload.as_ref());
     let pairs: Vec<(&str, &str)> = headers
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect();
-    // Keys from a sealed form are refused above.
-    let context = check::context(request, None).map_err(bare)?;
+    // Keys from a sealed form are refused above. The connection's proxy is not used, so its login
+    // is not named.
+    let key = secret_use::named(SecretRole::Connection, &resolved);
+    let context = check::context(request, vec![key]).map_err(bare)?;
     let canon = |fault: bma_canon::Fault| {
         bare(Refusal::from(Code::CanonicalInvalid).with_cause(fault.field()))
     };

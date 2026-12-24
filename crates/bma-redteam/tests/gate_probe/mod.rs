@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use bma_approval::sealed::MacKey;
 use bma_approval::{ConsentFromCloud, GateSet, Pin, PinKey, Pins, Tier};
-use bma_canon::{CanonicalRequest, FormCall, RequestContext};
+use bma_canon::{CanonicalRequest, RequestContext, SecretRole, SecretUse};
 use bma_daemon::gate::LocalGate;
 use bma_daemon::trust::Trust;
 use bma_exec::{GateCheck, GateInput};
@@ -150,11 +150,10 @@ fn canonical(
         run: None,
         nonce: request.nonce.clone(),
         exp: request.exp,
-        form: tenant.map(|tenant| FormCall {
-            item: CONNECTION.into(),
-            version: 1,
-            fields: BTreeMap::from([("tenant".to_owned(), tenant.to_owned())]),
-        }),
+        secrets: Vec::from_iter(tenant.map(|tenant| SecretUse {
+            fields: Some(BTreeMap::from([("tenant".to_owned(), tenant.to_owned())])),
+            ..SecretUse::new(SecretRole::Connection, CONNECTION.into(), 1)
+        })),
     };
     match shape.kind {
         "sql" => bma_canon::sql_request(

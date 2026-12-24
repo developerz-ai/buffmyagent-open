@@ -59,7 +59,7 @@ fn the_sidecar_and_the_helper_read_the_same_facts() {
                             run: None,
                             nonce: request.nonce.clone(),
                             exp: request.exp,
-                            form: None,
+                            secrets: Vec::new(),
                         };
                         let Ok(canonical) = http_request(&context, method, url, &[], BODY) else {
                             continue;

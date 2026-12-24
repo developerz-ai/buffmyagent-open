@@ -2,18 +2,19 @@
 //! WebAssembly core, so no check runs in one place only: [`Draft::read`] before the secret is
 //! resolved, [`assemble`] after it.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, UNIX_EPOCH};
 
 use bma_broker::inject_plan::InjectPlan;
 use bma_broker::{Binding, BoundUrl, Injection, Limits, Refusal};
-use bma_canon::CanonicalRequest;
+use bma_canon::{CanonicalRequest, SecretRole};
 use bma_resolve::Resolved;
 use bma_types::Code;
 use bytes::Bytes;
 use http::Method;
 
 use crate::message::{ExecRequest, HttpRequest, Kind};
-use crate::{form, wire};
+use crate::{form, secret_use, wire};
 
 /// The caller's request, read and admitted by the connection's scope and limits, before any
 /// secret is read.
@@ -112,11 +113,31 @@ pub fn refuse_token_set(resolved: Option<&Resolved>) -> Result<(), Refusal> {
     }
 }
 
+/// Step 5: the binding the call is held to, the sealed one or the row's for a connection without
+/// a secret, once it admitted the URL.
+///
+/// # Errors
+///
+/// The binding's refusal, or the row's when it has none that parses.
+pub fn admitted(
+    request: &ExecRequest,
+    draft: &Draft,
+    resolved: Option<&Resolved>,
+) -> Result<Binding, Refusal> {
+    let binding = match resolved {
+        Some(resolved) => resolved.binding.clone(),
+        None => wire::row_binding(request)?,
+    };
+    binding.check(&draft.url)?;
+    Ok(binding)
+}
+
 /// Steps 5 and 6, for a call at `now` (Unix seconds): the sealed binding admits the URL before
 /// anything is built with the secret; a sealed form's placeholders are judged and filled, and
 /// the scope, the binding and the cap judge the filled request; its rules are tried on it, so a
 /// request they cannot be written into is refused while its approval is still unspent; and the
-/// canonical request is built from what will be sent, with the form the call goes through.
+/// canonical request is built from what will be sent, with every secret the call uses: the
+/// connection's and the `login` of its proxy.
 ///
 /// # Errors
 ///
@@ -125,18 +146,15 @@ pub fn assemble(
     request: &ExecRequest,
     draft: Draft,
     resolved: Option<&Resolved>,
+    login: Option<&Resolved>,
     limits: &Limits,
     now: u64,
 ) -> Result<Assembled, Refusal> {
-    let binding = match resolved {
-        Some(resolved) => resolved.binding.clone(),
-        None => wire::row_binding(request)?,
-    };
-    binding.check(&draft.url)?;
+    let binding = admitted(request, &draft, resolved)?;
     let reserved = wire::reserved_headers(resolved);
-    let (draft, form) = match resolved.and_then(|r| Some((r, r.form.as_ref()?))) {
-        None => (draft, None),
-        Some((resolved, form)) => {
+    let (draft, filled) = match resolved.and_then(|r| r.form.as_ref()) {
+        None => (draft, BTreeSet::new()),
+        Some(form) => {
             let (draft, filled) = form::fill(form, draft, limits)?;
             request.connection.scope.check(&draft.method, &draft.url)?;
             binding.check(&draft.url)?;
@@ -155,10 +173,13 @@ pub fn assemble(
                 &draft.body,
                 UNIX_EPOCH + Duration::from_secs(now),
             )?;
-            (draft, form::form_call(resolved, filled)?)
+            (draft, filled)
         }
     };
-    let (canonical, hash) = wire::canonical_http(request, &draft, &reserved, form)?;
+    let own = resolved.map(|resolved| secret_use::connection(resolved, filled));
+    let mut secrets: Vec<_> = own.transpose()?.into_iter().collect();
+    secrets.extend(login.map(|login| secret_use::named(SecretRole::Proxy, login)));
+    let (canonical, hash) = wire::canonical_http(request, &draft, &reserved, secrets)?;
     Ok(Assembled {
         draft,
         binding,

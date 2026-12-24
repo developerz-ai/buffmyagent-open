@@ -10,9 +10,12 @@ publish.workspace = true
 
 [dependencies]
 bma-types = { workspace = true }
+# The versions bma-vault and bma-broker use (one copy of the tables).
+icu_properties = "~2.4"
 sha2 = { workspace = true }
 subtle = { workspace = true }
 thiserror = { workspace = true }
+unicode-general-category = "~1.1"
 zeroize = { workspace = true }
 
 [dev-dependencies]

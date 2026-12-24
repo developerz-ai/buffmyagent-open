@@ -11,7 +11,7 @@ pub fn context() -> RequestContext {
         run: None,
         nonce: "AAECAwQFBgcICQoLDA0ODw".to_owned(),
         exp: 1_893_456_000,
-        form: None,
+        secrets: Vec::new(),
     }
 }
 

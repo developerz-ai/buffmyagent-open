@@ -174,10 +174,10 @@ pub struct Connection {
     #[serde(default)]
     pub s3: Option<crate::presign_message::S3Connection>,
     /// The plain values of a sealed credential form's fields, by field name (104/27): at most 20
-    /// of at most 4096 bytes, without control characters. Taken only for a field the sealed form
-    /// lists and does not force to be secret. Each one the call uses (a rule reads it, or a
-    /// placeholder was filled with it) is in the canonical request's `form`, by name and value,
-    /// beside the item's version, so an approval covers it.
+    /// of at most 4096 bytes, in which every character shows. Taken only for a field the form
+    /// lists and does not seal. Each one the call uses (a rule reads it, or a placeholder was
+    /// filled with it) is in the canonical request's `secrets`, by name and value, beside the
+    /// item and version of the connection's secret, so an approval covers it.
     #[serde(default)]
     #[schemars(with = "PlainFields")]
     pub fields: std::collections::BTreeMap<String, String>,

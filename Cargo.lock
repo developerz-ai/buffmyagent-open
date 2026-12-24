@@ -562,6 +562,7 @@ dependencies = [
  "hyper-util",
  "icu_properties",
  "idna",
+ "memchr",
  "proptest",
  "psl",
  "rcgen",
@@ -587,11 +588,13 @@ name = "bma-canon"
 version = "0.1.0"
 dependencies = [
  "bma-types",
+ "icu_properties",
  "proptest",
  "serde_json",
  "sha2 0.11.3",
  "subtle",
  "thiserror",
+ "unicode-general-category",
  "zeroize",
 ]
 

@@ -88,8 +88,7 @@ pub struct ResolvedForm {
     pub fields: Fields,
     /// Where each field goes, as sealed.
     pub rules: Vec<InjectRule>,
-    /// The form fields a plain value may be handed in for: listed in the sealed form, not
-    /// sealed, and not forced to be secret by type or name.
+    /// The form fields a plain value may be handed in for: listed in the form and not sealed.
     pub plain_names: Vec<String>,
 }
 
@@ -125,6 +124,20 @@ pub struct Resolved {
     pub answered_by: usize,
     /// The sealed form, when the item holds fields and rules instead of one value.
     pub form: Option<ResolvedForm>,
+    /// For a password manager's reference: the item, and its version, whose token fetched it.
+    pub adapter: Option<(ItemId, u64)>,
+    /// For the access token of an upstream sign-in: what names it to a person. `item_id` is then
+    /// the connector's binding item and `version` the token set's own.
+    pub sign_in: Option<SignIn>,
+}
+
+/// An upstream sign-in whose access token was resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignIn {
+    /// The token set's name, `oauth-<40 hex>`: a refresh keeps it, another sign-in has another.
+    pub token_set: String,
+    /// The version of the connector's binding item.
+    pub binding_version: u64,
 }
 
 impl fmt::Debug for Resolved {

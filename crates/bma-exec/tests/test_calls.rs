@@ -139,3 +139,28 @@ async fn an_executor_with_another_keyring_asks_the_same_admission() {
     );
     assert!(net.dialed.lock().unwrap().is_empty());
 }
+
+/// The canonical request of a test call names its secret as any other call's does.
+#[tokio::test]
+async fn a_test_call_is_the_request_an_ordinary_call_is() {
+    let (broker, _server) = network(Duration::ZERO).await;
+    let exec = executor(broker, "replica-a");
+    let tested = exec.with_keyring(Arc::new(TestKeyring));
+    let hash = async |executor: &bma_exec::Executor, call: Value| {
+        let result = executor.run_json(&bytes(&call)).await;
+        assert_eq!(result.code, None, "{result:?}");
+        result.request_hash.unwrap()
+    };
+    let ordinary = hash(&exec, secret_call()).await;
+    assert_eq!(hash(&tested, secret_call()).await, ordinary);
+    let item = item_id(2);
+    let value = b"canary-test-call-0002";
+    let sealed = sealed_value(item, value, &["api.example.com"], Injection::Bearer);
+    let mut other = with_secret(secret_call(), item, vec![sealed]);
+    assert_ne!(hash(&tested, other.clone()).await, ordinary);
+    other["id"] = json!(exec_support::ulid());
+    other["connection"]["secret"] = Value::Null;
+    other["connection"]["hosts"] = json!(["api.example.com"]);
+    other["items"] = json!([]);
+    assert_ne!(hash(&tested, other).await, ordinary);
+}
