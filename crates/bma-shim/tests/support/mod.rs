@@ -44,6 +44,8 @@ pub struct State {
     pub registration: bool,
     /// A refresh answers this OAuth error instead.
     pub refresh_error: Option<&'static str>,
+    /// The token endpoint answers this many milliseconds after it did its work.
+    pub token_delay_ms: u64,
     /// What the revocation endpoint answers; 0 is 200.
     pub revoke_status: u16,
     /// `/mcp` answers pretty-printed JSON.
@@ -163,7 +165,11 @@ fn answer(state: &mut State, origin: &str, request: &Recorded) -> Answer {
         ("GET", "/.well-known/oauth-authorization-server") => {
             json_answer(200, metadata(state, origin))
         }
-        ("POST", "/oauth/token") => token(state, request),
+        ("POST", "/oauth/token") => {
+            let (status, mut headers, body) = token(state, request);
+            headers.push((pki::DELAY_MS.to_owned(), state.token_delay_ms.to_string()));
+            (status, headers, body)
+        }
         ("POST", "/oauth/revoke") => (state.revoke_status.max(200), vec![], vec![]),
         ("POST", "/oauth/register") if state.registration => {
             json_answer(201, json!({ "client_id": "registered-client-1" }))

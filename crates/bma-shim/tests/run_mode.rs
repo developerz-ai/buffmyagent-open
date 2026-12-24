@@ -203,3 +203,17 @@ async fn when_the_run_ends_its_socket_closes_and_nothing_more_is_forwarded() {
     );
     assert!(fake.requests("/mcp").is_empty());
 }
+
+/// A real process in a session of its own is still below the one that started it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn what_is_above_a_process_is_read_across_sessions() {
+    let mut run = spawn_run();
+    let me = i32::try_from(std::process::id()).unwrap();
+    let above = OsProcesses.above(run.id().unwrap() as i32).unwrap();
+    assert_eq!(above.first(), Some(&me));
+    assert_eq!(above[1..], OsProcesses.above(me).unwrap());
+    let gone = run.id().unwrap() as i32;
+    run.kill().await.unwrap();
+    assert_eq!(OsProcesses.above(gone), None);
+}

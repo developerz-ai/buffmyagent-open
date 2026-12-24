@@ -147,6 +147,52 @@ impl Processes for OsProcesses {
             group: getpgid(Some(pid)).ok()?.as_raw_nonzero().get(),
         })
     }
+
+    #[cfg(target_os = "linux")]
+    fn above(&self, pid: i32) -> Option<Vec<i32>> {
+        let mut read = None;
+        // Again when a parent could not be read: it ended, and its children moved up meanwhile.
+        for _ in 0..3 {
+            let (above, whole) = parents(pid)?;
+            if whole {
+                return Some(above);
+            }
+            read = Some(above);
+        }
+        // Still not: another user's process, on a system that hides those (`hidepid`). A run's
+        // own processes and the daemon are this user's.
+        read
+    }
+}
+
+/// The deepest chain of parents read, far past any shell's.
+#[cfg(target_os = "linux")]
+const MAX_PARENTS: usize = 256;
+
+/// The parents of `pid` up to the first one that cannot be read, and whether that was the end.
+/// `None` when `pid` itself cannot be read, or lies too deep.
+#[cfg(target_os = "linux")]
+fn parents(pid: i32) -> Option<(Vec<i32>, bool)> {
+    let mut above = vec![parent_of(pid)?];
+    while above.len() < MAX_PARENTS {
+        match above.last().map(|at| (*at, parent_of(*at))) {
+            Some((0, _)) => {
+                above.pop();
+                return Some((above, true));
+            }
+            Some((_, Some(parent))) => above.push(parent),
+            _ => return Some((above, false)),
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn parent_of(pid: i32) -> Option<i32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // `pid (name) state ppid …`: the name may hold spaces and parentheses.
+    let fields = stat.rsplit_once(')')?.1;
+    fields.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// This process's session: no run may share it.

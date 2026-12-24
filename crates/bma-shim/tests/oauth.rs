@@ -130,6 +130,36 @@ async fn two_shims_refreshing_at_once_spend_the_refresh_token_once() {
 }
 
 #[tokio::test]
+async fn a_refresh_whose_call_was_dropped_still_stores_the_new_token() {
+    let fake = FakeApp::start().await;
+    let keystore = Arc::new(MemoryKeystore::new());
+    expired(&fake, &keystore);
+    fake.state.lock().unwrap().token_delay_ms = 300;
+    let sign_in = SignIn::new(OAuth::new(fake.app()), keystore.clone(), &state_dir());
+    let spent = async {
+        while fake.requests("/oauth/token").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    // The client goes away after the hub rotated the token and before its answer arrived.
+    tokio::select! {
+        _ = sign_in.current() => panic!("answered before the hub did"),
+        () = spent => {}
+    }
+    sign_in.settled().await;
+    let stored = keystore.get(&entry_name(&fake.origin)).unwrap().unwrap();
+    assert!(
+        !stored.contains("refresh-token-0"),
+        "the spent token is gone"
+    );
+    // The next start goes on with the sign-in.
+    let next = SignIn::new(OAuth::new(fake.app()), keystore, &state_dir());
+    assert!(next.current().await.unwrap().is_some());
+    let state = fake.state.lock().unwrap();
+    assert_eq!((state.minted, state.replayed), (1, false));
+}
+
+#[tokio::test]
 async fn a_refused_refresh_signs_out() {
     let fake = FakeApp::start().await;
     let keystore = Arc::new(MemoryKeystore::new());
