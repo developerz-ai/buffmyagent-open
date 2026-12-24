@@ -3,7 +3,7 @@
 #
 #   format     cargo fmt --check
 #   lints      cargo clippy, warnings are errors
-#   supply     cargo deny check: licenses, advisories, banned crates, sources
+#   supply     cargo deny --workspace check: licenses, advisories, banned crates, sources
 #   tests      bin/test, every crate (bma-tunnel's conformance test runs an Ultimate node on Bun)
 #   vectors    bin/vectors --check: the copied vectors still match their pinned hash
 #
@@ -21,7 +21,7 @@ cargo fmt --all -- --check
 echo '→ lints'
 cargo clippy --workspace --all-targets --locked -- -D warnings
 echo '→ supply chain'
-cargo deny check
+cargo deny --workspace check
 echo '→ tests'
 (cd tests/conformance/app && bun install --frozen-lockfile --silent)
 bin/test
