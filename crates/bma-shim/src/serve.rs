@@ -27,8 +27,8 @@ pub enum Ended {
     SignedOut,
 }
 
-/// After the writer stops early, how long answers in flight may still finish (a refresh storing
-/// its rotated token) before they are dropped.
+/// After the writer stops early, how long answers in flight may still finish before they are
+/// dropped. (A refresh one of them started ends on its own task: `SignIn::settled`.)
 pub const GRACE: Duration = Duration::from_secs(5);
 
 type Written = std::io::Result<Ended>;
@@ -50,7 +50,7 @@ where
             line = reader.next() => match line {
                 Ok(line) => line,
                 Err(error) => {
-                    // Let a refresh in flight store its rotated token before giving up.
+                    // Let the answers in flight end before giving up.
                     let _ = stopped(None, tasks).await;
                     return Err(error);
                 }

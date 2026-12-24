@@ -10,7 +10,8 @@ A gated call runs on the helper only with an approval the helper can check itsel
 |---|---|---|
 | Approver keys (pins) | `pins.json` in the enrolment's state directory, sealed with an HMAC under a key in the OS keystore, mode 0600 | Pairing, a signature by a key already pinned, or a person at the machine (`buffmyagent approvers`) |
 | The gate set | `gates.json`, sealed the same way | A `bma.gate-change.v1` signed by a pinned `high` key, a person at the machine (`buffmyagent gates`), or an unsigned config that only adds rules |
-| Single use | `consumed.redb` | Written before a released request is sent; survives a restart |
+| Single use | `consumed.redb` | Written before a released request is sent; survives a restart. A record is dropped once its life is over, and what it covered stays spent if the clock goes back |
+| Item versions | `consumed.redb` | The highest version of each private-vault item opened on this helper, once its writer's signature checked out. An older version never opens again, whatever the cloud says is current |
 | Local marks, team switch | `local.json`, `grants.json`, sealed and anchored the same way | A person at the machine, with the daemon stopped (`buffmyagent local`, `buffmyagent egress grants`) |
 
 A key the cloud names that the pin file does not hold counts as nothing. A cloud config that drops, narrows or lowers a rule is refused whole, and may only add rules one revision at a time. Every change is saved only if the set on disk is still the one it was computed from.
@@ -74,7 +75,7 @@ The Chrome extension runs the same broker and approval crates, built to WebAssem
 
 `local add` and `egress grants on` also ask the person on the controlling terminal (`bma-cli`'s `cmd::confirm`); `local remove` and `egress grants off` only narrow and do not ask.
 
-What these stop: an accident, a piped `yes`, an agent that follows the rules, the cloud (no message writes either file), and a process that writes the file instead of asking but cannot read the MAC key. What they do not stop: a process of this user that can read the MAC key. Kept in the OS keystore, the keystore's own rules decide whether another program of the same user can read it; kept in `keys.bin`, the fallback when no keystore answers, any process of this user can read it and seal its own file. Nor do they stop a helper run until `105/12`'s sandbox denies runs the config directory and the keystore, or a program that answers the terminal question through a pseudo-terminal. The owner the team switch compares with is read from `enrolment.json` and `pins.json` without their MAC: a process that can write those files can name another owner.
+What these stop: an accident, a piped `yes`, an agent that follows the rules, the cloud (no message writes either file), and a process that writes the file instead of asking but cannot read the MAC key. What they do not stop: a process of this user that can read the MAC key. Kept in the OS keystore, the keystore's own rules decide whether another program of the same user can read it; kept in `keys.bin`, the fallback when no keystore answers, any process of this user can read it and seal its own file. Nor do they stop a helper run until `105/12`'s sandbox denies runs the config directory and the keystore, or a program that answers the terminal question through a pseudo-terminal. The owner the team switch compares with is read from `enrolment.json`, else `pins.json`, and both are checked the same way: a changed file names nobody, so only the connections already granted run.
 
 ## The managed vault
 

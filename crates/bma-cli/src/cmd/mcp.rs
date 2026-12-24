@@ -123,20 +123,28 @@ async fn serve(env: &Env) -> i32 {
             return exit::USAGE;
         }
     };
-    let credentials: Arc<dyn Credentials> = match open_keystore().await {
-        Ok(keystore) => Arc::new(SignIn::new(
+    let sign_in = match open_keystore().await {
+        Ok(keystore) => Some(Arc::new(SignIn::new(
             OAuth::new(app.clone()),
             Arc::new(keystore),
             &env.state_dir,
-        )),
+        ))),
         Err(code) => {
             tracing::warn!(%code, "no keystore: serving signed out");
-            Arc::new(Fixed::new(None))
+            None
         }
+    };
+    let credentials: Arc<dyn Credentials> = match &sign_in {
+        Some(sign_in) => sign_in.clone(),
+        None => Arc::new(Fixed::new(None)),
     };
     let forwarder = Arc::new(Forwarder::new(app, credentials));
     let input = BufReader::new(tokio::io::stdin());
-    match bma_shim::serve(input, tokio::io::stdout(), forwarder).await {
+    let ended = bma_shim::serve(input, tokio::io::stdout(), forwarder).await;
+    if let Some(sign_in) = sign_in {
+        sign_in.settled().await;
+    }
+    match ended {
         Ok(Ended::Closed | Ended::SignedOut) => exit::OK,
         Err(error) => {
             tracing::warn!(kind = %error.kind(), "stdio closed with an error");

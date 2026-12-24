@@ -23,7 +23,8 @@ use bma_types::{Code, ConnectionId, ItemId};
 
 use crate::config::{Clock, PoolLimits};
 use crate::pin::Pin;
-use crate::process::{Place, Server};
+use crate::place::Place;
+use crate::process::Server;
 
 /// What a server is pooled by.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

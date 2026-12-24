@@ -115,6 +115,11 @@ fn every_other_broken_rule_is_refused() {
         signed(&ana, &current, replacement.clone(), |v| {
             v["exp"] = json!(NOW + 900)
         }),
+        // Issued in the future: it would outlive its 10 minutes.
+        signed(&ana, &current, replacement.clone(), |v| {
+            v["iat"] = json!(NOW + 121);
+            v["exp"] = json!(NOW + 300)
+        }),
         signed(&ana, &current, replacement.clone(), |v| {
             v["extra"] = json!(1)
         }),

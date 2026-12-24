@@ -210,3 +210,62 @@ async fn a_long_line_stopped_by_the_clock_is_resumed_where_it_stopped() {
     }
     panic!("the search never reached the end of the line");
 }
+
+/// Every column `args` finds on line 0, over as many calls as it takes.
+async fn columns(world: &World, id: &str, args: Value) -> Vec<u64> {
+    let mut found = Vec::new();
+    let mut args = args;
+    loop {
+        let answer = search(world, id, args.clone()).await.unwrap();
+        for m in answer["matches"].as_array().unwrap() {
+            assert_eq!(m["line"], 0);
+            found.push(m["column"].as_u64().unwrap());
+        }
+        let Some(next) = answer.get("next") else {
+            return found;
+        };
+        args["next"] = next.clone();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_match_across_two_pieces_of_a_long_line_is_found_once() {
+    const PIECE: usize = 1024 * 1024;
+    // Stopped by the clock too: where a call stops is a boundary like any other.
+    for cap in [Duration::from_secs(5), Duration::from_millis(2)] {
+        let world = World::with(Settings::default().with_search_cap(cap));
+        let mut body = vec![b'x'; PIECE + 64 * 1024];
+        let at = [0, PIECE - 4100, PIECE - 3, PIECE + 60_000];
+        for start in at {
+            body[start..start + 6].copy_from_slice(b"needle");
+        }
+        let id = world.put(&owner(1, "p"), &body);
+        let expected: Vec<u64> = at.iter().map(|&n| n as u64).collect();
+        for args in [
+            json!({ "query": "needle" }),
+            json!({ "query": "ne+dle", "pattern": true }),
+            json!({ "query": "needle", "max": 1 }),
+        ] {
+            assert_eq!(
+                columns(&world, &id, args.clone()).await,
+                expected,
+                "{args} {cap:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn matches_that_touch_across_two_pieces_never_overlap() {
+    let world = World::new();
+    // Three bytes a match: the cut between two pieces falls inside one.
+    let mut body = vec![b'x'; 1024 * 1024 + 60];
+    let from = 1024 * 1024 - 4096 - 31;
+    body[from..from + 90].fill(b'a');
+    let id = world.put(&owner(1, "p"), &body);
+    let expected: Vec<u64> = (0..30).map(|n| (from + 3 * n) as u64).collect();
+    assert_eq!(
+        columns(&world, &id, json!({ "query": "aaa" })).await,
+        expected
+    );
+}

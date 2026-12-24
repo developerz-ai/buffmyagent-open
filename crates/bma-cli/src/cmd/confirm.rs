@@ -6,7 +6,7 @@
 //! | Situation | Answer |
 //! |---|---|
 //! | inside a helper run (`BMA_RUN_HANDLE` set, [`crate::Env::in_run`]) | refused: an agent never approves for itself |
-//! | the running daemon says this process is in the session of a run it holds (`am-i-in-a-run`), or a daemon runs and does not say | refused |
+//! | the running daemon says this process is in the session of a run it holds or, on Linux, below that run or the daemon itself (`am-i-in-a-run`), or a daemon runs and does not say | refused |
 //! | no controlling terminal (`/dev/tty` does not open: a pipe, a service, a headless agent) | refused |
 //! | the lines shown on the terminal, input typed before the question discarded (`tcflush`), then `y` or `yes` typed there within 10 minutes | confirmed |
 //! | anything else | refused |
@@ -16,14 +16,14 @@
 //! A command that only narrows (`runners off`, `pins remove`, `grants off`, `local remove`,
 //! `approvers remove`, `stop-all`) does not ask.
 //!
-//! What this stops: an accident, a piped `yes`, a headless run, a run's process in its own
-//! session, and (with the files sealed under the enrolment's MAC key) a process that writes the
+//! What this stops: an accident, a piped `yes`, a headless run, a run's process (on Linux also
+//! one that left the run's session), and (with the files sealed under the enrolment's MAC key) a process that writes the
 //! file instead of asking. What it does not stop, until `105/12`'s sandbox denies a run the
 //! config directory and the OS keystore: a process of this user that reads the MAC key from
-//! `keys.bin` or the keystore and seals its own file, a process that left its run's session
-//! (`setsid`), or one that drives a pseudo-terminal (`script`, `expect`) and answers there. It
-//! is a person's confirmation against mistakes and agents that follow the rules, not a boundary
-//! against code running as this user.
+//! `keys.bin` or the keystore and seals its own file, one that has another program of this user
+//! (a service manager, say) start the command, or one that drives a pseudo-terminal (`script`,
+//! `expect`) and answers there. It is a person's confirmation against mistakes and agents that
+//! follow the rules, not a boundary against code running as this user.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;

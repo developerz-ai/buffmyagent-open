@@ -1,7 +1,10 @@
 # Dependabot keeps the pins current: the commit SHAs in .github/workflows and the crate versions
-# in Cargo.toml and Cargo.lock.
+# in Cargo.toml and Cargo.lock, the workspace's and the fuzz targets' own (fuzz/Cargo.lock).
 #
-# Weekly, and grouped so a quiet week is one pull request per ecosystem. A group holds minor and
+# Not watched: the images of Dockerfile.sidecar (Dependabot does not read a FROM that takes its
+# image from an ARG) and tests/conformance/app, whose Ultimate packages are moved by hand.
+#
+# Monthly, and grouped so a quiet month is one pull request per ecosystem. A group holds minor and
 # patch updates only. A major update is a breaking change, and it arrives on its own.
 #
 # The 14-day cooldown lets a compromised release be caught before it reaches this repository.
@@ -25,7 +28,7 @@ updates:
         update-types: [minor, patch]
 
   - package-ecosystem: cargo
-    directory: /
+    directories: [/, /fuzz]
     schedule:
       interval: monthly
       day: monday

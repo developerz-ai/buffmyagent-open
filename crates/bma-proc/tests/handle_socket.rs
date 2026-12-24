@@ -92,7 +92,7 @@ async fn a_handle_from_another_run_or_another_user_is_refused() {
     let seen = handles.observe(peer(run_a.pid()));
     let other = Seen {
         uid: own_uid().wrapping_add(1),
-        tree: seen.tree,
+        ..seen
     };
     assert_eq!(
         handles.admit(&handle_a, other).err(),

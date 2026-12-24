@@ -51,12 +51,22 @@ pub struct Seen {
     pub uid: u32,
     /// Its session and group then; `None` when it had none to read (gone, or no pid).
     pub tree: Option<RunTree>,
+    /// A started run's leader, or the daemon itself, was above it then; also when what is above
+    /// it could not be read.
+    pub below_a_run: bool,
 }
 
 /// Reads a live process's session and group. A seam: the daemon asks the OS, tests a table.
 pub trait Processes: Send + Sync {
     /// The tree of `pid`, `None` when there is no such process.
     fn tree_of(&self, pid: i32) -> Option<RunTree>;
+
+    /// The processes above `pid`, its parent first, as far as they are shown: `None` when `pid`
+    /// is gone or too deep to tell. Empty on a system where a run's processes do not stay below
+    /// its leader (Linux keeps them there, `bma-proc`'s trampoline).
+    fn above(&self, _pid: i32) -> Option<Vec<i32>> {
+        Some(Vec::new())
+    }
 }
 
 /// A handle as text, for the run's command line. Prints as a placeholder.
@@ -96,19 +106,23 @@ pub struct RunHandles {
     runs: Mutex<HashMap<[u8; 32], Run>>,
     owner: u32,
     daemon_session: Option<i32>,
+    /// The daemon's own pid: whatever it started, and whatever that left behind, is below it.
+    daemon: Option<i32>,
     processes: Arc<dyn Processes>,
 }
 
 impl RunHandles {
     /// Handles for a daemon running as `owner` in session `daemon_session` (`getsid(0)`). A run
     /// that does not lead its own session is refused: it was not started with `setsid()`, and any
-    /// sibling could join it. `None` skips that check, only where the caller itself plays the run
-    /// (tests); two runs in one session are refused either way.
+    /// sibling could join it. `None` skips that check, and takes this process for no daemon, only
+    /// where the caller itself plays the run (tests); two runs in one session are refused either
+    /// way.
     pub fn new(owner: u32, daemon_session: Option<i32>, processes: Arc<dyn Processes>) -> Self {
         Self {
             runs: Mutex::new(HashMap::new()),
             owner,
             daemon_session,
+            daemon: daemon_session.and_then(|_| i32::try_from(std::process::id()).ok()),
             processes,
         }
     }
@@ -173,22 +187,36 @@ impl RunHandles {
         Seen {
             uid: peer.uid,
             tree: peer.pid.and_then(|pid| self.processes.tree_of(pid)),
+            below_a_run: peer.pid.is_none_or(|pid| self.below_a_run(pid)),
         }
     }
 
-    /// `seen` is inside a run this daemon holds: its session is the session of a started run.
+    fn below_a_run(&self, pid: i32) -> bool {
+        let Some(above) = self.processes.above(pid) else {
+            return true;
+        };
+        let leads = |pid: &i32| Some(*pid) == self.daemon || self.holds_session(*pid);
+        above.iter().any(leads)
+    }
+
+    /// A started run has `session`, which is its leader's pid. A table that cannot be read: yes.
+    fn holds_session(&self, session: i32) -> bool {
+        self.table().map_or(true, |runs| {
+            runs.values()
+                .any(|run| run.tree.is_some_and(|held| held.session == session))
+        })
+    }
+
+    /// `seen` is inside a run this daemon holds: its session is the session of a started run, or
+    /// it left that session (`setsid()`) and is still below the run's leader or the daemon.
     /// A peer whose tree could not be read (gone, or no pid) counts as inside: a command that
-    /// widens what may run is refused when nothing proves the asker is outside every run. A
-    /// process that left its run's session with `setsid()` is not seen here (`105/12`).
+    /// widens what may run is refused when nothing proves the asker is outside every run.
     #[must_use]
     pub fn inside_a_run(&self, seen: Seen) -> bool {
         let Some(tree) = seen.tree else {
             return true;
         };
-        self.table().map_or(true, |runs| {
-            runs.values()
-                .any(|run| run.tree.is_some_and(|held| held.session == tree.session))
-        })
+        seen.below_a_run || self.holds_session(tree.session)
     }
 
     /// Admits `handle` from `seen`, or refuses with [`Code::HelperRunHandleRefused`].

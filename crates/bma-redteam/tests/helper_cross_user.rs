@@ -70,8 +70,9 @@ async fn helper_cross_user_served_only_with_the_switch_on_and_bound_hosts() {
     // The person turns the switch on at the machine: the daemon is stopped (it holds the ledger
     // the sealed file is anchored in), the switch written as `egress grants on` writes it once
     // they confirm it on the terminal (a test has none), and the daemon started again.
-    drop(device);
+    // Stopped before its socket is dropped: it would dial again, and the next `accept` take that.
     assert!(helper.stop().await.success());
+    drop(device);
     {
         let _seal = sealed(&world, &seeded);
         let id = CONNECTION.parse().unwrap();
@@ -120,8 +121,9 @@ async fn helper_cross_user_served_only_with_the_switch_on_and_bound_hosts() {
         0,
         "changed while the daemon holds the ledger"
     );
-    drop(device);
+    // Stopped before its socket is dropped: it would dial again, and the next `accept` take that.
     assert!(helper.stop().await.success());
+    drop(device);
     assert_eq!(world.cli(&off).await.0, 0);
     let helper = world.start();
     let mut device = world.node.accept().await;

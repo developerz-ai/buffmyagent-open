@@ -160,7 +160,7 @@ impl World {
             bma_approval::sealed::MacKey::new([7; 32]),
         )
         .unwrap();
-        seed_owner(&scope.dirs.enrolment);
+        seed_owner(&scope.dirs.enrolment, &egress_seal);
         let mcp = McpHost::new(&scope, Some(config));
         let mut world = Self {
             dir,
