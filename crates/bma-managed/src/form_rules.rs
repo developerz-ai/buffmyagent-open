@@ -11,7 +11,7 @@ use bma_vault::managed::{ManagedContent, ManagedPlain};
 use crate::gate_classes::Refused;
 
 /// The cause of a refused rule list. Fixed text: nothing of the entry is echoed.
-pub const UNUSABLE_RULES: &str = "an inject rule does not fit the entry: every field a rule names must be sealed or listed in the form, and a password, secret key or seed must be sealed";
+pub const UNUSABLE_RULES: &str = "an inject rule does not fit the entry: every field a rule names must be sealed or listed in the form, a password, secret key or seed must be sealed, a database login's user and database must not be, and a credential header must read a sealed field";
 
 /// Refuses a fields plaintext whose rules no call could use at `now`.
 pub(crate) fn check_rules(plain: &ManagedPlain, now: u64) -> Result<(), Refused> {

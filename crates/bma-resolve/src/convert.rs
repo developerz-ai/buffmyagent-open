@@ -8,6 +8,7 @@
 use bma_broker::inject_plan::Fields;
 use bma_broker::{Binding, HostPattern, InjectRule, Injection as Broker, SecretBytes};
 use bma_types::Code;
+use bma_vault::managed::forced::is_credential_header;
 use bma_vault::managed::{InjectRules, SealedFields};
 use bma_vault::{Injection, ItemBinding};
 
@@ -106,7 +107,10 @@ pub fn form(sealed: SealedFields) -> Result<ResolvedForm, Code> {
 /// the sealed values and a stand-in for each plain field the form lists. It refuses a name no
 /// field of the form has, a password, secret key or seed slot that names a field which is not
 /// sealed, two rules on one position, a one-time-code variable that shadows a field or that
-/// nothing reads, and a seed that is not base32.
+/// nothing reads, and a seed that is not base32. Two rules a plan would build are refused as
+/// well: a credential header (`authorization`, a cookie, a name like `x-api-key`) that reads
+/// nothing sealed, so a key was typed where it is not sealed, and a database login whose user or
+/// database is sealed, which no `sql` call can use.
 ///
 /// # Errors
 ///
@@ -129,7 +133,27 @@ pub fn check_usable(sealed: &SealedFields, now: u64) -> Result<(), Code> {
                 .map_err(|refusal| refusal.code)?;
         }
     }
-    bma_broker::InjectPlan::build(&rules, &fields, now)
-        .map(|_| ())
-        .map_err(|refusal| refusal.code)
+    bma_broker::InjectPlan::build(&rules, &fields, now).map_err(|refusal| refusal.code)?;
+    let is_sealed = |name: &str| sealed.value(name).is_some();
+    let is_code = |name: &str| {
+        let into =
+            |rule: &InjectRule| matches!(rule, InjectRule::Totp { into, .. } if into == name);
+        rules.iter().any(into)
+    };
+    for rule in &rules {
+        let fits = match rule {
+            InjectRule::Header { name, .. } if is_credential_header(name) => rule
+                .reads()?
+                .iter()
+                .any(|name| is_sealed(name) || is_code(name)),
+            InjectRule::SqlLogin {
+                username, database, ..
+            } => !is_sealed(username) && !is_sealed(database),
+            _ => true,
+        };
+        if !fits {
+            return Err(Code::SecretFormatUnsupported);
+        }
+    }
+    Ok(())
 }

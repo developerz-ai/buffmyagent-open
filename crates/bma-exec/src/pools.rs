@@ -144,8 +144,8 @@ pub struct Pools {
     pub lanes: Lanes,
     /// Batch workers.
     pub fair: Fair,
-    /// Work in flight.
-    pub works: Works,
+    /// Work in flight, a test call's included (`Executor::with_keyring`).
+    pub works: Arc<Works>,
     /// Batches run, for their idempotency and `resume`.
     pub batches: BatchRecords,
     hard_stop: Duration,
@@ -167,7 +167,7 @@ impl Pools {
                 config.batch_queue,
                 config.batch_org_cap,
             ),
-            works: Works::default(),
+            works: Arc::new(Works::default()),
             batches: BatchRecords::new(config.batch_records),
             hard_stop: config.hard_stop,
             acquire_wait: config.http.acquire_wait,

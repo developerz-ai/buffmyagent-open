@@ -1,6 +1,7 @@
 //! The redactor: nothing of a secret leaves in a body, a header, a URL or an error.
 //!
-//! [`Needles`] holds every form a secret may come back in (`forms.rs` lists them). Matching is
+//! [`Needles`] holds every form a secret may come back in (`forms.rs`, `escape_forms.rs` and
+//! `web_forms.rs` list them). Matching is
 //! Aho-Corasick, leftmost longest, on the compact automaton: its memory is a small multiple of
 //! the pattern bytes, where the dense one takes a gigabyte for a 64 KiB secret. The automaton
 //! holds every form for as long as it lives, and is the one copy this module does not wipe.
@@ -19,6 +20,7 @@ use bytes::Bytes;
 use crate::forms::encodings;
 use crate::secret::SecretBytes;
 use crate::warning::Warning;
+use crate::web_forms::web_forms;
 
 /// What a match is replaced with.
 pub const REDACTED: &[u8] = b"[redacted]";
@@ -27,6 +29,10 @@ pub const MIN_SECRET: usize = 4;
 /// A value shorter than this is scrubbed with a [`Warning::ShortSecret`]: false matches are
 /// likely.
 pub const SHORT_SECRET: usize = 8;
+
+/// The most secret bytes of one call that are looked for in the spellings of a web page and a URL
+/// too (`web_forms.rs`). They double what the matcher holds; a key file's lines are far under it.
+pub const WEB_FORMS_MAX: usize = 16 * 1024;
 
 /// The forms of the secrets used in one call.
 #[derive(Clone)]
@@ -70,8 +76,12 @@ impl Needles {
             .collect();
         texts.sort_unstable();
         texts.dedup();
+        let web = texts.iter().map(|text| text.len()).sum::<usize>() <= WEB_FORMS_MAX;
         for text in texts {
             forms.extend(encodings(text));
+            if web {
+                forms.extend(web_forms(text));
+            }
         }
         // A form dropped here, empty or a duplicate, is wiped as it goes: each wipes itself.
         forms.retain(|form| !form.is_empty());

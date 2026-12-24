@@ -10,16 +10,22 @@ use std::fs;
 use std::path::PathBuf;
 
 use bma_vault::SecretValue;
-use bma_vault::managed::forced::{FORCED_SECRET_WORDS, Forced, words_of};
+use bma_vault::managed::forced::{
+    FORCED_SECRET_JOINED, FORCED_SECRET_WORDS, Forced, is_credential_header, is_plain_label,
+    words_of,
+};
 use bma_vault::managed::{FieldType, FormField, InjectRules, SealedFields};
-use serde_json::Value;
+use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
-fn fixture(name: &str) -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+fn path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../vectors/credential-forms")
-        .join(name);
-    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+        .join(name)
+}
+
+fn fixture(name: &str) -> Value {
+    serde_json::from_str(&fs::read_to_string(path(name)).unwrap()).unwrap()
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -45,52 +51,94 @@ fn stand_in(kind: FieldType) -> SecretValue {
     SecretValue::new(Zeroizing::new(words.as_bytes().to_vec())).unwrap()
 }
 
-#[test]
-fn the_forced_secret_file_states_this_crates_types_and_words() {
-    let file = fixture("forced-secret.json");
-    let words: Vec<&str> = file["words"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|w| w.as_str().unwrap())
-        .collect();
-    assert_eq!(words, FORCED_SECRET_WORDS);
-    let types: Vec<&str> = file["types"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t.as_str().unwrap())
-        .collect();
-    let ours: Vec<&str> = FieldType::ALL
-        .iter()
-        .filter(|(kind, _)| kind.is_secret())
-        .map(|(_, name)| *name)
-        .collect();
-    assert_eq!(types, ours);
+/// `forced-secret.json` with every list and verdict as this crate gives it, for the texts the
+/// file has.
+fn forced_secret_verdicts() -> Value {
+    let mut file = fixture("forced-secret.json");
+    let types = FieldType::ALL.iter().filter(|(kind, _)| kind.is_secret());
+    file["types"] = types.map(|(_, name)| json!(name)).collect();
+    file["words"] = json!(FORCED_SECRET_WORDS.as_slice());
+    file["joined"] = json!(FORCED_SECRET_JOINED.as_slice());
+    let mut each = |list: &str, verdict: &str, give: &dyn Fn(&Value) -> Value| {
+        for case in file[list].as_array_mut().unwrap() {
+            case[verdict] = give(case);
+        }
+    };
+    each("words_of", "words", &|case| {
+        json!(words_of(text(case, "text")))
+    });
+    each("cases", "forced", &|case| match field(case).forced() {
+        Some(Forced::Type) => json!("type"),
+        Some(Forced::Name) => json!("name"),
+        None => Value::Null,
+    });
+    each("labels", "plain", &|case| {
+        json!(is_plain_label(text(case, "label")))
+    });
+    each("headers", "credential", &|case| {
+        json!(is_credential_header(text(case, "name")))
+    });
+    file
 }
 
 #[test]
-fn every_forced_secret_case_gives_its_verdict() {
-    let file = fixture("forced-secret.json");
-    for case in file["words_of"].as_array().unwrap() {
-        let expected: Vec<&str> = case["words"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|w| w.as_str().unwrap())
-            .collect();
-        assert_eq!(words_of(text(case, "text")), expected, "{case}");
+fn the_forced_secret_file_states_this_crates_lists_and_verdicts() {
+    let (file, ours) = (fixture("forced-secret.json"), forced_secret_verdicts());
+    for list in ["types", "words", "joined"] {
+        assert_eq!(file[list], ours[list], "{list}");
     }
-    let cases = file["cases"].as_array().unwrap();
-    assert!(cases.len() >= 20);
-    for case in cases {
-        let expected = match case["forced"].as_str() {
-            Some("type") => Some(Forced::Type),
-            Some("name") => Some(Forced::Name),
-            None => None,
-            other => panic!("unknown verdict {other:?}"),
-        };
-        assert_eq!(field(case).forced(), expected, "{case}");
+    for (list, least) in [
+        ("words_of", 150),
+        ("cases", 100),
+        ("labels", 30),
+        ("headers", 15),
+    ] {
+        let (theirs, ours) = (
+            file[list].as_array().unwrap(),
+            ours[list].as_array().unwrap(),
+        );
+        assert!(theirs.len() >= least, "{list}");
+        for (stated, given) in theirs.iter().zip(ours) {
+            assert_eq!(stated, given, "{list}");
+        }
+    }
+}
+
+/// Rewrites the lists and verdicts after a deliberate change to the rule; then
+/// `bin/vectors --pin-forms`.
+#[test]
+#[ignore = "rewrites vectors/credential-forms/forced-secret.json"]
+fn the_forced_secret_file_is_written() {
+    let mut text = serde_json::to_string_pretty(&forced_secret_verdicts()).unwrap();
+    text.push('\n');
+    fs::write(path("forced-secret.json"), text).unwrap();
+}
+
+/// The classes a form must not get past the rule, read here as a person would list them.
+#[test]
+fn a_secret_name_is_forced_however_it_is_written_and_a_lookalike_word_is_not() {
+    let forced = |name: &str, label: &str| {
+        let listed = json!({ "name": name, "label": label, "type": "text" });
+        field(&listed).forced().is_some()
+    };
+    for (name, label) in [
+        ("apikey", "API"),
+        ("x", "APIkey"),
+        ("x", "API key1"),
+        ("password1", "Login"),
+        ("accesstoken", "Access"),
+        ("x", "oauth2Token"),
+        ("x", "Key2"),
+        ("x", "Passphrase"),
+        ("pwd", "Login"),
+        ("x", "Contraseña"),
+        ("x", "Clave secreta"),
+        ("x", "Passwort"),
+    ] {
+        assert!(forced(name, label), "{name} {label}");
+    }
+    for word in ["keyboard", "monkey", "passport", "compass", "tokenize"] {
+        assert!(!forced(word, word), "{word}");
     }
 }
 

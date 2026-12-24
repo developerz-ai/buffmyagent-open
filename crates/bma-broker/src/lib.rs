@@ -56,6 +56,7 @@ pub mod totp;
 pub mod transport;
 mod url;
 mod warning;
+mod web_forms;
 
 // Native only: name resolution, sockets, TLS, pools, proxies, tokio and the log filter. None of
 // it is compiled for wasm32, where the browser's `fetch` is the transport.

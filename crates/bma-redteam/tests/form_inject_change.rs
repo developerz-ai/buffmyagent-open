@@ -111,7 +111,8 @@ mod form_inject_change {
                     &fields(),
                 );
                 let result = replica.exec(&call).await;
-                assert!(outcome(&result).is_err(), "{what}: {result}");
+                let refused = Err("X_SECRET_REVOKED".to_owned());
+                assert_eq!(outcome(&result), refused, "{what}: {result}");
             }
         }
         assert_eq!(

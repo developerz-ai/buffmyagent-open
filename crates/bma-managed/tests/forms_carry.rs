@@ -1,10 +1,9 @@
 //! Sealed credential forms in the vault service (slice 104/27), continued: a carry adds one
-//! field and moves nothing else, a candidate opens only for the test call, and every reject
-//! fixture of `vectors/credential-forms/inject/rejects.json` is refused where it says.
+//! field and moves nothing else, and a candidate opens only for the test call.
 #![cfg(test)]
 
-use bma_managed::testing::{KEY_ID, TestField, World, activation, address, form, item};
-use bma_managed::{CarryOnto, SealForm, SealRequest, Sealed, UNUSABLE_RULES};
+use bma_managed::testing::{Approver, KEY_ID, TestField, World, activation, address, form, item};
+use bma_managed::{CarryOnto, SealForm, SealRequest, Sealed};
 use bma_resolve::ManagedKeys;
 use bma_types::Code;
 use bma_vault::Content;
@@ -83,6 +82,12 @@ fn a_carry_adds_one_field_and_keeps_the_rest() {
             .seal_from(&request, &form)
             .map_err(|refused| refused.code)
     };
+    let edited = |edit: &dyn Fn(&mut ManagedPlain)| {
+        let mut plain = raised(RULES, "api.example.com");
+        edit(&mut plain);
+        plain
+    };
+    let approver = Approver::new(3);
     let moved_rule = RULES.replace("x-api-key", "x-other");
     for (plain, code) in [
         (
@@ -91,6 +96,22 @@ fn a_carry_adds_one_field_and_keeps_the_rest() {
         ),
         (
             raised(RULES, "api.example.net"),
+            Code::SecretBindingMismatch,
+        ),
+        (
+            edited(&|plain| plain.tags = vec!["payments".into()]),
+            Code::SecretBindingMismatch,
+        ),
+        (
+            edited(&|plain| plain.signed_gates = Some(approver.gates(&["destroy_data"]))),
+            Code::SecretBindingMismatch,
+        ),
+        (
+            edited(&|plain| plain.extension_keys_sha256 = vec![approver.key_sha256()]),
+            Code::SecretBindingMismatch,
+        ),
+        (
+            edited(&|plain| plain.binding.ports = vec![443, 8443]),
             Code::SecretBindingMismatch,
         ),
     ] {
@@ -217,71 +238,4 @@ fn a_candidate_opens_for_the_test_call_only() {
             .unwrap_err(),
         Code::SecretRevoked
     );
-}
-
-/// `vectors/credential-forms/inject/rejects.json`: each case sealed as a page that skips the
-/// vault's own checks would seal it, and refused where the file says.
-#[test]
-fn every_reject_fixture_is_refused_by_the_check_it_names() {
-    use base64::Engine as _;
-    use serde_json::{Value, json};
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../vectors/credential-forms/inject/rejects.json");
-    let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    let cases = file["cases"].as_array().unwrap();
-    assert!(cases.len() >= 10);
-    for case in cases {
-        let (_dir, world) = world();
-        let at = address(1, 7, 1);
-        let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-        let kind_of = |name: &str| {
-            let listed = case["form"].as_array().unwrap();
-            let field = listed.iter().find(|field| field["name"] == name).unwrap();
-            field["type"].as_str().unwrap().to_owned()
-        };
-        // A base32 seed where a rule may read one, plain words otherwise.
-        let value = |name: &str| match kind_of(name).as_str() {
-            "totp_seed" => b64(b"MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U"),
-            _ => b64(&words(1)),
-        };
-        let sealed: serde_json::Map<String, Value> = case["sealed"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|name| {
-                (
-                    name.as_str().unwrap().to_owned(),
-                    json!(value(name.as_str().unwrap())),
-                )
-            })
-            .collect();
-        let plaintext = json!({
-            "binding": { "allow_private": false, "hosts": ["api.example.com"], "ports": [443] },
-            "entered_at": world.clock.now(),
-            "entered_by": bma_managed::testing::USER,
-            "entry_nonce": b64(&[7u8; 16]),
-            "extension_keys_sha256": [],
-            "fields": sealed,
-            "form": case["form"],
-            "inject": case["inject"],
-            "request": null,
-            "signed_gates": null,
-            "tags": [],
-        });
-        let entry = world.raw_entry(at, plaintext.to_string().as_bytes());
-        let request = SealRequest {
-            address: at,
-            key_id: KEY_ID,
-            entry: &entry,
-        };
-        let refused = world.a.vault.seal(&request).unwrap_err();
-        let name = case["name"].as_str().unwrap();
-        let expected = match case["where"].as_str().unwrap() {
-            "shape" => (Code::SecretFormatUnsupported, None),
-            "forced" => (Code::SecretValueInvalid, None),
-            "reference" => (Code::SecretValueInvalid, Some(UNUSABLE_RULES)),
-            other => panic!("{name}: unknown check {other}"),
-        };
-        assert_eq!((refused.code, refused.cause), expected, "{name}");
-    }
 }

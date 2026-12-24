@@ -69,9 +69,10 @@ impl Executor {
     }
 
     /// An executor over the same broker, sources, clock, gate, handles, approval store and
-    /// [`Admission`], with another keyring and an empty replay record, value cache and pools of its
-    /// own. For a call
-    /// that must open what the usual keyring refuses: the sidecar's test of a candidate
+    /// [`Admission`], with another keyring, and a value cache and pooled connections of its own.
+    /// Its calls are this one's work: they share the replay record, the lanes and the list of
+    /// calls in flight, so a cancel, a drain or an evict here stops them too. For a call that must
+    /// open what the usual keyring refuses: the sidecar's test of a candidate
     /// (`POST /v1/vault/test`, 104/27).
     #[must_use]
     pub fn with_keyring(&self, keyring: Arc<dyn Keyring + Send + Sync>) -> Self {
@@ -88,6 +89,10 @@ impl Executor {
             replica: parts.replica.clone(),
         });
         fresh.admission.clone_from(&self.admission);
+        fresh.seen = Arc::clone(&self.seen);
+        fresh.cancels = self.cancels.clone();
+        fresh.pools.lanes = self.pools.lanes.clone();
+        fresh.pools.works = Arc::clone(&self.pools.works);
         fresh
     }
 

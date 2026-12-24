@@ -54,6 +54,12 @@ fn unsupported(cause: &'static str) -> Refusal {
     Refusal::from(Code::SecretFormatUnsupported).with_cause(cause)
 }
 
+/// A role name: 1 to 256 bytes, no control character. A NUL would end the name early in the
+/// login's bytes, and what follows it would be read as the login's next field.
+fn is_role(user: &str) -> bool {
+    (1..=256).contains(&user.len()) && !user.chars().any(char::is_control)
+}
+
 /// The login a sealed form's `sql_login` rule names.
 fn read_form(form: &ResolvedForm, database: Option<&str>) -> Result<Login, Refusal> {
     // No one-time code enters a database login: the time is not read.
@@ -68,7 +74,7 @@ fn read_form(form: &ResolvedForm, database: Option<&str>) -> Result<Login, Refus
             "sql_login takes a plain user name and database",
         ));
     };
-    if user.is_empty() || user.len() > 256 {
+    if !is_role(user) {
         return Err(unsupported("sql_login user"));
     }
     if Some(*named) != database {
@@ -91,7 +97,7 @@ fn read_form(form: &ResolvedForm, database: Option<&str>) -> Result<Login, Refus
 /// # Errors
 ///
 /// `X_SECRET_FORMAT_UNSUPPORTED` for another injection, a value that is not the JSON object, an
-/// empty user, or a form without a usable `sql_login` rule; `X_SECRET_BINDING_MISMATCH` for a
+/// empty user or one with a control character, or a form without a usable `sql_login` rule; `X_SECRET_BINDING_MISMATCH` for a
 /// form whose database is not the sealed binding's; `X_SECRET_VALUE_INVALID` for a password too
 /// short to scrub.
 pub fn read(resolved: &Resolved) -> Result<Login, Refusal> {
@@ -103,7 +109,7 @@ pub fn read(resolved: &Resolved) -> Result<Login, Refusal> {
     }
     let sealed: Sealed = serde_json::from_slice(resolved.secret.expose())
         .map_err(|_| unsupported("sql_password value is {\"user\", \"password\"}"))?;
-    if sealed.user.is_empty() || sealed.user.len() > 256 {
+    if !is_role(&sealed.user) {
         return Err(unsupported("sql_password user"));
     }
     if sealed.password.len() < MIN_SECRET {
@@ -187,6 +193,32 @@ mod tests {
         let echoed = [b"FATAL: ".as_slice(), &words()].concat();
         assert_eq!(login.needles.scrub(&echoed).0, b"FATAL: [redacted]");
         assert!(!format!("{login:?}").contains("phrase"));
+    }
+
+    /// The row's value is refused before (`form::admit_plain`), and a single value's here only.
+    #[test]
+    fn a_user_name_with_a_control_character_is_refused() {
+        for user in ["app\0other_db\0", "app\u{1}", "app\u{85}", ""] {
+            let mut form = resolved(LOGIN, false);
+            let mut fields = Fields::new();
+            fields
+                .insert_sealed("password", SecretBytes::new(words()))
+                .unwrap();
+            fields.insert_agent("username", user.to_owned()).unwrap();
+            fields.insert_agent("database", "app".to_owned()).unwrap();
+            if let Some(form) = &mut form.form {
+                form.fields = fields;
+            }
+            let refused = read(&form).unwrap_err();
+            assert_eq!(refused.code, Code::SecretFormatUnsupported, "{user:?}");
+            let mut single = resolved(LOGIN, false);
+            let value = serde_json::json!({ "user": user, "password": "made-up-plain-phrase" });
+            single.form = None;
+            single.inject = Injection::SqlPassword;
+            single.secret = SecretBytes::new(value.to_string().into_bytes());
+            let refused = read(&single).unwrap_err();
+            assert_eq!(refused.code, Code::SecretFormatUnsupported, "{user:?}");
+        }
     }
 
     #[test]

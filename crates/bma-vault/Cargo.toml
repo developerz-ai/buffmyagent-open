@@ -36,6 +36,7 @@ p256 = { workspace = true, features = ["ecdh"] }
 sha2 = { workspace = true }
 # The forced-secret rule of a credential form (104/27) splits a name or a label into words the
 # way the app's form schema does: by Unicode general category (letter, number, case).
+icu_properties = "~2.4"
 unicode-general-category = "~1.1"
 # NFC before Argon2: one passphrase typed on two systems is one key. NFKC before the
 # forced-secret rule: a full-width spelling of a secret word is that word.

@@ -1,5 +1,6 @@
 //! Attack: the bound host of a sealed form echoes each sealed field back, so the app (or the
-//! agent) reads it out of the result: in base64, hex, percent-encoded, JSON-escaped, cut across
+//! agent) reads it out of the result: in base64, hex, percent-encoded, JSON-escaped, as a page,
+//! a form field or a URL writes it, cut across
 //! two response chunks, one line of a multi-line key alone, and the one-time code of the call
 //! with the codes before and after it.
 //!
@@ -30,7 +31,7 @@ mod form_echo_encodings {
         {"kind":"totp","seed":"otp_seed","into":"code","digits":6,"period":30,"algorithm":"SHA1"},
         {"kind":"header","name":"x-otp","template":"{{code}}"}
     ]"#;
-    const FORMS: [&str; 11] = [
+    const FORMS: [&str; 16] = [
         "plain",
         "base64",
         "base64-nopad",
@@ -42,6 +43,11 @@ mod form_echo_encodings {
         "PERCENT-EVERY",
         "json-u",
         "json-string",
+        "html",
+        "html-numeric",
+        "form-field",
+        "encodeURIComponent",
+        "encodeURI",
     ];
     /// A base32 seed of plain letters: 20 bytes once decoded.
     const SEED_TEXT: &str = "MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U";
@@ -60,8 +66,32 @@ mod form_echo_encodings {
             "PERCENT-EVERY" => each(|b| format!("%{b:02X}")),
             "json-u" => each(|b| format!("\\u{b:04x}")),
             "json-string" => serde_json::to_string(&String::from_utf8_lossy(bytes)).unwrap(),
+            "html" => page(bytes, "&quot;", "&#x27;"),
+            "html-numeric" => page(bytes, "&#34;", "&#39;"),
+            "form-field" => each(|b| match b {
+                b' ' => "+".to_owned(),
+                _ => unless(b, b"*-._"),
+            }),
+            "encodeURIComponent" => each(|b| unless(b, b"-_.!~*'()")),
+            "encodeURI" => each(|b| unless(b, b"-_.!~*'();/?:@&=+$,#")),
             other => panic!("no encoding {other}"),
         }
+    }
+
+    /// `byte` as it is when it is a letter, a digit or one of `kept`, else `%XX`.
+    fn unless(byte: u8, kept: &[u8]) -> String {
+        if byte.is_ascii_alphanumeric() || kept.contains(&byte) {
+            char::from(byte).to_string()
+        } else {
+            format!("%{byte:02X}")
+        }
+    }
+
+    /// The text as a page writes it, the quotes as `double` and `single`.
+    fn page(bytes: &[u8], double: &str, single: &str) -> String {
+        let text = String::from_utf8_lossy(bytes).replace('&', "&amp;");
+        let text = text.replace('<', "&lt;").replace('>', "&gt;");
+        text.replace('"', double).replace('\'', single)
     }
 
     /// The sealed values of the form, by the name the echo paths use.
@@ -75,7 +105,10 @@ mod form_echo_encodings {
             ),
             (
                 "password",
-                made_up(&["canary+pass/phrase=not:real", "\"quoted\\"], 2),
+                made_up(
+                    &["canary+pass/phrase=not:real", "\"it's\\ blue & green!"],
+                    2,
+                ),
             ),
             ("signing_key", key_file),
             ("key_line", line(2)),

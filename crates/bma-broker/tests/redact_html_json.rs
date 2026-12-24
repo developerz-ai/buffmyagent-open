@@ -7,7 +7,7 @@
 mod spellings;
 
 use bma_broker::{Needles, Redactor, SecretBytes};
-use spellings::{GO, GSON, LINE_SEPARATORS, all, escaped, html_safe};
+use spellings::{GO, GSON, LINE_SEPARATORS, all, escaped, html_safe, web};
 
 const VALUES: &[&str] = &[
     // A base64 token: its padding is what Gson escapes.
@@ -36,6 +36,26 @@ fn a_secret_in_each_html_safe_json_spelling_is_scrubbed() {
                     "{name} upper={upper} {value:?}"
                 );
             }
+        }
+    }
+}
+
+/// A page, a query string or a form field a framework wrote the value into.
+#[test]
+fn a_secret_in_a_page_or_a_url_is_scrubbed() {
+    for value in [
+        "blue & green horse!",
+        "a'b\"c`d=e/f+g h~i*(j)",
+        "é<x>&amp; y",
+    ] {
+        let needles = needles(value);
+        for (name, echoed) in web(value) {
+            let page = format!("<p title=\"x\">{echoed}</p>");
+            assert_eq!(
+                needles.scrub_str(&page).0,
+                "<p title=\"x\">[redacted]</p>",
+                "{name}: {echoed}"
+            );
         }
     }
 }

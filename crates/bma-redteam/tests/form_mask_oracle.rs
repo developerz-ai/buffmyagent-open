@@ -52,8 +52,8 @@ mod form_mask_oracle {
     async fn the_display_answers_say_only_the_last_four_of_a_long_token() {
         let two = TwoReplicas::new();
         let cases: [(usize, &str, Option<&str>); 7] = [
-            (4, "abcd", None),
             (8, "wxyz", None),
+            (12, "wxyz", None),
             (19, "wxyz", None),
             (20, "wxyz", Some("wxyz")),
             (20, "qrst", Some("qrst")),
@@ -96,8 +96,8 @@ mod form_mask_oracle {
     }
 
     #[test]
-    fn a_value_of_one_character_does_not_seal() {
-        for length in 1..4 {
+    fn a_value_under_eight_characters_does_not_seal() {
+        for length in 1..8 {
             let short = value(length, "");
             let fields: [TestField<'_>; 1] =
                 [("api_key", "API key", FieldType::Token, Some(&short))];

@@ -3,25 +3,131 @@
 //! the form says. The page applies it when it builds the entry; the sidecar applies it again
 //! where the entry is opened, so a form cannot lower visibility.
 //!
-//! The same rule in both places: the types and the words are `vectors/credential-forms/
-//! forced-secret.json`, and its cases run here and in the app.
+//! The same rule in both places: the types, the words and the joined forms are
+//! `vectors/credential-forms/forced-secret.json`, and its cases run here and in the app.
+//!
+//! | Step | What |
+//! |---|---|
+//! | 1 | The label reads as it looks ([`is_plain_label`]), else the form is refused: no character that shows nothing, no white space but the space, no mix of scripts |
+//! | 2 | Folded: NFKD (full-width letters, ligatures), marks dropped (`Contraseña` is `contrasena`), lower case |
+//! | 3 | Split at camel case, and between letters and anything else, digits too: `oauth2Token` is `oauth`, `2`, `token` |
+//! | 4 | A word is secret when it is one of [`FORCED_SECRET_WORDS`], whole or with a plural `s` |
+//! | 5 | So is a run of letters that is one of [`FORCED_SECRET_JOINED`], camel case or not: `apikey`, `APIkey`. A listed form, never a part of a word: `monkey` and `keyboard` are plain |
+//!
+//! What it does not catch: a word this list does not have, in another language or made up, and a
+//! label wholly in one script that resembles a Latin word. The setup page shows the label to the
+//! person who types the value.
 
+use icu_properties::props::{DefaultIgnorableCodePoint, Script};
+use icu_properties::{CodePointMapData, CodePointSetData};
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 
-/// The words that make a field secret, matched whole (or with a plural `s`) in its name or label.
-pub const FORCED_SECRET_WORDS: [&str; 11] = [
+/// The words that make a field secret, matched whole (or with a plural `s`) in its name or
+/// label: English, then Spanish, then the word for a password in a few more languages. Folded:
+/// lower case, without marks.
+pub const FORCED_SECRET_WORDS: [&str; 39] = [
     "password",
     "pass",
     "passwd",
+    "passphrase",
+    "passcode",
+    "pwd",
     "secret",
     "token",
     "key",
     "pin",
     "cvv",
+    "cvc",
     "seed",
     "private",
     "credential",
+    "cred",
+    "mnemonic",
+    "otp",
+    "jwt",
+    "bearer",
+    "contrasena",
+    "contrasenia",
+    "clave",
+    "llave",
+    "secreto",
+    "secreta",
+    "credencial",
+    "credenciales",
+    "semilla",
+    "privado",
+    "privada",
+    "passwort",
+    "kennwort",
+    "schlussel",
+    "passe",
+    "senha",
+    "chave",
+    "parola",
+    "chiave",
+];
+
+/// Secret names written as one word, matched whole (or with a plural `s`) in a run of letters.
+pub const FORCED_SECRET_JOINED: [&str; 58] = [
+    "accesskey",
+    "accesstoken",
+    "adminpass",
+    "adminpassword",
+    "apikey",
+    "apipassword",
+    "apisecret",
+    "apitoken",
+    "appkey",
+    "apppassword",
+    "appsecret",
+    "authkey",
+    "authtoken",
+    "bearertoken",
+    "bottoken",
+    "clientkey",
+    "clientsecret",
+    "dbpass",
+    "dbpassword",
+    "dbpwd",
+    "deploykey",
+    "deploytoken",
+    "encryptionkey",
+    "idtoken",
+    "licensekey",
+    "masterkey",
+    "masterpassword",
+    "mypassword",
+    "newpassword",
+    "oauthtoken",
+    "oldpassword",
+    "passkey",
+    "pincode",
+    "privatekey",
+    "refreshtoken",
+    "rootpassword",
+    "secretkey",
+    "secrettoken",
+    "securitykey",
+    "servicekey",
+    "sessionkey",
+    "sessiontoken",
+    "sharedkey",
+    "sharedsecret",
+    "signingkey",
+    "signingsecret",
+    "sshkey",
+    "sshpass",
+    "tlskey",
+    "userpass",
+    "userpassword",
+    "userpwd",
+    "webhooksecret",
+    "wifipassword",
+    "claveacceso",
+    "claveapi",
+    "claveprivada",
+    "clavesecreta",
 ];
 
 /// Why a field is forced secret.
@@ -61,12 +167,72 @@ fn is_number(c: char) -> bool {
     )
 }
 
-/// The words of a name or label, case-folded: NFKC (a full-width spelling folds too), split at
-/// camel case, then on anything that is not a letter or a digit. A plural acronym (`PINs`) stays
-/// one word: its `s` is not a camel-case start.
+fn is_mark(c: char) -> bool {
+    matches!(
+        get_general_category(c),
+        GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
+    )
+}
+
+/// U+2800, a braille cell with no dot: a symbol that shows nothing.
+const BLANK_SYMBOL: char = '\u{2800}';
+
+/// Shows nothing, or is a white space that is not the space.
+fn is_unseen(c: char) -> bool {
+    let hidden = matches!(
+        get_general_category(c),
+        GeneralCategory::Control
+            | GeneralCategory::Format
+            | GeneralCategory::Surrogate
+            | GeneralCategory::PrivateUse
+            | GeneralCategory::Unassigned
+            | GeneralCategory::LineSeparator
+            | GeneralCategory::ParagraphSeparator
+            | GeneralCategory::SpaceSeparator
+    );
+    (hidden && c != ' ')
+        || c == BLANK_SYMBOL
+        || CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
+}
+
+/// Whether a label reads as it looks: every character shows, the only white space is U+0020, and
+/// its letters are of one script, apart from the combinations East Asian text really uses (Han
+/// with Hiragana and Katakana, with Bopomofo, or with Hangul, each also with Latin).
+#[must_use]
+pub fn is_plain_label(label: &str) -> bool {
+    let map = CodePointMapData::<Script>::new();
+    let mut found: Vec<Script> = Vec::new();
+    for c in label.chars() {
+        if is_unseen(c) {
+            return false;
+        }
+        let script = map.get(c);
+        if script != Script::Common && script != Script::Inherited && !found.contains(&script) {
+            found.push(script);
+        }
+    }
+    let within = |allowed: &[Script]| found.iter().all(|script| allowed.contains(script));
+    found.len() <= 1
+        || within(&[
+            Script::Latin,
+            Script::Han,
+            Script::Hiragana,
+            Script::Katakana,
+        ])
+        || within(&[Script::Latin, Script::Han, Script::Bopomofo])
+        || within(&[Script::Latin, Script::Han, Script::Hangul])
+}
+
+/// NFKD without marks: `ñ` is `n`, a full-width letter the letter, `ﬁ` two letters.
+fn unmarked(text: &str) -> Vec<char> {
+    text.nfkd().filter(|c| !is_mark(*c)).collect()
+}
+
+/// The words of a name or label: folded, split at camel case, then between letters, numbers and
+/// anything else. A plural acronym (`PINs`) stays one word: its `s` is not a camel-case start.
 #[must_use]
 pub fn words_of(text: &str) -> Vec<String> {
-    let mut chars: Vec<char> = text.nfkc().collect();
+    let mut chars = unmarked(text);
     // `(\p{Lu}{2,})s(?!\p{L})` becomes `$1S`.
     let mut at = 0;
     while at < chars.len() {
@@ -89,7 +255,7 @@ pub fn words_of(text: &str) -> Vec<String> {
         split.push(*c);
     }
     // `(\p{Lu})(\p{Lu}\p{Ll})` becomes `$1 $2`.
-    let mut spaced = String::with_capacity(split.len() + 8);
+    let mut spaced = Vec::with_capacity(split.len() + 8);
     for (index, c) in split.iter().enumerate() {
         spaced.push(*c);
         let acronym_end = is_upper(*c)
@@ -99,28 +265,63 @@ pub fn words_of(text: &str) -> Vec<String> {
             spaced.push(' ');
         }
     }
-    spaced
-        .to_lowercase()
-        .split(|c: char| !(is_letter(c) || is_number(c)))
-        .filter(|word| !word.is_empty())
-        .map(str::to_owned)
-        .collect()
+    runs(&spaced)
 }
 
-fn is_secret_word(word: &str) -> bool {
-    FORCED_SECRET_WORDS.contains(&word)
+/// Maximal runs of letters and of numbers, lower case.
+fn runs(chars: &[char]) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut last = None;
+    for c in chars {
+        let kind = match (is_letter(*c), is_number(*c)) {
+            (true, _) => Some('L'),
+            (_, true) => Some('N'),
+            _ => None,
+        };
+        match found.last_mut() {
+            Some(word) if kind.is_some() && kind == last => word.push(*c),
+            _ if kind.is_some() => found.push(c.to_string()),
+            _ => {}
+        }
+        last = kind;
+    }
+    // Lower case may write a mark (`İ`), which is dropped as any other.
+    let lower = |word: String| unmarked(&word.to_lowercase()).into_iter().collect();
+    found.into_iter().map(lower).collect()
+}
+
+/// `word` is in `list`, whole or with a plural `s`.
+fn listed(list: &[&str], word: &str) -> bool {
+    list.contains(&word)
         || word
             .strip_suffix('s')
-            .is_some_and(|single| FORCED_SECRET_WORDS.contains(&single))
+            .is_some_and(|single| list.contains(&single))
+}
+
+fn is_secret_text(text: &str) -> bool {
+    words_of(text)
+        .iter()
+        .any(|word| listed(&FORCED_SECRET_WORDS, word))
+        || runs(&unmarked(text))
+            .iter()
+            .any(|run| listed(&FORCED_SECRET_WORDS, run) || listed(&FORCED_SECRET_JOINED, run))
 }
 
 /// Whether a word of `name` or `label` is a secret word.
 #[must_use]
 pub fn forced_by_name(name: &str, label: &str) -> bool {
-    words_of(name)
-        .iter()
-        .chain(words_of(label).iter())
-        .any(|word| is_secret_word(word))
+    is_secret_text(name) || is_secret_text(label)
+}
+
+/// Whether a request header by this name carries a credential: `authorization`, a cookie, or a
+/// name with a secret word (`x-api-key`, `x-auth-token`).
+#[must_use]
+pub fn is_credential_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "authorization" | "proxy-authorization" | "cookie" | "cookie2"
+    ) || is_secret_text(&name)
 }
 
 #[cfg(test)]
@@ -128,21 +329,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn words_split_at_camel_case_and_fold_full_width() {
+    fn words_split_at_camel_case_and_digits_and_fold() {
         assert_eq!(words_of("myAPIKey_value"), ["my", "api", "key", "value"]);
         assert_eq!(words_of("PINs"), ["pins"]);
         assert_eq!(words_of("ＰＡＳＳＷＯＲＤ"), ["password"]);
-        assert_eq!(words_of("Pin-code"), ["pin", "code"]);
-        assert_eq!(words_of("Your API Key:"), ["your", "api", "key"]);
+        assert_eq!(words_of("oauth2Token"), ["oauth", "2", "token"]);
+        assert_eq!(words_of("Contraseña"), ["contrasena"]);
+        assert_eq!(words_of("İpin"), ["ipin"]);
+        assert_eq!(words_of("APIkey"), ["ap", "ikey"]);
     }
 
     #[test]
-    fn a_lookalike_word_is_not_a_secret_word() {
-        for (name, label) in [("keyboard", "Layout"), ("passenger", "Passenger name")] {
-            assert!(!forced_by_name(name, label), "{name}");
+    fn the_lists_are_written_as_they_are_matched() {
+        let mut all: Vec<&str> = FORCED_SECRET_WORDS.to_vec();
+        all.extend(FORCED_SECRET_JOINED);
+        for word in &all {
+            assert_eq!(words_of(word), [*word], "{word}");
         }
-        for (name, label) in [("api_key", "API"), ("x", "APIKey"), ("client_secrets", "C")] {
-            assert!(forced_by_name(name, label), "{name} {label}");
+        let count = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), count, "a word is listed twice");
+    }
+
+    #[test]
+    fn a_credential_header_is_known_by_its_name() {
+        for name in [
+            "Authorization",
+            "cookie",
+            "x-api-key",
+            "X-Auth-Token",
+            "apikey",
+        ] {
+            assert!(is_credential_header(name), "{name}");
+        }
+        for name in ["accept", "x-tenant", "x-request-id", "x-keyboard"] {
+            assert!(!is_credential_header(name), "{name}");
         }
     }
 }

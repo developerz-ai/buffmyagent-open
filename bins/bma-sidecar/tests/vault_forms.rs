@@ -145,6 +145,27 @@ async fn the_test_route_runs_one_get_through_a_candidate_and_nothing_else_does()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_form_that_writes_into_the_body_says_why_it_has_no_test() {
+    let two = TwoReplicas::new();
+    let api = two.upstream("api.example.com", BOUND_IP, echo).await;
+    let at = address(1, 7, 1);
+    let password = words(1);
+    let fields: [TestField<'_>; 2] = [
+        ("password", "Password", FieldType::Password, Some(&password)),
+        ("username", "User", FieldType::Username, None),
+    ];
+    let rules = r#"[{"kind":"json_body","pointer":"/password","template":"{{password}}"}]"#;
+    let sealed = seal(&two, &two.a, at, &form(&fields, rules, two.now())).await;
+    let test = json!({ "call": call(3, two.now(), at, &sealed, "GET", URL) });
+    let (_, answer) = two.a.post("/v1/vault/test", &test).await;
+    assert_eq!(answer["code"], "X_BROKER_REQUEST_INVALID", "{answer}");
+    assert_eq!(answer["meta"]["position"], "json:/password", "{answer}");
+    let cause = answer["cause"].as_str().unwrap();
+    assert!(cause.contains("request body"), "{answer}");
+    assert!(api.requests().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_test_route_runs_nothing_but_a_get_of_a_path_through_one_item() {
     let two = TwoReplicas::new();
     let api = two.upstream("api.example.com", BOUND_IP, echo).await;

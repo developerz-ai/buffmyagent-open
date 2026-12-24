@@ -13,7 +13,9 @@ use tokio::time::Instant;
 
 type LaneMap = Mutex<HashMap<(OrgId, ConnectionId), Arc<Semaphore>>>;
 
-/// The running-request semaphores, one per (org, connection) while it has callers.
+/// The running-request semaphores, one per (org, connection) while it has callers. A clone is
+/// the same lanes.
+#[derive(Clone)]
 pub struct Lanes {
     width: usize,
     map: Arc<LaneMap>,

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "about": "Rule lists and entries a sealing page must not build and the sidecar refuses. `where` says which check refuses: `shape` (the rule does not read: X_SECRET_FORMAT_UNSUPPORTED when an entry is opened), `forced` (a form field that must be sealed is not: X_SECRET_VALUE_INVALID), `reference` (a rule names a field the entry does not hold as it must: X_SECRET_VALUE_INVALID at seal). `form` is sorted by field name, as an entry writes it.",
+  "about": "Rule lists and entries a sealing page must not build and the sidecar refuses. `where` says which check refuses: `shape` (the rule does not read: X_SECRET_FORMAT_UNSUPPORTED when an entry is opened), `forced` (a form field that must be sealed is not: X_SECRET_VALUE_INVALID), `label` (a label holds an unseen character or mixes scripts: X_SECRET_VALUE_INVALID), `reference` (a rule names a field the entry does not hold as it must, or writes a credential header without a sealed field: X_SECRET_VALUE_INVALID at seal). `form` is sorted by field name, as an entry writes it.",
   "cases": [
     {
       "name": "unknown-kind",
@@ -258,6 +258,200 @@
           "kind": "header",
           "name": "host",
           "template": "{{api_key}}"
+        }
+      ]
+    },
+    {
+      "name": "joined-secret-name-left-plain",
+      "where": "forced",
+      "form": [
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        },
+        {
+          "label": "Login",
+          "name": "dbpassword",
+          "type": "text"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "header",
+          "name": "x-api-key",
+          "template": "{{api_key}}"
+        }
+      ]
+    },
+    {
+      "name": "spanish-secret-word-left-plain",
+      "where": "forced",
+      "form": [
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        },
+        {
+          "label": "Contraseña",
+          "name": "login",
+          "type": "text"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "header",
+          "name": "x-api-key",
+          "template": "{{api_key}}"
+        }
+      ]
+    },
+    {
+      "name": "a-label-with-an-unseen-character",
+      "where": "label",
+      "form": [
+        {
+          "label": "Acc​ount",
+          "name": "account",
+          "type": "text"
+        },
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "header",
+          "name": "x-api-key",
+          "template": "{{api_key}}"
+        }
+      ]
+    },
+    {
+      "name": "a-label-of-mixed-scripts",
+      "where": "label",
+      "form": [
+        {
+          "label": "Аccount",
+          "name": "account",
+          "type": "text"
+        },
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "header",
+          "name": "x-api-key",
+          "template": "{{api_key}}"
+        }
+      ]
+    },
+    {
+      "name": "a-credential-header-from-a-plain-field",
+      "where": "reference",
+      "form": [
+        {
+          "label": "Account",
+          "name": "account",
+          "type": "text"
+        },
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "query",
+          "name": "q",
+          "template": "{{api_key}}"
+        },
+        {
+          "kind": "header",
+          "name": "authorization",
+          "template": "Bearer {{account}}"
+        }
+      ]
+    },
+    {
+      "name": "a-key-like-header-of-fixed-text",
+      "where": "reference",
+      "form": [
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "query",
+          "name": "q",
+          "template": "{{api_key}}"
+        },
+        {
+          "kind": "header",
+          "name": "x-auth-token",
+          "template": "fixed"
+        }
+      ]
+    },
+    {
+      "name": "a-database-user-that-is-sealed",
+      "where": "reference",
+      "form": [
+        {
+          "label": "Database",
+          "name": "database",
+          "type": "text"
+        },
+        {
+          "label": "Password",
+          "name": "password",
+          "type": "password"
+        },
+        {
+          "label": "User",
+          "name": "username",
+          "type": "username"
+        }
+      ],
+      "sealed": [
+        "password",
+        "username"
+      ],
+      "inject": [
+        {
+          "kind": "sql_login",
+          "username": "username",
+          "password": "password",
+          "database": "database"
         }
       ]
     }

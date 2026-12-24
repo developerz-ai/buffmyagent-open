@@ -22,7 +22,7 @@ pub use bma_canon::{MAX_FIELD_NAME, MAX_FIELDS, is_field_name};
 use bma_types::Code;
 
 use super::field_type::FieldType;
-use super::forced::{Forced, forced_by_name};
+use super::forced::{Forced, forced_by_name, is_plain_label};
 use super::inject_rules::InjectRules;
 use super::json::{members, object, string, text};
 use super::names::segment;
@@ -31,6 +31,9 @@ use crate::plain::SecretValue;
 
 /// The longest label, in characters.
 pub const MAX_LABEL_CHARS: usize = 80;
+/// The shortest sealed value of a form, in bytes. An agent can post every short value to a host
+/// that echoes it and see which one comes back redacted, so a shorter one is refused, not sealed.
+pub const MIN_FORM_VALUE: usize = 8;
 
 /// One field of the form, as the page showed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,8 +228,9 @@ impl SealedFields {
 /// The rules of a fields plaintext, applied when an entry is built and wherever one is opened:
 ///
 /// - 1 to [`MAX_FIELDS`] form fields, names unique and sorted, labels at most
-///   [`MAX_LABEL_CHARS`] characters;
+///   [`MAX_LABEL_CHARS`] characters that read as they look ([`is_plain_label`]);
 /// - every sealed field is a form field, and at least one field is sealed;
+/// - a sealed value has at least [`MIN_FORM_VALUE`] bytes;
 /// - forced secret: a form field of a secret type, or with a secret word in its name or label,
 ///   is sealed;
 /// - a sealed value spans lines only for `multiline_secret` and `key_file`, and all of them
@@ -241,7 +245,9 @@ pub fn check(fields: &SealedFields) -> Result<(), Code> {
     let shaped = (1..=MAX_FIELDS).contains(&form.len())
         && form.windows(2).all(|pair| pair[0].name < pair[1].name)
         && form.iter().all(|field| {
-            is_field_name(&field.name) && field.label.chars().count() <= MAX_LABEL_CHARS
+            is_field_name(&field.name)
+                && field.label.chars().count() <= MAX_LABEL_CHARS
+                && is_plain_label(&field.label)
         })
         && fields
             .request
@@ -254,6 +260,10 @@ pub fn check(fields: &SealedFields) -> Result<(), Code> {
         .sum();
     let sealed_ok = !fields.values.is_empty()
         && total <= SecretValue::MAX_LEN
+        && fields
+            .values
+            .values()
+            .all(|value| value.expose().len() >= MIN_FORM_VALUE)
         && fields.values.iter().all(|(name, value)| {
             fields.field(name).is_some_and(|field| {
                 field.kind.is_multiline()

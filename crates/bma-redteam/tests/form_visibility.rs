@@ -12,8 +12,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use bma_redteam::forms::{
-    BEARER_RULE, TestField, form_call, made_up, raw_plaintext, raw_seal_body, seal_active,
-    sealed_fields,
+    BEARER_RULE, TestField, activate, form, form_call, made_up, raw_plaintext, raw_seal_body,
+    seal_active, seal_body, sealed_fields,
 };
 use bma_redteam::key_store::names;
 use bma_redteam::managed_use::{API_URL, bound_api, outcome};
@@ -57,6 +57,9 @@ mod form_visibility {
             listed("api_key", "API", "text"),
             listed("x", "Your API Key:", "text"),
             listed("login", "PINs", "username"),
+            listed("apikey", "API", "text"),
+            listed("x", "Contraseña", "text"),
+            listed("x", "API key1", "text"),
             listed(
                 "notes",
                 "\u{ff30}\u{ff21}\u{ff33}\u{ff33}\u{ff37}\u{ff2f}\u{ff32}\u{ff24}",
@@ -79,6 +82,66 @@ mod form_visibility {
                 "{field}"
             );
         }
+    }
+
+    /// A label that does not read as it looks seals neither way, and neither does a value an
+    /// agent could find by posting every short one to a host that echoes it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_label_with_an_unseen_character_and_a_short_value_do_not_seal() {
+        let two = TwoReplicas::new();
+        let refused = Err("X_SECRET_VALUE_INVALID".to_owned());
+        for label in [
+            "API ke\u{fe0f}y",
+            "API k\u{34f}ey",
+            "API key\u{3164}",
+            "API k\u{200b}ey",
+            "P\u{430}ssword",
+        ] {
+            for sealed_too in [false, true] {
+                let field = listed("x", label, "text");
+                let answer = seal_with(&two, field, sealed_too).await;
+                assert_eq!(answer, refused, "{label:?} {sealed_too}");
+            }
+        }
+        let rules = r#"[{"kind":"header","name":"x-pin","template":"{{pin}}"}]"#;
+        for (short, answer) in [
+            ("4821", &refused),
+            ("4821937", &refused),
+            ("48219370", &Ok(())),
+        ] {
+            let form = json!([listed("pin", "PIN", "password")]);
+            let fields: [(&str, &[u8]); 1] = [("pin", short.as_bytes())];
+            let inject: Value = serde_json::from_str(rules).unwrap();
+            let plaintext = raw_plaintext(two.now(), &fields, &form, &inject);
+            let body = raw_seal_body(&two, address(1, 7, 1), &plaintext);
+            let sealing = two.a.outcome("/v1/vault/seal", &body).await.map(|_| ());
+            assert_eq!(&sealing, answer, "{} bytes", short.len());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plain_value_under_a_field_that_was_raised_is_refused() {
+        let two = TwoReplicas::new();
+        let api = bound_api(&two).await;
+        let (v1, v2) = (address(1, 7, 1), address(1, 7, 2));
+        let key = made_up(&["canary", "form", "value", "not", "real"], 3);
+        let entered = bma_redteam::forms::api_form(&key, two.now());
+        let sealed = seal_active(&two, &two.a, v1, &entered).await;
+        let raised = made_up(&["raised", "account", "not", "real"], 5);
+        let only: [TestField<'_>; 1] = [("account", "Account", FieldType::Text, Some(&raised))];
+        let entry = form(&only, BEARER_RULE, two.now());
+        let mut body = seal_body(&two, v2, &entry, None, None);
+        body["carry"] = json!({ "envelope": sealed["envelope"] });
+        let carried = two.a.outcome("/v1/vault/seal", &body).await.unwrap();
+        activate(&two.a, v2, &carried).await;
+        // The form lists `account`, no word of it is secret, and it is sealed now.
+        let row = json!({ "account": "acme" });
+        let call = |n, fields| form_call(n, two.now(), v2, &carried, ("GET", API_URL), fields);
+        let result = two.b.exec(&call(1, &row)).await;
+        let refused = Err("X_SECRET_BINDING_MISMATCH".to_owned());
+        assert_eq!(outcome(&result), refused, "{result}");
+        assert!(api.requests().is_empty());
+        assert_eq!(outcome(&two.b.exec(&call(2, &json!({}))).await), Ok(()));
     }
 
     #[tokio::test(flavor = "multi_thread")]
