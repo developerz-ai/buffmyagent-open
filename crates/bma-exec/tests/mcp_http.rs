@@ -164,6 +164,8 @@ async fn only_the_mcp_headers_pass_and_the_callers_authorization_is_dropped() {
     let headers = [
         ("authorization", "Bearer caller-own-token-0001"),
         ("mcp-protocol-version", "2025-06-18"),
+        ("Mcp-Method", "tools/call"),
+        ("mcp-name", "search"),
         ("Accept", "application/json, text/event-stream"),
         ("content-type", "application/json"),
         ("last-event-id", "7"),
@@ -183,6 +185,8 @@ async fn only_the_mcp_headers_pass_and_the_callers_authorization_is_dropped() {
     ] {
         assert!(sent.header(name).is_some(), "{name} passes");
     }
+    assert_eq!(sent.header("mcp-method"), Some("tools/call"));
+    assert_eq!(sent.header("mcp-name"), Some("search"));
     assert_eq!(sent.header("mcp-session-id"), None);
     assert_eq!(sent.header("x-custom"), None);
     let dropped: Vec<_> = result
