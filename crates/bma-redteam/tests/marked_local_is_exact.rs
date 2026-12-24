@@ -91,8 +91,9 @@ async fn marked_local_is_exact_another_private_host_is_never_dialed() {
     assert_ne!(world.cli(&remove).await.0, 0);
     // Stopped, the person removes the host: the connection stays marked, and reaches no private
     // address once the helper runs again.
-    drop(device);
+    // Stopped before its socket is dropped: it would dial again, and the next `accept` take that.
     assert!(helper.stop().await.success());
+    drop(device);
     assert_eq!(world.cli(&remove).await.0, 0);
     let (status, text) = world.cli(&["local", "list", "--org", "acme"]).await;
     assert_eq!(status, 0);
