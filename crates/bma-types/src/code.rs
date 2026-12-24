@@ -113,6 +113,11 @@ codes! {
     HelperSignInFailed => "X_HELPER_SIGN_IN_FAILED",
     HelperKeystoreUnavailable => "X_HELPER_KEYSTORE_UNAVAILABLE",
     HelperRunHandleRefused => "X_HELPER_RUN_HANDLE_REFUSED",
+    HelperNotFound => "X_HELPER_NOT_FOUND",
+    HelperNameInvalid => "X_HELPER_NAME_INVALID",
+
+    // The app: what its own routes refuse any caller with.
+    RateLimited => "X_RATE_LIMITED",
 }
 
 impl fmt::Display for Code {
