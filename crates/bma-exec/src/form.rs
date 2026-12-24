@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use bma_broker::inject_plan::{RequestBody, RequestParts};
 use bma_broker::placeholder::{check_placeholders, fill_agent_placeholders};
 use bma_broker::{BoundUrl, Refusal};
-use bma_resolve::ResolvedForm;
+use bma_resolve::{Resolved, ResolvedForm};
 use bma_types::Code;
 use bytes::Bytes;
 use http::Method;
@@ -31,6 +31,25 @@ use zeroize::Zeroizing;
 pub const MAX_PLAIN_FIELDS: usize = 20;
 /// The longest plain value, in bytes.
 pub const MAX_PLAIN_VALUE: usize = 4096;
+
+/// Judges the connection row's plain values against what was resolved: added to a sealed form
+/// ([`admit_plain`]), and refused beside anything else, which has no field to hold them.
+///
+/// # Errors
+///
+/// [`admit_plain`]'s; `X_SECRET_BINDING_MISMATCH` for values beside a single sealed value;
+/// `X_BROKER_REQUEST_INVALID` for values on a connection without a secret.
+pub fn admit_row(
+    resolved: Option<&mut Resolved>,
+    plain: &BTreeMap<String, String>,
+) -> Result<(), Refusal> {
+    match resolved.map(|resolved| &mut resolved.form) {
+        Some(Some(form)) => admit_plain(form, plain),
+        _ if plain.is_empty() => Ok(()),
+        Some(None) => Err(Code::SecretBindingMismatch.into()),
+        None => Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("connection.fields")),
+    }
+}
 
 /// Adds the connection row's plain values to the fields of `form`.
 ///

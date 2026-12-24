@@ -20,8 +20,8 @@ use zeroize::Zeroizing;
 pub use known_keys::{KnownKey, looks_like_known_key};
 
 use crate::error::Refusal;
-use crate::inject_plan::{Fields, InjectRule, Position, RequestParts, Template, essence};
 use crate::forms::percent_encode;
+use crate::inject_plan::{Fields, InjectRule, Position, RequestParts, Template, essence};
 use scan::Spot;
 
 /// Refuses a sealed field's (or TOTP variable's) `{{name}}` anywhere but a position a rule fills.

@@ -156,6 +156,30 @@ async fn sql_a_proxy_and_private_targets_name_the_missing_capability() {
 }
 
 #[wasm_bindgen_test]
+async fn plain_form_values_beside_a_single_value_or_no_secret_are_refused() {
+    let world = world(&canary()).await;
+    web_support::set_mode("ok");
+    let cases: [(&str, Edit); 2] = [
+        (
+            "X_SECRET_BINDING_MISMATCH",
+            Box::new(|r| r["connection"]["fields"] = serde_json::json!({ "account": "acme" })),
+        ),
+        (
+            "X_BROKER_REQUEST_INVALID",
+            Box::new(|r| {
+                r["connection"]["fields"] = serde_json::json!({ "account": "acme" });
+                r["connection"]["secret"] = Value::Null;
+            }),
+        ),
+    ];
+    for (code, edit) in cases {
+        let (result, _) = run(&world, edit).await;
+        assert_eq!(result["code"], code, "{result}");
+    }
+    assert!(received().is_empty());
+}
+
+#[wasm_bindgen_test]
 async fn the_canary_reaches_only_the_bound_server() {
     let secret = canary();
     let world = world(&secret).await;

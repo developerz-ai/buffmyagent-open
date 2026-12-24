@@ -105,7 +105,7 @@ async fn the_gate_sees_the_object_url_and_an_overwrite_as_destroying_data() {
     assert!(link(&replaced).audit.overwrite);
     offline(&world, kind("HEAD", &key)).await;
     let seen = world.gate.seen.lock().unwrap().clone();
-    let url = format!("https://{HOST}/{BUCKET}/{key}");
+    let url = format!("https://{HOST}/{BUCKET}/{key}?X-Amz-Expires=600");
     let effects: Vec<_> = seen
         .iter()
         .map(|s| (s.method.as_str(), s.effect.as_str()))
@@ -117,6 +117,22 @@ async fn the_gate_sees_the_object_url_and_an_overwrite_as_destroying_data() {
     assert!(seen.iter().all(|s| s.url == url), "{seen:?}");
     // The same request hash twice only for the same call: create and replace differ.
     assert_ne!(created.request_hash, replaced.request_hash);
+}
+
+/// An approval binds the request hash: one given for a short link must not release a long one.
+#[tokio::test]
+async fn the_request_hash_names_the_links_lifetime() {
+    let world = world(Arc::new(Fixed(NOW)), false);
+    let hash_for = async |minutes: u64| {
+        let mut asked = kind("GET", &format!("{PREFIX}report.txt"));
+        asked["minutes"] = json!(minutes);
+        let result = offline(&world, asked).await;
+        link(&result);
+        result.request_hash.unwrap()
+    };
+    let ten = hash_for(10).await;
+    assert_eq!(ten, hash_for(10).await);
+    assert_ne!(ten, hash_for(60).await);
 }
 
 #[tokio::test]

@@ -146,6 +146,24 @@ impl Needles {
     }
 }
 
+/// Which credential a set of needles belongs to: SHA-256 over the exact secret and every form
+/// its injection derives from it (the `basic` pair, the AWS keys), each with its length before
+/// it. Two credentials have the same needles exactly when they have the same identity. A
+/// digest, so no copy of the value is kept.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn identity(credential: crate::call::Credential<'_>) -> Result<[u8; 32], Code> {
+    use sha2::Digest;
+    let derived = credential.injection.derived_forms(credential.secret)?;
+    let mut hash = sha2::Sha256::new();
+    let mut part = |bytes: &[u8]| {
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+    };
+    part(credential.secret.expose());
+    derived.iter().for_each(|form| part(form));
+    Ok(hash.finalize().into())
+}
+
 /// Copies of `secrets` that wipe themselves, for a matcher built on another thread (`scrub.rs`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn copies_of(secrets: &[&SecretBytes]) -> Vec<SecretBytes> {

@@ -102,13 +102,10 @@ async fn http(core: &Inner, request: &mut ExecRequest, now_ms: u64) -> Result<Ex
     let body = wire::take_body(&mut parsed).map_err(bare)?;
     wire::no_body_on_safe(&method, &body).map_err(bare)?;
     let mut resolved = resolve(core, request, now).await.map_err(bare)?;
-    if let Some(resolved) = &mut resolved {
+    if let Some(resolved) = &resolved {
         capability::admit_resolved(&EXTENSION, resolved).map_err(bare)?;
-        // A sealed form (104/27): the row's plain values, each under a listed plain field only.
-        if let Some(form) = &mut resolved.form {
-            bma_exec::form::admit_plain(form, &request.connection.fields).map_err(bare)?;
-        }
     }
+    bma_exec::form::admit_row(resolved.as_mut(), &request.connection.fields).map_err(bare)?;
     let binding = match &resolved {
         Some(resolved) => resolved.binding.clone(),
         None => wire::row_binding(request).map_err(bare)?,
@@ -187,7 +184,7 @@ async fn http(core: &Inner, request: &mut ExecRequest, now_ms: u64) -> Result<Ex
     let redactions = head.redactions + pipe.redactions();
     let facts = TaintFacts {
         session_tainted: call.session_tainted,
-        credential: call.credential.is_some(),
+        credential: resolved.is_some(),
         bound: true,
         redactions,
         dialed_private: false,

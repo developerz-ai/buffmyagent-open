@@ -8,10 +8,10 @@
 //! | Step | What |
 //! |---|---|
 //! | 2 | The kind request, strictly. The bucket is the connection's; a share link needs `share_links`; a `PUT` needs `create_only_enforced` (else it is a brokered `exec` upload) |
-//! | 3 | Every limit that reads only the request (`object_url`), the object URL parsed once, the connection's scope |
+//! | 3 | Every limit that reads only the request (`object_url`), the object URL parsed once and equal to the text that is signed, the connection's scope |
 //! | 4 | The sealed secret, refused unless it is `aws_sigv4` with service `s3`; its region is the one signed |
 //! | 5 | The sealed binding names the object's host exactly: the endpoint (path style) or `<bucket>.<endpoint>` |
-//! | 6 | The canonical request: the method, the object URL, the headers the link signs, no body |
+//! | 6 | The canonical request: the method, the object URL with the link's `X-Amz-Expires`, the headers the link signs, no body. So an approval names the lifetime too: one given for ten minutes releases no link of seven days, and one given for a read releases no link |
 //! | 7 | The gate: a `PUT` with `overwrite` reads as `delete` ([`gate_effect`]), so the destroying-data gate matches it. 7b: an approval is spent |
 //! | 8 | Signing, with the executor's clock. An overwrite is signed without `if-none-match: *` only here, after the gate |
 //!
@@ -155,7 +155,13 @@ async fn sign(exec: &Executor, request: &ExecRequest) -> Result<ExecResult, Refu
         upload,
         download_name: asked.download_name.as_deref(),
     };
-    let url = BoundUrl::parse(&object_url(&spec).map_err(bare)?).map_err(bare)?;
+    let object = object_url(&spec).map_err(bare)?;
+    let url = BoundUrl::parse(&object).map_err(bare)?;
+    // The host is checked on the parsed URL and signed from the text: they must be one. An
+    // endpoint that parses to another spelling (`:443`, a trailing dot, `0x7f.1`) is refused.
+    if url.as_str() != object {
+        return Err(bare(invalid("connection.s3")));
+    }
     let http_method = bma_broker::method::parse(&asked.method).map_err(bare)?;
     let scope = &request.connection.scope;
     scope.check(&http_method, &url).map_err(bare)?;
@@ -186,8 +192,9 @@ async fn sign(exec: &Executor, request: &ExecRequest) -> Result<ExecResult, Refu
     let canon = |fault: bma_canon::Fault| {
         bare(Refusal::from(Code::CanonicalInvalid).with_cause(fault.field()))
     };
-    let canonical = bma_canon::http_request(&context, &asked.method, url.as_str(), &pairs, b"")
-        .map_err(canon)?;
+    let asked_url = format!("{object}?X-Amz-Expires={seconds}");
+    let canonical =
+        bma_canon::http_request(&context, &asked.method, &asked_url, &pairs, b"").map_err(canon)?;
     let hash = canonical.hash().map_err(canon)?.to_hex();
     let with_hash = |refusal: Refusal| (refusal, Some(hash.clone()));
     let list_hash = crate::bulk::bind(request, &hash).map_err(with_hash)?;

@@ -179,6 +179,8 @@ Refused field kinds (card numbers, bank logins, recovery codes, master passwords
 
 An agent may write `{{name}}` in a call. For a plain field it is replaced wherever it stands, before the scope, the binding, the canonical request and the gate judge the call: what a person approves is the request with the plain values in it. For a sealed field, or a one-time code, it is accepted only at the exact position a rule fills, where the rule overwrites it. Anywhere else the call is refused with `X_SECRET_REFERENCE_INVALID`, `meta.field`, `meta.at` and one `meta.allowed` per position that is allowed. The call does not run and the agent's text is in no answer and no log line. A name that is neither is not ours: it is sent as the agent wrote it.
 
+What a rule writes is not in the canonical request, as an injected credential never is. A rule may read plain fields too (a tenant header, a database user), and those come from the connection row. So an approval does not cover them: a compromised app can change such a value between the approval and the call. It cannot change the host, the rule or a sealed value. A form that must hold there seals the field.
+
 Responses are scanned for every sealed field of the item, in the forms listed above, for each line of 16 bytes or more of a multi-line field, for every value a rule rendered from a sealed field, for the `user:password` pair of basic authentication, and for the previous, current and next one-time code. The seed and the code never reach the agent.
 
 #### The display limit

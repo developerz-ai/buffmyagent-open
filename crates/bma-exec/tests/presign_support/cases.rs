@@ -158,6 +158,16 @@ pub fn before_signing() -> Vec<(&'static str, Value, &'static str)> {
             "X_HOST_NOT_BOUND",
         ),
         (
+            "an endpoint that spells out the default port",
+            edit(&|r| r["connection"]["s3"]["endpoint"] = json!(format!("{HOST}:443"))),
+            "X_BROKER_REQUEST_INVALID",
+        ),
+        (
+            "an endpoint with a trailing dot",
+            edit(&|r| r["connection"]["s3"]["endpoint"] = json!(format!("{HOST}."))),
+            "X_BROKER_REQUEST_INVALID",
+        ),
+        (
             "a binding of the path-style host, asked virtual-host",
             edit(&|r| {
                 r["connection"]["s3"]["path_style"] = json!(false);

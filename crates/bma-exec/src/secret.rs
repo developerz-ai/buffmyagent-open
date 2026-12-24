@@ -25,10 +25,7 @@ pub const SOURCE_DEADLINE: Duration = Duration::from_secs(10);
 /// for an item or reference that cannot be read.
 pub async fn resolve(exec: &Executor, request: &ExecRequest) -> Result<Option<Resolved>, Refusal> {
     let Some(spec) = request.connection.secret.clone() else {
-        // Plain form values belong to a sealed form: without a secret there is none.
-        if !request.connection.fields.is_empty() {
-            return Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("connection.fields"));
-        }
+        crate::form::admit_row(None, &request.connection.fields)?;
         return Ok(None);
     };
     let reference = secret_ref(&spec.reference, spec.item)?;
@@ -63,14 +60,7 @@ pub async fn resolve(exec: &Executor, request: &ExecRequest) -> Result<Option<Re
     })
     .await?;
     crate::capability::admit_resolved(exec.parts.broker.profile.capabilities(), &resolved)?;
-    match &mut resolved.form {
-        Some(form) => crate::form::admit_plain(form, &request.connection.fields)?,
-        // A single value has no form: a row that carries form values disagrees with it.
-        None if !request.connection.fields.is_empty() => {
-            return Err(Code::SecretBindingMismatch.into());
-        }
-        None => {}
-    }
+    crate::form::admit_row(Some(&mut resolved), &request.connection.fields)?;
     Ok(Some(resolved))
 }
 

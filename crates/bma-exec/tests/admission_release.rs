@@ -22,7 +22,7 @@ use bma_broker::pool::{Bounds, ManualClock, Site};
 use bma_exec::ExecResult;
 use bma_exec::pools::PoolsConfig;
 use bma_types::Code;
-use exec_support::{bytes, executor, http_request};
+use exec_support::{TestKeyring, bytes, executor, http_request};
 use support::{BOUND_IP, Net, OTHER_IP, Pki, Recorded, Server, broker, reply};
 
 #[tokio::test]
@@ -163,4 +163,28 @@ async fn a_full_pool_after_a_hop_was_sent_never_releases_the_id() {
         ledger.released.lock().unwrap().is_empty(),
         "a call that sent a hop is never released"
     );
+}
+
+/// The executor of a test call (`with_keyring`) has a replay record of its own, and still asks
+/// the host's admission: an id the host admitted once runs nowhere again.
+#[tokio::test]
+async fn an_executor_with_another_keyring_asks_the_same_admission() {
+    let (net, pki) = (Arc::new(Net::default()), Pki::new());
+    let ledger = Arc::new(Ledger::default());
+    let exec = executor(broker(&net, &pki), "replica-a").with_admission(ledger.clone());
+    let message = bytes(&http_request(
+        "https://api.example.com/v1",
+        &["api.example.com"],
+    ));
+    let id = serde_json::from_slice::<serde_json::Value>(&message).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ledger.held.lock().unwrap().insert(id);
+    let other = exec.with_keyring(Arc::new(TestKeyring));
+    assert_eq!(
+        run(&other, &message).await.code,
+        Some(Code::BrokerRequestReplayed)
+    );
+    assert!(net.dialed.lock().unwrap().is_empty());
 }

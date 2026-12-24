@@ -114,7 +114,7 @@ impl Broker {
         let routed = native.routed();
         let facts = TaintFacts {
             session_tainted: call.session_tainted,
-            credential: call.credential.is_some(),
+            credential: call.credential.is_some() || call.plan.is_some(),
             bound: true,
             redactions: head.redactions,
             dialed_private: routed.private,

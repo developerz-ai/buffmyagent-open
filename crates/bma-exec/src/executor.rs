@@ -68,14 +68,15 @@ impl Executor {
         }
     }
 
-    /// An executor over the same broker, sources, clock, gate, handles and approval store, with
-    /// another keyring and an empty replay record, value cache and pools of its own. For a call
+    /// An executor over the same broker, sources, clock, gate, handles, approval store and
+    /// [`Admission`], with another keyring and an empty replay record, value cache and pools of its
+    /// own. For a call
     /// that must open what the usual keyring refuses: the sidecar's test of a candidate
     /// (`POST /v1/vault/test`, 104/27).
     #[must_use]
     pub fn with_keyring(&self, keyring: Arc<dyn Keyring + Send + Sync>) -> Self {
         let parts = &self.parts;
-        Self::new(Parts {
+        let mut fresh = Self::new(Parts {
             broker: parts.broker.clone(),
             keyring,
             op: parts.op.clone(),
@@ -85,7 +86,9 @@ impl Executor {
             gate: parts.gate.clone(),
             approvals: parts.approvals.clone(),
             replica: parts.replica.clone(),
-        })
+        });
+        fresh.admission.clone_from(&self.admission);
+        fresh
     }
 
     /// This executor with pools of other numbers than its site's defaults (slice 19).
