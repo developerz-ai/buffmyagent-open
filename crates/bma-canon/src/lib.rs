@@ -1,6 +1,5 @@
 //! The canonical request: the fields an approval binds to, their RFC 8785 text and its SHA-256
-//! hash. Twelve are always there; `fields` only on a call that uses plain values of its
-//! connection.
+//! hash. Twelve are always there; `form` only on a call through a sealed credential form.
 //!
 //! The executor builds the request from the call it is about to send ([`http_request`],
 //! [`sql_request`], [`mcp_request`]), never from what it was told the call is. A verifier reads
@@ -9,11 +8,11 @@
 //!
 //! `vectors/canonical-request.json` is the contract with the five other implementations, and
 //! the TypeScript reference in the product repository decided every rule this crate ports. The
-//! rule of `fields` was decided here: `vectors/canonical-fields.json` is its contract.
+//! rule of `form` was decided here: `vectors/canonical-form.json` is its contract.
 
 mod context;
 mod fault;
-mod fields;
+mod form;
 mod hash;
 mod http;
 mod jcs;
@@ -33,7 +32,9 @@ mod url_ipv6;
 
 pub use context::RequestContext;
 pub use fault::Fault;
-pub use fields::{MAX_FIELD_NAME, MAX_FIELD_VALUE, MAX_FIELDS, is_field_name};
+pub use form::{
+    FormCall, MAX_FIELD_NAME, MAX_FIELD_VALUE, MAX_FIELDS, is_field_name, is_field_value,
+};
 pub use hash::{RequestHash, list_hash};
 pub use http::http_request;
 pub use jcs::{

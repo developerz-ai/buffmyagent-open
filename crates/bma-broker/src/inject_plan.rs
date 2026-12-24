@@ -17,6 +17,8 @@
 
 mod fields;
 mod hop;
+mod json_splice;
+mod login;
 mod parts;
 mod place;
 mod position;
@@ -29,6 +31,7 @@ use bma_types::Code;
 use zeroize::Zeroizing;
 
 pub use fields::{FieldValue, Fields, MAX_NAME, is_name};
+pub use login::{Sigv4Login, SqlLogin};
 pub use parts::{QueryPair, RequestBody, RequestParts};
 pub use position::Position;
 pub use render::MIN_LINE_NEEDLE;
@@ -41,33 +44,8 @@ use crate::error::Refusal;
 use crate::redact::Needles;
 use crate::secret::SecretBytes;
 use crate::warning::Warning;
+use login::{any, sealed};
 use render::Vars;
-
-/// A database login resolved from a `sql_login` rule. No `Debug`: it holds the password.
-pub struct SqlLogin<'f> {
-    /// The user name.
-    pub username: FieldValue<'f>,
-    /// The password: always sealed.
-    pub password: &'f SecretBytes,
-    /// The database name.
-    pub database: FieldValue<'f>,
-}
-
-/// A SigV4 credential resolved from a `sigv4` rule. The caller builds
-/// [`crate::sigv4::Keys`] from it and signs the request after [`InjectPlan::apply`]. No
-/// `Debug`: it holds the key.
-pub struct Sigv4Login<'f> {
-    /// The access key id.
-    pub access_key_id: FieldValue<'f>,
-    /// The secret access key: always sealed.
-    pub secret_access_key: &'f SecretBytes,
-    /// The session token, if any.
-    pub session_token: Option<FieldValue<'f>>,
-    /// The region.
-    pub region: String,
-    /// The service.
-    pub service: String,
-}
 
 /// The rules of one item, resolved against its fields for one call.
 pub struct InjectPlan<'f> {
@@ -76,6 +54,8 @@ pub struct InjectPlan<'f> {
     extra: Vec<Zeroizing<Vec<u8>>>,
     sql: Option<SqlLogin<'f>>,
     sigv4: Option<Sigv4Login<'f>>,
+    /// The bytes the rules may still render.
+    room: usize,
 }
 
 /// Rule count and positions only.
@@ -101,7 +81,9 @@ impl<'f> InjectPlan<'f> {
     /// a malformed rule or template, a name no field or TOTP variable has, a sealed-only slot
     /// (`password`, `secret_access_key`, `seed`) naming an `agent` field, a TOTP variable that
     /// shadows a field or that no template reads, two rules on one position (`meta.position`),
-    /// a `:` in a `basic` user name. A bad TOTP seed is [`Code::SecretValueInvalid`].
+    /// a `:` in a `basic` user name, and rules that render more than the limits of `render.rs`.
+    /// A bad TOTP seed is [`Code::SecretValueInvalid`], and so are sealed fields that are too
+    /// large to scrub together.
     pub fn build(rules: &[InjectRule], fields: &'f Fields, now_unix: u64) -> Result<Self, Refusal> {
         let mut totp: Vec<(String, Zeroizing<String>)> = Vec::new();
         let mut extra = Vec::new();
@@ -117,7 +99,8 @@ impl<'f> InjectPlan<'f> {
             }
             if let (InjectRule::Totp { seed, into, .. }, Some(params)) = (rule, rule.totp_params())
             {
-                let unread = !rules.iter().any(|r| reads(r, into));
+                let reads = |r: &InjectRule| r.reads().is_ok_and(|names| names.contains(into));
+                let unread = !rules.iter().any(reads);
                 let clash = fields.get(into).is_some() || totp.iter().any(|(n, _)| n == into);
                 if unread || clash {
                     return Err(refuse(Code::SecretFormatUnsupported, at));
@@ -141,9 +124,13 @@ impl<'f> InjectPlan<'f> {
             extra,
             sql: None,
             sigv4: None,
+            room: render::MAX_PLAN_BYTES,
         };
         for (at, rule) in rules.iter().enumerate() {
             plan.resolve(rule, &vars, at)?;
+        }
+        if render::scrub_bytes(fields, &plan.extra) > render::MAX_SCRUB_BYTES {
+            return Err(Code::SecretValueInvalid.into());
         }
         Ok(plan)
     }
@@ -155,7 +142,9 @@ impl<'f> InjectPlan<'f> {
             if !template.vars().all(|name| vars.knows(name)) {
                 return Err(refuse(Code::SecretFormatUnsupported, at));
             }
-            let rendered = render::render(&template, vars).map_err(|c| refuse(c, at))?;
+            let room = self.room.min(render::MAX_RULE_BYTES);
+            let rendered = render::render(&template, vars, room).map_err(|c| refuse(c, at))?;
+            self.room -= rendered.bytes.len();
             if rendered.secret {
                 self.extra.push(rendered.bytes.clone());
             }
@@ -213,10 +202,7 @@ impl<'f> InjectPlan<'f> {
     /// refuses with `meta.position`. On a refusal `parts` is half-written: drop it, the call
     /// does not run.
     pub fn apply(&self, parts: &mut RequestParts) -> Result<(), Refusal> {
-        for (position, value) in &self.writes {
-            place::place(parts, position, value)?;
-        }
-        Ok(())
+        place::place(parts, &self.writes)
     }
 
     /// The needles for scrubbing this call's response: every sealed field of the item (whole,
@@ -231,6 +217,21 @@ impl<'f> InjectPlan<'f> {
     /// For a caller that builds the matcher itself, beside another secret's forms (`scrub.rs`).
     pub(crate) fn scrub_forms(&self) -> (Vec<&'f SecretBytes>, Vec<Zeroizing<Vec<u8>>>) {
         render::forms(self.fields, &self.extra)
+    }
+
+    /// True when a rule writes into the path or the body. Such a request is made for the URL the
+    /// scope judged: sent again to the target of a redirect, the rule would write the value into
+    /// another path or another body.
+    #[must_use]
+    pub fn is_pinned(&self) -> bool {
+        let mut positions = self.writes.iter().map(|(position, _)| position);
+        positions.any(|at| at.in_body() || matches!(at, Position::Path(_)))
+    }
+
+    /// True when a rule writes into the body.
+    #[must_use]
+    pub fn writes_body(&self) -> bool {
+        self.writes.iter().any(|(position, _)| position.in_body())
     }
 
     /// The headers the plan writes, lowercase (SigV4's included): the caller's copies are
@@ -264,23 +265,4 @@ impl<'f> InjectPlan<'f> {
     pub fn sigv4(&self) -> Option<&Sigv4Login<'f>> {
         self.sigv4.as_ref()
     }
-}
-
-/// True when `rule`'s template reads `name`.
-fn reads(rule: &InjectRule, name: &str) -> bool {
-    rule.template()
-        .and_then(|text| Template::parse(text).ok())
-        .is_some_and(|t| t.vars().any(|v| v == name))
-}
-
-fn sealed<'f>(fields: &'f Fields, name: &str, at: usize) -> Result<&'f SecretBytes, Refusal> {
-    fields
-        .sealed(name)
-        .ok_or_else(|| refuse(Code::SecretFormatUnsupported, at))
-}
-
-fn any<'f>(fields: &'f Fields, name: &str, at: usize) -> Result<FieldValue<'f>, Refusal> {
-    fields
-        .get(name)
-        .ok_or_else(|| refuse(Code::SecretFormatUnsupported, at))
 }

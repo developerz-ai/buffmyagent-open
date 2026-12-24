@@ -70,7 +70,7 @@ mod managed_signed_gate {
     fn sql_proof(approver: &Approver, call: &Value) -> Value {
         let url = format!("postgres://{DB_HOST}:5432/app");
         let sql = call["request"]["sql"].as_str().unwrap();
-        let canonical = bma_canon::sql_request(&context_of(call, &[]), &url, sql, &[]).unwrap();
+        let canonical = bma_canon::sql_request(&context_of(call, None), &url, sql, &[]).unwrap();
         proof_of(approver, &canonical)
     }
 

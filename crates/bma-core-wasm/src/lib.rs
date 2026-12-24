@@ -16,11 +16,9 @@
 //! - The extension's content security policy needs `script-src 'self' 'wasm-unsafe-eval'`.
 //!   Whether the Chrome Web Store accepts that directive today was searched on 2026-11-23 and
 //!   not confirmed; `105/21` confirms it against the live policy page before packaging.
-//! - `mcp_http` is in the extension's set but runs on the native executor only so far: its
-//!   session and OAuth token custody are not built here yet. The core answers
-//!   `X_HELPER_UNSUPPORTED` with cause `kind`.
 //! - Redirect mode `manual`, not `error`: see [`fetch_transport`].
 
+pub mod encoding;
 #[cfg(target_arch = "wasm32")]
 pub mod fetch_transport;
 #[cfg(target_arch = "wasm32")]

@@ -114,7 +114,7 @@ pub async fn run(
                 return Err(Refusal::from(Code::SecretFormatUnsupported)
                     .with_cause("oauth token set outside custody"));
             }
-            placeholder_ref::check(placeholder.as_ref(), &resolved.inject)?;
+            placeholder_ref::check(placeholder.as_ref(), resolved)?;
         } else if placeholder.is_some() {
             return Err(Code::SecretReferenceInvalid.into());
         }

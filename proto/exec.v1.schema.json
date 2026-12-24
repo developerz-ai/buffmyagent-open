@@ -316,14 +316,25 @@
     "Connection": {
       "additionalProperties": false,
       "description": "The connection row. Its hosts and scope can only narrow what the sealed binding admits.",
+      "else": {
+        "properties": {
+          "s3": {
+            "type": "null"
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "s3_presign"
+          }
+        }
+      },
       "properties": {
         "fields": {
-          "additionalProperties": {
-            "type": "string"
-          },
+          "$ref": "#/$defs/PlainFields",
           "default": {},
-          "description": "The plain values of a sealed credential form's fields, by field name (104/27). Taken\nonly for a field the sealed form lists and does not force to be secret.",
-          "type": "object"
+          "description": "The plain values of a sealed credential form's fields, by field name (104/27): at most 20\nof at most 4096 bytes, without control characters. Taken only for a field the sealed form\nlists and does not force to be secret. Each one the call uses (a rule reads it, or a\nplaceholder was filled with it) is in the canonical request's `form`, by name and value,\nbeside the item's version, so an approval covers it."
         },
         "hosts": {
           "default": [],
@@ -388,6 +399,16 @@
         "id",
         "kind"
       ],
+      "then": {
+        "properties": {
+          "s3": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "s3"
+        ]
+      },
       "type": "object"
     },
     "Consent": {
@@ -1313,6 +1334,18 @@
       },
       "type": "object"
     },
+    "PlainFields": {
+      "additionalProperties": {
+        "maxLength": 4096,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+        "type": "string"
+      },
+      "maxProperties": 20,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,31}$"
+      },
+      "type": "object"
+    },
     "Policy": {
       "description": "How the app's policy relates to the filled values (106 computes it).",
       "oneOf": [
@@ -1426,7 +1459,8 @@
         "minutes": {
           "description": "Lifetime: 1 to 60, or up to 10080 (7 days) with `share`.",
           "format": "uint64",
-          "minimum": 0,
+          "maximum": 10080,
+          "minimum": 1,
           "type": "integer"
         },
         "overwrite": {
@@ -1634,6 +1668,20 @@
       "additionalProperties": false,
       "description": "`meta` of a result: what a caller acts on after a refusal.",
       "properties": {
+        "allowed": {
+          "description": "The places `field` may be named in (`header:authorization`, `json:/auth/token`), or\n`none`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "at": {
+          "description": "The kind of place `field` was named in: `body`, `header`, `json`, `query_name`, ...",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "breaker": {
           "description": "The connection's breaker is open: the call was not sent.",
           "type": "boolean"
@@ -1645,9 +1693,23 @@
             "null"
           ]
         },
+        "field": {
+          "description": "A sealed form's field or one-time code the call named where no rule writes it (104/27):\nits name, never a value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "pool": {
           "description": "The pool was full: the call was not sent.",
           "type": "boolean"
+        },
+        "position": {
+          "description": "The place a sealed form's rule could not be written to, or that two rules write.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "reason": {
           "description": "Why a step did not run, or ran before: `deadline`, `dependency`, `stop_on_error`,\n`not_sent` (refused before anything was sent: a resend runs it), `recorded`; on a recorded\nresult, `body_not_kept` (its body or SQL result was too large to keep for a later fill); on\na refusal of an approved call, `approval_spent` (ask the person to approve again).",

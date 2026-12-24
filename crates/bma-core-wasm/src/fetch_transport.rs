@@ -3,7 +3,8 @@
 //!
 //! `fetch(url, { method, headers, body, redirect: "manual", credentials: "omit", cache:
 //! "no-store", referrerPolicy: "no-referrer", signal })`. The URL is the [`BoundUrl`]'s
-//! serialization (its authority, then the hop's target, which carries a `query` injection). Every
+//! serialization (its authority, then the hop's target; the extension's set has no `query`
+//! injection, because the page's timing records keep every address). Every
 //! check ran before this file, in `bma_broker::transport::drive`: binding, scope, the capability
 //! set's header rules (a header the browser forbids is refused there, never dropped here), the
 //! injection. IP literals and internal names were refused before that, by the request-level
@@ -19,12 +20,11 @@
 //! review (the choice is one constant, [`REDIRECT`]).
 //!
 //! The one unavoidable copy: `fetch` takes its headers from JavaScript, so the injected value
-//! becomes a JavaScript string in the `Headers` object built here (or in the URL, for a `query`
-//! injection) for the length of the call. JavaScript strings cannot be wiped. The worker is
+//! becomes a JavaScript string in the `Headers` object built here for the length of the call. JavaScript strings cannot be wiped. The worker is
 //! therefore inside the credential boundary; pages, the popup, storage, logs and messages are not.
 
 use bma_broker::transport::{Answer, Hop, Transport};
-use bma_broker::{Pipe, Refusal};
+use bma_broker::{Capability, Pipe, Refusal};
 use bma_types::Code;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue};
@@ -92,10 +92,17 @@ pub(crate) struct FetchTransport {
 
 impl FetchTransport {
     /// A transport whose requests and bodies are aborted after `deadline_ms`.
-    pub(crate) fn new(deadline_ms: u64) -> Self {
-        // A scope without `AbortSignal.timeout` gets no signal: the cap then rests on the host.
-        let signal = abort_after(deadline_ms as f64).unwrap_or(JsValue::UNDEFINED);
-        Self { signal }
+    ///
+    /// # Errors
+    ///
+    /// `X_HELPER_UNSUPPORTED`, `meta.capability` `response_cap`, in a scope without
+    /// `AbortSignal.timeout`: a call with no time limit is not sent.
+    pub(crate) fn new(deadline_ms: u64) -> Result<Self, Refusal> {
+        abort_after(deadline_ms as f64)
+            .ok()
+            .filter(JsValue::is_object)
+            .map(|signal| Self { signal })
+            .ok_or_else(|| Capability::ResponseCap.refusal())
     }
 }
 

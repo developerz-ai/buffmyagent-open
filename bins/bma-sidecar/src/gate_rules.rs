@@ -10,7 +10,7 @@
 //! | An `http` call | The method is `GET`, `HEAD` or `OPTIONS` and no header is one of [`METHOD_OVERRIDE_HEADERS`], which many servers read as the method |
 //! | A `sql` call | The executor classed the statement `read`, by the rules of a write connection (`bma-exec`, `sql/facts.rs`) |
 //! | An `mcp_http` message | Never: this build does not read the message, so `initialize` and `tools/list` need a proof too |
-//! | An `s3_presign` link | It allows a `GET` or `HEAD` of the object: an upload is a write, one with `overwrite` a delete |
+//! | An `s3_presign` link | Never: a link is a grant to whoever holds it, and works on after the secret is revoked |
 //!
 //! Which of these runs is the request's `connection.kind`, the app's text. It picks the
 //! executor's path and nothing in the rules: no rule names a kind, a tag, an environment or a

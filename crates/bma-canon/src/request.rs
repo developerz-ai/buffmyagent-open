@@ -1,11 +1,9 @@
 //! The canonical request: the object an approval binds to. Server, sidecar, helper, iOS,
 //! Android and web produce identical bytes for it; `vectors/canonical-request.json` and, for
-//! `fields`, `vectors/canonical-fields.json` are the contract.
-
-use std::collections::BTreeMap;
+//! `form`, `vectors/canonical-form.json` are the contract.
 
 use crate::fault::Fault;
-use crate::fields::{FIELDS, from_member, to_member};
+use crate::form::{FORM, FormCall};
 use crate::hash::RequestHash;
 use crate::jcs::{Json, canonicalize};
 use crate::json_text::read_raw;
@@ -41,10 +39,9 @@ pub struct CanonicalRequest {
     pub nonce: String,
     /// Unix seconds.
     pub exp: u64,
-    /// The plain values of the connection the call uses, by name: what the rules of a sealed
-    /// credential form read and what the agent's `{{name}}` placeholders were filled with. Empty
-    /// is no member at all, so a call that uses none keeps its twelve fields.
-    pub fields: BTreeMap<String, String>,
+    /// The sealed form the call goes through. `None` is no member at all, so any other call has
+    /// its twelve fields and nothing more.
+    pub form: Option<FormCall>,
 }
 
 impl CanonicalRequest {
@@ -72,7 +69,8 @@ impl CanonicalRequest {
             ("nonce".to_owned(), text(&self.nonce)),
             ("exp".to_owned(), Json::Number(exp)),
         ];
-        members.extend(to_member(&self.fields));
+        let form = self.form.as_ref();
+        members.extend(form.map(|form| (FORM.to_owned(), form.to_json())));
         Json::Object(members)
     }
 
@@ -85,6 +83,13 @@ impl CanonicalRequest {
         if self.exp > crate::rules::MAX_EXP {
             return Err(Fault::new("exp", "not an integer of Unix seconds above 0"));
         }
+        if self
+            .form
+            .as_ref()
+            .is_some_and(|form| form.version > crate::rules::MAX_EXP)
+        {
+            return Err(Fault::new(FORM, "the version is not an integer above 0"));
+        }
         validate_json(&self.to_json())
     }
 
@@ -95,14 +100,14 @@ impl CanonicalRequest {
     ///
     /// The text is not JSON, or a field breaks a rule.
     pub fn from_json_text(text: &str) -> Result<Self, Fault> {
-        // A lone surrogate can only sit in a string, and every string but a value of `fields` is
+        // A lone surrogate can only sit in a string, and every string but a value in `form` is
         // held to an ASCII rule, so the lossy form is refused by the same rule the reference
-        // reports. What is left once the rules pass is in `fields`.
+        // reports. What is left once the rules pass is in `form`.
         let raw = read_raw(text, "request")?;
         let json = lossy(&raw);
         validate_json(&json)?;
         if first_lone_surrogate(&raw, "request").is_some() {
-            return Err(Fault::new(FIELDS, "lone surrogate"));
+            return Err(Fault::new(FORM, "lone surrogate"));
         }
         Self::from_valid_json(&json).ok_or_else(|| Fault::new("request", "not an object"))
     }
@@ -140,7 +145,10 @@ impl CanonicalRequest {
             run: text("run"),
             nonce: text("nonce")?,
             exp,
-            fields: from_member(get(FIELDS))?,
+            form: match get(FORM) {
+                None => None,
+                Some(form) => Some(FormCall::from_json(form)?),
+            },
         })
     }
 

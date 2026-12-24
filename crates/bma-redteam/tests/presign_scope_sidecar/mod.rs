@@ -1,6 +1,6 @@
 //! The rows of `presign_scope` that need no store: through a real sidecar replica, with the
-//! secret managed. Sealed with the signed gate `destroy_data`, an upload with no proof gets no
-//! link, an overwrite or not: a sealed class asks a proof for every call that is not a read
+//! secret managed. Sealed with the signed gate `destroy_data`, no link is given without a proof,
+//! one that reads included, and the proof names the file name a download is saved under
 //! (`bma_sidecar::gate_rules`). A key outside the prefix, `..`, another connection's bucket and 8
 //! days are refused before signing; and the links it does sign are in no log line, metric or
 //! audit fact.
@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::body::Body;
 use bma_broker::SafeFields;
-use bma_redteam::testing::{Approver, Sidecar, TwoReplicas, address, managed_item, plain};
+use bma_redteam::testing::{
+    Approver, Sidecar, TwoReplicas, address, context_of, managed_item, plain, proof_of,
+};
 use bma_sidecar::metrics_router;
 use bma_vault::Injection;
 use bma_vault::managed::ManagedAddress;
@@ -68,11 +70,16 @@ async fn managed(classes: &[&str]) -> Managed {
 }
 
 impl Managed {
-    async fn ask(&self, on: &Sidecar, kind: Value) -> Value {
+    /// The call that asks for the link `kind`.
+    fn call(&self, kind: Value) -> Value {
         let item = managed_item(self.at, &self.envelope);
         let mut request = presign_request(self.two.now(), s3_fields(BUCKET), item, kind);
         request["org"] = json!(self.at.org);
-        on.exec(&request).await
+        request
+    }
+
+    async fn ask(&self, on: &Sidecar, kind: Value) -> Value {
+        on.exec(&self.call(kind)).await
     }
 }
 
@@ -87,19 +94,51 @@ fn get(key: &str) -> Value {
     json!({ "method": "GET", "bucket": BUCKET, "key": key, "minutes": 10 })
 }
 
+/// The proof a person gives for the link `call` asks for, on the canonical request the app shows:
+/// the object's address, the lifetime, and the name a download is saved under.
+fn link_proof(call: &Value, download_query: &str) -> Value {
+    let key = call["request"]["key"].as_str().unwrap();
+    let url = format!("https://{HOST}/{BUCKET}/{key}?X-Amz-Expires=600{download_query}");
+    let context = context_of(call, None);
+    let canonical = bma_canon::http_request(&context, "GET", &url, &[], b"").unwrap();
+    proof_of(&Approver::new(4), &canonical)
+}
+
 #[tokio::test]
-async fn an_upload_with_no_proof_gets_no_link_under_a_sealed_gate() {
+async fn no_link_is_given_without_a_proof_under_a_sealed_gate() {
     let world = managed(&["destroy_data"]).await;
     let key = format!("{PREFIX}a.txt");
-    for overwrite in [true, false] {
-        let refused = world.ask(&world.two.a, put(&key, overwrite)).await;
+    // A read too: whoever holds the link reads the object, after a revoke as before it.
+    for asked in [put(&key, true), put(&key, false), get(&key)] {
+        let refused = world.ask(&world.two.a, asked).await;
         assert_eq!(refused["code"], "X_HELPER_APPROVAL_REFUSED", "{refused}");
         assert!(refused.get("presign").is_none(), "{refused}");
     }
-    // The same sealed gate lets a read through.
-    let answer = world.ask(&world.two.b, get(&key)).await;
+    let mut approved = world.call(get(&key));
+    approved["approval"] = link_proof(&approved, "");
+    let answer = world.two.b.exec(&approved).await;
     assert_eq!(answer["status"], "ok", "{answer}");
     assert_eq!(answer["presign"]["sensitive_url"], true);
+}
+
+#[tokio::test]
+async fn an_approval_of_a_link_names_the_file_it_is_saved_as() {
+    let world = managed(&["destroy_data"]).await;
+    let mut asked = get(&format!("{PREFIX}a.txt"));
+    asked["download_name"] = json!("invoice.pdf");
+    let shown = "&response-content-disposition=attachment%3B%20filename%3D%22invoice.pdf%22";
+    // Approved as a plain link, or under another name: refused.
+    for other in ["", &shown.replace("invoice", "setup")] {
+        let mut call = world.call(asked.clone());
+        call["approval"] = link_proof(&call, other);
+        let refused = world.two.a.exec(&call).await;
+        assert_eq!(refused["code"], "X_HELPER_APPROVAL_REFUSED", "{refused}");
+        assert_eq!(refused["cause"], "hash_mismatch", "{refused}");
+    }
+    let mut call = world.call(asked);
+    call["approval"] = link_proof(&call, shown);
+    let answer = world.two.a.exec(&call).await;
+    assert_eq!(answer["status"], "ok", "{answer}");
 }
 
 #[tokio::test]

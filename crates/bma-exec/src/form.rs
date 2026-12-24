@@ -12,9 +12,9 @@
 //!    (`X_SECRET_REFERENCE_INVALID`, with the allowed positions and never the agent's text), and
 //!    a `{{name}}` of a plain field is replaced wherever it stands. The scope, the binding, the
 //!    canonical request and the gate then judge the filled request.
-//! 3. [`used_fields`]: every plain field a rule reads or a placeholder was filled with goes into
-//!    the canonical request by name and value, so an approval covers what the rules will write.
-//!    A sealed field is never among them.
+//! 3. [`form_call`]: every plain field a rule reads or a placeholder was filled with goes into
+//!    the canonical request by name and value, with the item version the rules are read from, so
+//!    an approval covers what the rules will write. A sealed field is never among them.
 //! 4. The rules themselves run in the broker, on every hop, after the binding admitted that hop
 //!    (`bma_broker::InjectPlan`, `Call::plan`).
 
@@ -22,13 +22,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bma_broker::inject_plan::{RequestBody, RequestParts};
 use bma_broker::placeholder::{check_placeholders, fill_agent_placeholders};
-use bma_broker::{BoundUrl, Refusal};
-use bma_canon::{MAX_FIELD_VALUE, MAX_FIELDS};
+use bma_broker::{BoundUrl, Limits, Refusal};
+use bma_canon::{FormCall, MAX_FIELDS, is_field_value};
 use bma_resolve::{Resolved, ResolvedForm};
 use bma_types::Code;
 use bytes::Bytes;
-use http::Method;
 use zeroize::Zeroizing;
+
+use crate::call_build::Draft;
 
 /// Judges the connection row's plain values against what was resolved: added to a sealed form
 /// ([`admit_plain`]), and refused beside anything else, which has no field to hold them.
@@ -55,13 +56,13 @@ pub fn admit_row(
 ///
 /// `X_SECRET_BINDING_MISMATCH` for a value under a name the sealed form does not list as a plain
 /// field (a sealed field, a field forced to be secret, an unknown name), with `meta.field` when
-/// the name is one the form knows; `X_BROKER_REQUEST_INVALID` for too many values or one too
-/// long.
+/// the name is one the form knows; `X_BROKER_REQUEST_INVALID` for too many values, one too long,
+/// or one with a control character ([`bma_canon::is_field_value`]).
 pub fn admit_plain(
     form: &mut ResolvedForm,
     plain: &BTreeMap<String, String>,
 ) -> Result<(), Refusal> {
-    if plain.len() > MAX_FIELDS || plain.values().any(|v| v.len() > MAX_FIELD_VALUE) {
+    if plain.len() > MAX_FIELDS || !plain.values().all(|value| is_field_value(value)) {
         return Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("connection.fields"));
     }
     for (name, value) in plain {
@@ -78,98 +79,87 @@ pub fn admit_plain(
     Ok(())
 }
 
-/// A request after its plain placeholders were filled.
-pub struct Filled {
-    /// The URL: the same origin, the filled path and query.
-    pub url: BoundUrl,
-    /// The headers.
-    pub headers: Vec<(String, String)>,
-    /// The body.
-    pub body: Bytes,
-    /// The plain fields the call uses ([`used_fields`]), for its canonical request.
-    pub fields: BTreeMap<String, String>,
-}
-
-/// The plain fields a call through `form` uses, by name: every one a rule reads and every one in
-/// `filled` (the placeholders that were replaced). This is the canonical request's `fields`, for
-/// every kind and every executor. A plain field that is not here reaches nothing: the rules read
-/// no other, and a placeholder of it was not in the request.
-///
-/// # Errors
-///
-/// `X_SECRET_FORMAT_UNSUPPORTED` for a rule whose template does not parse.
-pub fn used_fields(
-    form: &ResolvedForm,
-    filled: BTreeSet<String>,
-) -> Result<BTreeMap<String, String>, Refusal> {
-    let mut names = filled;
-    for rule in &form.rules {
-        names.extend(rule.reads()?);
-    }
-    // A sealed field and a one-time-code variable have no plain value: they drop out here.
-    Ok(names
-        .into_iter()
-        .filter_map(|name| {
-            let value = form.fields.agent(&name)?.to_owned();
-            Some((name, value))
-        })
-        .collect())
-}
-
-/// Checks the placeholders of a request to `url` and fills the plain ones. A request without a
-/// plain placeholder comes back byte for byte.
+/// Checks the placeholders of `draft` and fills the plain ones: the filled request (the same
+/// origin, method and header names) and the names that were filled. A request without a plain
+/// placeholder comes back byte for byte.
 ///
 /// # Errors
 ///
 /// `X_SECRET_REFERENCE_INVALID` for a sealed field's placeholder outside its rule's position
 /// (`meta.field`, `meta.at`, `meta.allowed`); `X_HOST_URL_INVALID` when a filled value makes the
-/// URL unreadable.
+/// URL unreadable; `X_HOST_RESPONSE_TOO_LARGE` when the filled text passes the body cap.
 pub fn fill(
     form: &ResolvedForm,
-    method: &Method,
-    url: BoundUrl,
-    headers: Vec<(String, String)>,
-    body: Bytes,
-) -> Result<Filled, Refusal> {
-    let content_type = headers
+    draft: Draft,
+    limits: &Limits,
+) -> Result<(Draft, BTreeSet<String>), Refusal> {
+    let content_type = draft
+        .headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
         .map(|(_, value)| value.clone())
         .unwrap_or_default();
-    let sent = (!body.is_empty()).then(|| RequestBody {
+    let sent = (!draft.body.is_empty()).then(|| RequestBody {
         content_type,
-        bytes: Zeroizing::new(body.to_vec()),
+        bytes: Zeroizing::new(draft.body.to_vec()),
     });
-    let mut parts = RequestParts::new(method.clone(), &url, headers.clone(), sent);
+    let headers = draft.headers.clone();
+    let mut parts = RequestParts::new(draft.method.clone(), &draft.url, headers, sent);
     check_placeholders(&parts, &form.rules, &form.fields)?;
-    let filled = fill_agent_placeholders(&mut parts, &form.fields);
-    let untouched = filled.is_empty();
-    let fields = used_fields(form, filled)?;
-    if untouched {
-        return Ok(Filled {
-            url,
-            headers,
-            body,
-            fields,
-        });
+    let filled = fill_agent_placeholders(&mut parts, &form.fields, limits)?;
+    if filled.is_empty() {
+        return Ok((draft, filled));
     }
-    let filled = format!("https://{}{}", url.authority(), parts.target().as_str());
-    let url = BoundUrl::parse(&filled)?;
-    let headers = parts
-        .headers()
-        .iter()
-        .map(|(name, value)| (name.clone(), value.to_string()))
-        .collect();
-    let body = match parts.take_body() {
-        Some(written) => Bytes::copy_from_slice(&written.bytes),
-        None => body,
+    let url = format!(
+        "https://{}{}",
+        draft.url.authority(),
+        parts.target().as_str()
+    );
+    let headers = parts.headers().iter();
+    let draft = Draft {
+        method: draft.method,
+        url: BoundUrl::parse(&url)?,
+        headers: headers
+            .map(|(name, value)| (name.clone(), value.to_string()))
+            .collect(),
+        body: match parts.take_body() {
+            Some(written) => Bytes::copy_from_slice(&written.bytes),
+            None => draft.body,
+        },
     };
-    Ok(Filled {
-        url,
-        headers,
-        body,
-        fields,
-    })
+    Ok((draft, filled))
+}
+
+/// What a call through `resolved` adds to its canonical request, or `None` when it is no sealed
+/// form: the item version the rules are read from, and by name every plain field the call uses,
+/// which is each one a rule reads and each one in `filled` (the placeholders replaced). One
+/// function for every kind and every executor. A plain field that is not in it reaches nothing:
+/// the rules read no other, and no placeholder of it was in the request.
+///
+/// # Errors
+///
+/// `X_SECRET_FORMAT_UNSUPPORTED` for a rule whose template does not parse.
+pub fn form_call(
+    resolved: &Resolved,
+    filled: BTreeSet<String>,
+) -> Result<Option<FormCall>, Refusal> {
+    let Some(form) = &resolved.form else {
+        return Ok(None);
+    };
+    let mut names = filled;
+    for rule in &form.rules {
+        names.extend(rule.reads()?);
+    }
+    // A sealed field and a one-time-code variable have no plain value: they drop out here.
+    let used = names.into_iter().filter_map(|name| {
+        let value = form.fields.agent(&name)?.to_owned();
+        Some((name, value))
+    });
+    Ok(Some(FormCall {
+        item: resolved.item_id.to_string(),
+        version: resolved.version,
+        fields: used.collect(),
+    }))
 }
 
 #[cfg(test)]
@@ -210,29 +200,41 @@ mod tests {
             let refused = admit_plain(&mut form(), &row(name)).unwrap_err();
             assert_eq!(refused.code, Code::SecretBindingMismatch, "{name}");
         }
-        let long = BTreeMap::from([("account".to_owned(), "x".repeat(MAX_FIELD_VALUE + 1))]);
-        let refused = admit_plain(&mut form(), &long).unwrap_err();
-        assert_eq!(refused.code, Code::BrokerRequestInvalid);
+        // Too long, and control characters: a NUL ends a database login's user name early, and
+        // what follows it is read as the next field of the login.
+        for value in [
+            "x".repeat(bma_canon::MAX_FIELD_VALUE + 1),
+            "app\0other_db\0".to_owned(),
+            "line\nbreak".to_owned(),
+            "c1\u{85}".to_owned(),
+        ] {
+            let bad = BTreeMap::from([("account".to_owned(), value)]);
+            let refused = admit_plain(&mut form(), &bad).unwrap_err();
+            assert_eq!(refused.code, Code::BrokerRequestInvalid);
+        }
+    }
+
+    fn draft(url: &str, headers: Vec<(String, String)>, body: &'static [u8]) -> Draft {
+        Draft {
+            method: http::Method::POST,
+            url: BoundUrl::parse(url).unwrap(),
+            headers,
+            body: Bytes::from_static(body),
+        }
     }
 
     #[test]
     fn a_request_without_a_plain_placeholder_comes_back_byte_for_byte() {
         let mut taken = form();
         admit_plain(&mut taken, &row("account")).unwrap();
-        let url = BoundUrl::parse("https://api.example.com/v1/items?").unwrap();
+        let url = "https://api.example.com/v1/items?";
         let headers = vec![("X-Note".to_owned(), "as sent".to_owned())];
-        let body = Bytes::from_static(b"{\"a\": 1}");
-        let same = fill(
-            &taken,
-            &Method::POST,
-            url.clone(),
-            headers.clone(),
-            body.clone(),
-        )
-        .unwrap();
+        let sent = draft(url, headers.clone(), b"{\"a\": 1}");
+        let (same, filled) = fill(&taken, sent, &Limits::default()).unwrap();
+        assert!(filled.is_empty());
         assert_eq!(
-            (same.url.as_str(), &same.headers, &same.body),
-            (url.as_str(), &headers, &body)
+            (same.url.as_str(), &same.headers, &*same.body),
+            (url, &headers, &b"{\"a\": 1}"[..])
         );
     }
 
@@ -240,16 +242,15 @@ mod tests {
     fn a_plain_placeholder_is_filled_and_a_sealed_one_refuses() {
         let mut taken = form();
         admit_plain(&mut taken, &row("account")).unwrap();
-        let url = BoundUrl::parse("https://api.example.com:8443/orgs/{{account}}?q={{account}}");
-        let filled = fill(&taken, &Method::GET, url.unwrap(), Vec::new(), Bytes::new()).unwrap();
+        let url = "https://api.example.com:8443/orgs/{{account}}?q={{account}}";
+        let (sent, filled) = fill(&taken, draft(url, Vec::new(), b""), &Limits::default()).unwrap();
         assert_eq!(
-            filled.url.as_str(),
+            sent.url.as_str(),
             "https://api.example.com:8443/orgs/acme?q=acme"
         );
-        let leak = BoundUrl::parse("https://api.example.com/orgs/{{api_key}}").unwrap();
-        let refused = fill(&taken, &Method::GET, leak, Vec::new(), Bytes::new())
-            .err()
-            .unwrap();
+        assert_eq!(filled, BTreeSet::from(["account".to_owned()]));
+        let leak = draft("https://api.example.com/orgs/{{api_key}}", Vec::new(), b"");
+        let refused = fill(&taken, leak, &Limits::default()).err().unwrap();
         assert_eq!(refused.code, Code::SecretReferenceInvalid);
         assert!(
             refused

@@ -7,12 +7,17 @@
 //!   now: () => Date.now(),                    // Unix milliseconds
 //!   deriveBits: (enc) => crypto.subtle.deriveBits(
 //!     { name: "ECDH", public: await importPublic(enc) }, deviceKey, 256),
-//!   nonces: {                                 // chrome.storage.session in the extension
+//!   nonces: {                                 // chrome.storage.local in the extension
+//!     persistent: true,                       // survives a restart and an update
 //!     has: async (keys) => keys.some(seen),   // true when any key was consumed
 //!     put: async (keys, until) => record(keys, until),
 //!   },
 //! };
 //! ```
+//!
+//! The nonce store keeps a used approval used. One that forgets when the browser restarts or the
+//! extension updates (`chrome.storage.session`) would let an approval release its call again, so
+//! the host states that its store persists; without that no call with an approval runs.
 
 use bma_types::Code;
 use js_sys::{Array, Promise, Uint8Array};
@@ -40,7 +45,11 @@ extern "C" {
 
     /// `has(keys)`: a promise of `true` when any key was consumed. `put(keys, until)`: records
     /// them until the Unix second `until`.
+    /// `persistent`: `true` when the records outlive the browser and the extension's version.
     pub type NonceStore;
+
+    #[wasm_bindgen(method, structural, getter)]
+    fn persistent(this: &NonceStore) -> JsValue;
 
     #[wasm_bindgen(method, structural, catch)]
     fn has(this: &NonceStore, keys: &Array) -> Result<Promise, JsValue>;
@@ -76,6 +85,11 @@ impl Host {
         view.copy_to(shared.as_mut_slice());
         view.fill(0, 0, 32);
         Ok(shared)
+    }
+
+    /// True when the host states that its nonce store persists. Anything but `true` is no.
+    pub(crate) fn remembers(&self) -> bool {
+        self.nonces().persistent().as_bool() == Some(true)
     }
 
     /// True when any of `keys` was consumed. A store that fails answers true: nothing proves the

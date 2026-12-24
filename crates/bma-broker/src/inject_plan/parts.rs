@@ -109,7 +109,13 @@ impl RequestParts {
     /// log it.
     #[must_use]
     pub fn target(&self) -> Zeroizing<String> {
-        let mut out = Zeroizing::new(String::new());
+        // Sized first: a buffer that grows leaves what a rule wrote behind unwiped.
+        let path: usize = self.segments.iter().map(|segment| segment.len() + 1).sum();
+        let pairs = self.query.iter();
+        let query: usize = pairs
+            .map(|pair| pair.name.len() + pair.value.as_ref().map_or(0, |value| value.len()) + 2)
+            .sum();
+        let mut out = Zeroizing::new(String::with_capacity(path + query));
         for segment in &self.segments {
             out.push('/');
             out.push_str(segment);
@@ -189,16 +195,13 @@ pub(crate) fn percent_decode(text: &[u8]) -> Zeroizing<Vec<u8>> {
 }
 
 /// Splits an `application/x-www-form-urlencoded` body into its pairs, wire form.
-pub(crate) fn form_pairs(body: &[u8]) -> Vec<(&[u8], Option<&[u8]>)> {
-    if body.is_empty() {
-        return Vec::new();
-    }
-    body.split(|b| *b == b'&')
-        .map(|item| match item.iter().position(|b| *b == b'=') {
-            Some(at) => (&item[..at], Some(&item[at + 1..])),
-            None => (item, None),
-        })
-        .collect()
+/// One at a time: a body of nothing but `&` would cost 32 times its size in a list.
+pub(crate) fn form_pairs(body: &[u8]) -> impl Iterator<Item = (&[u8], Option<&[u8]>)> {
+    let items = body.split(|b| *b == b'&').filter(|_| !body.is_empty());
+    items.map(|item| match item.iter().position(|b| *b == b'=') {
+        Some(at) => (&item[..at], Some(&item[at + 1..])),
+        None => (item, None),
+    })
 }
 
 /// The media type without parameters, lowercase: `application/json; charset=utf-8` is

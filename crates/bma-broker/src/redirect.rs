@@ -28,9 +28,9 @@ pub enum Next {
 }
 
 /// Decides the next hop. `pinned` is true when the request must never be re-sent to a new URL
-/// (it carries an approval proof, or a gate matched a method other than `GET` or `HEAD`): the
-/// redirect response is the result. 303, and 301 or 302 on a non-`GET`, switch to `GET` with no
-/// body. 307 and 308 keep method and body only when the body is replayable (at most 1 MiB).
+/// (it carries an approval proof, a gate matched a method other than `GET` or `HEAD`, or a rule
+/// of its sealed form writes into the path or the body): the redirect response is the result.
+/// 303, and 301 or 302 on a non-`GET`, switch to `GET` with no body. 307 and 308 keep method and body only when the body is replayable (at most 1 MiB).
 pub fn next_hop(
     status: u16,
     location: Option<&str>,

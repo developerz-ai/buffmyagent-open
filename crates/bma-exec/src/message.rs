@@ -12,7 +12,8 @@ use serde_json::Value;
 
 use crate::egress::{Egress, ProxyRequest};
 use crate::schema::{
-    B64Url, LimitsSchema, ProjectRefSchema, RequestUlid, ScopeSchema, Uuid, b64, opaque,
+    B64Url, LimitsSchema, PlainFields, ProjectRefSchema, RequestUlid, ScopeSchema, Uuid, b64,
+    opaque,
 };
 
 /// The message version this crate speaks.
@@ -145,6 +146,7 @@ pub struct Actor {
 /// The connection row. Its hosts and scope can only narrow what the sealed binding admits.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::schema::s3_with_its_kind)]
 pub struct Connection {
     /// The connection's UUID.
     #[schemars(with = "Uuid")]
@@ -171,11 +173,13 @@ pub struct Connection {
     /// `s3_presign` only, and required there: the store's connector fields (104/28).
     #[serde(default)]
     pub s3: Option<crate::presign_message::S3Connection>,
-    /// The plain values of a sealed credential form's fields, by field name (104/27). Taken
-    /// only for a field the sealed form lists and does not force to be secret. Each one the
-    /// call uses (a rule reads it, or a placeholder was filled with it) is in the canonical
-    /// request's `fields`, by name and value, so an approval covers it.
+    /// The plain values of a sealed credential form's fields, by field name (104/27): at most 20
+    /// of at most 4096 bytes, without control characters. Taken only for a field the sealed form
+    /// lists and does not force to be secret. Each one the call uses (a rule reads it, or a
+    /// placeholder was filled with it) is in the canonical request's `form`, by name and value,
+    /// beside the item's version, so an approval covers it.
     #[serde(default)]
+    #[schemars(with = "PlainFields")]
     pub fields: std::collections::BTreeMap<String, String>,
 }
 

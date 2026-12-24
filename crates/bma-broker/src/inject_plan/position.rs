@@ -20,6 +20,12 @@ pub enum Position {
 }
 
 impl Position {
+    /// True for a place in the request body.
+    #[must_use]
+    pub const fn in_body(&self) -> bool {
+        matches!(self, Position::Json(_) | Position::Form(_))
+    }
+
     /// True when filling one would overwrite the other: the same place, or JSON pointers where
     /// one is inside the other.
     #[must_use]

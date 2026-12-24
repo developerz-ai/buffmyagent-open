@@ -12,6 +12,7 @@ use bma_types::Code;
 use bytes::Bytes;
 use http::Method;
 
+use crate::call_build::{Assembled, Draft, refuse_token_set};
 use crate::executor::Executor;
 use crate::hooks::{GateInput, GateOutcome};
 use crate::message::{ExecRequest, HttpRequest};
@@ -64,14 +65,7 @@ pub async fn prepare(
 ) -> Result<Prepared, (Refusal, Option<String>)> {
     let prepared = prepare_with(exec, request, http, None, || async {
         let resolved = secret::resolve(exec, request).await?;
-        // An OAuth token set comes only from custody (`mcp_http`): sealed in the request, its
-        // whole value (refresh token included) would be sent as the bearer.
-        if resolved
-            .as_ref()
-            .is_some_and(|r| r.inject == bma_broker::Injection::OauthAccessToken)
-        {
-            return Err(Refusal::from(Code::SecretFormatUnsupported));
-        }
+        refuse_token_set(resolved.as_ref())?;
         Ok(resolved)
     })
     .await?;
@@ -99,33 +93,26 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<Option<Resolved>, Refusal>>,
 {
-    let built = build_with(request, http, body, resolve).await?;
+    let built = build_with(exec, request, http, body, resolve).await;
     let Built {
-        method,
-        url,
-        headers,
-        body,
+        call,
         resolved,
+        resolve_ms,
+    } = built.map_err(|refusal| (refusal, None))?;
+    let Assembled {
+        draft,
         binding,
+        reserved,
         canonical,
         hash,
-        resolve_ms,
-    } = built;
+    } = call;
     let with_hash = |refusal: Refusal| (refusal, Some(hash.clone()));
     // 6b. A bulk item is at its place in the list its consent covers (slice 19).
     let list_hash = crate::bulk::bind(request, &hash).map_err(with_hash)?;
     // 7. The gate. 7b, spending an approval's nonce, is the caller's: `mcp_http` holds its
     // session first, so a full session pool keeps the approval (review round 3, R3-3).
     let tags = resolved.as_ref().map(|r| r.tags.as_slice()).unwrap_or(&[]);
-    // The names the secret's injection or a sealed form's rules will write count too: a rule
-    // that writes a method override header is seen by the gate before it is applied.
-    let mut header_names: Vec<String> = headers
-        .iter()
-        .map(|(name, _)| name.to_ascii_lowercase())
-        .chain(crate::wire::reserved_headers(resolved.as_ref()))
-        .collect();
-    header_names.sort_unstable();
-    header_names.dedup();
+    let header_names = draft.header_names(&reserved);
     let gate = exec
         .parts
         .gate
@@ -137,11 +124,17 @@ where
             approval: request.approval.as_ref(),
             sql_class: None,
             list_hash: list_hash.as_deref(),
-            body: Some(&body),
+            body: Some(&draft.body),
             signed_gates: resolved.as_ref().and_then(|r| r.signed_gates.as_ref()),
             header_names: &header_names,
         })
         .map_err(with_hash)?;
+    let Draft {
+        method,
+        url,
+        headers,
+        body,
+    } = draft;
     Ok(Prepared {
         method,
         url,

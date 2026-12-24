@@ -11,6 +11,8 @@ publish.workspace = true
 # The executor shared by the cloud sidecar and the desktop helper. Every HTTP byte goes through
 # bma-broker's client and every secret through bma-resolve: this crate has neither of its own.
 [dependencies]
+# The facts a gate rule reads: the same in every place a call is gated.
+bma-approval = { path = "../bma-approval" }
 bma-broker = { path = "../bma-broker" }
 bma-canon = { path = "../bma-canon" }
 bma-resolve = { path = "../bma-resolve" }
@@ -22,7 +24,7 @@ bytes = { workspace = true }
 http = { workspace = true }
 schemars = { workspace = true, features = ["derive", "std"] }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }

@@ -34,6 +34,7 @@
     "redirect_recheck",
     "private_targets",
     "proxy_hop",
+    "egress_modes",
     "injection_kinds",
     "browser_header_rules",
     "user_agent",
@@ -42,28 +43,30 @@
     "pools",
     "watches",
     "batches",
-    "response_cap"
+    "response_cap",
+    "tls_roots"
   ],
   "sets": {
     "extension": {
       "address_pinning": false,
-      "batches": true,
+      "batches": false,
       "browser_header_rules": true,
       "client_certificates": false,
+      "egress_modes": [
+        "cloud",
+        "helper"
+      ],
       "event_streams": {
-        "max_ms": 60000
+        "max_ms": 0
       },
       "injection_kinds": [
         "bearer",
         "basic",
         "header",
-        "query",
-        "oauth_access_token",
         "aws_sigv4"
       ],
       "kinds": [
-        "http",
-        "mcp_http"
+        "http"
       ],
       "pools": false,
       "private_targets": "no",
@@ -73,20 +76,46 @@
         "max_bytes": 8388608,
         "max_ms": 120000
       },
+      "tls_roots": "browser",
       "user_agent": false,
       "vendor_adapters": [],
-      "watches": "while_browser_runs"
+      "watches": false
     },
     "helper": {
       "address_pinning": true,
-      "batches": true,
+      "batches": false,
       "browser_header_rules": false,
-      "client_certificates": true,
+      "client_certificates": false,
+      "egress_modes": [
+        "cloud",
+        "helper",
+        "proxy"
+      ],
       "event_streams": {
         "max_ms": null
       },
-      "injection_kinds": "all",
-      "kinds": "all",
+      "injection_kinds": [
+        "bearer",
+        "basic",
+        "header",
+        "query",
+        "aws_sigv4",
+        "oauth_access_token",
+        "sql_password",
+        "proxy_basic",
+        "socks5_userpass",
+        "path",
+        "json_body",
+        "form_body",
+        "sql_login",
+        "totp"
+      ],
+      "kinds": [
+        "http",
+        "sql",
+        "mcp_http",
+        "s3_presign"
+      ],
       "pools": true,
       "private_targets": "with_local_mark",
       "proxy_hop": true,
@@ -95,22 +124,42 @@
         "max_bytes": 67108864,
         "max_ms": null
       },
+      "tls_roots": "bundled",
       "user_agent": true,
       "vendor_adapters": [
         "op",
         "bw"
       ],
-      "watches": "yes"
+      "watches": false
     },
     "sidecar": {
       "address_pinning": true,
       "batches": true,
       "browser_header_rules": false,
-      "client_certificates": true,
+      "client_certificates": false,
+      "egress_modes": [
+        "cloud",
+        "proxy"
+      ],
       "event_streams": {
         "max_ms": null
       },
-      "injection_kinds": "all",
+      "injection_kinds": [
+        "bearer",
+        "basic",
+        "header",
+        "query",
+        "aws_sigv4",
+        "oauth_access_token",
+        "sql_password",
+        "proxy_basic",
+        "socks5_userpass",
+        "path",
+        "json_body",
+        "form_body",
+        "sql_login",
+        "totp"
+      ],
       "kinds": [
         "http",
         "sql",
@@ -125,12 +174,13 @@
         "max_bytes": 67108864,
         "max_ms": null
       },
+      "tls_roots": "bundled",
       "user_agent": true,
       "vendor_adapters": [
         "op",
         "bw"
       ],
-      "watches": "yes"
+      "watches": false
     }
   },
   "v": 1

@@ -25,7 +25,7 @@ pub const fn kind_name(kind: Kind) -> &'static str {
 }
 
 /// Refuses `request` when it needs a capability outside `set`: its kind, a proxy hop, a vendor
-/// adapter, an event stream past the set's limit, a header the set refuses, or (where `set`
+/// adapter, a way out it does not take, an event stream past the set's limit, a header the set refuses, or (where `set`
 /// cannot pin) an IP literal or an internal name.
 ///
 /// # Errors
@@ -41,6 +41,11 @@ pub fn admit(set: &CapabilitySet, request: &ExecRequest) -> Result<(), Refusal> 
             .is_some_and(|egress| egress.mode == EgressMode::Proxy);
     if proxied {
         needs.push(Need::ProxyHop);
+    }
+    set.check(&needs)?;
+    // The way out before the request: a call for another place is not judged further.
+    if let Some(egress) = request.egress {
+        egress.mode.admit(set)?;
     }
     for scheme in references(request).filter_map(vendor_scheme) {
         needs.push(Need::VendorAdapter(scheme));

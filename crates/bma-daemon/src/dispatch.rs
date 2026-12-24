@@ -236,7 +236,8 @@ async fn route(
         "gate.change" => changes::gate_change(ctx, body),
         "approver.add" | "approver.revoke" | "resume" => changes::approver(ctx, t, body),
         // 104/19 and 104/21 own these bodies; not built.
-        "exec.batch" | "watch.set" | "watch.remove" => Err(Refusal::from(Code::HelperUnsupported)),
+        "exec.batch" => Err(bma_broker::Capability::Batches.refusal()),
+        "watch.set" | "watch.remove" => Err(bma_broker::Capability::Watches.refusal()),
         _ => capability(ctx, t, body, cancel).await,
     }
 }

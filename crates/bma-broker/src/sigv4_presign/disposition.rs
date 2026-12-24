@@ -1,8 +1,12 @@
 //! `response-content-disposition: attachment`, so a link downloads instead of rendering.
 
+use super::PresignSpec;
 use super::limits::invalid;
 use crate::Refusal;
 use crate::sigv4::encode;
+
+/// The query parameter a store answers the header from.
+pub(super) const PARAMETER: &str = "response-content-disposition";
 
 const MAX_NAME_BYTES: usize = 255;
 
@@ -33,4 +37,15 @@ pub(super) fn value(name: &str) -> String {
         "attachment; filename=\"{fallback}\"; filename*=UTF-8''{}",
         encode(name.as_bytes())
     )
+}
+
+/// What a link asks for beside its object, as its query carries it: the lifetime, and the name a
+/// download is saved under. The canonical request's query, so a person approves both.
+#[must_use]
+pub fn asked_query(spec: &PresignSpec<'_>) -> String {
+    let lifetime = format!("X-Amz-Expires={}", spec.seconds);
+    match spec.download_name {
+        None => lifetime,
+        Some(name) => format!("{lifetime}&{PARAMETER}={}", encode(value(name).as_bytes())),
+    }
 }

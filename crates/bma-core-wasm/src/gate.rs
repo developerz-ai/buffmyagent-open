@@ -1,6 +1,6 @@
 //! The approval gate in the browser core: `bma_approval::Gate::check`, the same check a helper
-//! runs, over trust roots the host passes in, with the host's consumed-nonce store as its
-//! ledger. A proof releases one request once; the keys it consumes are written to the host's
+//! runs, on the same facts (`bma_exec::gate_facts`, the MCP tool of the body included), over
+//! trust roots the host passes in, with the host's consumed-nonce store as its ledger. A proof releases one request once; the keys it consumes are written to the host's
 //! store before anything is sent.
 //!
 //! The ledger trait is synchronous and the store is not, so the keys a proof may consume (the
@@ -11,13 +11,12 @@
 
 use std::cell::RefCell;
 
-use bma_approval::facts::{ConnectionFacts, HttpFacts};
 use bma_approval::ledger::{CLOCK_SKEW, Consumption, Ledger};
 use bma_approval::sealed::Opened;
-use bma_approval::{ApprovalProof, CallContext, Consent, Facts, Gate, GateSet, Pins, Reason};
-use bma_broker::{BoundUrl, Refusal};
-use bma_canon::CanonicalRequest;
-use bma_exec::message::{ExecRequest, TokenKind};
+use bma_approval::{ApprovalProof, CallContext, Consent, Gate, GateSet, Pins, Reason};
+use bma_broker::Refusal;
+use bma_exec::gate_facts::GateInput;
+use bma_exec::gate_facts::{facts_of, token_kind};
 use bma_types::Code;
 
 use crate::Inner;
@@ -38,53 +37,6 @@ fn refused(reason: Reason) -> Refusal {
 
 fn from_approval(refusal: bma_approval::Refusal) -> Refusal {
     refusal.reason.map_or(Refusal::from(refusal.code), refused)
-}
-
-const fn token_kind(kind: TokenKind) -> &'static str {
-    match kind {
-        TokenKind::Client => "client",
-        TokenKind::Api => "api",
-        TokenKind::Agent => "agent",
-    }
-}
-
-/// What a rule may read about an `http` call: the facts a helper derives itself, plus the
-/// relayed ones that may only add a match. A safe method about to send a body is a write, and
-/// the header names are the caller's and those the secret will write, `_` read as `-`.
-fn facts_of(call: &Gated<'_>, now: u64) -> Facts {
-    let (request, url, method, tags) = (call.request, call.url, call.method, call.tags);
-    let mut header_names: Vec<String> = call
-        .headers
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .chain(call.reserved.iter().map(String::as_str))
-        .map(|name| name.to_ascii_lowercase().replace('_', "-"))
-        .collect();
-    header_names.sort_unstable();
-    header_names.dedup();
-    Facts {
-        kind: "http".to_owned(),
-        effect: Facts::effect_of_http(method, call.body).to_owned(),
-        http: Some(HttpFacts {
-            method: method.to_owned(),
-            host: url.host().to_string(),
-            path: url.path().to_owned(),
-            header_names,
-        }),
-        secret_tags: tags.to_vec(),
-        at: now,
-        token_kind: Some(token_kind(request.actor.token_kind).to_owned()),
-        connection: Some(ConnectionFacts {
-            id: request.connection.id.to_string(),
-            kind: "http".to_owned(),
-            tags: Vec::new(),
-            environment: "unknown".to_owned(),
-        }),
-        project: Some(request.project.id.clone()),
-        agent_definition: request.actor.agent.clone(),
-        tainted: request.session_tainted || request.tainted_input,
-        ..Facts::default()
-    }
 }
 
 /// The ledger the check runs on: keys the store already holds, then what the check commits.
@@ -112,37 +64,30 @@ impl Ledger for Snapshot {
     }
 }
 
-/// One call, as the gate sees it.
-pub(crate) struct Gated<'a> {
-    pub request: &'a ExecRequest,
-    pub canonical: &'a CanonicalRequest,
-    pub url: &'a BoundUrl,
-    pub method: &'a str,
-    /// The body about to be sent.
-    pub body: &'a [u8],
-    /// The caller's headers about to be sent.
-    pub headers: &'a [(String, String)],
-    /// The headers the secret's injection or form rules write.
-    pub reserved: &'a [String],
-    pub tags: &'a [String],
-}
-
-/// Decides `call` and spends its proof in the host's store. Answers whether a rule matched.
+/// Decides the call in `input` and spends its proof in the host's store. Answers whether a rule
+/// matched.
 ///
 /// # Errors
 ///
-/// `X_HELPER_APPROVAL_REFUSED` with its reason; `X_BROKER_REQUEST_REPLAYED` when the store does
-/// not take the spent keys.
-pub(crate) async fn check(core: &Inner, call: &Gated<'_>, now: u64) -> Result<bool, Refusal> {
-    let request = call.request;
-    let proof: Option<ApprovalProof> = match &request.approval {
+/// `X_BROKER_REQUEST_INVALID` for a body a rule cannot be applied to (`gate_facts::facts_of`);
+/// `X_HELPER_APPROVAL_REFUSED` with its reason; `replayed` too when the host's store does not
+/// persist, because nothing would then show that the proof was used before;
+/// `X_BROKER_REQUEST_REPLAYED` when the store does not take the spent keys.
+pub(crate) async fn check(core: &Inner, input: &GateInput<'_>, now: u64) -> Result<bool, Refusal> {
+    let request = input.request;
+    let facts = facts_of(input, now)?;
+    let proof: Option<ApprovalProof> = match input.approval {
         None => None,
         Some(value) => {
             Some(serde_json::from_value(value.clone()).map_err(|_| refused(Reason::BadSignature))?)
         }
     };
+    if proof.is_some() && !core.host.remembers() {
+        return Err(refused(Reason::Replayed)
+            .with_cause("the store of used approvals does not outlive the browser"));
+    }
     let keys = vec![
-        Consumption::nonce_key(&call.canonical.nonce),
+        Consumption::nonce_key(&input.canonical.nonce),
         Consumption::id_key(&request.id),
     ];
     let stored = proof.is_some() && core.host.consumed(&keys).await;
@@ -151,16 +96,15 @@ pub(crate) async fn check(core: &Inner, call: &Gated<'_>, now: u64) -> Result<bo
         keys,
         committed: RefCell::new(None),
     };
-    let facts = facts_of(call, now);
     let context = CallContext {
-        request: call.canonical,
+        request: input.canonical,
         exec_id: &request.id,
         facts: &facts,
         token_kind: token_kind(request.actor.token_kind),
         client: request.actor.client.as_deref(),
         consent: Consent {
-            confirmed_by_user: request.consent.confirmed_by_user,
-            attended: request.consent.attended,
+            confirmed_by_user: input.consent.confirmed_by_user,
+            attended: input.consent.attended,
         },
         approval: proof.as_ref(),
     };
@@ -172,8 +116,8 @@ pub(crate) async fn check(core: &Inner, call: &Gated<'_>, now: u64) -> Result<bo
     // A proof sent with a call that did not need it is spent all the same, as on a helper.
     let spent = ledger.committed.into_inner().or_else(|| {
         proof.as_ref().map(|_| Consumption {
-            once: vec![Consumption::nonce_key(&call.canonical.nonce)],
-            until: call.canonical.exp.saturating_add(CLOCK_SKEW),
+            once: vec![Consumption::nonce_key(&input.canonical.nonce)],
+            until: input.canonical.exp.saturating_add(CLOCK_SKEW),
             task: None,
         })
     });

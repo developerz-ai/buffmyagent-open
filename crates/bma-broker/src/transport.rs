@@ -100,9 +100,7 @@ pub async fn drive<T: Transport>(
     if !crate::method::ALLOWED.contains(&call.method) {
         return Err(Code::HostMethodNotAllowed.into());
     }
-    if call.body.len() as u64 > call.limits.request_body_bytes {
-        return Err(Refusal::from(Code::HostResponseTooLarge).with_meta("side", "request"));
-    }
+    call.limits.check_request_body(call.body.len())?;
     // One credential or one plan, never both: two writers on a request is a sealed item misread.
     if call.credential.is_some() && call.plan.is_some() {
         return Err(Code::SecretFormatUnsupported.into());
@@ -122,7 +120,8 @@ pub async fn drive<T: Transport>(
     needs.extend(reserved.iter().map(|name| Need::Header(name)));
     set.check(&needs)?;
     let pinned = call.approval
-        || (call.gate_matched && call.method != Method::GET && call.method != Method::HEAD);
+        || (call.gate_matched && call.method != Method::GET && call.method != Method::HEAD)
+        || call.plan.is_some_and(|plan| plan.is_pinned());
     let (mut url, mut method, mut body) =
         (call.url.clone(), call.method.clone(), call.body.clone());
     for index in 0..=MAX_REDIRECTS {

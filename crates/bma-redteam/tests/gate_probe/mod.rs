@@ -4,11 +4,12 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bma_approval::sealed::MacKey;
 use bma_approval::{ConsentFromCloud, GateSet, Pin, PinKey, Pins, Tier};
-use bma_canon::{CanonicalRequest, RequestContext};
+use bma_canon::{CanonicalRequest, FormCall, RequestContext};
 use bma_daemon::gate::LocalGate;
 use bma_daemon::trust::Trust;
 use bma_exec::{GateCheck, GateInput};
@@ -74,7 +75,7 @@ pub enum Approval {
     ConsentOnly,
     Listed,
     Stranger,
-    /// A proof by the listed key for the same call with another plain value (`fields`).
+    /// A proof by the listed key for the same call with another plain value in its form.
     Swapped,
 }
 
@@ -149,10 +150,11 @@ fn canonical(
         run: None,
         nonce: request.nonce.clone(),
         exp: request.exp,
-        fields: tenant
-            .map(|tenant| ("tenant".to_owned(), tenant.to_owned()))
-            .into_iter()
-            .collect(),
+        form: tenant.map(|tenant| FormCall {
+            item: CONNECTION.into(),
+            version: 1,
+            fields: BTreeMap::from([("tenant".to_owned(), tenant.to_owned())]),
+        }),
     };
     match shape.kind {
         "sql" => bma_canon::sql_request(

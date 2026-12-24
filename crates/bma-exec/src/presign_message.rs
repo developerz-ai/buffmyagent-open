@@ -64,6 +64,7 @@ pub struct PresignRequest {
     /// One object key under the connection's prefix: no wildcard, no `..`, no empty segment.
     pub key: String,
     /// Lifetime: 1 to 60, or up to 10080 (7 days) with `share`.
+    #[schemars(range(min = 1, max = 10080))]
     pub minutes: u64,
     /// `PUT` only, required: a `type/subtype` without parameters. Signed.
     #[serde(default)]

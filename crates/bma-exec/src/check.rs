@@ -1,12 +1,11 @@
 //! Step 1 after the strict parse: the shapes serde cannot say, the expiry, the parts other
 //! slices own, then the replay record. And the canonical request's context, from the message.
 
-use std::collections::BTreeMap;
-
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use bma_approval::ledger::CLOCK_SKEW;
 use bma_broker::Refusal;
-use bma_canon::RequestContext;
+use bma_canon::{FormCall, RequestContext};
 use bma_types::Code;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -81,7 +80,7 @@ pub(crate) fn validate(exec: &Executor, request: &ExecRequest) -> Result<(), Ref
     validate_shape(request, exec.now())?;
     crate::capability::admit(exec.parts.broker.profile.capabilities(), request)?;
     crate::egress::admit(exec, request)?;
-    context(request, BTreeMap::new())?;
+    context(request, None)?;
     Ok(())
 }
 
@@ -124,17 +123,32 @@ pub fn validate_shape(request: &ExecRequest, now: u64) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The furthest `exp` may lie ahead of now, in seconds, where a used approval is remembered on
+/// the device: ample for a call and its approval, short enough that the record stays small.
+pub const MAX_AHEAD: u64 = 15 * 60;
+
+/// `X_BROKER_REQUEST_INVALID` (cause `exp`) for an `exp` past the ceiling at `now`: [`MAX_AHEAD`]
+/// plus `CLOCK_SKEW`, since the cloud's clock may run ahead of this machine's. The helper and the
+/// browser core check it.
+///
+/// # Errors
+///
+/// As above.
+pub fn exp_within_ceiling(exp: u64, now: u64) -> Result<(), Refusal> {
+    if exp > now.saturating_add(MAX_AHEAD).saturating_add(CLOCK_SKEW) {
+        return Err(invalid("exp"));
+    }
+    Ok(())
+}
+
 /// The canonical request's context: who asks, for which project, until when. The actor is the
-/// agent when there is one, else the person. `fields` are the plain values the call uses
-/// (`form::used_fields`), empty for a call through no sealed form.
+/// agent when there is one, else the person. `form` is what a call through a sealed form
+/// adds (`form::form_call`).
 ///
 /// # Errors
 ///
 /// `X_BROKER_REQUEST_INVALID`, cause `actor`.
-pub fn context(
-    request: &ExecRequest,
-    fields: BTreeMap<String, String>,
-) -> Result<RequestContext, Refusal> {
+pub fn context(request: &ExecRequest, form: Option<FormCall>) -> Result<RequestContext, Refusal> {
     let actor = &request.actor;
     let who = match (&actor.agent, &actor.person, actor.token_kind) {
         (Some(agent), _, _) if is_uuid(agent) => format!("agent:{agent}"),
@@ -156,7 +170,7 @@ pub fn context(
         run,
         nonce: request.nonce.clone(),
         exp: request.exp,
-        fields,
+        form,
     })
 }
 

@@ -13,20 +13,19 @@
 mod known_keys;
 mod scan;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
 use bma_types::Code;
-use serde_json::Value;
+use serde::de::IgnoredAny;
 use zeroize::Zeroizing;
 
 pub use known_keys::{KnownKey, looks_like_known_key};
 
 use crate::error::Refusal;
 use crate::forms::percent_encode;
-use crate::inject_plan::{
-    Fields, InjectRule, Position, RequestBody, RequestParts, Template, essence,
-};
+use crate::inject_plan::{Fields, InjectRule, Position, RequestParts, Template, essence};
+use crate::limits::Limits;
 use scan::Spot;
 
 /// Refuses a sealed field's (or TOTP variable's) `{{name}}` anywhere but a position a rule fills.
@@ -51,10 +50,14 @@ pub fn check_placeholders(
         if refused.is_some() {
             return;
         }
-        for (_, name) in scan::find(text, encoded) {
-            let at_rule = matches!(&spot, Spot::At(p) if filled.contains(p));
-            if ours(&name) && !at_rule {
-                refused = Some(refusal(&name, &spot, rules));
+        // The place is worked out for a name of ours only, and once for a text: a pointer to a
+        // string deep in a large body is as long as the way there.
+        let mut place: Option<Spot> = None;
+        for (_, name) in scan::find(text, encoded).filter(|(_, name)| ours(name)) {
+            let spot = place.get_or_insert_with(spot);
+            let at_rule = matches!(spot, Spot::At(p) if filled.contains(p));
+            if !at_rule {
+                refused = Some(refusal(name, spot, rules));
                 return;
             }
         }
@@ -94,19 +97,27 @@ fn reads(rule: &InjectRule, name: &str) -> bool {
 }
 
 /// Replaces every `{{name}}` of an `agent` field, wherever the agent wrote it: path and query
-/// (percent-encoded), headers, a JSON body's strings and keys (re-serialized), a form body
-/// (percent-encoded), any other body as text. Run it after [`check_placeholders`]. A JSON body
-/// that does not parse is filled as text. Answers the names it filled: with none, the request
-/// goes out byte for byte as the agent sent it.
-pub fn fill_agent_placeholders(parts: &mut RequestParts, fields: &Fields) -> BTreeSet<String> {
-    let filled = RefCell::new(BTreeSet::new());
-    let value = |name: &str| {
-        let value = fields.agent(name)?;
-        filled.borrow_mut().insert(name.to_owned());
-        Some(value.as_bytes())
+/// (percent-encoded), headers, a JSON body's strings and keys (escaped for JSON), a form body
+/// (percent-encoded), any other body as text. Every other byte stays as the agent wrote it. Run
+/// it after [`check_placeholders`]. Answers the names it filled.
+///
+/// # Errors
+///
+/// `X_HOST_RESPONSE_TOO_LARGE` with `meta.side` `request` when the values written add up to more
+/// than the request body cap: `{{a}}` is five bytes and its value may be four thousand.
+pub fn fill_agent_placeholders(
+    parts: &mut RequestParts,
+    fields: &Fields,
+    limits: &Limits,
+) -> Result<BTreeSet<String>, Refusal> {
+    let filler = Filler {
+        fields,
+        filled: RefCell::new(BTreeSet::new()),
+        written: Cell::new(0),
+        limits,
     };
-    let plain = |name: &str| value(name).map(<[u8]>::to_vec);
-    let encoded = |name: &str| value(name).map(|v| percent_encode(v, true).to_vec());
+    let plain = |name: &str| filler.value(name, <[u8]>::to_vec);
+    let encoded = |name: &str| filler.value(name, |v| percent_encode(v, true).to_vec());
     let text =
         |bytes: Zeroizing<Vec<u8>>| Zeroizing::new(String::from_utf8_lossy(&bytes).into_owned());
 
@@ -131,27 +142,54 @@ pub fn fill_agent_placeholders(parts: &mut RequestParts, fields: &Fields) -> BTr
         }
     }
     if let Some(body) = parts.body.as_mut() {
-        fill_body(body, &plain, &encoded);
+        let kind = essence(&body.content_type);
+        // Two braces in a row stand only inside a string of a JSON text, so the text is filled
+        // as it is, never read and written again: a long number would come back rounded.
+        let json = (kind == "application/json" || kind.ends_with("+json"))
+            && serde_json::from_slice::<IgnoredAny>(&body.bytes).is_ok();
+        let escaped = |name: &str| filler.value(name, json_text);
+        let form = kind == "application/x-www-form-urlencoded";
+        let fill: &dyn Fn(&str) -> Option<Vec<u8>> = match (json, form) {
+            (true, _) => &escaped,
+            (_, true) => &encoded,
+            _ => &plain,
+        };
+        if let Some(new) = scan::replace(&body.bytes, form, fill) {
+            body.bytes = new;
+        }
     }
-    filled.into_inner()
+    filler.limits.check_request_body(filler.written.get())?;
+    Ok(filler.filled.into_inner())
 }
 
-type Fill<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
+/// The values of one fill, and how much they came to.
+struct Filler<'a> {
+    fields: &'a Fields,
+    filled: RefCell<BTreeSet<String>>,
+    written: Cell<usize>,
+    limits: &'a Limits,
+}
 
-fn fill_body(body: &mut RequestBody, plain: Fill<'_>, encoded: Fill<'_>) {
-    let kind = essence(&body.content_type);
-    let json = kind == "application/json" || kind.ends_with("+json");
-    if json && let Ok(mut doc) = serde_json::from_slice::<Value>(&body.bytes) {
-        if scan::fill_json(&mut doc, plain)
-            && let Ok(bytes) = serde_json::to_vec(&doc)
-        {
-            body.bytes = Zeroizing::new(bytes);
+impl Filler<'_> {
+    /// The plain value of `name` as `encode` writes it, or `None` for a name that has none, and
+    /// once the cap is passed: the fill is then refused, so the rest is not built.
+    fn value(&self, name: &str, encode: impl Fn(&[u8]) -> Vec<u8>) -> Option<Vec<u8>> {
+        let value = self.fields.agent(name)?;
+        self.limits.check_request_body(self.written.get()).ok()?;
+        let value = encode(value.as_bytes());
+        self.written.set(self.written.get() + value.len());
+        if !self.filled.borrow().contains(name) {
+            self.filled.borrow_mut().insert(name.to_owned());
         }
-        return;
+        Some(value)
     }
-    let form = kind == "application/x-www-form-urlencoded";
-    let fill = if form { encoded } else { plain };
-    if let Some(new) = scan::replace(&body.bytes, form, fill) {
-        body.bytes = new;
-    }
+}
+
+/// `value` as it stands inside a JSON string, without the quotes. An `agent` value is text.
+fn json_text(value: &[u8]) -> Vec<u8> {
+    let quoted = serde_json::to_vec(&String::from_utf8_lossy(value)).unwrap_or_default();
+    quoted
+        .get(1..quoted.len().saturating_sub(1))
+        .unwrap_or_default()
+        .to_vec()
 }

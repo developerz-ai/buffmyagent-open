@@ -15,10 +15,12 @@
 //! | [`egress`] | `egress.mode` and the connection's own proxy | 20 |
 //! | [`capability`] | The request-level check against the place's capability set | 104/23 |
 //! | [`presign`], [`presign_message`] | `s3_presign`: a signed link to one object, nothing dialled | 104/28 |
+//! | [`call_build`] | Steps 2 to 6 of an `http` call, for the native executor and the browser core | 104/23 |
+//! | [`gate_facts`], [`mcp_body`] | What a gate rule reads about a call, in every place that gates one | 105/05 |
 //! | [`form`] | A sealed credential form at call time: plain values admitted, placeholders checked and filled | 104/27 |
 //!
-//! The browser build (wasm32) compiles only the wire messages, `check`'s pure functions and
-//! [`capability`]: the WebAssembly core (`bma-core-wasm`) parses and answers the same messages.
+//! The browser build (wasm32) compiles only the wire messages, `check`'s pure functions,
+//! [`capability`], [`call_build`] and [`form`]: the WebAssembly core (`bma-core-wasm`) parses and answers the same messages.
 //!
 //! Nothing here has an HTTP client or a resolver of its own: every request goes through
 //! `bma_broker::Broker::fetch`, every secret through `bma_resolve::Resolver`.
@@ -26,11 +28,14 @@
 // Shared with the browser build (104/23): the wire messages, the request checks that need no
 // executor, and the request-level capability check.
 pub mod bulk;
+pub mod call_build;
 pub mod capability;
 pub mod check;
 pub mod egress;
 mod flags;
 pub mod form;
+pub mod gate_facts;
+pub mod mcp_body;
 pub mod message;
 mod message_sql;
 pub mod presign_message;

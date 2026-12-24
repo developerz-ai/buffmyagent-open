@@ -1,31 +1,62 @@
-//! Writing one rendered value at its [`Position`], encoded for that position. A value that
+//! Writing rendered values at their [`Position`]s, each encoded for its position. A value that
 //! cannot go there is refused, never stripped or rewritten; the refusal names the position and
 //! never carries the value.
 
 use bma_types::Code;
-use serde_json::Value;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
-use super::parts::{QueryPair, RequestParts, essence, percent_decode};
+use super::json_splice::splice;
+use super::parts::{QueryPair, RequestParts, essence, form_pairs, percent_decode};
 use super::position::Position;
 use crate::error::Refusal;
 use crate::forms::percent_encode;
 
-/// Writes `value` at `position`. `SqlLogin` is not a request position and is refused.
+/// Writes every rule's value at its position, in rule order; the values of one body in one pass
+/// over it. A refusal names the position in `meta.position`. `SqlLogin` is not a request
+/// position and is refused.
 pub(crate) fn place(
     parts: &mut RequestParts,
-    position: &Position,
-    value: &[u8],
+    writes: &[(Position, Zeroizing<Vec<u8>>)],
 ) -> Result<(), Refusal> {
-    let refuse = |code: Code| Refusal::from(code).with_meta("position", position.to_string());
-    match position {
-        Position::Header(name) => header(parts, name, value).map_err(refuse),
-        Position::Query(name) => query(parts, name, value).map_err(refuse),
-        Position::Path(index) => path(parts, *index, value).map_err(refuse),
-        Position::Json(pointer) => json(parts, pointer, value).map_err(refuse),
-        Position::Form(name) => form(parts, name, value).map_err(refuse),
-        Position::SqlLogin => Err(refuse(Code::SecretFormatUnsupported)),
+    let mut in_json: Vec<(&str, &[u8])> = Vec::new();
+    let mut in_form: Vec<(&str, &[u8])> = Vec::new();
+    for (position, value) in writes {
+        let placed = match position {
+            Position::Header(name) => header(parts, name, value),
+            Position::Query(name) => query(parts, name, value),
+            Position::Path(index) => path(parts, *index, value),
+            Position::Json(pointer) => {
+                in_json.push((pointer, value));
+                Ok(())
+            }
+            Position::Form(name) => {
+                in_form.push((name, value));
+                Ok(())
+            }
+            Position::SqlLogin => Err(Code::SecretFormatUnsupported),
+        };
+        placed.map_err(|code| refuse(code, position))?;
     }
+    if parts.body.is_none()
+        && let Some((position, _)) = writes.iter().find(|(position, _)| position.in_body())
+    {
+        // The vault's test call is a `GET`: a form with such a rule cannot be tested by one.
+        return Err(refuse(Code::BrokerRequestInvalid, position)
+            .with_cause("a rule writes into the request body and there is none"));
+    }
+    if !in_json.is_empty() {
+        json(parts, &in_json)
+            .map_err(|(at, code)| refuse(code, &Position::Json(in_json[at].0.to_owned())))?;
+    }
+    if !in_form.is_empty() {
+        form(parts, &in_form)
+            .map_err(|(at, code)| refuse(code, &Position::Form(in_form[at].0.to_owned())))?;
+    }
+    Ok(())
+}
+
+fn refuse(code: Code, position: &Position) -> Refusal {
+    Refusal::from(code).with_meta("position", position.to_string())
 }
 
 /// True for a header value we send: visible ASCII and inner spaces, not empty. CR, LF, NUL,
@@ -90,7 +121,9 @@ fn path(parts: &mut RequestParts, index: u16, value: &[u8]) -> Result<(), Code> 
     Ok(())
 }
 
-fn body_of(parts: &mut RequestParts, json: bool) -> Result<&mut Vec<u8>, Code> {
+/// The body the rules of one kind write, or the refusal: `X_BROKER_REQUEST_INVALID` for none, or
+/// one of another media type.
+fn body_of(parts: &mut RequestParts, json: bool) -> Result<&mut Zeroizing<Vec<u8>>, Code> {
     let body = parts.body.as_mut().ok_or(Code::BrokerRequestInvalid)?;
     let kind = essence(&body.content_type);
     let fits = if json {
@@ -98,82 +131,58 @@ fn body_of(parts: &mut RequestParts, json: bool) -> Result<&mut Vec<u8>, Code> {
     } else {
         kind == "application/x-www-form-urlencoded"
     };
-    if !fits {
-        return Err(Code::BrokerRequestInvalid);
-    }
-    Ok(&mut body.bytes)
+    fits.then_some(&mut body.bytes)
+        .ok_or(Code::BrokerRequestInvalid)
 }
 
-/// Sets one string. The pointer must exist, or name a new member of an existing object.
-fn json(parts: &mut RequestParts, pointer: &str, value: &[u8]) -> Result<(), Code> {
-    let text = Zeroizing::new(
-        std::str::from_utf8(value)
-            .map_err(|_| Code::SecretFormatUnsupported)?
-            .to_owned(),
-    );
-    let bytes = body_of(parts, true)?;
-    let mut doc: Value = serde_json::from_slice(bytes).map_err(|_| Code::BrokerRequestInvalid)?;
-    let (parent, last) = pointer.rsplit_once('/').ok_or(Code::BrokerRequestInvalid)?;
-    let key = last.replace("~1", "/").replace("~0", "~");
-    let slot = match doc.pointer_mut(parent).ok_or(Code::BrokerRequestInvalid)? {
-        Value::Object(map) => map.entry(key).or_insert(Value::Null),
-        Value::Array(items) => key
-            .parse::<usize>()
-            .ok()
-            .and_then(|at| items.get_mut(at))
-            .ok_or(Code::BrokerRequestInvalid)?,
-        _ => return Err(Code::BrokerRequestInvalid),
-    };
-    *slot = Value::String(String::from(text.as_str()));
-    // Room for the worst escaping up front, so the buffer holding the secret never moves.
-    let mut out = Zeroizing::new(Vec::with_capacity(bytes.len() + text.len() * 6 + 16));
-    let written = serde_json::to_writer(&mut *out, &doc).map_err(|_| Code::BrokerRequestInvalid);
-    if let Some(Value::String(placed)) = doc.pointer_mut(pointer) {
-        placed.zeroize();
-    }
-    written?;
-    bytes.zeroize();
-    bytes.clear();
-    bytes.extend_from_slice(&out);
+/// Writes every value of `writes` into the JSON body, in one pass (`json_splice.rs`). On a
+/// refusal, the index of the write it is about.
+fn json(parts: &mut RequestParts, writes: &[(&str, &[u8])]) -> Result<(), (usize, Code)> {
+    let bytes = body_of(parts, true).map_err(|code| (0, code))?;
+    // The old buffer wipes itself as it is replaced.
+    *bytes = splice(bytes, writes)?;
     Ok(())
 }
 
-/// Replaces the first field called `name` (compared decoded) and drops the others, or appends.
-fn form(parts: &mut RequestParts, name: &str, value: &[u8]) -> Result<(), Code> {
-    let value = encoded(value)?;
-    let bytes = body_of(parts, false)?;
-    let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(
-        bytes.len() + value.len() + name.len() + 2,
-    ));
-    let mut placed = false;
-    for (field, rest) in super::parts::form_pairs(bytes) {
-        let same = *percent_decode(field) == *name.as_bytes();
-        if same && placed {
-            continue;
-        }
+/// Writes every value of `writes` into the form body, in one pass: the first field of a name
+/// (compared decoded) is replaced and the others dropped, or the field is appended.
+fn form(parts: &mut RequestParts, writes: &[(&str, &[u8])]) -> Result<(), (usize, Code)> {
+    let bytes = body_of(parts, false).map_err(|code| (0, code))?;
+    let mut fields = Vec::with_capacity(writes.len());
+    let mut room = bytes.len();
+    for (index, (name, value)) in writes.iter().enumerate() {
+        let value = encoded(value).map_err(|code| (index, code))?;
+        room += name.len() + value.len() + 2;
+        fields.push((*name, value, false));
+    }
+    let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::with_capacity(room));
+    let mut push = |name: &[u8], value: Option<&[u8]>| {
         if !out.is_empty() {
             out.push(b'&');
         }
-        out.extend_from_slice(field);
-        if same {
+        out.extend_from_slice(name);
+        if let Some(value) = value {
             out.push(b'=');
-            out.extend_from_slice(value.as_bytes());
-            placed = true;
-        } else if let Some(rest) = rest {
-            out.push(b'=');
-            out.extend_from_slice(rest);
+            out.extend_from_slice(value);
+        }
+    };
+    for (name, rest) in form_pairs(bytes) {
+        let decoded = percent_decode(name);
+        let ours = fields.iter_mut().find(|(n, ..)| *decoded == *n.as_bytes());
+        match ours {
+            None => push(name, rest),
+            Some((_, value, placed)) if !*placed => {
+                *placed = true;
+                push(name, Some(value.as_bytes()));
+            }
+            Some(_) => {}
         }
     }
-    if !placed {
-        if !out.is_empty() {
-            out.push(b'&');
+    for (name, value, placed) in &fields {
+        if !placed {
+            push(name.as_bytes(), Some(value.as_bytes()));
         }
-        out.extend_from_slice(name.as_bytes());
-        out.push(b'=');
-        out.extend_from_slice(value.as_bytes());
     }
-    bytes.zeroize();
-    bytes.clear();
-    bytes.extend_from_slice(&out);
+    *bytes = out;
     Ok(())
 }

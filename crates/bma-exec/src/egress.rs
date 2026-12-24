@@ -4,6 +4,7 @@
 //! to another mode is tried here, and a proxy that fails is a refusal unless the person set
 //! `fallback_direct`.
 
+use bma_broker::{CapabilitySet, Need, Refusal};
 use bma_types::ItemId;
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -25,6 +26,35 @@ pub enum EgressMode {
     Helper,
     /// Through `ExecRequest.proxy`, from whichever executor holds the secret.
     Proxy,
+}
+
+impl EgressMode {
+    /// The mode's name, as the capability table lists it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Cloud => "cloud",
+            Self::Relay => "relay",
+            Self::Helper => "helper",
+            Self::Proxy => "proxy",
+        }
+    }
+
+    /// Refuses a way out that `set` does not take.
+    ///
+    /// # Errors
+    ///
+    /// `X_HELPER_UNSUPPORTED` with `meta.capability` `egress_modes` and the mode in its cause.
+    pub fn admit(self, set: &CapabilitySet) -> Result<(), Refusal> {
+        let cause = match self {
+            Self::Cloud => "egress cloud",
+            Self::Relay => "egress relay",
+            Self::Helper => "egress helper",
+            Self::Proxy => "egress proxy",
+        };
+        set.check(&[Need::Egress(self.name())])
+            .map_err(|refusal| refusal.with_cause(cause))
+    }
 }
 
 /// `ExecRequest.egress`.

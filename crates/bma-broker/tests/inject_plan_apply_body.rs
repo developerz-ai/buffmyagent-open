@@ -153,3 +153,52 @@ fn form_rule_replaces_or_appends_one_encoded_field() {
     .unwrap();
     assert_eq!(body(&p), format!("a=1&secret={TOKEN}"));
 }
+
+#[test]
+fn a_json_rule_changes_only_the_bytes_of_its_own_value() {
+    let rules = r#"[{"kind":"json_body","pointer":"/auth/token","template":"{{token}}"},
+        {"kind":"json_body","pointer":"/auth/kind","template":"key"},
+        {"kind":"json_body","pointer":"/new","template":"{{odd}}"}]"#;
+    // A number no double holds, a repeated name beside the rule's way, white space, an escape.
+    let sent = "{ \"id\" : 100000000000000000001,\t\"a\":1, \"a\" : 1.50,\n \"auth\": { \"token\" : [1, {\"x\":\"}\"}] } , \"e\":\"\\u00e9\\\"\" }\n";
+    let expected = format!(
+        "{{ \"id\" : 100000000000000000001,\t\"a\":1, \"a\" : 1.50,\n \"auth\": {{ \"token\" : \"{TOKEN}\" ,\"kind\":\"key\"}} , \"e\":\"\\u00e9\\\"\" ,\"new\":\"q\\\"\"}}\n"
+    );
+    let mut p = parts(
+        "https://api.example.com/",
+        &[],
+        Some(("application/json", sent)),
+    );
+    run(rules, "q\"", &mut p).unwrap();
+    assert_eq!(body(&p), expected);
+    // Members added to an empty object.
+    let mut p = parts(
+        "https://api.example.com/",
+        &[],
+        Some(("application/json", r#"{"auth":{}}"#)),
+    );
+    run(rules, "x", &mut p).unwrap();
+    assert_eq!(
+        body(&p),
+        format!(r#"{{"auth":{{"token":"{TOKEN}","kind":"key"}},"new":"x"}}"#)
+    );
+}
+
+#[test]
+fn a_repeated_name_on_a_rules_way_is_refused() {
+    // Servers disagree on which of the two counts, so a value would stand beside another.
+    let rule = r#"[{"kind":"json_body","pointer":"/auth/token","template":"{{token}}"}]"#;
+    for text in [
+        r#"{"auth":{"token":1,"token":2}}"#,
+        r#"{"auth":{"token":1,"tok\u0065n":2}}"#,
+        r#"{"auth":{},"auth":{"token":1}}"#,
+    ] {
+        let mut p = parts(
+            "https://api.example.com/",
+            &[],
+            Some(("application/json", text)),
+        );
+        let refusal = run(rule, "x", &mut p).unwrap_err();
+        assert_eq!(refusal.code, Code::BrokerRequestInvalid, "{text}");
+    }
+}

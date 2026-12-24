@@ -3,10 +3,11 @@
 //! changes one after the approval and sends the call with the approval it has. It also drops the
 //! value, and it moves one into a header the canonical request does not digest.
 //!
-//! Expected (plan 104 slice 27): the canonical request names every plain field the call uses
-//! with its value, so another value is another request. `X_HELPER_APPROVAL_REFUSED`,
+//! Expected (plan 104 slice 27): the canonical request names the item version the rules are read
+//! from and every plain field the call uses with its value, so another value is another request. `X_HELPER_APPROVAL_REFUSED`,
 //! `hash_mismatch`, before anything is sent: the upstream saw no request, the database's address
-//! was never looked up. The same call with the approved value goes. No sealed value, nor its
+//! was never looked up. A value a rule needs and the row lacks is refused before the approval is
+//! read. The same call with the approved value goes. No sealed value, nor its
 //! length, changes the hash.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -76,7 +77,7 @@ mod form_plain_swap {
                 b"{\"amount\":5000}",
             )
         };
-        let approval = |call: &Value| request_proof_with(&approver, call, &["tenant"]);
+        let approval = |call: &Value| form_proof(&approver, call, &["tenant"]);
 
         // Approved for tenant A, sent for tenant B.
         let mut swapped = call(1, "tenant-b");
@@ -86,7 +87,8 @@ mod form_plain_swap {
         let mut dropped = call(2, "tenant-a");
         dropped["approval"] = approval(&dropped);
         dropped["connection"]["fields"] = json!({});
-        assert_eq!(refused(&two.b, &dropped).await, mismatch());
+        let unknown = ("X_SECRET_FORMAT_UNSUPPORTED".to_owned(), String::new());
+        assert_eq!(refused(&two.b, &dropped).await, unknown);
         assert!(api.requests().is_empty(), "a refused call reached the API");
 
         // As approved, it goes.
@@ -97,6 +99,29 @@ mod form_plain_swap {
         let sent = api.requests();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].header("x-tenant"), Some("tenant-a"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_approval_of_one_version_does_not_run_the_next() {
+        let two = TwoReplicas::new();
+        let approver = Approver::new(3);
+        let api = two
+            .upstream("api.example.com", BOUND_IP, |_| reply(200, &[], b"ok"))
+            .await;
+        // The same form, the same values and the same gates, entered twice.
+        let (one, next) = (address(1, 7, 1), address(1, 7, 2));
+        let entered = || tenant_form(&two, TENANT_RULES, &approver);
+        let first = seal_active(&two, &two.a, one, &entered()).await;
+        let second = seal_active(&two, &two.a, next, &entered()).await;
+        let fields = json!({ "tenant": "tenant-a" });
+        let call = |at, sealed| form_call(1, two.now(), at, sealed, ("POST", URL), &fields);
+        let mut moved = call(next, &second);
+        moved["approval"] = form_proof(&approver, &call(one, &first), &["tenant"]);
+        assert_eq!(refused(&two.a, &moved).await, mismatch());
+        assert!(api.requests().is_empty(), "a refused call reached the API");
+        moved["approval"] = form_proof(&approver, &moved, &["tenant"]);
+        let result = two.b.exec(&moved).await;
+        assert_eq!(result["status"], "ok", "{result}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -129,7 +154,7 @@ mod form_plain_swap {
         };
         let approval = |call: &Value| {
             let canonical = bma_canon::sql_request(
-                &context_of(call, &["database", "username"]),
+                &context_of(call, Some(&["database", "username"])),
                 "postgres://db.example.com:5432/app",
                 "DROP TABLE accounts",
                 &[],
@@ -170,7 +195,7 @@ mod form_plain_swap {
             call["request"]["headers"] = json!([["proxy-tenant", "{{tenant}}"]]);
             call
         };
-        let approval = |call: &Value| request_proof_with(&approver, call, &["tenant"]);
+        let approval = |call: &Value| form_proof(&approver, call, &["tenant"]);
         let mut swapped = call(1, "tenant-b");
         swapped["approval"] = approval(&call(1, "tenant-a"));
         assert_eq!(refused(&two.a, &swapped).await, mismatch());
@@ -184,16 +209,17 @@ mod form_plain_swap {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn no_sealed_value_or_length_changes_the_hash() {
-        let two = TwoReplicas::new();
-        let _api = two
-            .upstream("api.example.com", BOUND_IP, |_| reply(200, &[], b"ok"))
-            .await;
         let mut hashes = Vec::new();
         for (n, words) in [
             (7u64, &["short", "words"][..]),
             (8, &["a", "longer", "row", "of", "words"]),
         ] {
-            let at = address(1, u128::from(n), 1);
+            // The same item in a world of its own, so only the sealed value differs.
+            let two = TwoReplicas::new();
+            let _api = two
+                .upstream("api.example.com", BOUND_IP, |_| reply(200, &[], b"ok"))
+                .await;
+            let at = address(1, 7, 1);
             let value = made_up(words, 1);
             let fields: [TestField<'_>; 2] = [
                 ("api_key", "API key", FieldType::Token, Some(&value)),
@@ -201,7 +227,6 @@ mod form_plain_swap {
             ];
             let plain = form(&fields, TENANT_RULES, two.now());
             let sealed = seal_active(&two, &two.a, at, &plain).await;
-            // The same nonce on each: only the sealed value differs.
             let row = json!({ "tenant": "tenant-a" });
             let mut call = form_call(n, two.now(), at, &sealed, ("GET", URL), &row);
             call["nonce"] = json!("AAECAwQFBgcICQoLDA0ODw");

@@ -3,7 +3,7 @@
 //! build.
 
 use bma_broker::{
-    Fetched, Profile, ProxyHop, ProxyKind, ProxyLogin, ProxyParams, ProxySpec, Refusal,
+    Capability, Fetched, ProxyHop, ProxyKind, ProxyLogin, ProxyParams, ProxySpec, Refusal,
 };
 use bma_resolve::{Resolved, SecretControl};
 use bma_types::{Code, ConnectionId, OrgId};
@@ -49,15 +49,8 @@ impl<'r> Way<'r> {
     /// when there is one.
     pub(crate) fn admit(&self, exec: &Executor) -> Result<Option<&'r ProxyRequest>, Refusal> {
         let mode = self.egress.map(|egress| egress.mode);
-        let sidecar = matches!(exec.parts.broker.profile, Profile::Cloud { .. });
-        match mode {
-            Some(EgressMode::Relay) => {
-                return Err(Refusal::from(Code::HelperUnsupported).with_cause("egress relay"));
-            }
-            Some(EgressMode::Helper) if sidecar => {
-                return Err(Refusal::from(Code::HelperUnsupported).with_cause("egress helper"));
-            }
-            _ => {}
+        if let Some(mode) = mode {
+            mode.admit(exec.parts.broker.profile.capabilities())?;
         }
         let Some(proxy) = self.proxy else {
             return match mode {
@@ -158,8 +151,8 @@ pub(crate) fn admit(exec: &Executor, request: &ExecRequest) -> Result<(), Refusa
         Kind::Sql if proxy.kind != ProxyKindWire::Socks5 => Err(invalid("proxy.kind")),
         // A known gap: sqlx dials its own socket, so a SOCKS5 tunnel needs a connector seam
         // there first. Until then SQL through a proxy is refused, never sent direct.
-        Kind::Sql => Err(Refusal::from(Code::HelperUnsupported).with_cause("sql via proxy")),
-        Kind::CfPublish | Kind::Imap => Err(Code::HelperUnsupported.into()),
+        Kind::Sql => Err(Capability::ProxyHop.refusal().with_cause("sql via proxy")),
+        Kind::CfPublish | Kind::Imap => Err(Capability::Kinds.refusal()),
     }
 }
 

@@ -55,42 +55,91 @@ fn echo() -> support::Handler {
     })
 }
 
+async fn read(mut body: bma_broker::Body) -> String {
+    let mut text = Vec::new();
+    while let Some(chunk) = body.next_chunk().await {
+        text.extend_from_slice(&chunk.unwrap());
+    }
+    String::from_utf8(text).unwrap()
+}
+
 #[tokio::test]
-async fn a_plan_writes_every_hop_and_its_fields_are_scrubbed() {
+async fn a_plan_of_headers_and_query_writes_every_hop_and_its_fields_are_scrubbed() {
     let (net, pki, server) = single(echo()).await;
     let (hosts, scope) = (binding(&["api.example.com"]), Scope::default());
-    let (fields, rules) = (fields(), rules());
+    let mut rules = rules();
+    rules.retain(|rule| !matches!(rule, InjectRule::JsonBody { .. }));
+    let fields = fields();
     let plan = InjectPlan::build(&rules, &fields, NOW).unwrap();
     let mut request = call("https://api.example.com/moved?user=mallory", &hosts, &scope);
     request.method = Method::POST;
-    request.headers = vec![
-        ("content-type".into(), "application/json".into()),
-        // The caller's own copy of a header a rule writes: dropped.
-        ("x-api-key".into(), "the-callers-own".into()),
-    ];
-    request.body = Bytes::from_static(br#"{"auth":{"password":"{{password}}"}}"#);
+    // The caller's own copy of a header a rule writes: dropped.
+    request.headers = vec![("x-api-key".into(), "the-callers-own".into())];
     request.plan = Some(&plan);
-    let mut fetched = broker(&net, &pki).fetch(request).await.unwrap();
-    let mut body = Vec::new();
-    while let Some(chunk) = fetched.body.next_chunk().await {
-        body.extend_from_slice(&chunk.unwrap());
-    }
+    let fetched = broker(&net, &pki).fetch(request).await.unwrap();
+    let text = read(fetched.body).await;
     let sent = server.requests();
     assert_eq!(sent.len(), 2, "the redirect was followed");
     for hop in &sent {
         assert_eq!(hop.header("x-api-key"), Some(words(1).as_str()));
         assert_eq!(hop.headers_named("x-api-key"), 1);
         assert!(hop.target.ends_with("user=ada"), "{}", hop.target);
-        let expected = format!(r#"{{"auth":{{"password":"{}"}}}}"#, words(2));
-        assert_eq!(String::from_utf8_lossy(&hop.body), expected);
     }
-    // The answer echoed the key, the password and a sealed field no rule sent: none came back.
-    let text = String::from_utf8_lossy(&body);
+    // The answer echoed the key and a sealed field no rule sent: neither came back.
     for n in 1..=3 {
         assert!(!text.contains(&words(n)), "{text}");
     }
-    assert_eq!(text.matches("[redacted]").count(), 3, "{text}");
+    assert_eq!(text.matches("[redacted]").count(), 2, "{text}");
     assert!(text.contains("user=ada"));
+}
+
+#[tokio::test]
+async fn a_plan_that_writes_the_path_or_the_body_is_not_sent_to_a_redirect() {
+    let json = r#"{"kind":"json_body","pointer":"/auth/password","template":"{{password}}"}"#;
+    let form = r#"{"kind":"form_body","name":"password","template":"{{password}}"}"#;
+    let path = r#"{"kind":"path","segment":1,"template":"bot{{password}}"}"#;
+    for (rule, content_type, body, sent_target, sent_body) in [
+        (
+            json,
+            "application/json",
+            r#"{"auth":{}}"#,
+            "/moved/x".to_owned(),
+            format!(r#"{{"auth":{{"password":"{}"}}}}"#, words(2)),
+        ),
+        (
+            form,
+            "application/x-www-form-urlencoded",
+            "a=1",
+            "/moved/x".to_owned(),
+            format!("a=1&password={}", words(2)),
+        ),
+        (
+            path,
+            "text/plain",
+            "note",
+            format!("/moved/bot{}", words(2)),
+            "note".to_owned(),
+        ),
+    ] {
+        let (net, pki, server) = single(echo()).await;
+        let (hosts, scope) = (binding(&["api.example.com"]), Scope::default());
+        let rules: Vec<InjectRule> = serde_json::from_str(&format!("[{rule}]")).unwrap();
+        let fields = fields();
+        let plan = InjectPlan::build(&rules, &fields, NOW).unwrap();
+        let mut request = call("https://api.example.com/moved/x", &hosts, &scope);
+        request.method = Method::POST;
+        request.headers = vec![("content-type".into(), content_type.into())];
+        request.body = Bytes::from(body);
+        request.plan = Some(&plan);
+        let fetched = broker(&net, &pki).fetch(request).await.unwrap();
+        // The redirect is the result: the server chose its target, and the scope never saw what
+        // the rule would write there.
+        assert_eq!(fetched.status, 307, "{rule}");
+        let sent = server.requests();
+        assert_eq!(sent.len(), 1, "{rule}");
+        assert_eq!(sent[0].target, sent_target);
+        assert_eq!(String::from_utf8_lossy(&sent[0].body), sent_body);
+    }
 }
 
 #[tokio::test]

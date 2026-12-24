@@ -3,7 +3,10 @@
 
 use std::time::Duration;
 
+use bma_types::Code;
 use serde::Deserialize;
+
+use crate::error::Refusal;
 
 const MIB: u64 = 1024 * 1024;
 const KIB: u64 = 1024;
@@ -69,6 +72,20 @@ impl From<LimitsInput> for Limits {
             request_body_bytes: pick(input.request_body_bytes, REQUEST_BODY_BYTES),
             deadline: Duration::from_millis(pick(input.deadline_ms, DEADLINE_MS)),
         }
+    }
+}
+
+impl Limits {
+    /// Refuses a request body of `len` bytes over the cap.
+    ///
+    /// # Errors
+    ///
+    /// `X_HOST_RESPONSE_TOO_LARGE` with `meta.side` `request`.
+    pub fn check_request_body(&self, len: usize) -> Result<(), Refusal> {
+        if len as u64 > self.request_body_bytes {
+            return Err(Refusal::from(Code::HostResponseTooLarge).with_meta("side", "request"));
+        }
+        Ok(())
     }
 }
 

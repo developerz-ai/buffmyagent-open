@@ -83,6 +83,7 @@ export function makeHost(device, nowMs) {
     now: () => nowMs,
     deriveBits: device.derive,
     nonces: {
+      persistent: true,
       has: async (keys) => Object.keys(await session.get(keys)).length > 0,
       put: async (keys, until) => session.set(Object.fromEntries(keys.map((k) => [k, until]))),
     },
@@ -161,6 +162,7 @@ pub fn item_id() -> ItemId {
 /// The core's configuration: the device's public key and the one writer.
 pub fn config(device: &[u8], writer: &UserVaultKey) -> String {
     json!({
+        "org": ORG,
         "device_public": URL_SAFE_NO_PAD.encode(device),
         "writers": [URL_SAFE_NO_PAD.encode(writer.public().signing)],
     })

@@ -20,7 +20,8 @@ use crate::redact::{Needles, copies_of, identity};
 use crate::secret::SecretBytes;
 use crate::warning::Warning;
 
-/// The most secret bytes whose matcher is built on the calling thread.
+/// The most secret bytes, the forms an injection or a rule derives included, whose matcher is
+/// built on the calling thread.
 pub const INLINE_BUILD_MAX: usize = 4096;
 
 /// The needles of one credential, built once. A clone shares the matcher.
@@ -74,7 +75,8 @@ pub(crate) async fn needles_of_call(
         return Ok(ready);
     }
     let (secrets, derived) = forms_for(credential, plan, login_of(proxy))?;
-    let size: usize = secrets.iter().map(|secret| secret.len()).sum();
+    let derived_size: usize = derived.iter().map(|form| form.len()).sum();
+    let size = secrets.iter().map(|secret| secret.len()).sum::<usize>() + derived_size;
     if size <= INLINE_BUILD_MAX {
         return needles_for(credential, plan, login_of(proxy));
     }

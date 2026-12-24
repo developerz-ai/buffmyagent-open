@@ -10,7 +10,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use bma_broker::capability::{Admit, Capability, CapabilitySet, PrivateTargets, SETS, Watches};
+use bma_broker::capability::{Capability, CapabilitySet, PrivateTargets, SETS, TlsRoots};
 use bma_broker::need::BROWSER_FORBIDDEN;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -19,20 +19,13 @@ fn proto_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto")
 }
 
-fn admit(admit: Admit) -> Value {
-    match admit {
-        Admit::All => json!("all"),
-        Admit::Only(names) => json!(names),
-    }
-}
-
 fn millis(duration: Option<std::time::Duration>) -> Value {
     duration.map_or(Value::Null, |d| json!(d.as_millis() as u64))
 }
 
 fn set(set: &CapabilitySet) -> Value {
     json!({
-        "kinds": admit(set.kinds),
+        "kinds": set.kinds,
         "event_streams": { "max_ms": millis(set.event_stream_max) },
         "address_pinning": set.address_pinning,
         "redirect_recheck": set.redirect_recheck,
@@ -41,20 +34,22 @@ fn set(set: &CapabilitySet) -> Value {
             PrivateTargets::WithLocalMark => "with_local_mark",
         },
         "proxy_hop": set.proxy_hop,
-        "injection_kinds": admit(set.injection_kinds),
+        "egress_modes": set.egress_modes,
+        "injection_kinds": set.injection_kinds,
         "browser_header_rules": set.browser_header_rules,
         "user_agent": set.user_agent,
         "client_certificates": set.client_certificates,
-        "vendor_adapters": admit(set.vendor_adapters),
+        "vendor_adapters": set.vendor_adapters,
         "pools": set.pools,
-        "watches": match set.watches {
-            Watches::Yes => "yes",
-            Watches::WhileBrowserRuns => "while_browser_runs",
-        },
+        "watches": set.watches,
         "batches": set.batches,
         "response_cap": {
             "max_bytes": set.response_max_bytes,
             "max_ms": millis(set.response_max_time),
+        },
+        "tls_roots": match set.tls_roots {
+            TlsRoots::Bundled => "bundled",
+            TlsRoots::Browser => "browser",
         },
     })
 }
@@ -115,29 +110,23 @@ fn the_json_says_what_the_spec_table_says() {
     let text = fs::read_to_string(proto_dir().join("capabilities.v1.json")).unwrap();
     let doc: Value = serde_json::from_str(&text).unwrap();
     let ext = &doc["sets"]["extension"];
-    assert_eq!(ext["kinds"], json!(["http", "mcp_http"]));
-    assert_eq!(ext["event_streams"]["max_ms"], json!(60_000));
+    assert_eq!(ext["kinds"], json!(["http"]));
+    assert_eq!(ext["event_streams"]["max_ms"], json!(0));
     assert_eq!(ext["address_pinning"], json!(false));
     assert_eq!(ext["redirect_recheck"], json!(false));
     assert_eq!(ext["private_targets"], json!("no"));
     assert_eq!(ext["proxy_hop"], json!(false));
     assert_eq!(
         ext["injection_kinds"],
-        json!([
-            "bearer",
-            "basic",
-            "header",
-            "query",
-            "oauth_access_token",
-            "aws_sigv4"
-        ])
+        json!(["bearer", "basic", "header", "aws_sigv4"])
     );
+    assert_eq!(ext["egress_modes"], json!(["cloud", "helper"]));
+    assert_eq!(ext["tls_roots"], json!("browser"));
     assert_eq!(ext["user_agent"], json!(false));
     assert_eq!(ext["client_certificates"], json!(false));
     assert_eq!(ext["vendor_adapters"], json!([]));
     assert_eq!(ext["pools"], json!(false));
-    assert_eq!(ext["watches"], json!("while_browser_runs"));
-    assert_eq!(ext["batches"], json!(true));
+    assert_eq!(ext["batches"], json!(false));
     assert_eq!(
         ext["response_cap"],
         json!({ "max_bytes": 8 << 20, "max_ms": 120_000 })
@@ -151,7 +140,22 @@ fn the_json_says_what_the_spec_table_says() {
     assert_eq!(sidecar["private_targets"], json!("no"));
     assert_eq!(sidecar["response_cap"]["max_bytes"], json!(64 << 20));
     let helper = &doc["sets"]["helper"];
-    assert_eq!(helper["kinds"], json!("all"));
+    assert_eq!(helper["kinds"], sidecar["kinds"]);
+    assert_eq!(helper["egress_modes"], json!(["cloud", "helper", "proxy"]));
+    assert_eq!(sidecar["egress_modes"], json!(["cloud", "proxy"]));
+    assert_eq!(sidecar["batches"], json!(true));
+    assert_eq!(helper["batches"], json!(false));
+    for set in [sidecar, helper, ext] {
+        // Nothing runs these yet: a row says what runs, not what is planned.
+        assert_eq!(set["watches"], json!(false));
+        assert_eq!(set["client_certificates"], json!(false));
+        for planned in ["imap", "cf_publish"] {
+            assert!(!set["kinds"].as_array().unwrap().contains(&json!(planned)));
+        }
+    }
+    for set in [sidecar, helper] {
+        assert_eq!(set["tls_roots"], json!("bundled"));
+    }
     assert_eq!(helper["private_targets"], json!("with_local_mark"));
     assert_eq!(helper["vendor_adapters"], json!(["op", "bw"]));
 }

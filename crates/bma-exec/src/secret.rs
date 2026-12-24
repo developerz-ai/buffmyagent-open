@@ -151,8 +151,8 @@ where
     let adapters = parts.broker.profile.capabilities().vendor_adapters;
     let (keyring, op, bw, clock) = (
         parts.keyring.clone(),
-        parts.op.clone().filter(|_| adapters.admits("op")),
-        parts.bw.clone().filter(|_| adapters.admits("bw")),
+        parts.op.clone().filter(|_| adapters.contains(&"op")),
+        parts.bw.clone().filter(|_| adapters.contains(&"bw")),
         parts.clock.clone(),
     );
     let cache = exec.cache.clone();

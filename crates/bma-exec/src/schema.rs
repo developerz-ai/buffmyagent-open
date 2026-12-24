@@ -107,6 +107,46 @@ pub struct LimitsSchema {
     deadline_ms: Option<u64>,
 }
 
+/// `connection.fields`: what `form::admit_plain` takes. `maxLength` counts characters where the
+/// executor counts bytes, so it is the looser of the two.
+pub struct PlainFields;
+
+impl JsonSchema for PlainFields {
+    fn schema_name() -> Cow<'static, str> {
+        "PlainFields".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "object",
+            "maxProperties": bma_canon::MAX_FIELDS,
+            "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+            "additionalProperties": {
+                "type": "string",
+                "maxLength": bma_canon::MAX_FIELD_VALUE,
+                "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+            },
+        })
+    }
+}
+
+/// `connection.s3` is there for kind `s3_presign`, and for no other.
+pub fn s3_with_its_kind(schema: &mut Schema) {
+    let object = schema.ensure_object();
+    object.insert(
+        "if".to_owned(),
+        serde_json::json!({ "properties": { "kind": { "const": "s3_presign" } } }),
+    );
+    object.insert(
+        "then".to_owned(),
+        serde_json::json!({ "required": ["s3"], "properties": { "s3": { "type": "object" } } }),
+    );
+    object.insert(
+        "else".to_owned(),
+        serde_json::json!({ "properties": { "s3": { "type": "null" } } }),
+    );
+}
+
 /// Open shapes, schema only.
 pub mod opaque {
     use schemars::JsonSchema;

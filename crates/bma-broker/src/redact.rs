@@ -61,10 +61,17 @@ impl Needles {
             if value.len() < SHORT_SECRET && !warnings.contains(&Warning::ShortSecret) {
                 warnings.push(Warning::ShortSecret);
             }
-            forms.extend(encodings(value));
         }
-        for value in extra.iter().filter(|value| value.len() >= MIN_SECRET) {
-            forms.extend(encodings(value));
+        // One text of many rules is encoded once.
+        let secrets = secrets.iter().map(|secret| secret.expose());
+        let extra = extra.iter().copied();
+        let mut texts: Vec<&[u8]> = secrets
+            .chain(extra.filter(|value| value.len() >= MIN_SECRET))
+            .collect();
+        texts.sort_unstable();
+        texts.dedup();
+        for text in texts {
+            forms.extend(encodings(text));
         }
         // A form dropped here, empty or a duplicate, is wiped as it goes: each wipes itself.
         forms.retain(|form| !form.is_empty());

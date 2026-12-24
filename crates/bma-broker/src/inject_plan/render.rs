@@ -18,6 +18,15 @@ use crate::warning::Warning;
 /// A line of a multi-line secret at least this long is a needle of its own.
 pub const MIN_LINE_NEEDLE: usize = 16;
 
+/// The most bytes one rule may render: the largest sealed value and room for the text around it.
+pub(crate) const MAX_RULE_BYTES: usize = 72 * 1024;
+/// The most bytes all rules of a plan may render together.
+pub(crate) const MAX_PLAN_BYTES: usize = 144 * 1024;
+/// The most bytes a plan's response is scrubbed for: the sealed fields, their lines and what the
+/// rules rendered from them, each different text counted once. The matcher holds about 40
+/// encodings of every one of them, some 70 MiB at this size.
+pub(crate) const MAX_SCRUB_BYTES: usize = 160 * 1024;
+
 /// The values a template may read: fields, and the TOTP variables of this call.
 pub(crate) struct Vars<'a> {
     pub fields: &'a Fields,
@@ -37,30 +46,38 @@ impl Vars<'_> {
     }
 }
 
-/// Renders `template`. An unknown name is [`Code::SecretFormatUnsupported`] (the build checks
-/// names first, so this does not happen through [`super::InjectPlan::build`]).
-pub(crate) fn render(template: &Template, vars: &Vars<'_>) -> Result<Rendered, Code> {
-    let mut bytes = Zeroizing::new(Vec::new());
+/// Renders `template` into at most `room` bytes. An unknown name is
+/// [`Code::SecretFormatUnsupported`] (the build checks names first, so this does not happen
+/// through [`super::InjectPlan::build`]), and so is a text over `room`: a template of 1,024
+/// bytes can name one field 200 times, so the size is known before anything is allocated.
+pub(crate) fn render(template: &Template, vars: &Vars<'_>, room: usize) -> Result<Rendered, Code> {
     let mut secret = false;
+    let mut size = 0usize;
+    let mut texts: Vec<&[u8]> = Vec::with_capacity(template.pieces().len());
     for piece in template.pieces() {
-        match piece {
-            Piece::Literal(text) => bytes.extend_from_slice(text.as_bytes()),
+        let text = match piece {
+            Piece::Literal(text) => text.as_bytes(),
             Piece::Var(name) => {
-                if let Some((_, code)) = vars.totp.iter().find(|(n, _)| n == name) {
-                    bytes.extend_from_slice(code.as_bytes());
-                    secret = true;
-                    continue;
-                }
-                match vars.fields.get(name) {
-                    Some(FieldValue::Sealed(value)) => {
-                        bytes.extend_from_slice(value.expose());
-                        secret = true;
-                    }
-                    Some(FieldValue::Agent(value)) => bytes.extend_from_slice(value.as_bytes()),
-                    None => return Err(Code::SecretFormatUnsupported),
-                }
+                let code = vars.totp.iter().find(|(n, _)| n == name);
+                let (text, sealed) = match (code, vars.fields.get(name)) {
+                    (Some((_, code)), _) => (code.as_bytes(), true),
+                    (None, Some(FieldValue::Sealed(value))) => (value.expose(), true),
+                    (None, Some(FieldValue::Agent(value))) => (value.as_bytes(), false),
+                    (None, None) => return Err(Code::SecretFormatUnsupported),
+                };
+                secret |= sealed;
+                text
             }
-        }
+        };
+        size += text.len();
+        texts.push(text);
+    }
+    if size > room {
+        return Err(Code::SecretFormatUnsupported);
+    }
+    let mut bytes = Zeroizing::new(Vec::with_capacity(size));
+    for text in texts {
+        bytes.extend_from_slice(text);
     }
     Ok(Rendered { bytes, secret })
 }
@@ -107,6 +124,17 @@ pub(crate) fn needles(
     let (sealed, forms) = forms(fields, extra);
     let forms: Vec<&[u8]> = forms.iter().map(|form| form.as_slice()).collect();
     Needles::build(&sealed, &forms)
+}
+
+/// The bytes of the different texts among the sealed fields and `extra`, lines included: what
+/// the matcher's cost grows with.
+pub(crate) fn scrub_bytes(fields: &Fields, extra: &[Zeroizing<Vec<u8>>]) -> usize {
+    let (sealed, forms) = forms(fields, extra);
+    let mut texts: Vec<&[u8]> = sealed.iter().map(|secret| secret.expose()).collect();
+    texts.extend(forms.iter().map(|form| form.as_slice()));
+    texts.sort_unstable();
+    texts.dedup();
+    texts.iter().map(|text| text.len()).sum()
 }
 
 /// The sealed fields, and the other forms a call's needles hold: `extra`, and each line of

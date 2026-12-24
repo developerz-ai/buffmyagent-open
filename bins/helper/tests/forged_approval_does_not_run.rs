@@ -67,7 +67,7 @@ fn proof(key: &SigningKey, call: &Value, port: u16, database: &str) -> Value {
         run: None,
         nonce: call["nonce"].as_str().unwrap().to_owned(),
         exp: call["exp"].as_u64().unwrap(),
-        fields: std::collections::BTreeMap::new(),
+        form: None,
     };
     let url = format!("postgres://127.0.0.1:{port}/{database}");
     let sql = call["request"]["sql"].as_str().unwrap();

@@ -129,14 +129,25 @@ async fn headers_the_browser_will_not_send_are_refused_not_dropped() {
 }
 
 #[tokio::test]
-async fn an_event_stream_past_sixty_seconds_is_refused() {
-    let (result, _server) = run(|r| {
-        r["connection"]["kind"] = json!("mcp_http");
-        r["request"]["method"] = json!("POST");
-        r["limits"] = json!({ "deadline_ms": 90_000 });
-    })
-    .await;
-    unsupported(&result, "event_streams");
+async fn an_mcp_call_and_a_relay_are_refused_as_nothing_here_runs_them() {
+    let cases: [(&str, Edit); 2] = [
+        (
+            "kinds",
+            Box::new(|r| {
+                r["connection"]["kind"] = json!("mcp_http");
+                r["request"]["method"] = json!("POST");
+            }),
+        ),
+        (
+            "egress_modes",
+            Box::new(|r| r["egress"] = json!({ "mode": "relay" })),
+        ),
+    ];
+    for (row, edit) in cases {
+        let (result, server) = run(edit).await;
+        unsupported(&result, row);
+        assert_eq!(server.connections(), 0, "{row}");
+    }
 }
 
 #[tokio::test]

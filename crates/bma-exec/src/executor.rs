@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use bma_broker::{Broker, Limits, Refusal};
+use bma_broker::{Broker, Capability, Limits, Refusal};
 use bma_resolve::{Cache, Clock, Keyring, Source};
 use bma_types::Code;
 use tokio::time::Instant;
@@ -15,7 +15,7 @@ use crate::hooks::{Admission, ApprovalStore, GateCheck, SeenIds};
 use crate::message::{ExecRequest, Kind};
 use crate::oauth::OAuthCustody;
 use crate::pools::{Pools, PoolsConfig, full};
-use crate::result::{ExecFlag, ExecResult};
+use crate::result::ExecResult;
 use crate::work::{Entered, stop_refusal};
 use crate::{check, http, mcp_http, presign, sql};
 
@@ -242,11 +242,7 @@ impl Executor {
                 }
             }
         }
-        // An input filled from another call's output (a step, or the app's own graph): its
-        // result says so, whatever kind ran it.
-        if tainted_input && !result.flags.contains(&ExecFlag::TaintedInput) {
-            result.flags.push(ExecFlag::TaintedInput);
-        }
+        result.mark_tainted_input(tainted_input);
         result.timing_ms.total = elapsed_ms(started);
         result
     }
@@ -281,7 +277,7 @@ impl Executor {
             Kind::Sql => sql::run(self, request).await,
             Kind::S3Presign => presign::run(self, request).await,
             Kind::CfPublish | Kind::Imap => {
-                ExecResult::refusal(&request.id, &Refusal::from(Code::HelperUnsupported))
+                ExecResult::refusal(&request.id, &Capability::Kinds.refusal())
             }
         }
     }

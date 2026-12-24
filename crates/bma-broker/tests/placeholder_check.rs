@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use bma_broker::inject_plan::{Fields, InjectPlan, InjectRule, RequestBody, RequestParts};
 use bma_broker::placeholder::{check_placeholders, fill_agent_placeholders};
-use bma_broker::{BoundUrl, Refusal, SecretBytes};
+use bma_broker::{BoundUrl, Limits, Refusal, SecretBytes};
 use bma_types::Code;
 use http::Method;
 use zeroize::Zeroizing;
@@ -60,6 +60,10 @@ fn parts(url: &str, headers: &[(&str, &str)], body: Option<(&str, String)>) -> R
 
 fn check(parts: &RequestParts) -> Result<(), Refusal> {
     check_placeholders(parts, &rules(), &fields())
+}
+
+fn fill(parts: &mut RequestParts, fields: &Fields) -> BTreeSet<String> {
+    fill_agent_placeholders(parts, fields, &Limits::default()).unwrap()
 }
 
 fn assert_refused(refusal: Refusal, field: &str, at: &str) {
@@ -160,7 +164,7 @@ fn a_sealed_placeholder_at_the_rules_own_position_is_accepted_and_overwritten() 
     );
     check(&p).unwrap();
     let fields = fields();
-    fill_agent_placeholders(&mut p, &fields);
+    fill(&mut p, &fields);
     let rules = rules();
     InjectPlan::build(&rules, &fields, 0)
         .unwrap()
@@ -183,7 +187,7 @@ fn an_agent_field_is_filled_anywhere_encoded_for_its_place() {
         )),
     );
     check(&p).unwrap();
-    let filled = fill_agent_placeholders(&mut p, &fields());
+    let filled = fill(&mut p, &fields());
     assert_eq!(filled, BTreeSet::from(["username".to_owned()]));
     assert_eq!(
         p.target().as_str(),
@@ -200,7 +204,7 @@ fn an_agent_field_is_filled_anywhere_encoded_for_its_place() {
         &[],
         Some(("text/plain", "hi {{username}}".to_owned())),
     );
-    fill_agent_placeholders(&mut p, &fields());
+    fill(&mut p, &fields());
     assert_eq!(&**p.body().unwrap().bytes, b"hi ro bot/&x");
 }
 
@@ -209,6 +213,61 @@ fn unknown_names_and_malformed_braces_are_left_alone() {
     let text = "{{other}} {{password {{ password }} {password} {{pass-word}}";
     let mut p = parts("https://api.example.com/", &[("x-note", text)], None);
     check(&p).unwrap();
-    assert!(fill_agent_placeholders(&mut p, &fields()).is_empty());
+    assert!(fill(&mut p, &fields()).is_empty());
     assert_eq!(p.headers()[0].1.as_str(), text);
+}
+
+#[test]
+fn a_json_body_keeps_every_byte_but_the_placeholders() {
+    // A number that does not fit a double, a repeated name, white space and an escape: as sent.
+    let sent = "{ \"id\": 123456789012345678901234567890, \"a\": 1, \"a\": 2,\n\"{{username}}\": \"\\u00e9 {{username}}\" }";
+    let mut p = parts(
+        "https://api.example.com/",
+        &[],
+        Some(("application/json", sent.to_owned())),
+    );
+    let mut fields = Fields::new();
+    fields.insert_agent("username", "a\"b\\c".into()).unwrap();
+    fill(&mut p, &fields);
+    let filled = sent.replace("{{username}}", "a\\\"b\\\\c");
+    assert_eq!(**p.body().unwrap().bytes, *filled.as_bytes());
+}
+
+#[test]
+fn a_sealed_placeholder_below_any_depth_of_json_is_refused() {
+    // Deeper than the walk goes, and a text that stops being JSON after the name.
+    let deep = format!("{}\"{{{{password}}}}\"{}", "[".repeat(200), "]".repeat(200));
+    for text in [deep, r#"{"note":"{{password}}"} and more"#.to_owned()] {
+        let p = parts(
+            "https://api.example.com/",
+            &[],
+            Some(("application/json", text)),
+        );
+        let refusal = check(&p).unwrap_err();
+        assert_eq!(refusal.code, Code::SecretReferenceInvalid);
+    }
+}
+
+#[test]
+fn values_that_fill_more_than_the_body_cap_are_refused() {
+    let limits = Limits::default();
+    let mut fields = Fields::new();
+    fields.insert_agent("a", "x".repeat(4096)).unwrap();
+    let many = usize::try_from(limits.request_body_bytes).unwrap() / 4096;
+    for (count, fits) in [(many, true), (many + 1, false)] {
+        let mut p = parts(
+            "https://api.example.com/",
+            &[],
+            Some(("text/plain", "{{a}}".repeat(count))),
+        );
+        let answer = fill_agent_placeholders(&mut p, &fields, &limits);
+        match answer {
+            Ok(_) => assert!(fits),
+            Err(refusal) => {
+                assert!(!fits);
+                assert_eq!(refusal.code, Code::HostResponseTooLarge);
+                assert!(refusal.meta.contains(&("side", "request".to_owned())));
+            }
+        }
+    }
 }

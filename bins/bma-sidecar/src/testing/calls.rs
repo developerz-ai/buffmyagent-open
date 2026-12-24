@@ -4,7 +4,7 @@
 use bma_approval::ApprovalProof;
 use bma_approval::approvers::{Format, Signature};
 use bma_approval::proof::ProofKind;
-use bma_canon::{CanonicalRequest, RequestContext};
+use bma_canon::{CanonicalRequest, FormCall, RequestContext};
 use bma_managed::Sealed;
 use bma_managed::testing::Approver;
 use bma_vault::managed::{DkId, ManagedAddress};
@@ -114,28 +114,33 @@ pub fn sealed_of(answer: &Value) -> Sealed {
     }
 }
 
-/// The canonical request's context of an exec `request`, as the app builds it. `covered` names
-/// the plain values of its connection row (`connection.fields`) that the call uses.
+/// The canonical request's context of an exec `request`, as the app builds it. A call through a
+/// sealed form names in `covered` the plain values of its row (`connection.fields`) that it uses.
 #[must_use]
-pub fn context_of(request: &Value, covered: &[&str]) -> RequestContext {
+pub fn context_of(request: &Value, covered: Option<&[&str]>) -> RequestContext {
     let text = |value: &Value| value.as_str().unwrap().to_owned();
     RequestContext {
         org: text(&request["org"]),
         project: text(&request["project"]["id"]),
         connection: text(&request["connection"]["id"]),
-        actor: format!("agent:{}", text(&request["actor"]["agent"])),
+        actor: match request["actor"]["agent"].as_str() {
+            Some(agent) => format!("agent:{agent}"),
+            None => format!("user:{}", text(&request["actor"]["person"])),
+        },
         run: None,
         nonce: text(&request["nonce"]),
         exp: request["exp"].as_u64().unwrap(),
-        fields: covered
-            .iter()
-            .map(|name| {
-                (
-                    (*name).to_owned(),
-                    text(&request["connection"]["fields"][*name]),
-                )
-            })
-            .collect(),
+        form: covered.map(|names| FormCall {
+            item: text(&request["items"][0]["item_id"]),
+            version: request["items"][0]["version"].as_u64().unwrap(),
+            fields: names
+                .iter()
+                .map(|name| {
+                    let value = &request["connection"]["fields"][*name];
+                    ((*name).to_owned(), text(value))
+                })
+                .collect(),
+        }),
     }
 }
 
@@ -143,12 +148,16 @@ pub fn context_of(request: &Value, covered: &[&str]) -> RequestContext {
 /// request proof signed by `approver` with its public key beside it, as the sidecar takes one.
 #[must_use]
 pub fn request_proof(approver: &Approver, request: &Value) -> Value {
-    request_proof_with(approver, request, &[])
+    proof_with(approver, request, None)
 }
 
 /// [`request_proof`] of a call through a sealed form that uses the `covered` plain values.
 #[must_use]
-pub fn request_proof_with(approver: &Approver, request: &Value, covered: &[&str]) -> Value {
+pub fn form_proof(approver: &Approver, request: &Value, covered: &[&str]) -> Value {
+    proof_with(approver, request, Some(covered))
+}
+
+fn proof_with(approver: &Approver, request: &Value, covered: Option<&[&str]>) -> Value {
     use base64::Engine;
     let text = |value: &Value| value.as_str().unwrap().to_owned();
     let body = request["request"]["body_b64"]

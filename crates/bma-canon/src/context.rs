@@ -1,8 +1,7 @@
 //! What a builder takes besides the request itself: who asks, for which project, until when.
 
-use std::collections::BTreeMap;
-
 use crate::fault::Fault;
+use crate::form::FormCall;
 use crate::parts::Sha256Hex;
 use crate::request::CanonicalRequest;
 
@@ -23,9 +22,9 @@ pub struct RequestContext {
     pub nonce: String,
     /// Unix seconds after which the approval is void.
     pub exp: u64,
-    /// The plain values of the connection the call uses, by name; empty for a call that uses
-    /// none. The caller of a builder says which: the builders cannot tell.
-    pub fields: BTreeMap<String, String>,
+    /// What a call through a sealed credential form adds, `None` for any other call. The caller of
+    /// a builder says so: the builders cannot tell.
+    pub form: Option<FormCall>,
 }
 
 impl RequestContext {
@@ -50,7 +49,7 @@ impl RequestContext {
             run: self.run.clone(),
             nonce: self.nonce.clone(),
             exp: self.exp,
-            fields: self.fields.clone(),
+            form: self.form.clone(),
         };
         request.validate()?;
         Ok(request)

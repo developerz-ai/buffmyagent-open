@@ -15,8 +15,8 @@ use bma_broker::Refusal;
 use bma_canon::{RequestContext, http_request};
 use bma_daemon::exec::SystemClock;
 use bma_daemon::gate::LocalGate;
-use bma_daemon::mcp_body::MAX_BODY;
 use bma_daemon::trust::Trust;
+use bma_exec::mcp_body::MAX_BODY;
 use bma_exec::{GateCheck, GateInput};
 use bma_types::Code;
 use serde_json::json;
@@ -81,7 +81,7 @@ fn run_gate_as(gate: &LocalGate, kind: &str, method: &str, body: &[u8]) -> Resul
         run: None,
         nonce: request.nonce.clone(),
         exp: request.exp,
-        fields: std::collections::BTreeMap::new(),
+        form: None,
     };
     let canonical =
         http_request(&context, method, "https://mcp.example.com/mcp", &[], body).unwrap();
@@ -209,4 +209,9 @@ fn an_unreadable_body_on_kind_http_adds_nothing_and_is_not_refused() {
     for body in bodies {
         assert!(run_gate_as(&gate, "http", "POST", body).is_ok());
     }
+}
+
+#[test]
+fn the_reader_takes_whatever_one_transfer_can_bring() {
+    assert_eq!(MAX_BODY, bma_proto::size::TRANSFER_MAX_BYTES);
 }

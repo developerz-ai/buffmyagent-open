@@ -1,8 +1,9 @@
 //! Finding and replacing `{{name}}` in agent-written text, by position.
 
+use std::fmt;
 use std::ops::Range;
 
-use serde_json::{Map, Value};
+use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use zeroize::Zeroizing;
 
 use crate::inject_plan::{MAX_NAME, Position, RequestParts, essence, form_pairs, percent_decode};
@@ -33,8 +34,8 @@ impl Spot {
 
 /// Every `{{name}}` in `text`, with its byte range. With `encoded`, a brace may also be written
 /// `%7B` / `%7D` (any case), as a URL parser writes it in a path.
-pub(crate) fn find(text: &[u8], encoded: bool) -> Vec<(Range<usize>, String)> {
-    let brace = |at: usize, plain: u8, hex: &[u8; 2]| -> usize {
+pub(crate) fn find(text: &[u8], encoded: bool) -> impl Iterator<Item = (Range<usize>, &str)> {
+    let brace = move |at: usize, plain: u8, hex: &[u8; 2]| -> usize {
         match text.get(at) {
             Some(b) if *b == plain => 1,
             Some(b'%') if encoded => text
@@ -45,7 +46,7 @@ pub(crate) fn find(text: &[u8], encoded: bool) -> Vec<(Range<usize>, String)> {
         }
     };
     // Two braces in a row: their length in bytes, or 0.
-    let double = |at: usize, plain: u8, hex: &[u8; 2]| -> usize {
+    let double = move |at: usize, plain: u8, hex: &[u8; 2]| -> usize {
         let one = brace(at, plain, hex);
         let two = if one > 0 {
             brace(at + one, plain, hex)
@@ -54,31 +55,31 @@ pub(crate) fn find(text: &[u8], encoded: bool) -> Vec<(Range<usize>, String)> {
         };
         if two > 0 { one + two } else { 0 }
     };
-    let mut found = Vec::new();
     let mut at = 0;
-    while at < text.len() {
-        let open = double(at, b'{', b"7B");
-        if open == 0 {
+    std::iter::from_fn(move || {
+        while at < text.len() {
+            let open = double(at, b'{', b"7B");
+            if open == 0 {
+                at += 1;
+                continue;
+            }
+            let start = at + open;
+            let len = text[start..]
+                .iter()
+                .take(MAX_NAME + 1)
+                .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+                .count();
+            let close = double(start + len, b'}', b"7D");
+            let name = std::str::from_utf8(&text[start..start + len]).unwrap_or_default();
+            if close > 0 && crate::inject_plan::is_name(name) {
+                let found = at..start + len + close;
+                at = found.end;
+                return Some((found, name));
+            }
             at += 1;
-            continue;
         }
-        let start = at + open;
-        let len = text[start..]
-            .iter()
-            .take(MAX_NAME + 1)
-            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
-            .count();
-        let close = double(start + len, b'}', b"7D");
-        let name = String::from_utf8_lossy(&text[start..start + len]).into_owned();
-        if len > 0 && close > 0 && crate::inject_plan::is_name(&name) {
-            let end = start + len + close;
-            found.push((at..end, name));
-            at = end;
-        } else {
-            at += 1;
-        }
-    }
-    found
+        None
+    })
 }
 
 /// `text` with each `{{name}}` that `value` knows replaced by `value(name)`; `None` when
@@ -88,125 +89,166 @@ pub(crate) fn replace(
     encoded: bool,
     value: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Option<Zeroizing<Vec<u8>>> {
-    let mut out = Zeroizing::new(Vec::with_capacity(text.len()));
+    let mut out = Zeroizing::new(Vec::new());
     let mut cursor = 0;
     let mut changed = false;
     for (range, name) in find(text, encoded) {
-        if let Some(bytes) = value(&name) {
+        if let Some(bytes) = value(name) {
             out.extend_from_slice(&text[cursor..range.start]);
             out.extend_from_slice(&bytes);
             cursor = range.end;
             changed = true;
         }
     }
-    out.extend_from_slice(&text[cursor..]);
-    changed.then_some(out)
+    changed.then(|| {
+        out.extend_from_slice(&text[cursor..]);
+        out
+    })
 }
 
-/// Calls `visit` with every agent-written text of `parts`, its spot, and whether braces may be
-/// percent-encoded there.
-pub(crate) fn each_text(parts: &RequestParts, visit: &mut dyn FnMut(Spot, &[u8], bool)) {
+/// What is called with a text: where it stands, worked out only when it is asked for, the text,
+/// and whether braces may be percent-encoded there.
+type Visit<'v> = &'v mut dyn FnMut(&dyn Fn() -> Spot, &[u8], bool);
+
+/// Calls `visit` with every agent-written text of `parts`.
+pub(crate) fn each_text(parts: &RequestParts, visit: Visit<'_>) {
     for (index, segment) in parts.segments().iter().enumerate() {
-        let spot = u16::try_from(index)
-            .map(|i| Spot::At(Position::Path(i)))
-            .unwrap_or(Spot::Elsewhere("path"));
-        visit(spot, segment.as_bytes(), true);
+        let spot = || {
+            u16::try_from(index)
+                .map(|i| Spot::At(Position::Path(i)))
+                .unwrap_or(Spot::Elsewhere("path"))
+        };
+        visit(&spot, segment.as_bytes(), true);
     }
     for pair in parts.query() {
-        visit(Spot::Elsewhere("query_name"), pair.name.as_bytes(), true);
+        let name = || Spot::Elsewhere("query_name");
+        visit(&name, pair.name.as_bytes(), true);
         if let Some(value) = &pair.value {
-            let name = decoded(pair.name.as_bytes());
-            visit(Spot::At(Position::Query(name)), value.as_bytes(), true);
+            let spot = || Spot::At(Position::Query(decoded(pair.name.as_bytes())));
+            visit(&spot, value.as_bytes(), true);
         }
     }
     for (name, value) in parts.headers() {
-        visit(Spot::Elsewhere("header_name"), name.as_bytes(), false);
-        visit(
-            Spot::At(Position::Header(name.clone())),
-            value.as_bytes(),
-            false,
-        );
+        visit(&|| Spot::Elsewhere("header_name"), name.as_bytes(), false);
+        let spot = || Spot::At(Position::Header(name.clone()));
+        visit(&spot, value.as_bytes(), false);
     }
     let Some(body) = parts.body() else { return };
     let kind = essence(&body.content_type);
     if kind == "application/json" || kind.ends_with("+json") {
-        if let Ok(doc) = serde_json::from_slice::<Value>(&body.bytes) {
-            walk(&doc, &mut String::new(), visit);
+        let mut reader = serde_json::Deserializer::from_slice(&body.bytes);
+        let walk = Walk {
+            pointer: &mut String::new(),
+            visit: &mut *visit,
+        };
+        // A text that is not JSON to its end, or nested too deep to walk, is read as text below:
+        // no name in it is passed over.
+        if walk.deserialize(&mut reader).is_ok() && reader.end().is_ok() {
             return;
         }
     } else if kind == "application/x-www-form-urlencoded" {
         for (name, value) in form_pairs(&body.bytes) {
-            visit(Spot::Elsewhere("form_name"), name, true);
+            visit(&|| Spot::Elsewhere("form_name"), name, true);
             if let Some(value) = value {
-                visit(Spot::At(Position::Form(decoded(name))), value, true);
+                visit(&|| Spot::At(Position::Form(decoded(name))), value, true);
             }
         }
         return;
     }
-    visit(Spot::Elsewhere("body"), &body.bytes, false);
+    visit(&|| Spot::Elsewhere("body"), &body.bytes, false);
 }
 
 fn decoded(name: &[u8]) -> String {
     String::from_utf8_lossy(&percent_decode(name)).into_owned()
 }
 
-fn walk(value: &Value, pointer: &mut String, visit: &mut dyn FnMut(Spot, &[u8], bool)) {
-    match value {
-        Value::String(text) => visit(
-            Spot::At(Position::Json(pointer.clone())),
-            text.as_bytes(),
-            false,
-        ),
-        Value::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                let keep = pointer.len();
-                pointer.push_str(&format!("/{index}"));
-                walk(item, pointer, visit);
-                pointer.truncate(keep);
+/// Visits every string and key of a JSON text as it is read: no tree of it is built, and a
+/// repeated key is visited each time.
+struct Walk<'w, 'v> {
+    /// The pointer to the value that is read next.
+    pointer: &'w mut String,
+    visit: Visit<'v>,
+}
+
+impl Walk<'_, '_> {
+    /// Reads the value `name` leads to with `read`, one step down the pointer.
+    fn down<T>(&mut self, name: &str, read: impl FnOnce(Walk<'_, '_>) -> T) -> T {
+        let keep = self.pointer.len();
+        self.pointer.push('/');
+        for c in name.chars() {
+            match c {
+                '~' => self.pointer.push_str("~0"),
+                '/' => self.pointer.push_str("~1"),
+                other => self.pointer.push(other),
             }
         }
-        Value::Object(map) => {
-            for (key, item) in map {
-                visit(Spot::Elsewhere("json_key"), key.as_bytes(), false);
-                let keep = pointer.len();
-                pointer.push('/');
-                pointer.push_str(&key.replace('~', "~0").replace('/', "~1"));
-                walk(item, pointer, visit);
-                pointer.truncate(keep);
-            }
-        }
-        _ => {}
+        let answer = read(Walk {
+            pointer: &mut *self.pointer,
+            visit: &mut *self.visit,
+        });
+        self.pointer.truncate(keep);
+        answer
     }
 }
 
-/// Replaces in every string and key of a JSON document; true when something changed.
-pub(crate) fn fill_json(value: &mut Value, fill: &dyn Fn(&str) -> Option<Vec<u8>>) -> bool {
-    let text_fill = |text: &str| -> Option<String> {
-        replace(text.as_bytes(), false, fill).map(|b| String::from_utf8_lossy(&b).into_owned())
-    };
-    match value {
-        Value::String(text) => match text_fill(text) {
-            Some(new) => {
-                *text = new;
-                true
-            }
-            None => false,
-        },
-        Value::Array(items) => items
-            .iter_mut()
-            .fold(false, |c, item| fill_json(item, fill) | c),
-        Value::Object(map) => {
-            let mut changed = false;
-            let old = std::mem::take(map);
-            let mut new = Map::new();
-            for (key, mut item) in old {
-                changed |= fill_json(&mut item, fill);
-                let key = text_fill(&key).inspect(|_| changed = true).unwrap_or(key);
-                new.insert(key, item);
-            }
-            *map = new;
-            changed
+impl<'de> DeserializeSeed<'de> for Walk<'_, '_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<(), D::Error> {
+        from.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Walk<'_, '_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JSON")
+    }
+
+    fn visit_str<E>(self, text: &str) -> Result<(), E> {
+        let pointer = &*self.pointer;
+        let spot = || Spot::At(Position::Json(pointer.to_owned()));
+        (self.visit)(&spot, text.as_bytes(), false);
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut items: A) -> Result<(), A::Error> {
+        let mut index = 0usize;
+        while self
+            .down(&index.to_string(), |walk| items.next_element_seed(walk))?
+            .is_some()
+        {
+            index += 1;
         }
-        _ => false,
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(mut self, mut members: A) -> Result<(), A::Error> {
+        while let Some(key) = members.next_key::<String>()? {
+            (self.visit)(&|| Spot::Elsewhere("json_key"), key.as_bytes(), false);
+            self.down(&key, |walk| members.next_value_seed(walk))?;
+        }
+        Ok(())
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
     }
 }

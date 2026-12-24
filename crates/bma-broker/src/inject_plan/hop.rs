@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 
 use super::{InjectPlan, RequestBody, RequestParts, render};
 use crate::error::Refusal;
+use crate::headers::filter_request;
 use crate::sigv4;
 use crate::url::BoundUrl;
 
@@ -26,6 +27,25 @@ pub(crate) struct PlannedHop {
 }
 
 impl InjectPlan<'_> {
+    /// Writes the plan into the caller's request to `url` as the first hop will, and drops the
+    /// result: a request the rules cannot be written into (a body that is not JSON, a path too
+    /// short) is refused before its approval is spent.
+    ///
+    /// # Errors
+    ///
+    /// As the first hop: the header rules' refusal, or [`InjectPlan::apply`]'s.
+    pub fn rehearse(
+        &self,
+        method: &Method,
+        url: &BoundUrl,
+        headers: &[(String, String)],
+        body: &Bytes,
+        time: SystemTime,
+    ) -> Result<(), Refusal> {
+        let (headers, _) = filter_request(headers, &self.reserved_headers())?;
+        self.hop(method, url, &headers, body, time).map(drop)
+    }
+
     /// Writes the plan into one hop to `url`, which the binding has admitted: `headers` are the
     /// caller's after the header rules (and the transport's own), `body` the caller's body.
     ///
@@ -58,7 +78,8 @@ impl InjectPlan<'_> {
         self.apply(&mut parts)?;
         let target = parts.target();
         let body = match parts.take_body() {
-            Some(written) => Bytes::copy_from_slice(&written.bytes),
+            // The buffer the rules wrote, not a copy: it wipes itself once the body is sent.
+            Some(written) => Bytes::from_owner(written.bytes),
             None => body.clone(),
         };
         let reserved = self.reserved_headers();

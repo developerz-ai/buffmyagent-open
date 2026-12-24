@@ -11,7 +11,7 @@
 //! | 3 | Every limit that reads only the request (`object_url`), the object URL parsed once and equal to the text that is signed, the connection's scope |
 //! | 4 | The sealed secret, refused unless it is `aws_sigv4` with service `s3`; its region is the one signed |
 //! | 5 | The sealed binding names the object's host exactly: the endpoint (path style) or `<bucket>.<endpoint>` |
-//! | 6 | The canonical request: the method, the object URL with the link's `X-Amz-Expires`, the headers the link signs, no body. So an approval names the lifetime too: one given for ten minutes releases no link of seven days, and one given for a read releases no link |
+//! | 6 | The canonical request: the method, the object URL with the link's `X-Amz-Expires` and `response-content-disposition`, the headers the link signs, no body. So an approval names the lifetime too: one given for ten minutes releases no link of seven days, one given for a read releases no link, and the name a file is saved under is the one a person saw |
 //! | 7 | The gate: a `PUT` with `overwrite` reads as `delete` ([`gate_effect`]), so the destroying-data gate matches it. 7b: an approval is spent |
 //! | 8 | Signing, with the executor's clock. An overwrite is signed without `if-none-match: *` only here, after the gate |
 //!
@@ -19,11 +19,10 @@
 //!
 //! [`gate_effect`]: crate::presign_message::gate_effect
 
-use std::collections::BTreeMap;
 use std::time::Instant;
 
 use bma_broker::sigv4_presign::{
-    AddressStyle, PresignMethod, PresignSpec, Upload, object_url, presign_sealed,
+    AddressStyle, PresignMethod, PresignSpec, Upload, asked_query, object_url, presign_sealed,
 };
 use bma_broker::{BoundUrl, Injection, Refusal};
 use bma_types::Code;
@@ -189,12 +188,12 @@ async fn sign(exec: &Executor, request: &ExecRequest) -> Result<ExecResult, Refu
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect();
-    // Keys from a sealed form are refused above: no plain value is used.
-    let context = check::context(request, BTreeMap::new()).map_err(bare)?;
+    // Keys from a sealed form are refused above.
+    let context = check::context(request, None).map_err(bare)?;
     let canon = |fault: bma_canon::Fault| {
         bare(Refusal::from(Code::CanonicalInvalid).with_cause(fault.field()))
     };
-    let asked_url = format!("{object}?X-Amz-Expires={seconds}");
+    let asked_url = format!("{object}?{}", asked_query(&spec));
     let canonical =
         bma_canon::http_request(&context, &asked.method, &asked_url, &pairs, b"").map_err(canon)?;
     let hash = canonical.hash().map_err(canon)?.to_hex();

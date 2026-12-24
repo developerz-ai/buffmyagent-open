@@ -24,6 +24,8 @@ pub enum Need<'a> {
     PrivateTarget,
     /// The connection's own proxy.
     ProxyHop,
+    /// A way out, by `egress.mode`.
+    Egress(&'a str),
     /// A sealed injection, by its `kind` tag.
     Injection(&'a str),
     /// A request header, by lowercase name, that the set may refuse.
@@ -44,7 +46,7 @@ impl CapabilitySet {
     /// Whether this set admits `need`, or the row that refuses it.
     pub fn admits(&self, need: &Need<'_>) -> Result<(), Capability> {
         let (admitted, row) = match *need {
-            Need::Kind(kind) => (self.kinds.admits(kind), Capability::Kinds),
+            Need::Kind(kind) => (self.kinds.contains(&kind), Capability::Kinds),
             Need::EventStream(wanted) => (
                 self.event_stream_max.is_none_or(|max| wanted <= max),
                 Capability::EventStreams,
@@ -55,8 +57,9 @@ impl CapabilitySet {
                 Capability::PrivateTargets,
             ),
             Need::ProxyHop => (self.proxy_hop, Capability::ProxyHop),
+            Need::Egress(mode) => (self.egress_modes.contains(&mode), Capability::EgressModes),
             Need::Injection(kind) => (
-                self.injection_kinds.admits(kind),
+                self.injection_kinds.contains(&kind),
                 Capability::InjectionKinds,
             ),
             Need::Header("user-agent") => (self.user_agent, Capability::UserAgent),
@@ -66,11 +69,11 @@ impl CapabilitySet {
             ),
             Need::ClientCertificate => (self.client_certificates, Capability::ClientCertificates),
             Need::VendorAdapter(scheme) => (
-                self.vendor_adapters.admits(scheme),
+                self.vendor_adapters.contains(&scheme),
                 Capability::VendorAdapters,
             ),
             Need::Pool => (self.pools, Capability::Pools),
-            Need::Watch => (true, Capability::Watches),
+            Need::Watch => (self.watches, Capability::Watches),
             Need::Batch => (self.batches, Capability::Batches),
         };
         if admitted { Ok(()) } else { Err(row) }

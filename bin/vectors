@@ -11,8 +11,8 @@
 #   bin/vectors --pin-vault <name>  # pin one of vectors/vault-v1.json, managed-vault-v1.json
 #                                   # after a deliberate format change; the other must still
 #                                   # match its pin, so one change never re-pins a drift elsewhere
-#   bin/vectors --pin-fields        # pin vectors/canonical-fields.json (the plain values a
-#                                   # canonical request shows) after a deliberate addition
+#   bin/vectors --pin-canonical-form # pin vectors/canonical-form.json (the item version and the
+#                                   # plain values a canonical request shows) after an addition
 #   bin/vectors --pin-forms         # pin vectors/credential-forms/ after a deliberate change to the
 #                                   # fixtures written here (forced-secret.json, inject/)
 #   bin/vectors <checkout>          # copy canonical-request.json, pairing-v1.json and the form
@@ -34,7 +34,7 @@ HASH=vectors/canonical-request.sha256
 SOURCE_PATH=packages/domain/vectors/canonical-request.json
 
 usage() {
-  echo 'usage: bin/vectors --check | --pin-vault (vault-v1 | managed-vault-v1) | --pin-fields | --pin-forms | <checkout> | <https url>' >&2
+  echo 'usage: bin/vectors --check | --pin-vault (vault-v1 | managed-vault-v1) | --pin-canonical-form | --pin-forms | <checkout> | <https url>' >&2
   exit 2
 }
 
@@ -46,10 +46,10 @@ fi
 
 # The files pinned by hash. vault-v1.json is written here (tests/vectors.rs of bma-vault) and
 # copied by hash into the application repository (slice 104/14); managed-vault-v1.json likewise
-# (tests/managed_vectors.rs, slice 104/25), and canonical-fields.json (tests/fields_vectors.rs of
+# (tests/managed_vectors.rs, slice 104/25), and canonical-form.json (tests/form_vectors.rs of
 # bma-canon, slice 104/27). pairing-v1.json is the
 # application's (105/04), run by crates/bma-pairing/tests/phrase_vectors.rs.
-PINNED=(canonical-request canonical-fields vault-v1 managed-vault-v1 pairing-v1)
+PINNED=(canonical-request canonical-form vault-v1 managed-vault-v1 pairing-v1)
 VAULT_PINNED=(vault-v1 managed-vault-v1)
 
 # The credential form fixtures (plan 104 slice 27): a directory pinned by one manifest, a line
@@ -103,7 +103,7 @@ if [ "$1" = --check ]; then
   }
   if [ "$status" -ne 0 ]; then
     echo '  canonical-request.json and pairing-v1.json are never edited here: copy them again with bin/vectors <checkout>.' >&2
-    echo '  canonical-fields.json only gains names: bin/vectors --pin-fields.' >&2
+    echo '  canonical-form.json only gains names: bin/vectors --pin-canonical-form.' >&2
     echo '  vault-v1.json and managed-vault-v1.json change only with a new format byte: bin/vectors --pin-vault <name>.' >&2
     exit "$status"
   fi
@@ -134,10 +134,10 @@ if [ "$1" = --pin-forms ]; then
   exit 0
 fi
 
-if [ "$1" = --pin-vault ] || [ "$1" = --pin-fields ]; then
-  target="${2:-canonical-fields}"
+if [ "$1" = --pin-vault ] || [ "$1" = --pin-canonical-form ]; then
+  target="${2:-canonical-form}"
   known=0
-  [ "$1" = --pin-fields ] && known=1
+  [ "$1" = --pin-canonical-form ] && known=1
   for name in "${VAULT_PINNED[@]}"; do
     [ "$name" = "$target" ] && known=1
   done

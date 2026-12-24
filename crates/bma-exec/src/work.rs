@@ -6,7 +6,7 @@
 //! them): the app sends `cancel`, and only the work started for that actor or grant stops. A kill
 //! switch scoped to a project or to runs stops that work at once ([`Works::kill`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -278,7 +278,7 @@ pub(crate) fn facts(request: &ExecRequest) -> WorkFacts {
         connection: request.connection.id,
         items,
         // Admitted: the context builds.
-        actor: check::context(request, BTreeMap::new())
+        actor: check::context(request, None)
             .map(|context| context.actor)
             .unwrap_or_default(),
         person: actor.person.clone(),

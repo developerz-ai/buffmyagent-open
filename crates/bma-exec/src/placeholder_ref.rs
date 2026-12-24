@@ -10,7 +10,8 @@
 //!   `Bearer `, the scheme case-insensitive). The reference is display metadata, so it is
 //!   matched as text, never parsed into anything that is dialed.
 //! - The header carrying it must be the header the sealed injection writes (`authorization`
-//!   for `bearer`, `basic` and `oauth_access_token`, the named header for `header`), else
+//!   for `bearer`, `basic` and `oauth_access_token`, the named header for `header`, any header a
+//!   rule of a sealed form writes), else
 //!   `X_SECRET_BINDING_MISMATCH`.
 //! - The connection's reference (or a fallback's) anywhere else, in the URL (raw or
 //!   percent-encoded), the body or another header, or a header that holds a reference of another
@@ -20,9 +21,11 @@
 //!   before anything is matched: it would match an empty header and be found everywhere.
 
 use bma_broker::{Injection, Refusal};
+use bma_resolve::Resolved;
 use bma_types::Code;
 
 use crate::message::Connection;
+use crate::wire;
 
 /// Where the placeholder was: the lowercase header name.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,18 +92,16 @@ pub fn take(
 /// # Errors
 ///
 /// `X_SECRET_BINDING_MISMATCH` when the placeholder is in a header the injection does not write.
-pub fn check(placeholder: Option<&Placeholder>, inject: &Injection) -> Result<(), Refusal> {
+pub fn check(placeholder: Option<&Placeholder>, resolved: &Resolved) -> Result<(), Refusal> {
     let Some(placeholder) = placeholder else {
         return Ok(());
     };
-    let writes = match inject {
-        Injection::Bearer | Injection::Basic { .. } | Injection::OauthAccessToken => {
-            Some("authorization")
-        }
-        Injection::Header { name, .. } => Some(name.as_str()),
-        _ => None,
+    // AWS request signing writes `authorization` too, but no reference stands for a signature.
+    let writes = match (&resolved.inject, &resolved.form) {
+        (Injection::AwsSigv4 { .. }, _) => false,
+        _ => wire::reserved_headers(Some(resolved)).contains(&placeholder.header),
     };
-    if writes == Some(placeholder.header.as_str()) {
+    if writes {
         Ok(())
     } else {
         Err(Code::SecretBindingMismatch.into())

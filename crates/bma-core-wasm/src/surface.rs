@@ -11,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_approval::{Gate, GateSet, Pins};
 use bma_resolve::Cache;
-use bma_types::Code;
+use bma_types::{Code, OrgId};
 use bma_vault::TrustedSigners;
 use bma_vault::hpke::{PublicKeyBytes, check_public_key};
 use js_sys::Promise;
@@ -25,6 +25,8 @@ use crate::host::Host;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
+    /// The org this device is enrolled in: a request for another is refused.
+    org: OrgId,
     /// The device key's public half, uncompressed SEC1, base64url: wraps are made to it.
     device_public: String,
     /// The writers' signing keys pinned at pairing, base64url: an item signed by anyone else is
@@ -41,6 +43,7 @@ struct Config {
 /// The core's state, shared by the calls in flight.
 pub(crate) struct Inner {
     pub(crate) host: Host,
+    pub(crate) org: OrgId,
     pub(crate) device_public: PublicKeyBytes,
     pub(crate) writers: TrustedSigners,
     pub(crate) gate: Gate,
@@ -86,7 +89,7 @@ pub struct Core {
 #[wasm_bindgen]
 impl Core {
     /// A core over `host` (`now`, `deriveBits`, `nonces`; see [`crate::host`]) and `config`
-    /// (JSON: `device_public`, `writers`, optional `pins` and `gates`).
+    /// (JSON: `org`, `device_public`, `writers`, optional `pins` and `gates`).
     ///
     /// # Errors
     ///
@@ -102,6 +105,7 @@ impl Core {
         }
         let inner = Inner {
             host,
+            org: config.org,
             device_public: public_key(&config.device_public)?,
             writers,
             gate: crate::gate::trust(config.pins, config.gates),

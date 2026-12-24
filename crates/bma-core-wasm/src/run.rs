@@ -3,18 +3,18 @@
 //!
 //! | Step | Shared code |
 //! |---|---|
-//! | strict parse, shapes, expiry | `bma_exec::check::{parse, validate_shape}` |
-//! | capability set (kinds, proxy, vendors, headers, IP literals, internal names) | `bma_exec::capability::admit` over `bma_broker::capability::EXTENSION` |
+//! | strict parse, the org, shapes, expiry, the ceiling on `exp` | `bma_exec::check` |
+//! | capability set (kinds, way out, proxy, vendors, headers, IP literals, internal names) | `bma_exec::capability::admit` over `bma_broker::capability::EXTENSION` |
 //! | replay record | the host's consumed-nonce store, key `exec:<id>` |
-//! | URL, method, scope | `bma_broker::{BoundUrl, method, Scope}` |
+//! | URL, method, scope, body cap | `bma_exec::call_build::Draft` |
 //! | secret, sealed binding | `bma_resolve::Resolver` with the device key ([`crate::keys`]), no vendor source |
-//! | injection kind | `bma_exec::capability::admit_injection` |
-//! | canonical request and hash | `bma_exec::wire::canonical_http` |
-//! | gate and proof | `bma_approval::Gate::check` ([`crate::gate`]) |
+//! | injection kind, no whole token set | `bma_exec::capability::admit_resolved`, `call_build::refuse_token_set` |
+//! | placeholders, rules that fit, canonical request and hash | `bma_exec::call_build::assemble` |
+//! | a bulk item's place in its list | `bma_exec::bulk::bind` |
+//! | gate and proof | `bma_approval::Gate::check` on `bma_exec::gate_facts` ([`crate::gate`]) |
 //! | hops: binding, scope, header rules, injection, redirects | `bma_broker::transport::drive` over [`FetchTransport`] |
-//! | caps and redaction of the body | `bma_broker::Pipe` |
+//! | the body: an encoding the browser reads, caps, redaction | [`Encoding`], `bma_broker::Pipe` |
 
-use std::collections::BTreeMap;
 use std::time::{Duration, UNIX_EPOCH};
 
 use base64::Engine;
@@ -22,20 +22,24 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::capability::EXTENSION;
 use bma_broker::transport::{Head, drive, scrub_refusal};
 use bma_broker::{
-    BoundUrl, Call, Credential, Decoder, InjectPlan, Limits, Pipe, Redactor, Refusal, TaintFacts,
-    flags, needles_for,
+    Call, Credential, Decoder, InjectPlan, Limits, Pipe, Redactor, Refusal, TaintFacts, flags,
+    needles_for,
 };
-use bma_exec::message::{ExecRequest, Kind};
+use bma_exec::call_build::{Assembled, Draft, assemble, refuse_token_set};
+use bma_exec::gate_facts::GateInput;
+use bma_exec::message::ExecRequest;
 use bma_exec::result::{BodyResult, ExecResult, HttpResult};
 use bma_exec::{capability, check, wire};
 use bma_resolve::{
     Clock, HelperKeyring, ResolveInput, Resolved, Resolver, SecretControl, VaultKind,
 };
 use bma_types::Code;
+use http::header::CONTENT_ENCODING;
 
 use crate::Inner;
+use crate::encoding::Encoding;
 use crate::fetch_transport::{FetchTransport, read_body};
-use crate::gate::{Gated, check as gate_check};
+use crate::gate::check as gate_check;
 use crate::keys::{DeviceKey, wrap_enc};
 
 /// The host's clock, read once per call.
@@ -53,15 +57,17 @@ pub(crate) async fn run(core: &Inner, bytes: &[u8]) -> ExecResult {
         Ok(request) => request,
         Err((id, refusal)) => return ExecResult::refusal(&id, &refusal),
     };
-    let id = request.id.clone();
-    match admitted(core, request).await {
+    let (id, tainted_input) = (request.id.clone(), request.tainted_input);
+    let mut result = match admitted(core, request).await {
         Ok(result) => result,
         Err((refusal, hash)) => {
             let mut result = ExecResult::refusal(&id, &refusal);
             result.request_hash = hash;
             result
         }
-    }
+    };
+    result.mark_tainted_input(tainted_input);
+    result
 }
 
 type Refused = (Refusal, Option<String>);
@@ -73,75 +79,63 @@ fn bare(refusal: impl Into<Refusal>) -> Refused {
 async fn admitted(core: &Inner, mut request: ExecRequest) -> Result<ExecResult, Refused> {
     let now_ms = core.host.unix_millis();
     let now = now_ms / 1000;
+    if request.org != core.org {
+        return Err(bare(
+            Refusal::from(Code::BrokerRequestInvalid).with_cause("org"),
+        ));
+    }
     check::validate_shape(&request, now).map_err(bare)?;
+    check::exp_within_ceiling(request.exp, now).map_err(bare)?;
     capability::admit(&EXTENSION, &request).map_err(bare)?;
     let keys = [format!("exec:{}", request.id)];
     if !core.claim(&keys, request.exp, now) || core.host.consumed(&keys).await {
         return Err(bare(Code::BrokerRequestReplayed));
     }
     core.host.consume(&keys, request.exp).await.map_err(bare)?;
-    match request.connection.kind {
-        Kind::Http => http(core, &mut request, now_ms).await,
-        // `mcp_http` is in the extension's set; its session and token custody run on the
-        // native executor only so far (open point, 105/21).
-        _ => Err(bare(
-            Refusal::from(Code::HelperUnsupported).with_cause("kind"),
-        )),
-    }
+    http(core, &mut request, now_ms).await
 }
 
 async fn http(core: &Inner, request: &mut ExecRequest, now_ms: u64) -> Result<ExecResult, Refused> {
     let now = now_ms / 1000;
-    let mut parsed = wire::parse_owned(std::mem::take(&mut request.request)).map_err(bare)?;
-    let url = BoundUrl::parse(&parsed.url).map_err(bare)?;
-    let method = bma_broker::method::parse(&parsed.method).map_err(bare)?;
-    request
-        .connection
-        .scope
-        .check(&method, &url)
-        .map_err(bare)?;
-    let body = wire::take_body(&mut parsed).map_err(bare)?;
-    wire::no_body_on_safe(&method, &body).map_err(bare)?;
+    let limits = EXTENSION.clamp(Limits::from(request.limits));
+    let parsed = wire::parse_owned(std::mem::take(&mut request.request)).map_err(bare)?;
+    let draft = Draft::read(request, parsed, None, &limits).map_err(bare)?;
     let mut resolved = resolve(core, request, now).await.map_err(bare)?;
     if let Some(resolved) = &resolved {
         capability::admit_resolved(&EXTENSION, resolved).map_err(bare)?;
     }
     bma_exec::form::admit_row(resolved.as_mut(), &request.connection.fields).map_err(bare)?;
-    let binding = match &resolved {
-        Some(resolved) => resolved.binding.clone(),
-        None => wire::row_binding(request).map_err(bare)?,
-    };
-    binding.check(&url).map_err(bare)?;
-    let headers = std::mem::take(&mut parsed.headers);
-    let (url, headers, body, fields) = match resolved.as_ref().and_then(|r| r.form.as_ref()) {
-        Some(form) => {
-            let filled = bma_exec::form::fill(form, &method, url, headers, body).map_err(bare)?;
-            let scope = &request.connection.scope;
-            scope.check(&method, &filled.url).map_err(bare)?;
-            binding.check(&filled.url).map_err(bare)?;
-            wire::no_body_on_safe(&method, &filled.body).map_err(bare)?;
-            (filled.url, filled.headers, filled.body, filled.fields)
-        }
-        None => (url, headers, body, BTreeMap::new()),
-    };
-    let reserved = wire::reserved_headers(resolved.as_ref());
-    let (canonical, hash) =
-        wire::canonical_http(request, &method, &url, &headers, &reserved, &body, fields)
-            .map_err(bare)?;
+    refuse_token_set(resolved.as_ref()).map_err(bare)?;
+    let Assembled {
+        draft,
+        binding,
+        reserved,
+        canonical,
+        hash,
+    } = assemble(request, draft, resolved.as_ref(), &limits, now).map_err(bare)?;
     let with_hash = |refusal: Refusal| (refusal, Some(hash.clone()));
-    let tags = resolved.as_ref().map_or(&[][..], |r| r.tags.as_slice());
-    let gated = Gated {
+    let list_hash = bma_exec::bulk::bind(request, &hash).map_err(with_hash)?;
+    let header_names = draft.header_names(&reserved);
+    let input = GateInput {
         request,
         canonical: &canonical,
-        url: &url,
-        method: method.as_str(),
-        body: &body,
-        headers: &headers,
-        reserved: &reserved,
-        tags,
+        tags: resolved.as_ref().map_or(&[][..], |r| r.tags.as_slice()),
+        consent: &request.consent,
+        approval: request.approval.as_ref(),
+        sql_class: None,
+        list_hash: list_hash.as_deref(),
+        body: Some(&draft.body),
+        // The device's items are private: its gate reads the trust roots the host passed in.
+        signed_gates: None,
+        header_names: &header_names,
     };
-    let matched = gate_check(core, &gated, now).await.map_err(with_hash)?;
-    let limits = EXTENSION.clamp(Limits::from(request.limits));
+    let matched = gate_check(core, &input, now).await.map_err(with_hash)?;
+    let Draft {
+        method,
+        url,
+        headers,
+        body,
+    } = draft;
     let form = resolved.as_ref().and_then(|r| r.form.as_ref());
     let plan = form
         .map(|form| InjectPlan::build(&form.rules, &form.fields, now))
@@ -172,16 +166,21 @@ async fn http(core: &Inner, request: &mut ExecRequest, now_ms: u64) -> Result<Ex
     let (needles, mut warnings) =
         needles_for(credential, plan.as_ref(), None).map_err(with_hash)?;
     let deadline = u64::try_from(limits.deadline.as_millis()).unwrap_or(u64::MAX);
-    let mut transport = FetchTransport::new(deadline);
+    let mut transport = FetchTransport::new(deadline).map_err(with_hash)?;
     let landed = drive(&mut transport, &EXTENSION, &call, &mut warnings)
         .await
         .map_err(|refusal| with_hash(scrub_refusal(refusal, &needles)))?;
     let head = Head::of(&landed.answer.headers, &landed.url, &needles);
-    // The browser decodes the body itself: the pipe's decoder is the identity.
+    // The browser decodes the body itself: the pipe's decoder is the identity. An encoding it
+    // passed through is refused: what is not read is not scrubbed.
+    let sent_as = landed.answer.headers.get(CONTENT_ENCODING);
+    let sent_as = sent_as.map(|value| value.to_str().unwrap_or("unreadable"));
+    let encoding = Encoding::of(sent_as).map_err(|code| with_hash(code.into()))?;
     let decoder = Decoder::for_encoding(None).map_err(|code| with_hash(code.into()))?;
     let mut pipe = Pipe::new(decoder, Redactor::new(needles), limits.max_response_bytes);
     let bytes = read_body(landed.answer.body, &mut pipe)
         .await
+        .and_then(|bytes| encoding.check_decoded(&bytes).map(|()| bytes))
         .map_err(|code| with_hash(code.into()))?;
     let redactions = head.redactions + pipe.redactions();
     let facts = TaintFacts {

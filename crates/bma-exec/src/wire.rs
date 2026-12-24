@@ -3,13 +3,12 @@
 //! canonical request. Shared by the native executor and the WebAssembly core (104/23), so both
 //! read a message and hash a call the same way.
 
-use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use bma_broker::{Binding, BoundUrl, HostPattern, Refusal, filter_request};
-use bma_canon::CanonicalRequest;
+use bma_broker::{Binding, HostPattern, Refusal, filter_request};
+use bma_canon::{CanonicalRequest, FormCall};
 use bma_resolve::{Reference, Resolved, SealedItem, SecretRef, VaultKind};
 use bma_types::{Code, OrgId};
 use bma_vault::ItemAddress;
@@ -17,6 +16,7 @@ use bma_vault::hpke::PublicKeyBytes;
 use bytes::Bytes;
 use http::Method;
 
+use crate::call_build::Draft;
 use crate::message::{ExecRequest, HttpRequest, Vault, WireItem};
 
 /// The kind's request, strictly, taking `raw` by value: its strings (the base64 body among them)
@@ -161,7 +161,7 @@ pub fn reserved_headers(resolved: Option<&Resolved>) -> Vec<String> {
 
 /// Step 6: the canonical request of an `http` call and its hex hash, from what will be sent:
 /// the caller's headers after the deny list, without the `reserved` ones the secret writes, and
-/// the plain values of a sealed form the call uses (`fields`).
+/// what a sealed form adds (`form`).
 ///
 /// # Errors
 ///
@@ -169,24 +169,22 @@ pub fn reserved_headers(resolved: Option<&Resolved>) -> Vec<String> {
 /// naming the field.
 pub fn canonical_http(
     request: &ExecRequest,
-    method: &Method,
-    url: &BoundUrl,
-    headers: &[(String, String)],
+    draft: &Draft,
     reserved: &[String],
-    body: &[u8],
-    fields: BTreeMap<String, String>,
+    form: Option<FormCall>,
 ) -> Result<(CanonicalRequest, String), Refusal> {
     let reserved: Vec<&str> = reserved.iter().map(String::as_str).collect();
-    let (kept, _) = filter_request(headers, &reserved)?;
+    let (kept, _) = filter_request(&draft.headers, &reserved)?;
     let pairs: Vec<(&str, &str)> = kept
         .iter()
         .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
         .collect();
-    let context = crate::check::context(request, fields)?;
+    let context = crate::check::context(request, form)?;
     let invalid =
         |fault: bma_canon::Fault| Refusal::from(Code::CanonicalInvalid).with_cause(fault.field());
-    let canonical = bma_canon::http_request(&context, method.as_str(), url.as_str(), &pairs, body)
-        .map_err(invalid)?;
+    let (method, url) = (draft.method.as_str(), draft.url.as_str());
+    let canonical = bma_canon::http_request(&context, method, url, &pairs, &draft.body);
+    let canonical = canonical.map_err(invalid)?;
     let hash = canonical.hash().map_err(invalid)?.to_hex();
     Ok((canonical, hash))
 }

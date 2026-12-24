@@ -72,7 +72,7 @@ fn gated_on(
         run: None,
         nonce: request.nonce.clone(),
         exp: request.exp,
-        fields: std::collections::BTreeMap::new(),
+        form: None,
     };
     let canonical = http_request(&context, method, url, &[], b"{}").unwrap();
     let input = GateInput {

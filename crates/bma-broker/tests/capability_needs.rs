@@ -22,21 +22,27 @@ fn refused_row(needs: &[Need<'_>]) -> Option<String> {
 
 #[test]
 fn the_extension_refuses_each_missing_capability_by_name() {
-    let cases: [(Need<'_>, Capability); 11] = [
+    let cases = [
         (Need::Kind("sql"), Capability::Kinds),
+        (Need::Kind("mcp_http"), Capability::Kinds),
         (
-            Need::EventStream(Duration::from_secs(61)),
+            Need::EventStream(Duration::from_secs(1)),
             Capability::EventStreams,
         ),
         (Need::IpLiteral, Capability::AddressPinning),
         (Need::PrivateTarget, Capability::PrivateTargets),
         (Need::ProxyHop, Capability::ProxyHop),
         (Need::Injection("sql_password"), Capability::InjectionKinds),
+        (Need::Injection("query"), Capability::InjectionKinds),
+        (
+            Need::Injection("oauth_access_token"),
+            Capability::InjectionKinds,
+        ),
         (Need::Header("user-agent"), Capability::UserAgent),
         (Need::Header("origin"), Capability::BrowserHeaderRules),
-        (Need::ClientCertificate, Capability::ClientCertificates),
         (Need::VendorAdapter("op"), Capability::VendorAdapters),
         (Need::Pool, Capability::Pools),
+        (Need::Batch, Capability::Batches),
     ];
     for (need, row) in cases {
         assert_eq!(
@@ -55,13 +61,10 @@ fn the_extension_refuses_each_missing_capability_by_name() {
 fn the_extension_admits_what_its_row_lists() {
     for need in [
         Need::Kind("http"),
-        Need::Kind("mcp_http"),
-        Need::EventStream(Duration::from_secs(60)),
+        Need::Egress("helper"),
         Need::Injection("bearer"),
         Need::Injection("aws_sigv4"),
         Need::Header("x-api-version"),
-        Need::Watch,
-        Need::Batch,
     ] {
         assert_eq!(refused_row(&[need]), None, "{need:?}");
     }
@@ -71,8 +74,26 @@ fn the_extension_admits_what_its_row_lists() {
 fn private_targets_follow_the_helpers_local_mark_and_never_the_sidecar() {
     assert!(SIDECAR.check(&[Need::PrivateTarget]).is_err());
     assert!(HELPER.check(&[Need::PrivateTarget]).is_ok());
-    assert!(HELPER.check(&[Need::Kind("imap")]).is_ok());
-    assert!(SIDECAR.check(&[Need::Kind("imap")]).is_err());
+}
+
+#[test]
+fn no_place_claims_what_nothing_runs() {
+    for set in [&SIDECAR, &HELPER, &EXTENSION] {
+        for (need, row) in [
+            (Need::Kind("imap"), "kinds"),
+            (Need::Kind("cf_publish"), "kinds"),
+            (Need::Egress("relay"), "egress_modes"),
+            (Need::Watch, "watches"),
+            (Need::ClientCertificate, "client_certificates"),
+        ] {
+            let refusal = set.check(&[need]).unwrap_err();
+            assert_eq!(refusal.code, Code::HelperUnsupported);
+            assert_eq!(refusal.meta, vec![("capability", row.to_owned())]);
+        }
+    }
+    assert!(SIDECAR.check(&[Need::Egress("helper")]).is_err());
+    assert!(SIDECAR.check(&[Need::Batch]).is_ok());
+    assert!(HELPER.check(&[Need::Batch]).is_err());
 }
 
 #[test]

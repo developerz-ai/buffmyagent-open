@@ -18,6 +18,7 @@ use std::fmt;
 use zeroize::Zeroizing;
 
 use crate::sigv4::{ALGORITHM, Keys, UNSIGNED, encode, hmac, timestamp};
+pub use disposition::asked_query;
 pub use limits::{MAX_KEY_BYTES, MAX_PUT_BYTES, MAX_SHARE_SECONDS, MAX_TRANSFER_SECONDS};
 
 use bma_types::Code;
@@ -224,10 +225,7 @@ pub fn presign(
         ("X-Amz-SignedHeaders".into(), signed_names.clone()),
     ];
     if let Some(name) = spec.download_name {
-        query.push((
-            "response-content-disposition".into(),
-            disposition::value(name),
-        ));
+        query.push((disposition::PARAMETER.into(), disposition::value(name)));
     }
     let mut pairs: Vec<(String, String)> = query
         .iter()

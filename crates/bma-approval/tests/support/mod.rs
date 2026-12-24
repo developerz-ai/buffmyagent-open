@@ -142,7 +142,7 @@ pub fn context(nonce: &str) -> RequestContext {
         run: Some(RUN.to_owned()),
         nonce: nonce.to_owned(),
         exp: EXP,
-        fields: std::collections::BTreeMap::new(),
+        form: None,
     }
 }
 
