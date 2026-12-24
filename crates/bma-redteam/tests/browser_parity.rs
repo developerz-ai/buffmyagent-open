@@ -2,7 +2,7 @@
 //! `crates/bma-core-wasm/tests/parity/cases.json`; this is its native half: `bma_exec::Executor`
 //! with the extension's capability set, the helper's own gate (`LocalGate`) and its admission
 //! (`ExecIds`, the ceiling on `exp`). The other half runs in Chrome
-//! (`crates/bma-core-wasm/tests/web.rs`), so a check only one of them has turns one red.
+//! (`crates/bma-core-wasm/tests/web_parity.rs`), so a check only one of them has turns one red.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

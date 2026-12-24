@@ -1,5 +1,8 @@
 //! The table of `cases.json`, read the same way by the native executor's test
-//! (`crates/bma-redteam/tests/browser_parity.rs`) and by the browser core's (`tests/web.rs`).
+//! (`crates/bma-redteam/tests/browser_parity.rs`) and by the browser core's
+//! (`tests/web_parity.rs`).
+
+#![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

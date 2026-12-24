@@ -11,6 +11,8 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub mod world;
+
 use std::str::FromStr;
 
 use base64::Engine;

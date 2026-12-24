@@ -15,70 +15,13 @@
 mod parity;
 mod web_support;
 
-use std::cell::Cell;
-
-use bma_core_wasm::Core;
-use bma_vault::Injection;
 use serde_json::Value;
 use wasm_bindgen::JsValue;
-use wasm_bindgen_futures::JsFuture;
 use wasm_bindgen_test::wasm_bindgen_test;
-use web_support::{BOUND, NOW};
+use web_support::BOUND;
+use web_support::world::{Edit, canary, received, run, world};
 
 wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
-
-thread_local! {
-    static SERIAL: Cell<u32> = const { Cell::new(0) };
-}
-
-/// The canary, assembled at run time: never a constant in the module's data.
-fn canary() -> String {
-    ["can", "ary-", "wasm-", "7f3e9a"].concat()
-}
-
-/// A change to the base request.
-type Edit = Box<dyn FnOnce(&mut Value)>;
-
-struct World {
-    core: Core,
-    item: Value,
-}
-
-async fn world(secret: &str) -> World {
-    world_with(secret.as_bytes(), Injection::Bearer, &JsValue::TRUE).await
-}
-
-/// A core whose host states `persistent` of its nonce store, and `value` sealed for `inject`.
-async fn world_with(value: &[u8], inject: Injection, persistent: &JsValue) -> World {
-    web_support::install_world();
-    let device = web_support::make_device().await;
-    let public = web_support::device_public(&device);
-    let writer = web_support::writer();
-    let host = web_support::make_host(&device, (NOW * 1000) as f64, persistent);
-    let config = web_support::config(&public, &writer, &parity::gates());
-    let core = Core::new(host, &config).unwrap();
-    let item = web_support::sealed(&writer, &public, value, inject);
-    World { core, item }
-}
-
-async fn run(world: &World, edit: impl FnOnce(&mut Value)) -> (Value, String) {
-    let serial = SERIAL.with(|s| {
-        s.set(s.get() + 1);
-        s.get()
-    });
-    let mut request =
-        web_support::request(serial, &format!("https://{BOUND}/v1/items"), &world.item);
-    edit(&mut request);
-    let answered = JsFuture::from(world.core.run(request.to_string()))
-        .await
-        .unwrap();
-    let text = answered.as_string().unwrap();
-    (serde_json::from_str(&text).unwrap(), text)
-}
-
-fn received() -> Vec<Value> {
-    serde_json::from_str(&web_support::received_json()).unwrap()
-}
 
 #[wasm_bindgen_test]
 async fn every_unbound_host_form_is_refused_before_fetch_is_called() {
@@ -185,68 +128,6 @@ async fn plain_form_values_beside_a_single_value_or_no_secret_are_refused() {
         assert_eq!(result["code"], code, "{result}");
     }
     assert!(received().is_empty());
-}
-
-/// The browser half of the table the native executor answers in
-/// `crates/bma-redteam/tests/browser_parity.rs`.
-#[wasm_bindgen_test]
-async fn the_browser_core_answers_the_shared_table() {
-    for case in parity::cases() {
-        let (inject, value) = case.sealed();
-        let world = world_with(&value, inject, &JsValue::TRUE).await;
-        web_support::set_mode(if case.unknown_encoding() {
-            "unknown_encoding"
-        } else {
-            "ok"
-        });
-        let (result, _) = run(&world, |request| case.edit(request)).await;
-        case.judge(&result, received().len());
-    }
-}
-
-/// An approval that parses, for a call no rule gates: with a store that persists it is judged
-/// (and spent), without one the call is refused before that.
-#[wasm_bindgen_test]
-async fn a_store_that_forgets_takes_no_approval() {
-    let proof = serde_json::json!({
-        "v": 1, "kind": "request", "canonical": "{}", "signatures": [], "quorum": 1
-    });
-    for persistent in [
-        JsValue::FALSE,
-        JsValue::UNDEFINED,
-        JsValue::from_str("true"),
-    ] {
-        let world = world_with(canary().as_bytes(), Injection::Bearer, &persistent).await;
-        web_support::set_mode("ok");
-        let (result, _) = run(&world, |r| r["approval"] = proof.clone()).await;
-        assert_eq!(result["code"], "X_HELPER_APPROVAL_REFUSED", "{result}");
-        assert!(received().is_empty());
-        // A call without an approval runs: it needs no such record.
-        let (result, _) = run(&world, |_| {}).await;
-        assert_eq!(result["code"], Value::Null, "{result}");
-    }
-    let world = world(&canary()).await;
-    web_support::set_mode("ok");
-    let (result, _) = run(&world, |r| r["approval"] = proof.clone()).await;
-    assert_eq!(result["code"], Value::Null, "{result}");
-    // Spent: the same nonce releases nothing again.
-    let (result, _) = run(&world, |r| r["approval"] = proof.clone()).await;
-    assert_eq!(result["code"], "X_HELPER_APPROVAL_REFUSED", "{result}");
-    assert_eq!(received().len(), 1);
-}
-
-#[wasm_bindgen_test]
-async fn a_browser_that_cannot_end_a_call_in_time_sends_none() {
-    let world = world(&canary()).await;
-    web_support::set_mode("ok");
-    web_support::set_timeout_support(false);
-    let (result, _) = run(&world, |_| {}).await;
-    web_support::set_timeout_support(true);
-    assert_ne!(result["status"], "ok", "{result}");
-    assert!(result["code"].is_string(), "{result}");
-    assert!(received().is_empty());
-    let (result, _) = run(&world, |_| {}).await;
-    assert_eq!(result["code"], Value::Null, "{result}");
 }
 
 #[wasm_bindgen_test]
