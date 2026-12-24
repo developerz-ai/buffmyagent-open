@@ -93,7 +93,7 @@ getrandom = "~0.4"
 # tests
 proptest = "~1.12"
 # JSON Schema validation of the protocol examples, offline: no HTTP or file resolution.
-jsonschema = { version = "~0.64", default-features = false }
+jsonschema = { version = "~0.65", default-features = false }
 rcgen = { version = "~0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 
 # The broker's HTTP path and secret handling (104/03-05): the wire types, the TLS stream, the
