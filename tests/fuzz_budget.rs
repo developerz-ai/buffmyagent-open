@@ -105,8 +105,8 @@ fn the_fuzz_workflow_timeout_covers_every_minutes_choice() {
     assert_eq!(budget(&workflow), Ok(()));
 }
 
-/// `Ok` when the report step looks for an open issue by the title it would open one with, and that
-/// title names no day.
+/// `Ok` when the report step looks for an open issue by the title it would open one with, comments
+/// on the one it found, and that title names no day.
 fn one_issue(workflow: &str) -> Result<(), String> {
     let title = workflow
         .lines()
@@ -119,15 +119,22 @@ fn one_issue(workflow: &str) -> Result<(), String> {
     if !workflow.contains(&format!("startswith(\"{title}\")")) {
         return Err(format!("no search for an open issue titled {title}"));
     }
+    if !workflow.contains("gh issue comment \"$existing\"") {
+        return Err("the issue it found gets no comment".into());
+    }
     Ok(())
 }
 
 #[test]
-fn a_planted_title_with_a_date_or_without_a_search_is_found() {
+fn a_planted_report_that_would_open_an_issue_a_night_is_found() {
     let dated = "          title=\"Fuzz failed: $(date -u +%Y-%m-%d)\"\n";
     assert!(one_issue(dated).unwrap_err().contains("each night"));
     let opened_blind = "          title=\"Fuzz failed\"\n";
     assert!(one_issue(opened_blind).unwrap_err().contains("no search"));
+    let unused = format!("{opened_blind}  --jq 'startswith(\"Fuzz failed\")'\n");
+    assert!(one_issue(&unused).unwrap_err().contains("no comment"));
+    let commented = format!("{unused}  gh issue comment \"$existing\" --body b\n");
+    assert_eq!(one_issue(&commented), Ok(()));
 }
 
 #[test]
