@@ -2,6 +2,7 @@
 //! the canonical request, in that fixed order. [`http::prepare_with`](crate::http::prepare_with)
 //! runs the gate after them; a batch step whose policy is `resolved` stops here (slice 19).
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use bma_broker::{Binding, BoundUrl, Refusal};
@@ -67,7 +68,7 @@ where
     binding.check(&url).map_err(|code| fail(code.into()))?;
     // 5b. A sealed form (104/27): a sealed field's placeholder outside its rule refuses the
     // call, a plain one is filled, and the scope and the binding judge the filled request.
-    let (url, headers, body) = match resolved.as_ref().and_then(|r| r.form.as_ref()) {
+    let (url, headers, body, fields) = match resolved.as_ref().and_then(|r| r.form.as_ref()) {
         Some(form) => {
             let filled = crate::form::fill(form, &method, url, http.headers, body).map_err(fail)?;
             let scope = &request.connection.scope;
@@ -78,15 +79,16 @@ where
                 .check(&filled.url)
                 .map_err(|code| fail(code.into()))?;
             crate::wire::no_body_on_safe(&method, &filled.body).map_err(fail)?;
-            (filled.url, filled.headers, filled.body)
+            (filled.url, filled.headers, filled.body, filled.fields)
         }
-        None => (url, http.headers, body),
+        None => (url, http.headers, body, BTreeMap::new()),
     };
     // 6. The canonical request, from what will be sent (the caller's headers after the deny
-    // list, without what the injection or the form's rules write).
+    // list, without what the injection or the form's rules write, and the plain values the form's
+    // call uses, by name).
     let reserved = crate::wire::reserved_headers(resolved.as_ref());
     let (canonical, hash) =
-        crate::wire::canonical_http(request, &method, &url, &headers, &reserved, &body)
+        crate::wire::canonical_http(request, &method, &url, &headers, &reserved, &body, fields)
             .map_err(fail)?;
     Ok(Built {
         method,

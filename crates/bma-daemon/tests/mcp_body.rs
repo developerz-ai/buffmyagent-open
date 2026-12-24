@@ -81,6 +81,7 @@ fn run_gate_as(gate: &LocalGate, kind: &str, method: &str, body: &[u8]) -> Resul
         run: None,
         nonce: request.nonce.clone(),
         exp: request.exp,
+        fields: std::collections::BTreeMap::new(),
     };
     let canonical =
         http_request(&context, method, "https://mcp.example.com/mcp", &[], body).unwrap();

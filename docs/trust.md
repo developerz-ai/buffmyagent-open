@@ -179,7 +179,14 @@ Refused field kinds (card numbers, bank logins, recovery codes, master passwords
 
 An agent may write `{{name}}` in a call. For a plain field it is replaced wherever it stands, before the scope, the binding, the canonical request and the gate judge the call: what a person approves is the request with the plain values in it. For a sealed field, or a one-time code, it is accepted only at the exact position a rule fills, where the rule overwrites it. Anywhere else the call is refused with `X_SECRET_REFERENCE_INVALID`, `meta.field`, `meta.at` and one `meta.allowed` per position that is allowed. The call does not run and the agent's text is in no answer and no log line. A name that is neither is not ours: it is sent as the agent wrote it.
 
-What a rule writes is not in the canonical request, as an injected credential never is. A rule may read plain fields too (a tenant header, a database user), and those come from the connection row. So an approval does not cover them: a compromised app can change such a value between the approval and the call. It cannot change the host, the rule or a sealed value. A form that must hold there seals the field.
+An approval covers every plain field the call uses. The canonical request has a member `fields`, an object of names and values: each plain field that any rule of the item reads (a tenant header, a query, path or body value, a basic user name, the user name and database of a database login, an access key id), and each one a placeholder was filled with. It is the text itself, not a digest, so an approver reads `"fields":{"tenant":"acme"}` in what they sign. If the app changes, drops or adds such a value after the approval, the request is another request and is refused before anything is sent. One function lists them (`bma_exec::form::used_fields`), for the sidecar, the helper and the browser core.
+
+| In `fields` | Not in `fields` |
+|---|---|
+| Every plain field a rule reads, whatever the rule writes | A plain field nothing reads: it is not sent |
+| Every plain field an agent's `{{name}}` was filled with, wherever it stood | A sealed field: not its value, its length or its name. Which fields are sealed and where they go is the item's own, and the app cannot change it |
+
+A call that uses no plain field has no `fields` member, and its canonical text and hash are what they were. The rules of the member (1 to 20 names, `[a-z][a-z0-9_]{0,31}`, text of at most 4096 bytes) and its known answers are `vectors/canonical-fields.json`. A task approval covers a kind of call and not one request, so it covers these values no more than it covers a path or a body.
 
 Responses are scanned for every sealed field of the item, in the forms listed above, for each line of 16 bytes or more of a multi-line field, for every value a rule rendered from a sealed field, for the `user:password` pair of basic authentication, and for the previous, current and next one-time code. The seed and the code never reach the agent.
 

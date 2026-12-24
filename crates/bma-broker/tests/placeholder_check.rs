@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeSet;
+
 use bma_broker::inject_plan::{Fields, InjectPlan, InjectRule, RequestBody, RequestParts};
 use bma_broker::placeholder::{check_placeholders, fill_agent_placeholders};
 use bma_broker::{BoundUrl, Refusal, SecretBytes};
@@ -181,7 +183,8 @@ fn an_agent_field_is_filled_anywhere_encoded_for_its_place() {
         )),
     );
     check(&p).unwrap();
-    fill_agent_placeholders(&mut p, &fields());
+    let filled = fill_agent_placeholders(&mut p, &fields());
+    assert_eq!(filled, BTreeSet::from(["username".to_owned()]));
     assert_eq!(
         p.target().as_str(),
         "/users/ro%20bot%2F%26x?who=ro%20bot%2F%26x&ro%20bot%2F%26x"
@@ -206,6 +209,6 @@ fn unknown_names_and_malformed_braces_are_left_alone() {
     let text = "{{other}} {{password {{ password }} {password} {{pass-word}}";
     let mut p = parts("https://api.example.com/", &[("x-note", text)], None);
     check(&p).unwrap();
-    fill_agent_placeholders(&mut p, &fields());
+    assert!(fill_agent_placeholders(&mut p, &fields()).is_empty());
     assert_eq!(p.headers()[0].1.as_str(), text);
 }

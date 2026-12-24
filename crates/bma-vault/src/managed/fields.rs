@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use bma_canon::Json;
+pub use bma_canon::{MAX_FIELD_NAME, MAX_FIELDS, is_field_name};
 use bma_types::Code;
 
 use super::field_type::FieldType;
@@ -28,10 +29,6 @@ use super::names::segment;
 use crate::b64;
 use crate::plain::SecretValue;
 
-/// The most fields of one form.
-pub const MAX_FIELDS: usize = 20;
-/// The longest field name, in bytes.
-pub const MAX_FIELD_NAME: usize = 32;
 /// The longest label, in characters.
 pub const MAX_LABEL_CHARS: usize = 80;
 
@@ -55,15 +52,6 @@ impl FormField {
         }
         forced_by_name(&self.name, &self.label).then_some(Forced::Name)
     }
-}
-
-/// A form field's name: `[a-z][a-z0-9_]{0,31}`.
-#[must_use]
-pub fn is_field_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    bytes.next().is_some_and(|first| first.is_ascii_lowercase())
-        && name.len() <= MAX_FIELD_NAME
-        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// The sealed fields of one item with its form and rules. Holds secrets: each value is zeroized

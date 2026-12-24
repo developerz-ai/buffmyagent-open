@@ -19,6 +19,7 @@
 //!
 //! [`gate_effect`]: crate::presign_message::gate_effect
 
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use bma_broker::sigv4_presign::{
@@ -188,7 +189,8 @@ async fn sign(exec: &Executor, request: &ExecRequest) -> Result<ExecResult, Refu
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect();
-    let context = check::context(request).map_err(bare)?;
+    // Keys from a sealed form are refused above: no plain value is used.
+    let context = check::context(request, BTreeMap::new()).map_err(bare)?;
     let canon = |fault: bma_canon::Fault| {
         bare(Refusal::from(Code::CanonicalInvalid).with_cause(fault.field()))
     };

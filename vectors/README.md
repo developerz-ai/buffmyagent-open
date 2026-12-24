@@ -10,6 +10,17 @@ The file is generated elsewhere and copied here unchanged. `canonical-request.sh
 | `bin/vectors --check` runs in the gate | A hand edit or a stale hash fails `bin/check` |
 | A new copy comes through `bin/vectors <checkout>` | It writes the file and the hash together |
 
+## The plain values of a request
+
+`canonical-fields.json` is this repository's own: the `fields` member of a canonical request (plan 104 slice 27), the plain connection values a call uses. An approver reads them there, and the approval covers them.
+
+| Rule | Why |
+|---|---|
+| `fields` is the one key that may be absent. A call that uses no plain value has no member, never an empty one | Every request in `canonical-request.json` keeps its text and its hash |
+| 1 to 20 names, each `[a-z][a-z0-9_]{0,31}`, each value text of at most 4096 bytes of UTF-8, with no lone surrogate. Checked after `exp` and before `url`, and the refusal names `fields` | One spelling, and the names are the names of a form's fields |
+| `rejects` gives each request as text (`request_json`) | A JSON reader would drop a repeated name or repair a lone surrogate |
+| Written by `cargo test -p bma-canon --test fields_vectors -- --ignored`, pinned with `bin/vectors --pin-fields`, copied by hash into the application repository. A published vector never changes: a new rule adds names | The application's implementation runs the same file |
+
 ## Vault vectors
 
 `vault-v1.json` is this repository's own: the known answers of the private vault format, version 1 (`crates/bma-vault`). It is written by `cargo test -p bma-vault --test vectors -- --ignored`, pinned by `vault-v1.sha256` with `bin/vectors --pin-vault vault-v1`, and copied by hash into the application repository, where the browser and the server run it.

@@ -11,26 +11,24 @@
 //!    a one-time code) anywhere but the exact position a rule fills refuses the call
 //!    (`X_SECRET_REFERENCE_INVALID`, with the allowed positions and never the agent's text), and
 //!    a `{{name}}` of a plain field is replaced wherever it stands. The scope, the binding, the
-//!    canonical request and the gate then judge the filled request: what is approved is what is
-//!    sent, apart from what the rules write.
-//! 3. The rules themselves run in the broker, on every hop, after the binding admitted that hop
+//!    canonical request and the gate then judge the filled request.
+//! 3. [`used_fields`]: every plain field a rule reads or a placeholder was filled with goes into
+//!    the canonical request by name and value, so an approval covers what the rules will write.
+//!    A sealed field is never among them.
+//! 4. The rules themselves run in the broker, on every hop, after the binding admitted that hop
 //!    (`bma_broker::InjectPlan`, `Call::plan`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bma_broker::inject_plan::{RequestBody, RequestParts};
 use bma_broker::placeholder::{check_placeholders, fill_agent_placeholders};
 use bma_broker::{BoundUrl, Refusal};
+use bma_canon::{MAX_FIELD_VALUE, MAX_FIELDS};
 use bma_resolve::{Resolved, ResolvedForm};
 use bma_types::Code;
 use bytes::Bytes;
 use http::Method;
 use zeroize::Zeroizing;
-
-/// The most plain values a connection row may carry: the most fields of a form.
-pub const MAX_PLAIN_FIELDS: usize = 20;
-/// The longest plain value, in bytes.
-pub const MAX_PLAIN_VALUE: usize = 4096;
 
 /// Judges the connection row's plain values against what was resolved: added to a sealed form
 /// ([`admit_plain`]), and refused beside anything else, which has no field to hold them.
@@ -63,7 +61,7 @@ pub fn admit_plain(
     form: &mut ResolvedForm,
     plain: &BTreeMap<String, String>,
 ) -> Result<(), Refusal> {
-    if plain.len() > MAX_PLAIN_FIELDS || plain.values().any(|v| v.len() > MAX_PLAIN_VALUE) {
+    if plain.len() > MAX_FIELDS || plain.values().any(|v| v.len() > MAX_FIELD_VALUE) {
         return Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("connection.fields"));
     }
     for (name, value) in plain {
@@ -88,6 +86,34 @@ pub struct Filled {
     pub headers: Vec<(String, String)>,
     /// The body.
     pub body: Bytes,
+    /// The plain fields the call uses ([`used_fields`]), for its canonical request.
+    pub fields: BTreeMap<String, String>,
+}
+
+/// The plain fields a call through `form` uses, by name: every one a rule reads and every one in
+/// `filled` (the placeholders that were replaced). This is the canonical request's `fields`, for
+/// every kind and every executor. A plain field that is not here reaches nothing: the rules read
+/// no other, and a placeholder of it was not in the request.
+///
+/// # Errors
+///
+/// `X_SECRET_FORMAT_UNSUPPORTED` for a rule whose template does not parse.
+pub fn used_fields(
+    form: &ResolvedForm,
+    filled: BTreeSet<String>,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let mut names = filled;
+    for rule in &form.rules {
+        names.extend(rule.reads()?);
+    }
+    // A sealed field and a one-time-code variable have no plain value: they drop out here.
+    Ok(names
+        .into_iter()
+        .filter_map(|name| {
+            let value = form.fields.agent(&name)?.to_owned();
+            Some((name, value))
+        })
+        .collect())
 }
 
 /// Checks the placeholders of a request to `url` and fills the plain ones. A request without a
@@ -116,8 +142,16 @@ pub fn fill(
     });
     let mut parts = RequestParts::new(method.clone(), &url, headers.clone(), sent);
     check_placeholders(&parts, &form.rules, &form.fields)?;
-    if !fill_agent_placeholders(&mut parts, &form.fields) {
-        return Ok(Filled { url, headers, body });
+    let filled = fill_agent_placeholders(&mut parts, &form.fields);
+    let untouched = filled.is_empty();
+    let fields = used_fields(form, filled)?;
+    if untouched {
+        return Ok(Filled {
+            url,
+            headers,
+            body,
+            fields,
+        });
     }
     let filled = format!("https://{}{}", url.authority(), parts.target().as_str());
     let url = BoundUrl::parse(&filled)?;
@@ -130,7 +164,12 @@ pub fn fill(
         Some(written) => Bytes::copy_from_slice(&written.bytes),
         None => body,
     };
-    Ok(Filled { url, headers, body })
+    Ok(Filled {
+        url,
+        headers,
+        body,
+        fields,
+    })
 }
 
 #[cfg(test)]
@@ -171,7 +210,7 @@ mod tests {
             let refused = admit_plain(&mut form(), &row(name)).unwrap_err();
             assert_eq!(refused.code, Code::SecretBindingMismatch, "{name}");
         }
-        let long = BTreeMap::from([("account".to_owned(), "x".repeat(MAX_PLAIN_VALUE + 1))]);
+        let long = BTreeMap::from([("account".to_owned(), "x".repeat(MAX_FIELD_VALUE + 1))]);
         let refused = admit_plain(&mut form(), &long).unwrap_err();
         assert_eq!(refused.code, Code::BrokerRequestInvalid);
     }

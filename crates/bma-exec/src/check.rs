@@ -1,6 +1,8 @@
 //! Step 1 after the strict parse: the shapes serde cannot say, the expiry, the parts other
 //! slices own, then the replay record. And the canonical request's context, from the message.
 
+use std::collections::BTreeMap;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::Refusal;
@@ -79,7 +81,7 @@ pub(crate) fn validate(exec: &Executor, request: &ExecRequest) -> Result<(), Ref
     validate_shape(request, exec.now())?;
     crate::capability::admit(exec.parts.broker.profile.capabilities(), request)?;
     crate::egress::admit(exec, request)?;
-    context(request)?;
+    context(request, BTreeMap::new())?;
     Ok(())
 }
 
@@ -123,12 +125,16 @@ pub fn validate_shape(request: &ExecRequest, now: u64) -> Result<(), Refusal> {
 }
 
 /// The canonical request's context: who asks, for which project, until when. The actor is the
-/// agent when there is one, else the person.
+/// agent when there is one, else the person. `fields` are the plain values the call uses
+/// (`form::used_fields`), empty for a call through no sealed form.
 ///
 /// # Errors
 ///
 /// `X_BROKER_REQUEST_INVALID`, cause `actor`.
-pub fn context(request: &ExecRequest) -> Result<RequestContext, Refusal> {
+pub fn context(
+    request: &ExecRequest,
+    fields: BTreeMap<String, String>,
+) -> Result<RequestContext, Refusal> {
     let actor = &request.actor;
     let who = match (&actor.agent, &actor.person, actor.token_kind) {
         (Some(agent), _, _) if is_uuid(agent) => format!("agent:{agent}"),
@@ -150,6 +156,7 @@ pub fn context(request: &ExecRequest) -> Result<RequestContext, Refusal> {
         run,
         nonce: request.nonce.clone(),
         exp: request.exp,
+        fields,
     })
 }
 

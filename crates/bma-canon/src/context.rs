@@ -1,5 +1,7 @@
 //! What a builder takes besides the request itself: who asks, for which project, until when.
 
+use std::collections::BTreeMap;
+
 use crate::fault::Fault;
 use crate::parts::Sha256Hex;
 use crate::request::CanonicalRequest;
@@ -21,6 +23,9 @@ pub struct RequestContext {
     pub nonce: String,
     /// Unix seconds after which the approval is void.
     pub exp: u64,
+    /// The plain values of the connection the call uses, by name; empty for a call that uses
+    /// none. The caller of a builder says which: the builders cannot tell.
+    pub fields: BTreeMap<String, String>,
 }
 
 impl RequestContext {
@@ -45,6 +50,7 @@ impl RequestContext {
             run: self.run.clone(),
             nonce: self.nonce.clone(),
             exp: self.exp,
+            fields: self.fields.clone(),
         };
         request.validate()?;
         Ok(request)

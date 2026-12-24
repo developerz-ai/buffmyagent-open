@@ -4,7 +4,7 @@
 use bma_approval::ApprovalProof;
 use bma_approval::approvers::{Format, Signature};
 use bma_approval::proof::ProofKind;
-use bma_canon::RequestContext;
+use bma_canon::{CanonicalRequest, RequestContext};
 use bma_managed::Sealed;
 use bma_managed::testing::Approver;
 use bma_vault::managed::{DkId, ManagedAddress};
@@ -114,13 +114,12 @@ pub fn sealed_of(answer: &Value) -> Sealed {
     }
 }
 
-/// The `approval` of an `http` exec `request` (as the builders above make it: no headers), a
-/// request proof signed by `approver` with its public key beside it, as the sidecar takes one.
+/// The canonical request's context of an exec `request`, as the app builds it. `covered` names
+/// the plain values of its connection row (`connection.fields`) that the call uses.
 #[must_use]
-pub fn request_proof(approver: &Approver, request: &Value) -> Value {
-    use base64::Engine;
+pub fn context_of(request: &Value, covered: &[&str]) -> RequestContext {
     let text = |value: &Value| value.as_str().unwrap().to_owned();
-    let context = RequestContext {
+    RequestContext {
         org: text(&request["org"]),
         project: text(&request["project"]["id"]),
         connection: text(&request["connection"]["id"]),
@@ -128,7 +127,30 @@ pub fn request_proof(approver: &Approver, request: &Value) -> Value {
         run: None,
         nonce: text(&request["nonce"]),
         exp: request["exp"].as_u64().unwrap(),
-    };
+        fields: covered
+            .iter()
+            .map(|name| {
+                (
+                    (*name).to_owned(),
+                    text(&request["connection"]["fields"][*name]),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// The `approval` of an `http` exec `request` (as the builders above make it: no headers), a
+/// request proof signed by `approver` with its public key beside it, as the sidecar takes one.
+#[must_use]
+pub fn request_proof(approver: &Approver, request: &Value) -> Value {
+    request_proof_with(approver, request, &[])
+}
+
+/// [`request_proof`] of a call through a sealed form that uses the `covered` plain values.
+#[must_use]
+pub fn request_proof_with(approver: &Approver, request: &Value, covered: &[&str]) -> Value {
+    use base64::Engine;
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
     let body = request["request"]["body_b64"]
         .as_str()
         .map_or_else(Vec::new, |body| {
@@ -138,7 +160,14 @@ pub fn request_proof(approver: &Approver, request: &Value) -> Value {
         });
     let method = text(&request["request"]["method"]);
     let url = text(&request["request"]["url"]);
+    let context = context_of(request, covered);
     let canonical = bma_canon::http_request(&context, &method, &url, &[], &body).unwrap();
+    proof_of(approver, &canonical)
+}
+
+/// The `approval` that releases `canonical`, signed by `approver`.
+#[must_use]
+pub fn proof_of(approver: &Approver, canonical: &CanonicalRequest) -> Value {
     let bytes = canonical.canonical_bytes().unwrap();
     let proof = ApprovalProof {
         v: 1,

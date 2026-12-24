@@ -2,6 +2,7 @@
 //! bound place, the canonical request and its hash. `prepare` runs the gate after it; a batch
 //! step whose policy is `resolved` stops here and answers its facts (slice 19).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use bma_broker::{Mode, Refusal};
@@ -15,7 +16,7 @@ use super::target::{self, Place};
 use super::{Classified, params, rows};
 use crate::executor::{Executor, elapsed_ms};
 use crate::message::{ExecRequest, SqlRequest};
-use crate::{check, secret};
+use crate::{check, form, secret};
 
 /// A call built up to its request hash.
 pub(crate) struct Built {
@@ -100,7 +101,13 @@ pub(crate) async fn build(
     let invalid = |fault: bma_canon::Fault| {
         fail(Refusal::from(Code::CanonicalInvalid).with_cause(fault.field()))
     };
-    let context = check::context(request).map_err(fail)?;
+    // The user name and the database of a sealed form's login are the row's plain values: the
+    // approval covers them (no placeholder is filled in a statement).
+    let fields = match &resolved.form {
+        Some(form) => form::used_fields(form, BTreeSet::new()).map_err(fail)?,
+        None => BTreeMap::new(),
+    };
+    let context = check::context(request, fields).map_err(fail)?;
     let canonical = bma_canon::sql_request(
         &context,
         &place.canonical_url(sql.dialect),

@@ -54,6 +54,8 @@ fn one_field_changed() -> impl Strategy<Value = CanonicalRequest> {
         }),
         "[A-Za-z0-9_-]{21}[AQgw]".prop_map(|nonce| CanonicalRequest { nonce, ..base() }),
         (1u64..=9_007_199_254_740_991).prop_map(|exp| CanonicalRequest { exp, ..base() }),
+        prop::collection::btree_map("[a-z][a-z0-9_]{0,31}", any::<String>(), 1..=20)
+            .prop_map(|fields| CanonicalRequest { fields, ..base() }),
     ]
 }
 

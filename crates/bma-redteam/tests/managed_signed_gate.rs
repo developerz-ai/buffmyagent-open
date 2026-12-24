@@ -15,7 +15,6 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use bma_canon::RequestContext;
 use bma_redteam::canary::{assert_absent, canary};
 use bma_redteam::key_store::pointer;
 use bma_redteam::testing::*;
@@ -69,27 +68,10 @@ mod managed_signed_gate {
 
     /// A request proof over the SQL canonical form of `call`, signed by `approver`.
     fn sql_proof(approver: &Approver, call: &Value) -> Value {
-        let text = |value: &Value| value.as_str().unwrap().to_owned();
-        let context = RequestContext {
-            org: text(&call["org"]),
-            project: text(&call["project"]["id"]),
-            connection: text(&call["connection"]["id"]),
-            actor: format!("agent:{}", text(&call["actor"]["agent"])),
-            run: None,
-            nonce: text(&call["nonce"]),
-            exp: call["exp"].as_u64().unwrap(),
-        };
         let url = format!("postgres://{DB_HOST}:5432/app");
-        let canonical =
-            bma_canon::sql_request(&context, &url, &text(&call["request"]["sql"]), &[]).unwrap();
-        let bytes = canonical.canonical_bytes().unwrap();
-        json!({
-            "v": 1, "kind": "request", "quorum": 1,
-            "canonical": String::from_utf8(bytes.clone()).unwrap(), "statement": null,
-            "signatures": [{ "fmt": "p256", "user": "person-1", "key": approver.key_sha256(),
-                "sig": b64(&approver.sign(&bytes)) }],
-            "keys": [b64(&approver.spki)],
-        })
+        let sql = call["request"]["sql"].as_str().unwrap();
+        let canonical = bma_canon::sql_request(&context_of(call, &[]), &url, sql, &[]).unwrap();
+        proof_of(approver, &canonical)
     }
 
     async fn refused(on: &Sidecar, call: &Value) -> (String, String) {

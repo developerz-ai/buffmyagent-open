@@ -74,6 +74,8 @@ pub enum Approval {
     ConsentOnly,
     Listed,
     Stranger,
+    /// A proof by the listed key for the same call with another plain value (`fields`).
+    Swapped,
 }
 
 /// The helper: a trust directory with the approver pinned and the rules of `classes`.
@@ -134,7 +136,11 @@ fn request(n: usize, shape: &Shape, approval: Approval) -> bma_exec::ExecRequest
     bma_exec::parse(&serde_json::to_vec(&call).unwrap()).unwrap()
 }
 
-fn canonical(request: &bma_exec::ExecRequest, shape: &Shape) -> CanonicalRequest {
+fn canonical(
+    request: &bma_exec::ExecRequest,
+    shape: &Shape,
+    tenant: Option<&str>,
+) -> CanonicalRequest {
     let context = RequestContext {
         org: ORG.into(),
         project: PROJECT.into(),
@@ -143,6 +149,10 @@ fn canonical(request: &bma_exec::ExecRequest, shape: &Shape) -> CanonicalRequest
         run: None,
         nonce: request.nonce.clone(),
         exp: request.exp,
+        fields: tenant
+            .map(|tenant| ("tenant".to_owned(), tenant.to_owned()))
+            .into_iter()
+            .collect(),
     };
     match shape.kind {
         "sql" => bma_canon::sql_request(
@@ -219,18 +229,20 @@ impl Gates {
     /// What the helper and the sidecar decide on probe `n`: `shape`, approved as `mode` says.
     pub fn decide(&self, n: usize, shape: &Shape, mode: Approval) -> (Decision, Decision) {
         let request = request(n, shape, mode);
-        let canonical = canonical(&request, shape);
+        let swapped = matches!(mode, Approval::Swapped);
+        let sent = canonical(&request, shape, swapped.then_some("tenant-b"));
+        let approved = canonical(&request, shape, swapped.then_some("tenant-a"));
         let tags: Vec<String> = shape.tags.iter().map(|t| (*t).to_owned()).collect();
         let signer = match mode {
-            Approval::Listed => Some(&self.approver),
+            Approval::Listed | Approval::Swapped => Some(&self.approver),
             Approval::Stranger => Some(&self.stranger),
             _ => None,
         };
-        let (theirs, ours) = signer.map(|by| proofs(by, &canonical)).unzip();
+        let (theirs, ours) = signer.map(|by| proofs(by, &approved)).unzip();
         let body = (shape.kind == "mcp_http").then_some(TOOL_CALL);
         let input = |approval, signed| GateInput {
             request: &request,
-            canonical: &canonical,
+            canonical: &sent,
             tags: &tags,
             consent: &request.consent,
             approval,

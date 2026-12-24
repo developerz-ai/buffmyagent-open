@@ -3,6 +3,7 @@
 //! canonical request. Shared by the native executor and the WebAssembly core (104/23), so both
 //! read a message and hash a call the same way.
 
+use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use base64::Engine;
@@ -159,7 +160,8 @@ pub fn reserved_headers(resolved: Option<&Resolved>) -> Vec<String> {
 }
 
 /// Step 6: the canonical request of an `http` call and its hex hash, from what will be sent:
-/// the caller's headers after the deny list, without the `reserved` ones the secret writes.
+/// the caller's headers after the deny list, without the `reserved` ones the secret writes, and
+/// the plain values of a sealed form the call uses (`fields`).
 ///
 /// # Errors
 ///
@@ -172,6 +174,7 @@ pub fn canonical_http(
     headers: &[(String, String)],
     reserved: &[String],
     body: &[u8],
+    fields: BTreeMap<String, String>,
 ) -> Result<(CanonicalRequest, String), Refusal> {
     let reserved: Vec<&str> = reserved.iter().map(String::as_str).collect();
     let (kept, _) = filter_request(headers, &reserved)?;
@@ -179,7 +182,7 @@ pub fn canonical_http(
         .iter()
         .filter_map(|(name, value)| Some((name.as_str(), value.to_str().ok()?)))
         .collect();
-    let context = crate::check::context(request)?;
+    let context = crate::check::context(request, fields)?;
     let invalid =
         |fault: bma_canon::Fault| Refusal::from(Code::CanonicalInvalid).with_cause(fault.field());
     let canonical = bma_canon::http_request(&context, method.as_str(), url.as_str(), &pairs, body)

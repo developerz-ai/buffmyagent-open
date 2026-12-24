@@ -15,6 +15,8 @@
 //! text then written to the server (`Rpc::request` adds only the id), so the tool the gate reads
 //! is the tool the server is asked to run.
 
+use std::collections::BTreeMap;
+
 use bma_broker::{Refusal, Scope};
 use bma_canon::{CanonicalRequest, RequestContext, mcp_request, parse_json_text};
 use bma_exec::check::{is_nonce, is_uuid};
@@ -61,6 +63,8 @@ fn context(org: OrgId, call: &CallBody) -> Result<RequestContext, Refusal> {
         run,
         nonce: call.nonce.clone(),
         exp: call.exp,
+        // A stdio server's variables are single sealed values: no form, no plain value.
+        fields: BTreeMap::new(),
     })
 }
 

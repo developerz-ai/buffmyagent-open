@@ -14,6 +14,7 @@
 //! | hops: binding, scope, header rules, injection, redirects | `bma_broker::transport::drive` over [`FetchTransport`] |
 //! | caps and redaction of the body | `bma_broker::Pipe` |
 
+use std::collections::BTreeMap;
 use std::time::{Duration, UNIX_EPOCH};
 
 use base64::Engine;
@@ -112,20 +113,21 @@ async fn http(core: &Inner, request: &mut ExecRequest, now_ms: u64) -> Result<Ex
     };
     binding.check(&url).map_err(bare)?;
     let headers = std::mem::take(&mut parsed.headers);
-    let (url, headers, body) = match resolved.as_ref().and_then(|r| r.form.as_ref()) {
+    let (url, headers, body, fields) = match resolved.as_ref().and_then(|r| r.form.as_ref()) {
         Some(form) => {
             let filled = bma_exec::form::fill(form, &method, url, headers, body).map_err(bare)?;
             let scope = &request.connection.scope;
             scope.check(&method, &filled.url).map_err(bare)?;
             binding.check(&filled.url).map_err(bare)?;
             wire::no_body_on_safe(&method, &filled.body).map_err(bare)?;
-            (filled.url, filled.headers, filled.body)
+            (filled.url, filled.headers, filled.body, filled.fields)
         }
-        None => (url, headers, body),
+        None => (url, headers, body, BTreeMap::new()),
     };
     let reserved = wire::reserved_headers(resolved.as_ref());
     let (canonical, hash) =
-        wire::canonical_http(request, &method, &url, &headers, &reserved, &body).map_err(bare)?;
+        wire::canonical_http(request, &method, &url, &headers, &reserved, &body, fields)
+            .map_err(bare)?;
     let with_hash = |refusal: Refusal| (refusal, Some(hash.clone()));
     let tags = resolved.as_ref().map_or(&[][..], |r| r.tags.as_slice());
     let gated = Gated {
