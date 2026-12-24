@@ -81,10 +81,12 @@ async fn a_spawn_that_fails_after_the_trampoline_started_leaves_nothing_running(
         .with_records(Records::new(&file.join("runs")))
         .spawn("orphaned", sh(dir.path(), "w", &script));
     assert!(refused.is_err());
-    // If the program got to start, it is gone again; nothing of it is left.
+    // If the program got to start, it is gone again; nothing of it is left. One stopped between
+    // opening the marker and writing it left it empty: the scan below looks for that one too.
     tokio::time::sleep(Duration::from_millis(300)).await;
-    if let Ok(text) = std::fs::read_to_string(&marker) {
-        let pid: i32 = text.trim().parse().unwrap();
+    let started = std::fs::read_to_string(&marker).unwrap_or_default();
+    if !started.is_empty() {
+        let pid: i32 = started.trim().parse().unwrap();
         assert!(
             until(Duration::from_secs(5), || !running(pid)).await,
             "the program runs with no handle"

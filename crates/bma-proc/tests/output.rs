@@ -167,8 +167,8 @@ async fn a_complete_line_is_not_held_back_waiting_for_more_output() {
         panic!("a line expected: {first:?}");
     };
     assert_eq!((&bytes[..], cut), (&b"ping"[..], false));
-    // Dropping a live run kills it.
-    drop(child);
+    // Waited for: a drop kills on a thread of its own, which this process would not outlive.
+    assert_eq!(child.stop(bma_proc::StopMode::Kill).await.survivors, 0);
 }
 
 /// A multi-line secret printed a line at a time is still scrubbed whole: the hold spans newlines.
