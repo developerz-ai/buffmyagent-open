@@ -51,22 +51,16 @@ pub fn nonce16() -> Result<[u8; 16], Code> {
     Ok(nonce)
 }
 
-/// Reads a `token-mint` answer.
+/// Reads a `token-mint` answer. What a token and its life may be is [`Minted`]'s own rule.
 ///
 /// # Errors
 ///
-/// `X_HELPER_ENROLMENT_INVALID` for anything but a `bmh_` token of printable ASCII.
+/// `X_HELPER_ENROLMENT_INVALID` for anything else.
 pub fn read_minted(body: &[u8]) -> Result<(Token, u64), Code> {
     let minted: Minted = serde_json::from_slice(body).map_err(|_| Code::HelperEnrolmentInvalid)?;
-    let ok = minted.token.starts_with("bmh_")
-        && minted.token.len() <= 256
-        && minted.token.bytes().all(|b| b.is_ascii_graphic());
-    if !ok || minted.expires_in == 0 {
-        return Err(Code::HelperEnrolmentInvalid);
-    }
     Ok((
         Token::new(minted.token.as_str().to_owned()),
-        minted.expires_in.min(MAX_LIFE),
+        minted.expires_in.get().min(MAX_LIFE),
     ))
 }
 

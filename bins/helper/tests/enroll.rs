@@ -19,6 +19,7 @@ use bma_approval::sig::key_id;
 use bma_approval::webauthn::challenge;
 use bma_pairing::enrol::{CONFIRM_PATH, DENY_PATH, POLL_PATH, START_PATH, TOKEN_PATH};
 use bma_pairing::phrase::{PairingInput, approver_keys_sha256, digested_bytes};
+use bma_pairing::wire::REFUSALS;
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature as Ecdsa, SigningKey};
 use p256::pkcs8::EncodePublicKey;
@@ -221,12 +222,11 @@ async fn an_enrolment_is_minted_confirmed_and_kept() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_mint_or_confirm_leaves_nothing_here() {
     let refused = |code: &str| answer(403, &json!({ "code": code }));
-    for (path, code) in [
-        (TOKEN_PATH, "X_HELPER_REVOKED"),
-        (CONFIRM_PATH, "X_HELPER_ENROLMENT_EXPIRED"),
-        (TOKEN_PATH, "X_RATE_LIMITED"),
-        (CONFIRM_PATH, "X_RATE_LIMITED"),
-    ] {
+    let steps = [TOKEN_PATH, CONFIRM_PATH];
+    for (path, code) in steps
+        .iter()
+        .flat_map(|path| REFUSALS.map(|code| (*path, code.as_str())))
+    {
         let cloud = Cloud::start(vec![(path, refused(code))]).await;
         let (status, said) = cloud.enroll_with_code().await;
         assert_ne!(status, Some(0), "{path}: {said}");
@@ -240,17 +240,25 @@ async fn a_refused_mint_or_confirm_leaves_nothing_here() {
     }
 }
 
+// The waits between polls are tested on a paused clock beside the loop (`bma-cli`,
+// `cmd/enroll/polling.rs`): this enrolment ends before the first of them.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_poll_the_app_rate_limits_is_asked_again() {
+async fn a_rate_limited_poll_is_no_refusal_and_the_enrolment_ends_when_its_time_does() {
+    let started = json!({
+        "enrolment_id": ENROLMENT, "user_code": "ABCD2345", "verification_uri": "",
+        "expires_in": 5, "interval": 1,
+    });
     let limited = answer(429, &json!({ "code": "X_RATE_LIMITED" }));
-    let cloud = Cloud::start(vec![(POLL_PATH, limited)]).await;
+    let cloud = Cloud::start(vec![
+        (START_PATH, answer(200, &started)),
+        (POLL_PATH, limited),
+    ])
+    .await;
     let (status, said) = cloud.enroll_with_code().await;
-    assert_eq!(status, Some(0), "{said}");
-    assert_eq!(
-        cloud.calls(),
-        [START_PATH, POLL_PATH, POLL_PATH, TOKEN_PATH, CONFIRM_PATH]
-    );
-    assert_eq!(cloud.enrolled(), (true, true));
+    assert_ne!(status, Some(0), "{said}");
+    assert!(said.contains("X_HELPER_ENROLMENT_EXPIRED"), "{said}");
+    assert_eq!(cloud.calls(), [START_PATH, POLL_PATH]);
+    assert_eq!(cloud.enrolled(), (false, false));
 }
 
 #[tokio::test(flavor = "multi_thread")]

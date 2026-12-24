@@ -10,8 +10,8 @@
           "type": "integer"
         },
         "token": {
-          "description": "`bmh_` and printable ASCII, at most 256 characters.",
-          "pattern": "^bmh_[!-~]{0,252}$",
+          "description": "`bmh_` and 1 to 252 characters of printable ASCII, no space.",
+          "pattern": "^bmh_[!-~]{1,252}$",
           "type": "string"
         }
       },

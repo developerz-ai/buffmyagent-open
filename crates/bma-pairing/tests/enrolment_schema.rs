@@ -234,6 +234,35 @@ fn a_minted_token_is_read_exactly_as_published() {
 }
 
 #[test]
+fn a_minted_token_and_its_life_are_held_to_the_published_bounds() {
+    let published = published(Some(TOKEN_PATH));
+    let long = |characters: usize| format!("bmh_{}", "x".repeat(characters - 4));
+    let tokens = [
+        ("the shortest", "bmh_x".to_owned(), true),
+        ("the first and last printable", "bmh_!~".to_owned(), true),
+        ("256 characters", long(256), true),
+        ("257 characters", long(257), false),
+        ("nothing after the prefix", "bmh_".to_owned(), false),
+        ("empty", String::new(), false),
+        ("another prefix", "bmx_abc".to_owned(), false),
+        ("the prefix in capitals", "BMH_abc".to_owned(), false),
+        ("the prefix further in", " bmh_abc".to_owned(), false),
+        ("a space", "bmh_a b".to_owned(), false),
+        ("a line break at the end", "bmh_abc\n".to_owned(), false),
+        ("a control character", "bmh_a\u{7f}".to_owned(), false),
+        ("a non-ASCII letter", "bmh_é".to_owned(), false),
+    ]
+    .map(|(what, token, ok)| (what, json!({ "token": token, "expires_in": 3600 }), ok));
+    let lives = [("no life", 0_u64, false), ("a second", 1, true)]
+        .map(|(what, life, ok)| (what, json!({ "token": "bmh_x", "expires_in": life }), ok));
+    for (what, answer, ok) in tokens.into_iter().chain(lives) {
+        assert_eq!(published.is_valid(&answer), ok, "the schema: {what}");
+        let read = serde_json::from_value::<Minted>(answer).is_ok();
+        assert_eq!(read, ok, "the reader: {what}");
+    }
+}
+
+#[test]
 fn a_refusal_carries_a_code_the_helper_knows_from_these_routes() {
     let published = published(None);
     for code in Code::ALL {

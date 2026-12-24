@@ -10,14 +10,14 @@
 //! | 8 | check the answer, print the four words, ask `[y/N]` (or compare `--assume-phrase`) |
 //! | 9 | on yes: write the keys and files, mint the first token, `enrol-confirm`; on no: `enrol-deny` |
 
-use std::time::Duration;
+mod polling;
 
 use bma_daemon::exec::SystemClock;
 use bma_daemon::install::{NewEnrolment, install};
 use bma_daemon::keystore::{KeyMaterial, open_for_new};
 use bma_daemon::rest::Rest;
 use bma_daemon::tokens::{Mint, RestMint, nonce16};
-use bma_pairing::enrol::{self, Approved, Checked, Enrolment, Machine, Polled, Started};
+use bma_pairing::enrol::{self, Checked, Enrolment, Machine, Started};
 use bma_pairing::files::EnrolmentRecord;
 use bma_pairing::wire::REFUSALS;
 use bma_pairing::{Answer, accept};
@@ -84,29 +84,6 @@ async fn post<T: serde::de::DeserializeOwned>(rest: &Rest, call: &enrol::Call) -
     serde_json::from_slice(&body).map_err(|_| Code::HelperEnrolmentInvalid)
 }
 
-/// The longest wait between two polls.
-const SLOWEST_POLL: Duration = Duration::from_secs(30);
-/// What a poll the app rate limited adds to the wait, as RFC 8628's `slow_down` does.
-const SLOW_DOWN: Duration = Duration::from_secs(5);
-
-async fn poll(rest: &Rest, enrolment: &Enrolment<'_>, started: &Started) -> Result<Approved, Code> {
-    let mut interval = Duration::from_secs(started.interval.max(1)).min(SLOWEST_POLL);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(started.expires_in.min(3600));
-    loop {
-        let call = enrolment.poll(SystemClock.now(), &nonce16()?);
-        match post::<Polled>(rest, &call).await {
-            Ok(Polled::Approved(approved)) => return Ok(*approved),
-            Ok(Polled::Pending) => {}
-            Err(Code::RateLimited) => interval = (interval + SLOW_DOWN).min(SLOWEST_POLL),
-            Err(code) => return Err(code),
-        }
-        if tokio::time::Instant::now() + interval > deadline {
-            return Err(Code::HelperEnrolmentExpired);
-        }
-        tokio::time::sleep(interval).await;
-    }
-}
-
 async fn enroll(env: &Env, flags: &Flags<'_>) -> Result<String, Code> {
     let options = bma_daemon::settings::options();
     let rest = Rest::new(&env.origin, &options.net)?;
@@ -155,7 +132,10 @@ async fn enroll(env: &Env, flags: &Flags<'_>) -> Result<String, Code> {
             started.verification_uri
         ));
     }
-    let approved = poll(&rest, &enrolment, &started).await?;
+    let approved = polling::until_approved(&started, || async {
+        post(&rest, &enrolment.poll(SystemClock.now(), &nonce16()?)).await
+    })
+    .await?;
     let checked = match code {
         Some(_) => Some(enrolment.check_preapproved(&approved).map_err(|r| r.code)?),
         None => confirm_words(enrolment.check(&approved).map_err(|r| r.code)?, flags).await,
