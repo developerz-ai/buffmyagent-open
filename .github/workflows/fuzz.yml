@@ -8,7 +8,8 @@ name: fuzz
 #   fuzz         one job per target: bin/fuzz with the address sanitizer on the pinned nightly
 #   properties   PROPTEST_CASES=10000 cargo test --workspace prop_, the two SQL oracles at
 #                BMA_ORACLE_CASES (they run real statements on real servers)
-#   report       when either failed: one open issue per failing night, the run linked
+#   report       when either failed: a comment on the one open issue, or that issue opened; the
+#                run linked and the failed jobs named (tests/fuzz_budget.rs holds it to one)
 #
 # A crash becomes a named regression test in the owning crate and a corpus entry under
 # fuzz/corpus/<target>/, in the change that fixes it (bin/fuzz says the same).
@@ -156,15 +157,22 @@ jobs:
     timeout-minutes: 5
     permissions:
       issues: write
+      # The run's own jobs, to name the ones that failed.
+      actions: read
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_ID: ${{ github.run_id }}
         run: |
-          title="Nightly fuzz failed: $(date -u +%Y-%m-%d)"
-          body="The fuzz workflow failed: $RUN. Download the crash or proptest-regressions artifact, make it a named regression test in the owning crate and a corpus entry, and fix it in the same change."
-          existing="$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number')"
+          title="Nightly fuzz failed"
+          failed="$(gh run view "$RUN_ID" --json jobs --jq '[.jobs[] | select(.conclusion == "failure") | .name] | join(", ")')" \
+            || failed="see the run"
+          body="The fuzz workflow failed on $(date -u +%Y-%m-%d): $RUN. Failed: $failed. Download the crash or proptest-regressions artifact, make it a named regression test in the owning crate and a corpus entry, and fix it in the same change."
+          # The oldest open one: a cause that stays for a week is one issue with a comment a night.
+          existing="$(gh issue list --state open --limit 500 --json number,title \
+            --jq '[.[] | select(.title | startswith("Nightly fuzz failed")) | .number] | min // empty')"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else

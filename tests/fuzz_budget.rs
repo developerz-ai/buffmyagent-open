@@ -1,6 +1,7 @@
 //! The fuzz workflow's job timeout covers the minutes a run may ask for (review round 1, M4).
 //! `minutes` is a choice, never free text, and the `fuzz` job's `timeout-minutes` is at least the
 //! largest choice plus the time to build (toolchain, `cargo install cargo-fuzz`, the target).
+//! And a cause that fails every night is one open issue, not one a night.
 
 use std::fs;
 use std::path::PathBuf;
@@ -102,4 +103,36 @@ fn the_fuzz_workflow_timeout_covers_every_minutes_choice() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/fuzz.yml");
     let workflow = fs::read_to_string(path).unwrap_or_default();
     assert_eq!(budget(&workflow), Ok(()));
+}
+
+/// `Ok` when the report step looks for an open issue by the title it would open one with, and that
+/// title names no day.
+fn one_issue(workflow: &str) -> Result<(), String> {
+    let title = workflow
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("title=\""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .ok_or("the report has no title")?;
+    if title.contains('$') {
+        return Err(format!("a title of its own each night: {title}"));
+    }
+    if !workflow.contains(&format!("startswith(\"{title}\")")) {
+        return Err(format!("no search for an open issue titled {title}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_planted_title_with_a_date_or_without_a_search_is_found() {
+    let dated = "          title=\"Fuzz failed: $(date -u +%Y-%m-%d)\"\n";
+    assert!(one_issue(dated).unwrap_err().contains("each night"));
+    let opened_blind = "          title=\"Fuzz failed\"\n";
+    assert!(one_issue(opened_blind).unwrap_err().contains("no search"));
+}
+
+#[test]
+fn a_failing_night_goes_to_the_one_open_issue() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/fuzz.yml");
+    let workflow = fs::read_to_string(path).unwrap_or_default();
+    assert_eq!(one_issue(&workflow), Ok(()));
 }
