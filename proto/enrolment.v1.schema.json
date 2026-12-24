@@ -1,0 +1,813 @@
+{
+  "$defs": {
+    "Minted": {
+      "description": "`token-mint`'s answer.",
+      "properties": {
+        "expires_in": {
+          "description": "Whole seconds from now, counted on the helper's own clock.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "token": {
+          "description": "`bmh_` and 1 to 252 characters of printable ASCII, no space.",
+          "pattern": "^bmh_[!-~]{1,252}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "token",
+        "expires_in"
+      ],
+      "type": "object"
+    },
+    "Polled": {
+      "description": "`enrol-poll`'s answer. Denied and expired arrive as `X_HELPER_ENROLMENT_*` refusals.",
+      "oneOf": [
+        {
+          "description": "Not approved yet: poll again after `interval`.",
+          "properties": {
+            "state": {
+              "const": "pending",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Approved: check it.",
+          "properties": {
+            "approvers": {
+              "description": "The approver keys to pin.",
+              "items": {
+                "$ref": "#/$defs/RelayedApprover"
+              },
+              "type": "array"
+            },
+            "assertion": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "authenticatorData": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "clientDataJSON": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "fmt": {
+                      "enum": [
+                        "webauthn",
+                        "p256"
+                      ],
+                      "type": "string"
+                    },
+                    "key": {
+                      "type": "string"
+                    },
+                    "nonce32": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sig": {
+                      "type": "string"
+                    },
+                    "user": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "fmt",
+                    "user",
+                    "key",
+                    "sig"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "The approval: a passkey assertion over the pairing digest. Absent only for a\n`--code-file` enrolment, approved before the helper's keys existed."
+            },
+            "gates": {
+              "additionalProperties": false,
+              "description": "The default gate set.",
+              "properties": {
+                "consent_from_cloud": {
+                  "enum": [
+                    "honour",
+                    "refuse"
+                  ],
+                  "type": "string"
+                },
+                "rev": {
+                  "maximum": 18446744073709551615,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "rules": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "class": {
+                        "type": "string"
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "level": {
+                        "enum": [
+                          "consent",
+                          "signed"
+                        ],
+                        "type": "string"
+                      },
+                      "match": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "agentDefinitions": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "connection": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "environment": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "ids": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "tagsAny": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "tagsNone": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "types": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [],
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "effect": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "extracted": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "amountGteMinor": {
+                                    "anyOf": [
+                                      {
+                                        "type": "integer"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "currency": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "graphqlOperationAny": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "targetEnvAbsent": {
+                                    "anyOf": [
+                                      {
+                                        "type": "boolean"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "targetEnvIn": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [],
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "http": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "headerNameAny": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "hosts": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "methods": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "paths": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "segmentAny": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [],
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "kind": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "mcp": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "toolWordAny": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "tools": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [],
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "projects": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "secretTagsAny": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "sql": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "classes": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "objects": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "statements": {
+                                    "anyOf": [
+                                      {
+                                        "items": {
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "unbounded": {
+                                    "anyOf": [
+                                      {
+                                        "type": "boolean"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  }
+                                },
+                                "required": [],
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "tainted": {
+                            "anyOf": [
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "time": {
+                            "anyOf": [
+                              {
+                                "additionalProperties": false,
+                                "properties": {
+                                  "days": {
+                                    "items": {
+                                      "maximum": 255,
+                                      "minimum": 0,
+                                      "type": "integer"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "from": {
+                                    "type": "string"
+                                  },
+                                  "to": {
+                                    "type": "string"
+                                  },
+                                  "tz": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "tz",
+                                  "days",
+                                  "from",
+                                  "to"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "tokenKind": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [],
+                        "type": "object"
+                      },
+                      "quorum": {
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "tier": {
+                        "enum": [
+                          "low",
+                          "high"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "class",
+                      "match",
+                      "level",
+                      "tier",
+                      "quorum"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "rev",
+                "rules",
+                "consent_from_cloud"
+              ],
+              "type": "object"
+            },
+            "helper_id": {
+              "description": "The new helper row.",
+              "type": "string"
+            },
+            "org": {
+              "description": "The org UUID.",
+              "type": "string"
+            },
+            "org_slug": {
+              "description": "The org slug: the state directory is `enrolments/<org-slug>/`.",
+              "type": "string"
+            },
+            "origins": {
+              "description": "App origins a passkey assertion may name.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "rp_id": {
+              "description": "The relying party id.",
+              "type": "string"
+            },
+            "state": {
+              "const": "approved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "helper_id",
+            "org",
+            "org_slug",
+            "approvers",
+            "gates",
+            "origins",
+            "rp_id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Refused": {
+      "description": "A refused call: any status but 2xx.",
+      "properties": {
+        "code": {
+          "enum": [
+            "X_HELPER_ENROLMENT_INVALID",
+            "X_HELPER_ENROLMENT_EXPIRED",
+            "X_HELPER_REVOKED",
+            "X_HELPER_NOT_FOUND",
+            "X_HELPER_NAME_INVALID",
+            "X_RATE_LIMITED"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "RelayedApprover": {
+      "additionalProperties": false,
+      "description": "One approver key the server relayed.",
+      "properties": {
+        "device": {
+          "description": "The passkey's credential id.",
+          "type": "string"
+        },
+        "name": {
+          "description": "What they called it.",
+          "type": "string"
+        },
+        "spki": {
+          "description": "SPKI DER, base64url. ES256 only.",
+          "type": "string"
+        },
+        "user": {
+          "description": "The person.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "device",
+        "user",
+        "name",
+        "spki"
+      ],
+      "type": "object"
+    },
+    "Started": {
+      "description": "The answer to `enrol-start`.",
+      "properties": {
+        "enrolment_id": {
+          "description": "The enrolment id, used in every later call.",
+          "type": "string"
+        },
+        "expires_in": {
+          "description": "Seconds, 600.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "interval": {
+          "description": "Seconds between polls, 5.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "user_code": {
+          "description": "8 Crockford base32 characters.",
+          "type": "string"
+        },
+        "verification_uri": {
+          "description": "Where the person enters it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "enrolment_id",
+        "user_code",
+        "verification_uri",
+        "expires_in",
+        "interval"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "https://github.com/developerz-ai/buffmyagent-open/proto/enrolment.v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/Started"
+    },
+    {
+      "$ref": "#/$defs/Polled"
+    },
+    {
+      "$ref": "#/$defs/Minted"
+    },
+    {
+      "$ref": "#/$defs/Refused"
+    }
+  ],
+  "title": "Helper enrolment answers v1",
+  "x-messages": [
+    {
+      "path": "/v1/helpers/enrolments",
+      "ref": "#/$defs/Started"
+    },
+    {
+      "path": "/v1/helpers/enrolments/poll",
+      "ref": "#/$defs/Polled"
+    },
+    {
+      "path": "/v1/helpers/tokens",
+      "ref": "#/$defs/Minted"
+    },
+    {
+      "path": null,
+      "ref": "#/$defs/Refused"
+    }
+  ]
+}
