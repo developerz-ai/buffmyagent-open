@@ -81,7 +81,9 @@ impl McpHost {
         .server()
         .await?;
         server.in_flight.fetch_add(1, Ordering::SeqCst);
-        let listed = tools::list(&server.rpc, limits.deadline, &ctx.cancel).await;
+        let listed = server
+            .while_running(tools::list(&server.rpc, limits.deadline, &ctx.cancel))
+            .await;
         server.in_flight.fetch_sub(1, Ordering::SeqCst);
         inner.release(body.connection, pin, &server).await;
         listed
@@ -126,10 +128,8 @@ impl McpHost {
         crate::gate::spend(&exec, self.scope.org, &body)?;
         let left = limits.deadline.saturating_sub(started.elapsed());
         server.in_flight.fetch_add(1, Ordering::SeqCst);
-        let reply = server
-            .rpc
-            .call("tools/call", params.as_str(), left, ctx.cancel.clone())
-            .await;
+        let call = (server.rpc).call("tools/call", params.as_str(), left, ctx.cancel.clone());
+        let reply = server.while_running(call).await;
         server.in_flight.fetch_sub(1, Ordering::SeqCst);
         inner.release(body.connection, pin, &server).await;
         let sink = Sink {

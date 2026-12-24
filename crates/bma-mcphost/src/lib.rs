@@ -10,7 +10,7 @@
 //! | [`runners`] | `npx`, `uvx`, `docker`, `binary`: resolve, install, launch |
 //! | [`env`], [`secret_env`] | a server's environment from nothing; denied names; secrets via `stdio_env` |
 //! | [`process`], [`rpc`], [`ring`] | the process (through `bma-proc`), newline JSON-RPC, the stderr ring |
-//! | [`pool`] | one server per (connection, pin), 16 per enrolment, idle stop, backoff, breaker |
+//! | [`pool`], [`place`] | one server per (connection, pin), 16 per enrolment, idle stop, backoff, breaker |
 //! | [`gate`], [`digest`], [`tools`] | the gate before a call is written, the server bound into its canonical request; tools and results as data |
 //! | `owner` | whose call it is, before a server starts: the owner, or the team switch (`105/18`) |
 //! | [`McpHost`] | the capability: `mcp.resolve`, `mcp.list`, `mcp.call`, `mcp.stop` |
@@ -40,6 +40,7 @@ pub mod message;
 pub mod names;
 mod owner;
 pub mod pin;
+pub mod place;
 pub mod pool;
 mod pool_stop;
 pub mod process;

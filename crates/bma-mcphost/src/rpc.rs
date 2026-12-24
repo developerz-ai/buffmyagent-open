@@ -9,7 +9,7 @@
 //! | a notification | ignored |
 //! | invalid UTF-8 or JSON | ignored |
 //! | never answers | the call ends at its deadline or its `Cancel`, then `notifications/cancelled` is sent |
-//! | exits | every call in flight ends `X_HOST_UNREACHABLE` |
+//! | exits, even with a process of it holding its output open (`Server::while_running`) | every call in flight ends `X_HOST_UNREACHABLE` |
 //! | writes to stderr | kept in its [`Ring`] |
 //!
 //! [`Rpc::call`] is for a request that may act (`tools/call`): once its line was written, any end

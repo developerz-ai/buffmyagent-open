@@ -18,6 +18,7 @@ use bma_proc::{Child, CommandSpec, Sandbox, Spawner, Stdin, StopMode, WorkDir};
 use bma_types::{Code, ConnectionId, ItemId};
 use serde_json::{Value, json};
 
+use crate::place::Place;
 use crate::rpc::Rpc;
 use crate::runners::Launch;
 use crate::secret_env::ServerEnv;
@@ -25,35 +26,18 @@ use crate::secret_env::ServerEnv;
 /// The MCP revision this client speaks first.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// How often the server program is looked at while a call waits for its answer.
+const PROGRAM_POLL: Duration = Duration::from_millis(250);
+
+/// How long the last lines of a program that ended have to be read before its calls end.
+const LAST_LINES: Duration = Duration::from_millis(500);
+
 /// The longest a stop waits for its cleanup, so an eviction stays within 5 s.
 const CLEANUP: Duration = Duration::from_secs(4);
 
 /// Removes a `docker` server's container; `true` once it is confirmed gone. Called again by a
 /// later stop while it is not.
 pub type Cleanup = Arc<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>;
-
-/// Releases one place of the pool exactly once.
-pub struct Place(Option<Arc<AtomicUsize>>);
-
-impl Place {
-    /// Holds one place of `count`, already counted.
-    #[must_use]
-    pub fn held(count: Arc<AtomicUsize>) -> Self {
-        Self(Some(count))
-    }
-
-    fn release(&mut self) {
-        if let Some(count) = self.0.take() {
-            count.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        self.release();
-    }
-}
 
 /// A running server.
 pub struct Server {
@@ -164,8 +148,7 @@ impl Server {
             "clientInfo": { "name": "buffmyagent-helper", "version": env!("CARGO_PKG_VERSION") },
         });
         let reply = self
-            .rpc
-            .request("initialize", &params, timeout, cancel)
+            .while_running(self.rpc.request("initialize", &params, timeout, cancel))
             .await
             .map_err(|fault| match fault {
                 crate::rpc::Fault::Timeout => {
@@ -188,6 +171,25 @@ impl Server {
     #[must_use]
     pub fn alive(&self) -> bool {
         !self.stopping.load(Ordering::SeqCst) && self.child.program_running() && !self.rpc.broken()
+    }
+
+    /// Runs `work`, which waits on this server, and ends every call in flight once the server
+    /// program itself is gone: a process it left may hold its output open, so the reader alone
+    /// would see no end before the call's deadline.
+    pub async fn while_running<T>(&self, work: impl Future<Output = T>) -> T {
+        let gone = async {
+            while self.child.program_running() {
+                tokio::time::sleep(PROGRAM_POLL).await;
+            }
+            // What it printed before it ended may still be on its way.
+            tokio::time::sleep(LAST_LINES).await;
+            self.rpc.fail_all(crate::rpc::Fault::Exited);
+            std::future::pending::<T>().await
+        };
+        tokio::select! {
+            done = work => done,
+            never = gone => never,
+        }
     }
 
     /// The leader's pid, for tests and `doctor`.
