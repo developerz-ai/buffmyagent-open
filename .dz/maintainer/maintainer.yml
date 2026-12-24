@@ -1,0 +1,47 @@
+# yaml-language-server: $schema=https://developerz.ai/schemas/maintainer.v1.json
+# What the developerz.ai maintainer agent may do in this repository. It reviews every pull
+# request and keeps dependencies fresh. This code holds and attaches credentials, so what it
+# merges by itself is kept small: an update inside a version range a maintainer accepted, which
+# changes a lockfile only. Reference: https://developerz.ai/docs/maintainer-yml
+version: 1
+
+pr:
+  auto_merge: true
+  # Its own pull requests and Dependabot's. Never a person's.
+  auto_merge_scope: own_and_dependency_bots
+  require_review: true
+  # A pull request that touches one of these waits for a maintainer, whoever opened it.
+  human_merge:
+    paths:
+      - Cargo.toml
+      - '**/Cargo.toml'
+      - 'crates/**'
+      - 'bins/**'
+      - 'tests/**'
+      - 'fuzz/**'
+      - 'proto/**'
+      - 'vectors/**'
+      - 'bin/**'
+      - '.github/**'
+      - '.githooks/**'
+      - '.dz/**'
+      - .mise.toml
+      - deny.toml
+      - rust-toolchain.toml
+  # Nothing is closed for being quiet.
+  close_inactive_after_days: false
+
+branches:
+  close_inactive_after_days: false
+
+triage:
+  close_inactive_after_days: false
+
+# No release is cut on a merge. There is nothing to download yet; when there is, a release is
+# signed and made on purpose.
+release:
+  manager: none
+
+escalate:
+  always: [security, license, cla, hostile_tone, direct_mention]
+  ask_before_acting: [major_dep_bump, breaking_change, first_time_contributor]

@@ -9,7 +9,7 @@
 //! | method, host, path | the canonical request (also the transport of `mcp`) |
 //! | header names | the caller's and those the secret will write, lower case, with `_` read as `-`: CGI, WSGI and PHP servers take `x_http_method_override` for `x-http-method-override` |
 //! | SQL class | the executor's own classifier |
-//! | MCP tool | [`facts_of`]: `params.name` of a `tools/call` body about to be sent, for any kind (a stdio server's line too: its canonical method is `MCP`); else none. An `mcp` body that cannot be read exactly is refused ([`crate::mcp_body`]); a rule on kind `mcp` also matches such a call relayed as `http` |
+//! | MCP tool | [`facts_of`]: `params.name` of a `tools/call` body about to be sent, for any kind (a stdio server's line too: its canonical method is `MCP`); else none. A body that cannot be read exactly is refused for `mcp`, and for any other kind when it may be a tool call ([`crate::mcp_body`]); a rule on kind `mcp` also matches such a call relayed as `http` |
 //! | sealed tags | the sealed item |
 //! | token kind, project, agent, taint | relayed in `ExecRequest`: may only add a match |
 //!
@@ -31,6 +31,7 @@ use bma_canon::CanonicalRequest;
 use bma_vault::managed::SignedGates;
 use serde_json::Value;
 
+use crate::mcp_body;
 use crate::message::{Consent, ExecRequest, Kind, TokenKind};
 use crate::presign_message::gate_effect;
 
@@ -85,8 +86,8 @@ pub const fn token_kind(kind: TokenKind) -> &'static str {
 ///
 /// # Errors
 ///
-/// `X_BROKER_REQUEST_INVALID` for an `mcp_http` body that cannot be read exactly
-/// ([`crate::mcp_body`]): it is never run with an unknown tool.
+/// `X_BROKER_REQUEST_INVALID` for a body that cannot be read exactly, of an `mcp_http` call or
+/// one that may be a tool call ([`crate::mcp_body`]): it is never run with an unknown tool.
 pub fn facts_of(input: &GateInput<'_>, now: u64) -> Result<Facts, Refusal> {
     // The tool is read from the bytes about to be sent, whatever kind was relayed: a call relayed
     // as `http` with a `tools/call` body is gated on its tool too.
@@ -96,10 +97,10 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Result<Facts, Refusal> {
         "MCP" => "POST",
         method => method,
     };
-    let tool = match crate::mcp_body::tool(method, input.body.unwrap_or_default()) {
-        Ok(tool) => tool,
-        Err(refusal) if input.request.connection.kind == Kind::McpHttp => return Err(refusal),
-        Err(_) => None,
+    let body = input.body.unwrap_or_default();
+    let tool = match input.request.connection.kind {
+        Kind::McpHttp => mcp_body::tool(method, body)?,
+        _ => mcp_body::tool_if_any(method, body)?,
     };
     Ok(facts_with(input, tool, now))
 }
