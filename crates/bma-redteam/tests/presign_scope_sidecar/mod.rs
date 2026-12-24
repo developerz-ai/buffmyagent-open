@@ -1,7 +1,9 @@
 //! The rows of `presign_scope` that need no store: through a real sidecar replica, with the
-//! secret managed and sealed with the signed gate `destroy_data`. An overwrite with no proof gets
-//! no link; a key outside the prefix, `..`, another connection's bucket and 8 days are refused
-//! before signing; and the links it does sign are in no log line, metric or audit fact.
+//! secret managed. Sealed with the signed gate `destroy_data`, an upload with no proof gets no
+//! link, an overwrite or not: a sealed class asks a proof for every call that is not a read
+//! (`bma_sidecar::gate_rules`). A key outside the prefix, `..`, another connection's bucket and 8
+//! days are refused before signing; and the links it does sign are in no log line, metric or
+//! audit fact.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -45,8 +47,9 @@ struct Managed {
     envelope: Vec<u8>,
 }
 
-/// The store's key, managed: bound to the store's host, sealed with `destroy_data`.
-async fn managed() -> Managed {
+/// The store's key, managed: bound to the store's host, sealed with the signed gate `classes`
+/// (none: no signed gate).
+async fn managed(classes: &[&str]) -> Managed {
     let two = TwoReplicas::new();
     let at = address(5, 28, 1);
     let mut entered = plain(&aws_value(FAKE_KEY_ID, FAKE_SECRET), two.now());
@@ -55,7 +58,7 @@ async fn managed() -> Managed {
         region: REGION.into(),
         service: "s3".into(),
     };
-    entered.signed_gates = Some(Approver::new(4).gates(&["destroy_data"]));
+    entered.signed_gates = (!classes.is_empty()).then(|| Approver::new(4).gates(classes));
     let sealed = two.seal_active(&two.a, at, &entered).await;
     Managed {
         two,
@@ -85,23 +88,23 @@ fn get(key: &str) -> Value {
 }
 
 #[tokio::test]
-async fn an_overwrite_with_no_proof_gets_no_link_from_the_sidecar() {
-    let world = managed().await;
+async fn an_upload_with_no_proof_gets_no_link_under_a_sealed_gate() {
+    let world = managed(&["destroy_data"]).await;
     let key = format!("{PREFIX}a.txt");
-    let refused = world.ask(&world.two.a, put(&key, true)).await;
-    assert_eq!(refused["code"], "X_HELPER_APPROVAL_REFUSED", "{refused}");
-    assert!(refused.get("presign").is_none(), "{refused}");
-    // The same sealed gate lets a create-only upload and a read through.
-    for kind in [put(&key, false), get(&key)] {
-        let answer = world.ask(&world.two.b, kind).await;
-        assert_eq!(answer["status"], "ok", "{answer}");
-        assert_eq!(answer["presign"]["sensitive_url"], true);
+    for overwrite in [true, false] {
+        let refused = world.ask(&world.two.a, put(&key, overwrite)).await;
+        assert_eq!(refused["code"], "X_HELPER_APPROVAL_REFUSED", "{refused}");
+        assert!(refused.get("presign").is_none(), "{refused}");
     }
+    // The same sealed gate lets a read through.
+    let answer = world.ask(&world.two.b, get(&key)).await;
+    assert_eq!(answer["status"], "ok", "{answer}");
+    assert_eq!(answer["presign"]["sensitive_url"], true);
 }
 
 #[tokio::test]
 async fn out_of_scope_requests_are_refused_before_signing() {
-    let world = managed().await;
+    let world = managed(&[]).await;
     let cases = [
         (
             "outside the prefix",
@@ -143,7 +146,7 @@ async fn out_of_scope_requests_are_refused_before_signing() {
 #[tokio::test]
 async fn the_link_is_in_no_log_line_metric_or_audit_fact() {
     let logs = logs();
-    let world = managed().await;
+    let world = managed(&[]).await;
     let mut signatures = Vec::new();
     for (n, kind) in [
         put(&format!("{PREFIX}b.txt"), false),
