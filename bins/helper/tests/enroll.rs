@@ -79,7 +79,7 @@ fn assertion(passkey: &SigningKey, spki: &[u8], origin: &str, start: &Value) -> 
 }
 
 impl Cloud {
-    /// `scripted` answers a path instead of this cloud.
+    /// Each of `scripted` answers one call of its path instead of this cloud.
     async fn start(scripted: Vec<(&'static str, Answer)>) -> Self {
         let pki = Pki::new();
         let dir = scratch();
@@ -94,6 +94,7 @@ impl Cloud {
             .to_public_key_der()
             .unwrap()
             .into_vec();
+        let scripted = Mutex::new(scripted);
         let handler: Handler = Arc::new(move |request: &Recorded| {
             let path = request.target.as_str();
             let mut start = start.lock().unwrap();
@@ -114,8 +115,9 @@ impl Cloud {
                 "{path} is signed by the identity key"
             );
             seen.lock().unwrap().push(path.to_owned());
-            if let Some((_, answer)) = scripted.iter().find(|(at, _)| *at == path) {
-                return answer.clone();
+            let mut scripted = scripted.lock().unwrap();
+            if let Some(at) = scripted.iter().position(|(at, _)| *at == path) {
+                return scripted.remove(at).1;
             }
             let origin = format!("https://{}", request.header("host").unwrap());
             match path {
@@ -222,6 +224,8 @@ async fn a_refused_mint_or_confirm_leaves_nothing_here() {
     for (path, code) in [
         (TOKEN_PATH, "X_HELPER_REVOKED"),
         (CONFIRM_PATH, "X_HELPER_ENROLMENT_EXPIRED"),
+        (TOKEN_PATH, "X_RATE_LIMITED"),
+        (CONFIRM_PATH, "X_RATE_LIMITED"),
     ] {
         let cloud = Cloud::start(vec![(path, refused(code))]).await;
         let (status, said) = cloud.enroll_with_code().await;
@@ -234,6 +238,19 @@ async fn a_refused_mint_or_confirm_leaves_nothing_here() {
         let (status, said) = cloud.run(&["fingerprint", "--org", "acme"]).await;
         assert_ne!(status, Some(0), "{said}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poll_the_app_rate_limits_is_asked_again() {
+    let limited = answer(429, &json!({ "code": "X_RATE_LIMITED" }));
+    let cloud = Cloud::start(vec![(POLL_PATH, limited)]).await;
+    let (status, said) = cloud.enroll_with_code().await;
+    assert_eq!(status, Some(0), "{said}");
+    assert_eq!(
+        cloud.calls(),
+        [START_PATH, POLL_PATH, POLL_PATH, TOKEN_PATH, CONFIRM_PATH]
+    );
+    assert_eq!(cloud.enrolled(), (true, true));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -3,18 +3,17 @@
 //! expires, handed to the tunnel on every dial ([`TunnelTokens`]) and to REST pulls. `fresh`
 //! (after a 401) always mints a new one. Never logged, never on disk.
 //!
-//! The answer of `token-mint` read here is `{ "token": "bmh_...", "expires_in": <seconds> }`.
+//! The answer of `token-mint` read here is [`Minted`].
 
 use std::sync::{Arc, Mutex};
 
 use bma_capability::BoxFuture;
 use bma_pairing::IdentityKey;
+use bma_pairing::wire::Minted;
 use bma_resolve::Clock;
 use bma_shim::Token;
 use bma_types::Code;
 use secrecy::SecretString;
-use serde::Deserialize;
-use zeroize::Zeroizing;
 
 use crate::rest::Rest;
 
@@ -27,12 +26,6 @@ pub const MAX_LIFE: u64 = 3600;
 pub trait Mint: Send + Sync {
     /// A fresh token and its life in seconds.
     fn mint(&self) -> BoxFuture<'_, Result<(Token, u64), Code>>;
-}
-
-#[derive(Deserialize)]
-struct Minted {
-    token: Zeroizing<String>,
-    expires_in: u64,
 }
 
 /// `token-mint` over REST, signed by the identity key.

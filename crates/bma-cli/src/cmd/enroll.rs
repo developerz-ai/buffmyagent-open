@@ -6,7 +6,7 @@
 //! | Step | Here |
 //! |---|---|
 //! | 1-2 | make identity, vault and MAC keys; `enrol-start`, signed |
-//! | 3 | print the URL and code (or use `--code-file`), poll at the server's interval |
+//! | 3 | print the URL and code (or use `--code-file`), poll at the server's interval, slower once it says too often |
 //! | 8 | check the answer, print the four words, ask `[y/N]` (or compare `--assume-phrase`) |
 //! | 9 | on yes: write the keys and files, mint the first token, `enrol-confirm`; on no: `enrol-deny` |
 
@@ -19,6 +19,7 @@ use bma_daemon::rest::Rest;
 use bma_daemon::tokens::{Mint, RestMint, nonce16};
 use bma_pairing::enrol::{self, Approved, Checked, Enrolment, Machine, Polled, Started};
 use bma_pairing::files::EnrolmentRecord;
+use bma_pairing::wire::REFUSALS;
 use bma_pairing::{Answer, accept};
 use bma_resolve::Clock;
 use bma_types::Code;
@@ -83,13 +84,21 @@ async fn post<T: serde::de::DeserializeOwned>(rest: &Rest, call: &enrol::Call) -
     serde_json::from_slice(&body).map_err(|_| Code::HelperEnrolmentInvalid)
 }
 
+/// The longest wait between two polls.
+const SLOWEST_POLL: Duration = Duration::from_secs(30);
+/// What a poll the app rate limited adds to the wait, as RFC 8628's `slow_down` does.
+const SLOW_DOWN: Duration = Duration::from_secs(5);
+
 async fn poll(rest: &Rest, enrolment: &Enrolment<'_>, started: &Started) -> Result<Approved, Code> {
-    let interval = Duration::from_secs(started.interval.clamp(1, 30));
+    let mut interval = Duration::from_secs(started.interval.max(1)).min(SLOWEST_POLL);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(started.expires_in.min(3600));
     loop {
         let call = enrolment.poll(SystemClock.now(), &nonce16()?);
-        if let Polled::Approved(approved) = post::<Polled>(rest, &call).await? {
-            return Ok(*approved);
+        match post::<Polled>(rest, &call).await {
+            Ok(Polled::Approved(approved)) => return Ok(*approved),
+            Ok(Polled::Pending) => {}
+            Err(Code::RateLimited) => interval = (interval + SLOW_DOWN).min(SLOWEST_POLL),
+            Err(code) => return Err(code),
         }
         if tokio::time::Instant::now() + interval > deadline {
             return Err(Code::HelperEnrolmentExpired);
@@ -175,8 +184,9 @@ async fn enroll(env: &Env, flags: &Flags<'_>) -> Result<String, Code> {
     };
     if let Err(code) = confirmed {
         undo(env, &slug).await;
-        if !answered(code) {
-            // The confirm may have reached the app with its answer lost: never claim it did not.
+        if !REFUSALS.contains(&code) {
+            // No refusal of the app's: a transport failure, a timeout or a server error. The
+            // confirm may have reached it with the answer lost: never claim it did not.
             say(
                 "buffmyagent: the app's answer to the confirmation was lost: this helper may be \
                  enrolled there. Check it in the web app and revoke it if it is listed.",
@@ -185,15 +195,6 @@ async fn enroll(env: &Env, flags: &Flags<'_>) -> Result<String, Code> {
         return Err(code);
     }
     Ok(slug)
-}
-
-/// The app answered (a refusal it sent), as opposed to a lost answer: a transport failure, a
-/// timeout or a server error.
-fn answered(code: Code) -> bool {
-    matches!(
-        code,
-        Code::HelperRevoked | Code::HelperEnrolmentInvalid | Code::HelperEnrolmentExpired
-    )
 }
 
 /// Best effort: removes what [`write`] wrote when a later step failed, so no half enrolment
