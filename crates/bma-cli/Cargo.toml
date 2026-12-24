@@ -34,7 +34,7 @@ rustix = { workspace = true, features = ["termios"] }
 
 [dev-dependencies]
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt", "test-util"] }
 
 [lints]
 workspace = true

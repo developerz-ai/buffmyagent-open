@@ -19,6 +19,7 @@ use bma_approval::sig::key_id;
 use bma_approval::webauthn::challenge;
 use bma_pairing::enrol::{CONFIRM_PATH, DENY_PATH, POLL_PATH, START_PATH, TOKEN_PATH};
 use bma_pairing::phrase::{PairingInput, approver_keys_sha256, digested_bytes};
+use bma_pairing::wire::REFUSALS;
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature as Ecdsa, SigningKey};
 use p256::pkcs8::EncodePublicKey;
@@ -79,7 +80,7 @@ fn assertion(passkey: &SigningKey, spki: &[u8], origin: &str, start: &Value) -> 
 }
 
 impl Cloud {
-    /// `scripted` answers a path instead of this cloud.
+    /// Each of `scripted` answers one call of its path instead of this cloud.
     async fn start(scripted: Vec<(&'static str, Answer)>) -> Self {
         let pki = Pki::new();
         let dir = scratch();
@@ -94,6 +95,7 @@ impl Cloud {
             .to_public_key_der()
             .unwrap()
             .into_vec();
+        let scripted = Mutex::new(scripted);
         let handler: Handler = Arc::new(move |request: &Recorded| {
             let path = request.target.as_str();
             let mut start = start.lock().unwrap();
@@ -114,8 +116,9 @@ impl Cloud {
                 "{path} is signed by the identity key"
             );
             seen.lock().unwrap().push(path.to_owned());
-            if let Some((_, answer)) = scripted.iter().find(|(at, _)| *at == path) {
-                return answer.clone();
+            let mut scripted = scripted.lock().unwrap();
+            if let Some(at) = scripted.iter().position(|(at, _)| *at == path) {
+                return scripted.remove(at).1;
             }
             let origin = format!("https://{}", request.header("host").unwrap());
             match path {
@@ -219,10 +222,11 @@ async fn an_enrolment_is_minted_confirmed_and_kept() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_mint_or_confirm_leaves_nothing_here() {
     let refused = |code: &str| answer(403, &json!({ "code": code }));
-    for (path, code) in [
-        (TOKEN_PATH, "X_HELPER_REVOKED"),
-        (CONFIRM_PATH, "X_HELPER_ENROLMENT_EXPIRED"),
-    ] {
+    let steps = [TOKEN_PATH, CONFIRM_PATH];
+    for (path, code) in steps
+        .iter()
+        .flat_map(|path| REFUSALS.map(|code| (*path, code.as_str())))
+    {
         let cloud = Cloud::start(vec![(path, refused(code))]).await;
         let (status, said) = cloud.enroll_with_code().await;
         assert_ne!(status, Some(0), "{path}: {said}");
@@ -234,6 +238,27 @@ async fn a_refused_mint_or_confirm_leaves_nothing_here() {
         let (status, said) = cloud.run(&["fingerprint", "--org", "acme"]).await;
         assert_ne!(status, Some(0), "{said}");
     }
+}
+
+// The waits between polls are tested on a paused clock beside the loop (`bma-cli`,
+// `cmd/enroll/polling.rs`): this enrolment ends before the first of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rate_limited_poll_is_no_refusal_and_the_enrolment_ends_when_its_time_does() {
+    let started = json!({
+        "enrolment_id": ENROLMENT, "user_code": "ABCD2345", "verification_uri": "",
+        "expires_in": 5, "interval": 1,
+    });
+    let limited = answer(429, &json!({ "code": "X_RATE_LIMITED" }));
+    let cloud = Cloud::start(vec![
+        (START_PATH, answer(200, &started)),
+        (POLL_PATH, limited),
+    ])
+    .await;
+    let (status, said) = cloud.enroll_with_code().await;
+    assert_ne!(status, Some(0), "{said}");
+    assert!(said.contains("X_HELPER_ENROLMENT_EXPIRED"), "{said}");
+    assert_eq!(cloud.calls(), [START_PATH, POLL_PATH]);
+    assert_eq!(cloud.enrolled(), (false, false));
 }
 
 #[tokio::test(flavor = "multi_thread")]

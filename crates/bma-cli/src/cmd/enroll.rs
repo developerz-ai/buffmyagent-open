@@ -6,19 +6,20 @@
 //! | Step | Here |
 //! |---|---|
 //! | 1-2 | make identity, vault and MAC keys; `enrol-start`, signed |
-//! | 3 | print the URL and code (or use `--code-file`), poll at the server's interval |
+//! | 3 | print the URL and code (or use `--code-file`), poll at the server's interval, slower once it says too often |
 //! | 8 | check the answer, print the four words, ask `[y/N]` (or compare `--assume-phrase`) |
 //! | 9 | on yes: write the keys and files, mint the first token, `enrol-confirm`; on no: `enrol-deny` |
 
-use std::time::Duration;
+mod polling;
 
 use bma_daemon::exec::SystemClock;
 use bma_daemon::install::{NewEnrolment, install};
 use bma_daemon::keystore::{KeyMaterial, open_for_new};
 use bma_daemon::rest::Rest;
 use bma_daemon::tokens::{Mint, RestMint, nonce16};
-use bma_pairing::enrol::{self, Approved, Checked, Enrolment, Machine, Polled, Started};
+use bma_pairing::enrol::{self, Checked, Enrolment, Machine, Started};
 use bma_pairing::files::EnrolmentRecord;
+use bma_pairing::wire::REFUSALS;
 use bma_pairing::{Answer, accept};
 use bma_resolve::Clock;
 use bma_types::Code;
@@ -83,21 +84,6 @@ async fn post<T: serde::de::DeserializeOwned>(rest: &Rest, call: &enrol::Call) -
     serde_json::from_slice(&body).map_err(|_| Code::HelperEnrolmentInvalid)
 }
 
-async fn poll(rest: &Rest, enrolment: &Enrolment<'_>, started: &Started) -> Result<Approved, Code> {
-    let interval = Duration::from_secs(started.interval.clamp(1, 30));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(started.expires_in.min(3600));
-    loop {
-        let call = enrolment.poll(SystemClock.now(), &nonce16()?);
-        if let Polled::Approved(approved) = post::<Polled>(rest, &call).await? {
-            return Ok(*approved);
-        }
-        if tokio::time::Instant::now() + interval > deadline {
-            return Err(Code::HelperEnrolmentExpired);
-        }
-        tokio::time::sleep(interval).await;
-    }
-}
-
 async fn enroll(env: &Env, flags: &Flags<'_>) -> Result<String, Code> {
     let options = bma_daemon::settings::options();
     let rest = Rest::new(&env.origin, &options.net)?;
@@ -146,7 +132,10 @@ async fn enroll(env: &Env, flags: &Flags<'_>) -> Result<String, Code> {
             started.verification_uri
         ));
     }
-    let approved = poll(&rest, &enrolment, &started).await?;
+    let approved = polling::until_approved(&started, || async {
+        post(&rest, &enrolment.poll(SystemClock.now(), &nonce16()?)).await
+    })
+    .await?;
     let checked = match code {
         Some(_) => Some(enrolment.check_preapproved(&approved).map_err(|r| r.code)?),
         None => confirm_words(enrolment.check(&approved).map_err(|r| r.code)?, flags).await,
@@ -175,8 +164,9 @@ async fn enroll(env: &Env, flags: &Flags<'_>) -> Result<String, Code> {
     };
     if let Err(code) = confirmed {
         undo(env, &slug).await;
-        if !answered(code) {
-            // The confirm may have reached the app with its answer lost: never claim it did not.
+        if !REFUSALS.contains(&code) {
+            // No refusal of the app's: a transport failure, a timeout or a server error. The
+            // confirm may have reached it with the answer lost: never claim it did not.
             say(
                 "buffmyagent: the app's answer to the confirmation was lost: this helper may be \
                  enrolled there. Check it in the web app and revoke it if it is listed.",
@@ -185,15 +175,6 @@ async fn enroll(env: &Env, flags: &Flags<'_>) -> Result<String, Code> {
         return Err(code);
     }
     Ok(slug)
-}
-
-/// The app answered (a refusal it sent), as opposed to a lost answer: a transport failure, a
-/// timeout or a server error.
-fn answered(code: Code) -> bool {
-    matches!(
-        code,
-        Code::HelperRevoked | Code::HelperEnrolmentInvalid | Code::HelperEnrolmentExpired
-    )
 }
 
 /// Best effort: removes what [`write`] wrote when a later step failed, so no half enrolment

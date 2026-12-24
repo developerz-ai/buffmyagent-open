@@ -950,9 +950,13 @@ dependencies = [
  "bma-approval",
  "bma-types",
  "getrandom 0.4.3",
+ "hex",
+ "jsonschema",
  "p256",
+ "schemars",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "thiserror",
  "zeroize",
 ]
