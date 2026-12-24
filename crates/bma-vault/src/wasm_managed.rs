@@ -21,7 +21,11 @@ use crate::plain_read;
 use crate::random::OsRandom;
 use crate::wasm::{address, refuse};
 
-fn verified(certificate_json: &str, root: &[u8], now: u64) -> Result<EntryPublic, JsError> {
+pub(crate) fn verified(
+    certificate_json: &str,
+    root: &[u8],
+    now: u64,
+) -> Result<EntryPublic, JsError> {
     let root: [u8; 32] = root
         .try_into()
         .map_err(|_| refuse(Code::SecretEntryKeyStale))?;
@@ -32,11 +36,15 @@ fn verified(certificate_json: &str, root: &[u8], now: u64) -> Result<EntryPublic
 
 /// `null` or `{"approver_keys_sha256":[…],"classes":[…]}`, in any order: sorted here.
 fn gates_of(text: &str) -> Result<Option<SignedGates>, Code> {
-    let tree = parse(text.as_bytes(), Code::SecretValueInvalid)?;
+    gates_of_json(&parse(text.as_bytes(), Code::SecretValueInvalid)?)
+}
+
+/// [`gates_of`] of a parsed tree.
+pub(crate) fn gates_of_json(tree: &Json) -> Result<Option<SignedGates>, Code> {
     if matches!(tree, Json::Null) {
         return Ok(None);
     }
-    let m = members(&tree, &["approver_keys_sha256", "classes"]).ok_or(Code::SecretValueInvalid)?;
+    let m = members(tree, &["approver_keys_sha256", "classes"]).ok_or(Code::SecretValueInvalid)?;
     let keys = strings(m[0]).ok_or(Code::SecretValueInvalid)?;
     let classes = strings(m[1]).ok_or(Code::SecretValueInvalid)?;
     SignedGates::new(keys, classes).map(Some)

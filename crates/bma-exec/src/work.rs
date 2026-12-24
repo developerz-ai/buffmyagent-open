@@ -278,7 +278,7 @@ pub(crate) fn facts(request: &ExecRequest) -> WorkFacts {
         connection: request.connection.id,
         items,
         // Admitted: the context builds.
-        actor: check::context(request)
+        actor: check::context(request, Vec::new())
             .map(|context| context.actor)
             .unwrap_or_default(),
         person: actor.person.clone(),

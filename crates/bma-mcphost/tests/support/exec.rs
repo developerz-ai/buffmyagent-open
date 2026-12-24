@@ -8,6 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::{Broker, Direct, Lookup, Profile, Refusal, Resolve, Trust};
+use bma_canon::SecretUse;
 use bma_exec::{
     Executor, GateCheck, GateInput, GateOutcome, MemoryApprovals, MemoryHandles, Parts,
 };
@@ -101,6 +102,8 @@ pub struct TestGate {
     pub urls: Mutex<Vec<String>>,
     /// The sealed tags of each call it saw.
     pub tags: Mutex<Vec<Vec<String>>>,
+    /// The secrets each call it saw names.
+    pub secrets: Mutex<Vec<Vec<SecretUse>>>,
 }
 
 impl GateCheck for TestGate {
@@ -109,6 +112,8 @@ impl GateCheck for TestGate {
         assert_eq!(input.canonical.method, "MCP");
         self.urls.lock().unwrap().push(input.canonical.url.clone());
         self.tags.lock().unwrap().push(input.tags.to_vec());
+        let named = input.canonical.secrets.clone();
+        self.secrets.lock().unwrap().push(named);
         if self.refuse.load(Ordering::SeqCst) {
             return Err(Code::HelperApprovalRefused.into());
         }

@@ -23,7 +23,7 @@
 use bma_approval::sig::{key_id, verify_p256};
 use bma_types::Code;
 use bma_vault::managed::names::data_key_object;
-use bma_vault::managed::{GateChange, ManagedAddress};
+use bma_vault::managed::{GateChange, ManagedAddress, SignedGates};
 
 use crate::ManagedVault;
 use crate::gate_classes::{Refused, check_classes};
@@ -31,7 +31,7 @@ use crate::limits::Limits;
 use crate::names::{OnceKind, not_custody};
 use crate::seal::Sealed;
 
-/// The approver's signature on a gate change statement.
+/// The approver's signature on a gate change or carry statement.
 #[derive(Clone, Copy, Debug)]
 pub struct GateSignature<'a> {
     /// The signer's P-256 public key, SPKI DER. Accepted only if its SHA-256 is in the old set.
@@ -52,6 +52,20 @@ pub struct RegateRequest<'a> {
     pub statement: &'a [u8],
     /// The signature, required when the old set is not null.
     pub signature: Option<GateSignature<'a>>,
+}
+
+/// Whether a key of `gates` signed `statement`.
+pub(crate) fn signed_by(
+    gates: &SignedGates,
+    statement: &[u8],
+    signature: Option<GateSignature<'_>>,
+) -> bool {
+    signature.is_some_and(|by| {
+        gates
+            .approver_keys_sha256()
+            .contains(&key_id(by.signer_spki))
+            && verify_p256(by.signer_spki, statement, by.signature)
+    })
 }
 
 impl ManagedVault {
@@ -88,14 +102,10 @@ impl ManagedVault {
         // The pointer is read on this call whatever the envelope says: only the active
         // envelope's set decides who may sign.
         let mut plain = self.open_plain(address, request.envelope, true)?;
-        if let Some(old) = &plain.signed_gates {
-            let signed = request.signature.is_some_and(|by| {
-                old.approver_keys_sha256().contains(&key_id(by.signer_spki))
-                    && verify_p256(by.signer_spki, request.statement, by.signature)
-            });
-            if !signed {
-                return Err(refused);
-            }
+        if let Some(old) = &plain.signed_gates
+            && !signed_by(old, request.statement, request.signature)
+        {
+            return Err(refused);
         }
         plain.signed_gates = change.signed_gates;
         check_classes(&plain)?;

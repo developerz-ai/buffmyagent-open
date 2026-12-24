@@ -109,6 +109,7 @@ fn kind_label(kind: Kind) -> &'static str {
         Kind::Http => "http",
         Kind::Sql => "sql",
         Kind::McpHttp => "mcp_http",
+        Kind::S3Presign => "s3_presign",
         Kind::CfPublish => "cf_publish",
         Kind::Imap => "imap",
     }

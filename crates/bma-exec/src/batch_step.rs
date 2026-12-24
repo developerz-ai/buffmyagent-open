@@ -78,7 +78,7 @@ pub(crate) async fn one(
         return (index, skipped(&id, "deadline", tainted));
     }
     let bytes = serde_json::to_vec(&json).unwrap_or_default();
-    let request = match crate::executor::parse(&bytes) {
+    let request = match crate::check::parse(&bytes) {
         Ok(request) => request,
         Err((request_id, refusal)) => {
             let result = ExecResult::refusal(&request_id, &refusal);

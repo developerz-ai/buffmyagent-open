@@ -125,6 +125,7 @@ mod managed_signed_gate_parity {
                     Approval::None | Approval::ConsentOnly => refusal("missing"),
                     Approval::Stranger => refusal("unknown_key"),
                     Approval::Listed => Ok(true),
+                    Approval::Swapped => refusal("hash_mismatch"),
                 };
                 assert_eq!(on_sidecar, wanted, "{at}");
                 if matches!(mode, Approval::None | Approval::ConsentOnly) {
@@ -171,6 +172,27 @@ mod managed_signed_gate_parity {
         );
     }
 
+    /// The person approved the call with one plain value of a sealed form, and it is sent with
+    /// another: a rule would write that value, so it is in the canonical request both read.
+    #[test]
+    fn a_proof_for_another_plain_value_is_refused_by_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let gates = Gates::new(dir.path());
+        let refused = Err("X_HELPER_APPROVAL_REFUSED hash_mismatch".to_owned());
+        let shapes = [
+            http("POST", "https://api.example.com/v1/charges", &["payments"]),
+            sql("DROP TABLE accounts", "destructive", &[]),
+        ];
+        for (s, shape) in shapes.iter().enumerate() {
+            assert_eq!(
+                gates.decide(400 + s, shape, Approval::Swapped),
+                (refused.clone(), refused.clone()),
+                "{}",
+                shape.kind
+            );
+        }
+    }
+
     /// Not parity, and said so: on these calls the sidecar asks for a proof by a listed key where
     /// the helper, reading the same classes, sees no gate. Never the other way round.
     #[test]
@@ -186,6 +208,7 @@ mod managed_signed_gate_parity {
                     Approval::None | Approval::ConsentOnly => refusal("missing"),
                     Approval::Stranger => refusal("unknown_key"),
                     Approval::Listed => Ok(true),
+                    Approval::Swapped => refusal("hash_mismatch"),
                 };
                 assert_eq!(on_sidecar, wanted, "{at}");
                 if matches!(mode, Approval::None | Approval::ConsentOnly) {

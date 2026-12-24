@@ -52,6 +52,8 @@ pub const ROUTES: &[(Method, &str, &str)] = &[
     (Method::POST, "/v1/vault/regate", "vault_regate"),
     (Method::POST, "/v1/vault/release", "vault_release"),
     (Method::POST, "/v1/vault/sweep", "vault_sweep"),
+    (Method::POST, "/v1/vault/display", "vault_display"),
+    (Method::POST, "/v1/vault/test", "vault_test"),
 ];
 
 /// The contract port's router.

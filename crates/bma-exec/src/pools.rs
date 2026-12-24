@@ -92,7 +92,9 @@ impl PoolsConfig {
 pub(crate) fn site_of(profile: &bma_broker::Profile) -> Site {
     match profile {
         bma_broker::Profile::Cloud { .. } => Site::Sidecar,
-        bma_broker::Profile::Helper { .. } => Site::Helper,
+        // The extension has no pools (the browser owns its connections); a native executor
+        // built with its profile, for tests, sizes them as a helper.
+        bma_broker::Profile::Helper { .. } | bma_broker::Profile::Extension => Site::Helper,
     }
 }
 
@@ -142,8 +144,8 @@ pub struct Pools {
     pub lanes: Lanes,
     /// Batch workers.
     pub fair: Fair,
-    /// Work in flight.
-    pub works: Works,
+    /// Work in flight, a test call's included (`Executor::with_keyring`).
+    pub works: Arc<Works>,
     /// Batches run, for their idempotency and `resume`.
     pub batches: BatchRecords,
     hard_stop: Duration,
@@ -165,7 +167,7 @@ impl Pools {
                 config.batch_queue,
                 config.batch_org_cap,
             ),
-            works: Works::default(),
+            works: Arc::new(Works::default()),
             batches: BatchRecords::new(config.batch_records),
             hard_stop: config.hard_stop,
             acquire_wait: config.http.acquire_wait,

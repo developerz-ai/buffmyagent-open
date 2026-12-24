@@ -1,0 +1,55 @@
+{
+  "form_version": 1,
+  "fields": [
+    {
+      "name": "host",
+      "label": "Host",
+      "type": "host",
+      "required": true,
+      "visibility": "agent",
+      "group": "Server"
+    },
+    {
+      "name": "port",
+      "label": "Port",
+      "type": "port",
+      "required": true,
+      "visibility": "agent",
+      "pattern": "^[0-9]{1,5}$",
+      "group": "Server"
+    },
+    {
+      "name": "database",
+      "label": "Database",
+      "type": "text",
+      "required": true,
+      "visibility": "agent",
+      "group": "Server"
+    },
+    {
+      "name": "username",
+      "label": "User",
+      "type": "username",
+      "required": true,
+      "visibility": "agent",
+      "group": "Sign-in"
+    },
+    {
+      "name": "password",
+      "label": "Password",
+      "type": "password",
+      "required": true,
+      "visibility": "secret",
+      "group": "Sign-in",
+      "inject": { "kind": "sql_login" }
+    },
+    {
+      "name": "ssl_mode",
+      "label": "TLS",
+      "type": "select",
+      "required": true,
+      "visibility": "agent",
+      "options": ["require", "verify-full"]
+    }
+  ]
+}

@@ -3,6 +3,7 @@
 use crate::fault::Fault;
 use crate::parts::Sha256Hex;
 use crate::request::CanonicalRequest;
+use crate::secrets::SecretUse;
 
 /// The fields of a canonical request that do not come from the prepared call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +22,9 @@ pub struct RequestContext {
     pub nonce: String,
     /// Unix seconds after which the approval is void.
     pub exp: u64,
+    /// Every secret the call uses, in any order. Empty for a call without one. The caller of a
+    /// builder says so: the builders cannot tell.
+    pub secrets: Vec<SecretUse>,
 }
 
 impl RequestContext {
@@ -32,6 +36,8 @@ impl RequestContext {
         headers: Sha256Hex,
         body: Sha256Hex,
     ) -> Result<CanonicalRequest, Fault> {
+        let mut secrets = self.secrets.clone();
+        secrets.sort_by(|left, right| left.role.cmp(&right.role));
         let request = CanonicalRequest {
             v: 1,
             org: self.org.clone(),
@@ -45,6 +51,7 @@ impl RequestContext {
             run: self.run.clone(),
             nonce: self.nonce.clone(),
             exp: self.exp,
+            secrets,
         };
         request.validate()?;
         Ok(request)

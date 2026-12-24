@@ -125,6 +125,18 @@ impl Binding {
         }
     }
 
+    /// [`Binding::admits`] through an exact entry only: the port is listed and the host is a name
+    /// or IP literal the binding names itself, never one a `*.` entry covers. A presigned link
+    /// (104/28) is signed only for a host its sealed binding names exactly.
+    #[must_use]
+    pub fn names_exactly(&self, url: &BoundUrl) -> bool {
+        self.ports.contains(&url.port())
+            && match url.host() {
+                Host::Ip(ip) => self.ips.contains(ip),
+                Host::Name(name) => self.names.contains(name),
+            }
+    }
+
     fn admits_host(&self, host: &Host) -> bool {
         match host {
             Host::Ip(ip) => self.ips.contains(ip),

@@ -4,9 +4,11 @@
 use crate::fault::{Fault, refuse};
 use crate::jcs::Json;
 use crate::raw::js_key_order;
+use crate::secrets::{SECRETS, secrets_rule};
 use crate::url::url_rule;
 
-/// The twelve keys, in the order the rules run. All are always present.
+/// The twelve keys that are always present, in the order the rules run. `secrets` is the one key
+/// a request may have beside them.
 pub const KEYS: [&str; 12] = [
     "v",
     "org",
@@ -70,7 +72,8 @@ fn is_nonce(text: &str) -> bool {
     text.len() == 22 && text.bytes().take(21).all(base64url) && text.ends_with(['A', 'Q', 'g', 'w'])
 }
 
-fn is_exp(value: &Json) -> bool {
+/// An integer from 1 to [`MAX_EXP`].
+pub(crate) fn is_exp(value: &Json) -> bool {
     // `MAX_EXP` is 2^53 − 1, exactly representable, so the comparison is exact.
     const MAX: f64 = 9_007_199_254_740_991.0;
     matches!(value, Json::Number(number) if number.fract() == 0.0 && *number > 0.0 && *number <= MAX)
@@ -112,7 +115,8 @@ fn field_rule(key: &str, value: &Json) -> Option<&'static str> {
 }
 
 /// Checks a parsed request against every field rule. Refuses naming the first field that breaks
-/// one: an unknown key first, then each key in [`KEYS`] order, the URL last. Nothing is repaired.
+/// one: an unknown key first, then each key in [`KEYS`] order, then `secrets`, the URL last.
+/// Nothing is repaired.
 ///
 /// # Errors
 ///
@@ -124,7 +128,7 @@ pub fn validate_json(input: &Json) -> Result<(), Fault> {
     let ordered = js_key_order(members);
     if let Some((key, _)) = ordered
         .iter()
-        .find(|(key, _)| !KEYS.contains(&key.as_str()))
+        .find(|(key, _)| key != SECRETS && !KEYS.contains(&key.as_str()))
     {
         return refuse(key.as_str(), "unknown key");
     }
@@ -144,6 +148,9 @@ pub fn validate_json(input: &Json) -> Result<(), Fault> {
         if let Some(phrase) = field_rule(key, value) {
             return refuse(key, phrase);
         }
+    }
+    if let Some(phrase) = get(SECRETS).and_then(secrets_rule) {
+        return refuse(SECRETS, phrase);
     }
     let (Some(Json::String(url)), Some(Json::String(method))) = (get("url"), get("method")) else {
         return refuse("url", "not a string");

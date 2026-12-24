@@ -1,0 +1,21 @@
+{
+  "form_version": 1,
+  "fields": [
+    {
+      "name": "account_email",
+      "label": "Account email",
+      "type": "email",
+      "required": false,
+      "visibility": "agent"
+    },
+    {
+      "name": "api_key",
+      "label": "API key",
+      "type": "token",
+      "required": true,
+      "visibility": "secret",
+      "help": "Make a key with read access only.",
+      "inject": { "kind": "header", "target": "Authorization" }
+    }
+  ]
+}

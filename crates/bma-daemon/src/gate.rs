@@ -5,7 +5,7 @@
 //! | Step | Who |
 //! |---|---|
 //! | Pins and gates re-read for every call, so a change or a tampered file counts at once | [`LocalGate`] |
-//! | Facts: see [`crate::facts`] | [`facts_of`] |
+//! | Facts: see [`bma_exec::gate_facts`] | [`facts_of`] |
 //! | A proof that released the call: its nonce and the request id are committed to `consumed.redb` by `Gate::check` | `bma-approval` |
 //! | A proof sent with a call it did not need: its nonce is committed here, so it is spent either way | [`LocalGate`] |
 //! | `ApprovalStore::consume`: passes only when the gate committed that nonce, never consumes twice and never skips | [`LedgerApprovals`] |
@@ -19,9 +19,9 @@ use bma_exec::{ApprovalStore, GateCheck, GateInput, GateOutcome};
 use bma_resolve::Clock;
 use bma_types::{Code, OrgId};
 
-pub use crate::facts::facts_of;
-use crate::facts::token_kind;
 use crate::trust::Trust;
+pub use bma_exec::gate_facts::facts_of;
+use bma_exec::gate_facts::token_kind;
 
 /// The gate of one enrolment.
 pub struct LocalGate {

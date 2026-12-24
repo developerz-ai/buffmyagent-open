@@ -11,8 +11,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use axum::body::Body;
-use bma_redteam::answers::{assert_clean, send_raw};
+use bma_redteam::answers::{assert_clean, documented, send_raw};
 use bma_redteam::canary::canary;
+use bma_redteam::forms::{api_form, seal_active};
 use bma_redteam::testing::*;
 use bma_sidecar::metrics_router;
 use bma_vault::OsRandom;
@@ -25,7 +26,6 @@ use serde_json::{Value, json};
 mod managed_no_read_route {
     use super::*;
 
-    const DOC: &str = include_str!("../../../proto/sidecar.v1.openapi.json");
     const AT: (u128, u128) = (1, 7);
 
     /// The echo host: the authorization back, padded past the inline limit on `/big`.
@@ -48,6 +48,8 @@ mod managed_no_read_route {
         dk_id: String,
         device: KeyPair,
         handle: String,
+        /// The canary as the `token` field of a form too: its address and its seal's answer.
+        form: (ManagedAddress, Value),
     }
 
     fn at() -> ManagedAddress {
@@ -81,7 +83,11 @@ mod managed_no_read_route {
             .as_str()
             .expect("a handle")
             .to_owned();
+        let form = address(AT.0, AT.1 + 1, 1);
+        let entered = api_form(&canary(1), two.now());
+        let form = (form, seal_active(&two, &two.a, form, &entered).await);
         World {
+            form,
             at: at(),
             envelope: sealed.envelope,
             dk_id: sealed.dk_id.to_hex(),
@@ -154,6 +160,9 @@ mod managed_no_read_route {
                     "device_public_key": b64(self.device.public_key()), "call_id": format!("call-{n}"),
                 }),
                 "/v1/vault/destroy" => json!({ "org": org, "secrets": [secret] }),
+                "/v1/vault/test" => json!({ "call": call(&self.two, n, &self.envelope, "/me") }),
+                "/v1/vault/display" => json!({ "org": org, "secret": self.form.0.secret,
+                    "version": 1, "display_sealed": self.form.1["display_sealed"] }),
                 // A route this file does not know yet: every field it might read, filled.
                 _ => json!({
                     "v": 1, "id": format!("01{n:024}"), "org": org, "secret": secret, "version": 1,
@@ -190,20 +199,6 @@ mod managed_no_read_route {
             world.envelope.clone(),
             everything.to_string().into_bytes(),
         ]
-    }
-
-    /// The documented operations, read from the file: `(METHOD, path)`.
-    fn documented() -> Vec<(String, String)> {
-        let doc: Value = serde_json::from_str(DOC).unwrap();
-        let mut found = Vec::new();
-        for (path, item) in doc["paths"].as_object().unwrap() {
-            for method in item.as_object().unwrap().keys() {
-                found.push((method.to_uppercase(), path.clone()));
-            }
-        }
-        // Destroying last, so every other route meets the secret alive.
-        found.sort_by_key(|(_, path)| path == "/v1/vault/destroy");
-        found
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -250,8 +245,14 @@ mod managed_no_read_route {
                     post(replica, &path, &world.shaped(n, &path)).await
                 };
                 assert_clean(&raw, &canary(1));
-                // Valid means the route read the body: no shape or syntax refusal.
                 let answer: Value = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+                if path == "/v1/vault/display" {
+                    // The display limit, and no more: the last 4 characters of a token.
+                    let shown = String::from_utf8(canary(1)).unwrap();
+                    let last = &shown[shown.len() - 4..];
+                    assert_eq!(answer["result"], json!({ "fields": { "api_key": last } }));
+                }
+                // Valid means the route read the body: no shape or syntax refusal.
                 let cause = answer["cause"].as_str().unwrap_or_default();
                 assert!(
                     cause != "shape" && cause != "syntax",

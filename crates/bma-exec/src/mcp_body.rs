@@ -1,7 +1,7 @@
-//! The JSON-RPC body of a call, read by the helper for its gate: the tool a `tools/call` names.
+//! The JSON-RPC body of a call, read for the gate of the helper and of the browser core: the tool a `tools/call` names.
 //! It reads the decoded bytes the executor is about to send (`GateInput::body`), never a second
 //! decode, so what is checked is what is sent. A gate rule on a tool must never be skipped
-//! because the helper could not read the body: for an `mcp_http` call a body the helper cannot
+//! because the body could not be read: for an `mcp_http` call a body that cannot be
 //! read exactly is refused before the gate; for any other kind such a body adds no tool (it is
 //! not a JSON-RPC message an MCP server would act on alike).
 //!
@@ -21,13 +21,13 @@
 //! gate and the upstream must read one meaning from them. Nothing of a refused body is echoed.
 
 use bma_broker::Refusal;
-use bma_proto::size::TRANSFER_MAX_BYTES;
 use bma_types::Code;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
-/// The largest body read: the transfer cap, which bounds anything the executor can be sent.
-pub const MAX_BODY: usize = TRANSFER_MAX_BYTES;
+/// The largest body read: the transfer cap (`bma_proto::size::TRANSFER_MAX_BYTES`, held equal by
+/// the daemon's tests), which bounds anything the executor can be sent.
+pub const MAX_BODY: usize = 40 * 1024 * 1024;
 
 fn refused(cause: &'static str) -> Refusal {
     Refusal::from(Code::BrokerRequestInvalid).with_cause(cause)

@@ -1,6 +1,7 @@
 //! The redactor: nothing of a secret leaves in a body, a header, a URL or an error.
 //!
-//! [`Needles`] holds every form a secret may come back in (`forms.rs` lists them). Matching is
+//! [`Needles`] holds every form a secret may come back in (`forms.rs`, `escape_forms.rs` and
+//! `web_forms.rs` list them). Matching is
 //! Aho-Corasick, leftmost longest, on the compact automaton: its memory is a small multiple of
 //! the pattern bytes, where the dense one takes a gigabyte for a 64 KiB secret. The automaton
 //! holds every form for as long as it lives, and is the one copy this module does not wipe.
@@ -15,10 +16,12 @@
 use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use bma_types::Code;
 use bytes::Bytes;
+use memchr::memmem;
 
 use crate::forms::encodings;
 use crate::secret::SecretBytes;
 use crate::warning::Warning;
+use crate::web_forms::web_forms;
 
 /// What a match is replaced with.
 pub const REDACTED: &[u8] = b"[redacted]";
@@ -27,6 +30,11 @@ pub const MIN_SECRET: usize = 4;
 /// A value shorter than this is scrubbed with a [`Warning::ShortSecret`]: false matches are
 /// likely.
 pub const SHORT_SECRET: usize = 8;
+
+/// The most secret bytes of one call that are looked for in the spellings of a web page and a URL
+/// too (`web_forms.rs`). They double what the matcher holds; a key file's lines are far under it.
+/// Only the secrets count: the plain text a rule writes around one does not.
+pub const WEB_FORMS_MAX: usize = 16 * 1024;
 
 /// The forms of the secrets used in one call.
 #[derive(Clone)]
@@ -50,7 +58,10 @@ impl Needles {
     /// The needles for `secrets` and for `extra` forms an injection builds (the `basic` pair).
     /// A secret under [`MIN_SECRET`] bytes is [`Code::SecretValueInvalid`], the code a seal refuses it with; one under
     /// [`SHORT_SECRET`] adds a warning.
-    pub fn build(secrets: &[&SecretBytes], extra: &[&[u8]]) -> Result<(Self, Vec<Warning>), Code> {
+    pub fn build<'s>(
+        secrets: &[&'s SecretBytes],
+        extra: &[&'s [u8]],
+    ) -> Result<(Self, Vec<Warning>), Code> {
         let mut forms: Vec<crate::escape_forms::Form> = Vec::new();
         let mut warnings = Vec::new();
         for secret in secrets {
@@ -61,10 +72,31 @@ impl Needles {
             if value.len() < SHORT_SECRET && !warnings.contains(&Warning::ShortSecret) {
                 warnings.push(Warning::ShortSecret);
             }
-            forms.extend(encodings(value));
         }
-        for value in extra.iter().filter(|value| value.len() >= MIN_SECRET) {
-            forms.extend(encodings(value));
+        // One text of many rules is encoded once.
+        let distinct = |mut texts: Vec<&'s [u8]>| {
+            texts.sort_unstable();
+            texts.dedup();
+            texts
+        };
+        let secrets = distinct(secrets.iter().map(|secret| secret.expose()).collect());
+        let extra = extra.iter().copied();
+        let extra = distinct(extra.filter(|value| value.len() >= MIN_SECRET).collect());
+        let web = secrets.iter().map(|text| text.len()).sum::<usize>() <= WEB_FORMS_MAX;
+        for text in &secrets {
+            forms.extend(encodings(text));
+            if web {
+                forms.extend(web_forms(text));
+            }
+        }
+        for text in extra {
+            forms.extend(encodings(text));
+            // A page and a URL are written character by character: a text with a secret in it is
+            // shown with that secret in the same spelling, which is looked for already.
+            let holds = |secret: &&[u8]| memmem::find(text, secret).is_some();
+            if web && !secrets.iter().any(holds) {
+                forms.extend(web_forms(text));
+            }
         }
         // A form dropped here, empty or a duplicate, is wiped as it goes: each wipes itself.
         forms.retain(|form| !form.is_empty());
@@ -146,31 +178,12 @@ impl Needles {
     }
 }
 
-/// The secrets of a call and the forms its injections derive from them.
-type Forms<'a> = (Vec<&'a SecretBytes>, Vec<zeroize::Zeroizing<Vec<u8>>>);
-
-/// The target's credential and the proxy's login, with their derived forms.
-pub(crate) fn forms_for<'a>(
-    credential: Option<crate::fetch::Credential<'a>>,
-    proxy: Option<&'a crate::proxy::ProxyHop<'a>>,
-) -> Result<Forms<'a>, crate::error::Refusal> {
-    let (mut secrets, mut derived) = (Vec::new(), Vec::new());
-    if let Some(credential) = credential {
-        secrets.push(credential.secret);
-        derived.extend(credential.injection.derived_forms(credential.secret)?);
-    }
-    if let Some(login) = proxy.and_then(crate::proxy::ProxyHop::login) {
-        secrets.push(login.secret);
-        derived.push(login.pair());
-    }
-    Ok((secrets, derived))
-}
-
 /// Which credential a set of needles belongs to: SHA-256 over the exact secret and every form
 /// its injection derives from it (the `basic` pair, the AWS keys), each with its length before
 /// it. Two credentials have the same needles exactly when they have the same identity. A
 /// digest, so no copy of the value is kept.
-pub(crate) fn identity(credential: crate::fetch::Credential<'_>) -> Result<[u8; 32], Code> {
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn identity(credential: crate::call::Credential<'_>) -> Result<[u8; 32], Code> {
     use sha2::Digest;
     let derived = credential.injection.derived_forms(credential.secret)?;
     let mut hash = sha2::Sha256::new();
@@ -184,22 +197,10 @@ pub(crate) fn identity(credential: crate::fetch::Credential<'_>) -> Result<[u8; 
 }
 
 /// Copies of `secrets` that wipe themselves, for a matcher built on another thread (`scrub.rs`).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn copies_of(secrets: &[&SecretBytes]) -> Vec<SecretBytes> {
     let copy = |secret: &&SecretBytes| SecretBytes::new(secret.expose().to_vec());
     secrets.iter().map(copy).collect()
-}
-
-/// Every form of the target's credential and of the proxy's login.
-pub(crate) fn needles_for(
-    credential: Option<crate::fetch::Credential<'_>>,
-    proxy: Option<&crate::proxy::ProxyHop<'_>>,
-) -> Result<(Needles, Vec<Warning>), crate::error::Refusal> {
-    let (secrets, derived) = forms_for(credential, proxy)?;
-    if secrets.is_empty() {
-        return Ok((Needles::none(), Vec::new()));
-    }
-    let extra: Vec<&[u8]> = derived.iter().map(|form| form.as_slice()).collect();
-    Ok(Needles::build(&secrets, &extra)?)
 }
 
 /// Scrubs a stream. Push chunks in order, then [`Redactor::finish`].

@@ -5,7 +5,7 @@
 //! finding 4).
 
 use bma_broker::{Injection, ProxyHop, Refusal};
-use bma_resolve::{Resolved, SecretControl};
+use bma_resolve::{Resolved, SecretControl, SignIn};
 use bma_types::{Code, ItemId};
 use bma_vault::managed::SignedGates;
 
@@ -68,6 +68,8 @@ pub(crate) struct CallToken {
     pub version: u64,
     /// The connection's item, carried into the resolved secret.
     pub item: ItemId,
+    /// Its version: with the item and the set's name, what the canonical request says.
+    pub binding_version: u64,
     /// Its current sealed tags, for the gate.
     pub tags: Vec<String>,
     /// The gates sealed with the binding item, for the gate (104/25 step 14).
@@ -146,6 +148,7 @@ pub(crate) async fn call_token(
         key,
         version: held.version,
         item: spec.item,
+        binding_version: sealed.version,
         tags: sealed.tags,
         gates: sealed.signed_gates,
         fallback,
@@ -212,5 +215,11 @@ fn resolved(held: &Current, token: &CallToken) -> Result<Resolved, Refusal> {
         signed_gates: token.gates.clone(),
         extension_keys_sha256: Vec::new(),
         answered_by: 0,
+        form: None,
+        adapter: None,
+        sign_in: Some(SignIn {
+            token_set: token.key.name.clone(),
+            binding_version: token.binding_version,
+        }),
     })
 }

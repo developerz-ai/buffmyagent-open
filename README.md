@@ -53,6 +53,7 @@ bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 | `crates/bma-exec` | The executor the cloud and the helper share: one request in, one result out, for HTTP, SQL and MCP |
 | `crates/bma-resolve` | Turns a `bma://`, `op://` or `bw://` reference into the value and its sealed binding, on the executor |
 | `crates/bma-approval` | Trust roots: pinned approver keys, the local gate set, approval verification, single use |
+| `crates/bma-core-wasm` | The same broker and gate for the browser extension, built to WebAssembly: `fetch` as its transport, and a declared list of what it cannot do |
 
 ### The vaults
 

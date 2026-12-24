@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # bin/check: the gate. The same command a person, an agent and CI run.
 #
-#   format     cargo fmt --check
+#   format     cargo fmt --check, one package at a time: `--all` puts the path of every target on one
+#              command line, which Windows caps at 32,767 characters
 #   lints      cargo clippy, warnings are errors
 #   supply     cargo deny --workspace check: licenses, advisories, banned crates, sources
 #   tests      bin/test, every crate (bma-tunnel's conformance test runs an Ultimate node on Bun)
@@ -17,7 +18,13 @@ cargo fmt --version >/dev/null 2>&1 || unavailable 'rustfmt is missing: run bin/
 cargo clippy --version >/dev/null 2>&1 || unavailable 'clippy is missing: run bin/setup'
 
 echo '→ format'
-cargo fmt --all -- --check
+unformatted=0
+# The root by its name: by its manifest, cargo fmt takes the whole workspace.
+cargo fmt -p bma-workspace -- --check || unformatted=1
+for manifest in crates/*/Cargo.toml bins/*/Cargo.toml; do
+  cargo fmt --manifest-path "$manifest" -- --check || unformatted=1
+done
+[ "$unformatted" -eq 0 ] || exit 1
 echo '→ lints'
 cargo clippy --workspace --all-targets --locked -- -D warnings
 echo '→ supply chain'

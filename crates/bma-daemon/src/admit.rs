@@ -28,21 +28,7 @@ use bma_types::Code;
 
 use crate::trust::Trust;
 
-/// The furthest `exp` may lie ahead of now, in seconds.
-pub const MAX_AHEAD: u64 = 15 * 60;
-
-/// `X_BROKER_REQUEST_INVALID` (cause `exp`) for an `exp` past the ceiling at `now`: [`MAX_AHEAD`]
-/// plus `CLOCK_SKEW`, since the cloud's clock may run ahead of this machine's.
-///
-/// # Errors
-///
-/// As above.
-pub fn exp_within_ceiling(exp: u64, now: u64) -> Result<(), Refusal> {
-    if exp > now.saturating_add(MAX_AHEAD).saturating_add(CLOCK_SKEW) {
-        return Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("exp"));
-    }
-    Ok(())
-}
+pub use bma_exec::check::{MAX_AHEAD, exp_within_ceiling};
 
 /// The ledger key of an admitted request id.
 #[must_use]

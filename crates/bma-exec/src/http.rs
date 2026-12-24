@@ -4,14 +4,15 @@
 
 use std::time::{Instant, SystemTime};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use bma_broker::{Binding, BoundUrl, Call, Credential, Fetched, Limits, ProxyHop, Refusal};
+use bma_broker::{
+    Binding, BoundUrl, Call, Credential, Fetched, InjectPlan, Limits, ProxyHop, Refusal,
+};
 use bma_resolve::Resolved;
 use bma_types::Code;
 use bytes::Bytes;
 use http::Method;
 
+use crate::call_build::{Assembled, Draft, refuse_token_set};
 use crate::executor::Executor;
 use crate::hooks::{GateInput, GateOutcome};
 use crate::message::{ExecRequest, HttpRequest};
@@ -34,6 +35,8 @@ pub struct Prepared {
     pub body: Bytes,
     /// The resolved secret, if the connection has one.
     pub resolved: Option<Resolved>,
+    /// The resolved login of the call's proxy, if it has one.
+    pub login: Option<Resolved>,
     /// The binding enforced: the sealed one, or the row's for a connection without a secret.
     pub binding: Binding,
     /// Hex SHA-256 of the canonical request.
@@ -54,32 +57,7 @@ pub fn parse_request(request: &ExecRequest) -> Result<HttpRequest, Refusal> {
         .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("request"))
 }
 
-/// The kind's request, strictly, taking `raw` by value: its strings (the base64 body among them)
-/// are moved, not copied.
-///
-/// # Errors
-///
-/// `X_BROKER_REQUEST_INVALID`.
-pub fn parse_owned(raw: serde_json::Value) -> Result<HttpRequest, Refusal> {
-    serde_json::from_value(raw)
-        .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("request"))
-}
-
-/// Decodes and removes `body_b64`: the base64 text is dropped as soon as it is decoded, so a
-/// large body is held once. No body is an empty one.
-///
-/// # Errors
-///
-/// `X_BROKER_REQUEST_INVALID`, cause `body_b64`.
-pub fn take_body(http: &mut HttpRequest) -> Result<Bytes, Refusal> {
-    match http.body_b64.take() {
-        Some(text) => URL_SAFE_NO_PAD
-            .decode(text.as_bytes())
-            .map(Bytes::from)
-            .map_err(|_| Refusal::from(Code::BrokerRequestInvalid).with_cause("body_b64")),
-        None => Ok(Bytes::new()),
-    }
-}
+pub use crate::wire::{parse_owned, take_body};
 
 /// Steps 2 to 7b. Returns the refusal and, once step 6 ran, the request hash.
 pub async fn prepare(
@@ -89,14 +67,7 @@ pub async fn prepare(
 ) -> Result<Prepared, (Refusal, Option<String>)> {
     let prepared = prepare_with(exec, request, http, None, || async {
         let resolved = secret::resolve(exec, request).await?;
-        // An OAuth token set comes only from custody (`mcp_http`): sealed in the request, its
-        // whole value (refresh token included) would be sent as the bearer.
-        if resolved
-            .as_ref()
-            .is_some_and(|r| r.inject == bma_broker::Injection::OauthAccessToken)
-        {
-            return Err(Refusal::from(Code::SecretFormatUnsupported));
-        }
+        refuse_token_set(resolved.as_ref())?;
         Ok(resolved)
     })
     .await?;
@@ -124,28 +95,27 @@ where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<Option<Resolved>, Refusal>>,
 {
-    let built = build_with(request, http, body, resolve).await?;
+    let built = build_with(exec, request, http, body, resolve).await;
     let Built {
-        method,
-        url,
-        headers,
-        body,
+        call,
         resolved,
+        login,
+        resolve_ms,
+    } = built.map_err(|refusal| (refusal, None))?;
+    let Assembled {
+        draft,
         binding,
+        reserved,
         canonical,
         hash,
-        resolve_ms,
-    } = built;
+    } = call;
     let with_hash = |refusal: Refusal| (refusal, Some(hash.clone()));
     // 6b. A bulk item is at its place in the list its consent covers (slice 19).
     let list_hash = crate::bulk::bind(request, &hash).map_err(with_hash)?;
     // 7. The gate. 7b, spending an approval's nonce, is the caller's: `mcp_http` holds its
     // session first, so a full session pool keeps the approval (review round 3, R3-3).
     let tags = resolved.as_ref().map(|r| r.tags.as_slice()).unwrap_or(&[]);
-    let header_names: Vec<String> = headers
-        .iter()
-        .map(|(name, _)| name.to_ascii_lowercase())
-        .collect();
+    let header_names = draft.header_names(&reserved);
     let gate = exec
         .parts
         .gate
@@ -157,17 +127,24 @@ where
             approval: request.approval.as_ref(),
             sql_class: None,
             list_hash: list_hash.as_deref(),
-            body: Some(&body),
+            body: Some(&draft.body),
             signed_gates: resolved.as_ref().and_then(|r| r.signed_gates.as_ref()),
             header_names: &header_names,
         })
         .map_err(with_hash)?;
+    let Draft {
+        method,
+        url,
+        headers,
+        body,
+    } = draft;
     Ok(Prepared {
         method,
         url,
         headers,
         body,
         resolved,
+        login,
         binding,
         request_hash: hash,
         gate,
@@ -187,10 +164,20 @@ pub async fn send(
     prepared: &Prepared,
     hop: Option<&ProxyHop<'_>>,
 ) -> Result<Fetched, Refusal> {
-    let credential = prepared.resolved.as_ref().map(|resolved| Credential {
-        injection: &resolved.inject,
-        secret: &resolved.secret,
-    });
+    // A sealed form's rules, resolved against its fields for this call (the one-time code is
+    // this second's); else the one credential. Never both.
+    let form = prepared.resolved.as_ref().and_then(|r| r.form.as_ref());
+    let plan = form
+        .map(|form| InjectPlan::build(&form.rules, &form.fields, exec.now()))
+        .transpose()?;
+    let credential = prepared
+        .resolved
+        .as_ref()
+        .filter(|resolved| resolved.form.is_none())
+        .map(|resolved| Credential {
+            injection: &resolved.inject,
+            secret: &resolved.secret,
+        });
     let (org, connection) = (request.org, request.connection.id);
     let breakers = &exec.pools.breakers;
     breakers
@@ -206,29 +193,30 @@ pub async fn send(
         // The broker keys a proxied connection by the hop's own `pool_key`.
         proxy: hop.map(ProxyHop::pool_key),
     };
-    let fetched = exec
-        .parts
-        .broker
-        .fetch_pooled(
-            &exec.pools.http,
-            &scope,
-            Call {
-                method: prepared.method.clone(),
-                url: prepared.url.clone(),
-                headers: prepared.headers.clone(),
-                body: prepared.body.clone(),
-                binding: &prepared.binding,
-                scope: &request.connection.scope,
-                credential,
-                approval: request.approval.is_some(),
-                gate_matched: prepared.gate.matched,
-                limits: Limits::from(request.limits),
-                session_tainted: request.session_tainted || request.tainted_input,
-                time: SystemTime::now(),
-            },
-            hop,
-        )
-        .await;
+    let call = Call {
+        method: prepared.method.clone(),
+        url: prepared.url.clone(),
+        headers: prepared.headers.clone(),
+        body: prepared.body.clone(),
+        binding: &prepared.binding,
+        scope: &request.connection.scope,
+        credential,
+        plan: plan.as_ref(),
+        approval: request.approval.is_some(),
+        gate_matched: prepared.gate.matched,
+        limits: Limits::from(request.limits),
+        session_tainted: request.session_tainted || request.tainted_input,
+        time: SystemTime::now(),
+    };
+    let broker = &exec.parts.broker;
+    // The browser owns its connections: a place without pools (the extension) dials per call.
+    let fetched = if broker.profile.capabilities().pools {
+        broker
+            .fetch_pooled(&exec.pools.http, &scope, call, hop)
+            .await
+    } else {
+        broker.fetch_via(call, hop).await
+    };
     if let Some(failed) = crate::pools::http_outcome(&fetched) {
         breakers.record(org, connection, failed);
     }

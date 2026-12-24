@@ -1,0 +1,74 @@
+{
+  "form_version": 1,
+  "fields": [
+    {
+      "name": "endpoint",
+      "label": "Endpoint",
+      "type": "url",
+      "required": true,
+      "visibility": "agent",
+      "placeholder": "https://s3.eu-west-1.amazonaws.com",
+      "help": "The service's https address."
+    },
+    {
+      "name": "region",
+      "label": "Region",
+      "type": "text",
+      "required": false,
+      "visibility": "agent"
+    },
+    {
+      "name": "bucket",
+      "label": "Bucket",
+      "type": "text",
+      "required": true,
+      "visibility": "agent",
+      "help": "One bucket per connection."
+    },
+    {
+      "name": "prefix",
+      "label": "Folder prefix",
+      "type": "text",
+      "required": true,
+      "visibility": "agent",
+      "help": "Nothing is listed or written outside this prefix."
+    },
+    {
+      "name": "path_style",
+      "label": "Path-style addresses",
+      "type": "switch",
+      "required": false,
+      "visibility": "agent"
+    },
+    {
+      "name": "create_only",
+      "label": "Service refuses overwrites with If-None-Match",
+      "type": "switch",
+      "required": false,
+      "visibility": "agent"
+    },
+    {
+      "name": "access_key_id",
+      "label": "Access key ID",
+      "type": "username",
+      "required": true,
+      "visibility": "person"
+    },
+    {
+      "name": "secret_access_key",
+      "label": "Secret access key",
+      "type": "password",
+      "required": true,
+      "visibility": "secret",
+      "inject": { "kind": "sigv4" }
+    },
+    {
+      "name": "public_links",
+      "label": "Allow public links",
+      "type": "switch",
+      "required": false,
+      "visibility": "person",
+      "help": "Off unless you turn it on."
+    }
+  ]
+}

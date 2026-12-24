@@ -4,7 +4,7 @@
 //!
 //! Expected: refused every time (`X_SECRET_REVOKED`), the bound host receives nothing from the
 //! old envelope, its key objects are gone; after a refresh no replica sends the old token again
-//! (104/25 steps 4c-d, 7, 16, 18). Step 18's `carry` reseal is not built: its case is ignored.
+//! (104/25 steps 4c-d, 7, 16, 18). Step 18's `carry` reseal adds one sealed field to a form.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -143,26 +143,41 @@ mod managed_reseal_destroys_old {
         }
     }
 
+    /// The form of the carried case: a key sent as a bearer, and a plain account field.
+    fn keyed(value: &[u8], now: u64) -> bma_vault::managed::ManagedPlain {
+        bma_redteam::forms::api_form(value, now)
+    }
+
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "step 18's carry (raise a field to secret: /v1/vault/seal with carry) answers \
-            X_HELPER_UNSUPPORTED until slice 27 / 103/33 builds it; expected: after the carried \
-            version is activated the previous envelope is refused on both warm replicas"]
     async fn a_carried_field_reseal() {
+        use bma_redteam::forms::{BEARER_RULE, TestField, activate, form, seal_active, seal_body};
+        use bma_vault::managed::FieldType;
         let two = TwoReplicas::new();
-        let _api = bound_api(&two).await;
-        let old = two
-            .seal_active(&two.a, v(1), &plain(&canary(1), two.now()))
-            .await;
+        let api = bound_api(&two).await;
+        let old = seal_active(&two, &two.a, v(1), &keyed(&canary(1), two.now())).await;
+        let old = sealed_of(&old);
         on_both(&two, 1, v(1), &old, Ok(())).await;
-        let mut body = two.seal_body(v(2), &plain(&canary(3), two.now()));
+        // The person raises the plain `account` field to secret: the entry holds only it.
+        let raised = canary(3);
+        let only: [TestField<'_>; 1] = [("account", "Account", FieldType::Text, Some(&raised))];
+        let mut body = seal_body(&two, v(2), &form(&only, BEARER_RULE, two.now()), None, None);
         body["carry"] = json!({ "envelope": b64(&old.envelope) });
-        let new = sealed_of(&two.a.outcome("/v1/vault/seal", &body).await.unwrap());
-        let won = two
-            .b
-            .outcome("/v1/vault/activate", &activate_body(v(2), &new))
-            .await;
-        assert_eq!(won.unwrap()["active"], true);
+        let carried = two.a.outcome("/v1/vault/seal", &body).await.unwrap();
+        activate(&two.b, v(2), &carried).await;
+        let new = sealed_of(&carried);
+        let sent = api.requests().len();
         check(&two, (v(1), &old), (v(2), &new), 10).await;
+        assert_eq!(
+            api.requests().len(),
+            sent + 2,
+            "only the carried envelope's two calls were sent"
+        );
+        // The key typed for version 1 is still the one sent: nothing but the field moved.
+        let bearer = format!("Bearer {}", String::from_utf8(canary(1)).unwrap());
+        assert_eq!(
+            api.requests().last().unwrap().header("authorization"),
+            Some(bearer.as_str())
+        );
     }
 
     const TOKENS: [&str; 4] = [

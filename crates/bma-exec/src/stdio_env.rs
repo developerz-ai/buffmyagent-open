@@ -22,11 +22,13 @@ use std::fmt;
 use std::time::Instant;
 
 use bma_broker::{Injection, Refusal, SecretBytes};
+use bma_canon::{SecretRole, SecretUse};
 use bma_resolve::{ResolveInput, SealedItem, SecretControl};
 use bma_types::{Code, ConnectionId, ItemId, OrgId};
 
 use crate::executor::Executor;
 use crate::secret::{SOURCE_DEADLINE, secret_ref, with_resolver};
+use crate::secret_use;
 
 /// The most variables one connector sets from secrets.
 pub const MAX_VARS: usize = 64;
@@ -72,6 +74,8 @@ pub struct ChildEnv {
     pub vars: Vec<(String, SecretBytes)>,
     /// Every sealed tag of the secrets resolved, each once, in the order first seen.
     pub tags: Vec<String>,
+    /// What the canonical request says of each secret: its variable, item and version.
+    pub uses: Vec<SecretUse>,
 }
 
 impl fmt::Debug for ChildEnv {
@@ -118,6 +122,7 @@ pub async fn child_env(exec: &Executor, input: &StdioEnv<'_>) -> Result<ChildEnv
         let deadline = Instant::now() + SOURCE_DEADLINE;
         let mut vars = Vec::with_capacity(references.len());
         let mut tags: Vec<String> = Vec::new();
+        let mut uses = Vec::with_capacity(references.len());
         for (name, reference, control) in &references {
             let input = ResolveInput {
                 org,
@@ -139,9 +144,10 @@ pub async fn child_env(exec: &Executor, input: &StdioEnv<'_>) -> Result<ChildEnv
                     tags.push(tag.clone());
                 }
             }
+            uses.push(secret_use::named(SecretRole::Env(name.clone()), &resolved));
             vars.push((name.clone(), resolved.secret));
         }
-        Ok(ChildEnv { vars, tags })
+        Ok(ChildEnv { vars, tags, uses })
     })
     .await
 }

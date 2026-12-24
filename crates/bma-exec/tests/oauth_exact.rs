@@ -10,15 +10,17 @@ mod support;
 mod mcp_support;
 mod oauth_provider;
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use bma_broker::Refusal;
+use bma_canon::{SecretRole, SecretUse};
 use bma_exec::{GateCheck, GateInput, GateOutcome};
 use bma_types::Code;
 use bma_vault::Injection;
 use mcp_support::{item_id, run, seal, wire};
 use oauth_provider::{
-    AUTH_HOST, BINDING_ITEM, MCP_HOST, Provider, World, binding, binding_item, call, echo,
+    AUTH_HOST, BINDING_ITEM, MCP_HOST, Provider, World, binding, binding_item, by_ref, call, echo,
     exchange_body,
 };
 use serde_json::{Value, json};
@@ -93,13 +95,14 @@ async fn a_binding_that_only_admits_the_hosts_is_refused() {
     .await;
 }
 
-/// Records the tags each call's gate saw.
+/// Records the tags each call's gate saw, and the secrets its canonical request names.
 #[derive(Default)]
-struct Tags(Mutex<Vec<Vec<String>>>);
+struct Tags(Mutex<Vec<Vec<String>>>, Mutex<Vec<Vec<SecretUse>>>);
 
 impl GateCheck for Tags {
     fn check(&self, input: &GateInput<'_>) -> Result<GateOutcome, Refusal> {
         self.0.lock().unwrap().push(input.tags.to_vec());
+        self.1.lock().unwrap().push(input.canonical.secrets.clone());
         Ok(GateOutcome::default())
     }
 }
@@ -166,4 +169,47 @@ async fn a_binding_item_older_than_the_exchange_is_a_version_conflict() {
     let result = run(&world.exec, &call(&reference)).await;
     assert_eq!(result.code, Some(Code::SecretVersionConflict));
     assert!(world.mcp.requests().is_empty());
+}
+
+/// The canonical request names the binding item, its version and the set. Each refresh rotates
+/// the tokens and stays the sign-in that was approved; another sign-in is another request.
+#[tokio::test]
+async fn a_call_names_its_sign_in_which_a_refresh_does_not_change() {
+    let gate = Arc::new(Tags::default());
+    let world = World::with_gate(Provider::new(3600, true), echo(), gate.clone()).await;
+    let named = async |reference: &str, version: u64| {
+        let mut request = call(reference);
+        request["items"] = json!([binding_item(version, &EXACT, &["prod"])]);
+        let result = run(&world.exec, &request).await;
+        assert_eq!(result.code, None, "{result:?}");
+        gate.1.lock().unwrap().last().unwrap().clone()
+    };
+    let of = |reference: &str, version: u64| {
+        let token_set = reference.strip_prefix("bma://").unwrap().to_owned();
+        let item = item_id(BINDING_ITEM).to_string();
+        [SecretUse {
+            token_set: Some(token_set),
+            ..SecretUse::new(SecretRole::Connection, item, version)
+        }]
+    };
+    let first = exchanged(&world, |_| {}).await;
+    assert_eq!(named(&first, 1).await, of(&first, 1));
+    let refresh = by_ref(&first, json!({}));
+    bma_exec::oauth::refresh(&world.exec, &refresh)
+        .await
+        .unwrap();
+    assert_eq!(world.provider.refreshes.load(Ordering::SeqCst), 1);
+    assert_eq!(named(&first, 1).await, of(&first, 1), "after a refresh");
+    assert_eq!(
+        named(&first, 2).await,
+        of(&first, 2),
+        "the binding's version"
+    );
+    let again = exchange_with("attempt-0002", |_| {});
+    let again = bma_exec::oauth::exchange(&world.exec, &again)
+        .await
+        .unwrap();
+    let second = again["secret_ref"].as_str().unwrap();
+    assert_ne!(second, first);
+    assert_eq!(named(second, 1).await, of(second, 1));
 }

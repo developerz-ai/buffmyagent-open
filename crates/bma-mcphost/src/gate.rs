@@ -1,6 +1,7 @@
 //! The gate of `mcp.call`: the canonical `MCP` request of the call (`bma_canon::mcp_request`,
 //! URL `mcp+https://stdio-<connection>.invalid/<server digest>#<tool>`: the marker host of
-//! `stdio_env`, and the server it runs on as [`crate::digest`] states it), checked
+//! `stdio_env`, and the server it runs on as [`crate::digest`] states it; every secret in its
+//! environment by variable, item and version), checked
 //! by the executor's [`GateCheck`](bma_exec::GateCheck) before anything is written to the server
 //! (or the server is even started), with the sealed tags of the call's secrets. An approval's
 //! nonce is spent once the server is up, right before the write ([`spend`]).
@@ -16,7 +17,7 @@
 //! is the tool the server is asked to run.
 
 use bma_broker::{Refusal, Scope};
-use bma_canon::{CanonicalRequest, RequestContext, mcp_request, parse_json_text};
+use bma_canon::{CanonicalRequest, RequestContext, SecretUse, mcp_request, parse_json_text};
 use bma_exec::check::{is_nonce, is_uuid};
 use bma_exec::message::{Connection, ExecRequest, Kind, TokenKind};
 use bma_exec::stdio_env::marker;
@@ -33,7 +34,11 @@ fn invalid(cause: &'static str) -> Refusal {
 
 /// Who asks, for which project, until when: the actor is the agent when there is one, else the
 /// person.
-fn context(org: OrgId, call: &CallBody) -> Result<RequestContext, Refusal> {
+fn context(
+    org: OrgId,
+    call: &CallBody,
+    secrets: Vec<SecretUse>,
+) -> Result<RequestContext, Refusal> {
     let actor = &call.actor;
     let who = match (&actor.agent, &actor.person, actor.token_kind) {
         (Some(agent), _, _) if is_uuid(agent) => format!("agent:{agent}"),
@@ -61,17 +66,22 @@ fn context(org: OrgId, call: &CallBody) -> Result<RequestContext, Refusal> {
         run,
         nonce: call.nonce.clone(),
         exp: call.exp,
+        secrets,
     })
 }
 
-/// The canonical request of `call`.
+/// The canonical request of `call`, whose server is given `secrets` ([`crate::secret_env::seen`]).
 ///
 /// # Errors
 ///
 /// `X_BROKER_REQUEST_INVALID` for the actor, nonce or project; `X_CANONICAL_INVALID` for a tool
 /// name or arguments the canonical form refuses.
-pub fn canonical(org: OrgId, call: &CallBody) -> Result<CanonicalRequest, Refusal> {
-    let context = context(org, call)?;
+pub fn canonical(
+    org: OrgId,
+    call: &CallBody,
+    secrets: Vec<SecretUse>,
+) -> Result<CanonicalRequest, Refusal> {
+    let context = context(org, call, secrets)?;
     let url = format!(
         "mcp+https://{}/{}#{}",
         marker(call.connection),
@@ -106,6 +116,8 @@ pub fn exec_request(org: OrgId, call: &CallBody) -> ExecRequest {
             ports: Vec::new(),
             open: false,
             secret: None,
+            s3: None,
+            fields: std::collections::BTreeMap::new(),
         },
         items: Vec::new(),
         request: Value::Null,
@@ -192,23 +204,28 @@ pub async fn check(
     if call.exp <= exec.now() {
         return Err(Code::BrokerRequestExpired.into());
     }
-    let canonical = canonical(org, call)?;
+    // Who asks and what for, before any secret is opened.
+    canonical(org, call, Vec::new())?;
     let input = EnvInput {
         org,
         connector: call.connection,
         entries: &call.server.env,
         items: &call.items,
     };
-    let tags = crate::secret_env::tags(exec, &input).await?;
+    let seen = crate::secret_env::seen(exec, &input).await?;
+    let canonical = canonical(org, call, seen.uses)?;
     // The call is checked (actor, nonce, project, tool, secrets) before its id is taken, so a
     // refused call can be corrected and sent again; once taken, the same call never runs twice,
     // here or after a restart (the helper's ledger).
     exec.admit_call(&call_id(call), call.exp)?;
     let request = exec_request(org, call);
     let body = wire_body(params);
-    exec.parts()
-        .gate
-        .check(&gate_input(&request, &canonical, body.as_bytes(), &tags))?;
+    exec.parts().gate.check(&gate_input(
+        &request,
+        &canonical,
+        body.as_bytes(),
+        &seen.tags,
+    ))?;
     Ok(())
 }
 

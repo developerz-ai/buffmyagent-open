@@ -21,16 +21,16 @@
 use std::sync::Arc;
 
 use bma_approval::encoding::b64u_decode;
-use bma_approval::facts::{ConnectionFacts, HttpFacts, SqlFacts};
 use bma_approval::ledger::{Consumption, Ledger};
-use bma_approval::proof::{ProofKind, host_of};
+use bma_approval::proof::ProofKind;
 use bma_approval::sealed::Opened;
 use bma_approval::sig::{is_p256_spki, key_id};
 use bma_approval::{
     ApprovalProof, CallContext, Consent, Facts, Gate, Pin, PinKey, Pins, Reason, Tier, Verdict,
 };
 use bma_broker::Refusal;
-use bma_exec::message::{Kind, TokenKind};
+use bma_exec::gate_facts::{facts_with, token_kind};
+use bma_exec::message::Kind;
 use bma_exec::{GateCheck, GateInput, GateOutcome};
 use bma_resolve::Clock;
 use bma_types::Code;
@@ -63,81 +63,17 @@ fn refused(reason: Reason) -> Refusal {
         .with_meta("reason", reason.as_str())
 }
 
-fn token_kind(kind: TokenKind) -> &'static str {
-    match kind {
-        TokenKind::Client => "client",
-        TokenKind::Api => "api",
-        TokenKind::Agent => "agent",
-    }
-}
-
-/// What a rule may read about the call in `input`, at `now`: the helper's mapping
-/// (`bma-daemon`, `facts.rs`), without the MCP tool name, which no built-in rule reads, and with
-/// `_` in a header name read as `-`: CGI, WSGI and PHP servers take `x_http_method_override`
-/// for `x-http-method-override`, so the override rule must too.
-///
-/// `connection.kind` is the app's text. It says which path of the executor runs, and each path
-/// states its own effect here: an `mcp_http` message is always a write, an `http` call what its
-/// method says (a safe method about to send a body is a write: the executor refuses such a call
-/// before this gate, and the gate does not rely on that), a `sql` call what the executor's
-/// classifier read. No kind is a read by itself.
+/// What a rule may read about the call in `input`, at `now`: the facts every place reads
+/// (`bma_exec::gate_facts`), without the MCP tool name, which no rule of a sealed set reads.
+/// One is stricter: a link that reads counts as a write, because it is a grant to whoever holds
+/// it and works on after the secret is revoked here.
 #[must_use]
 pub fn facts_of(input: &GateInput<'_>, now: u64) -> Facts {
-    let (canonical, request) = (input.canonical, input.request);
-    let class = input.sql_class.unwrap_or("unknown");
-    let (kind, effect) = match request.connection.kind {
-        Kind::Sql => ("sql", Facts::effect_of_sql_class(class)),
-        Kind::McpHttp => ("mcp", "write"),
-        _ => {
-            let body = input.body.unwrap_or_default();
-            ("http", Facts::effect_of_http(&canonical.method, body))
-        }
-    };
-    let http = (kind != "sql").then(|| {
-        let path = canonical
-            .url
-            .split_once("://")
-            .and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..]))
-            .unwrap_or("/");
-        HttpFacts {
-            method: canonical.method.clone(),
-            host: host_of(&canonical.url)
-                .unwrap_or_default()
-                .to_ascii_lowercase(),
-            path: path.split(['?', '#']).next().unwrap_or("/").to_owned(),
-            header_names: input
-                .header_names
-                .iter()
-                .map(|name| name.replace('_', "-"))
-                .collect(),
-        }
-    });
-    let sql = (kind == "sql").then(|| SqlFacts {
-        class: class.to_owned(),
-        statement: String::new(),
-        objects: Vec::new(),
-        unbounded: true,
-    });
-    Facts {
-        kind: kind.to_owned(),
-        effect: effect.to_owned(),
-        http,
-        sql,
-        mcp_tool: None,
-        secret_tags: input.tags.to_vec(),
-        at: now,
-        token_kind: Some(token_kind(request.actor.token_kind).to_owned()),
-        connection: Some(ConnectionFacts {
-            id: request.connection.id.to_string(),
-            kind: kind.to_owned(),
-            tags: Vec::new(),
-            environment: "unknown".to_owned(),
-        }),
-        project: Some(request.project.id.clone()),
-        agent_definition: request.actor.agent.clone(),
-        tainted: request.session_tainted || request.tainted_input,
-        ..Facts::default()
+    let mut facts = facts_with(input, None, now);
+    if input.request.connection.kind == Kind::S3Presign && facts.effect == "read" {
+        "write".clone_into(&mut facts.effect);
     }
+    facts
 }
 
 /// The approval as the app sent it: the proof, and the public keys beside it.

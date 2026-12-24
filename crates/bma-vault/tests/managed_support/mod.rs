@@ -3,6 +3,8 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
 pub mod fixed;
+pub mod form_rejects;
+pub mod forms;
 
 use std::str::FromStr;
 
@@ -147,7 +149,9 @@ pub fn bare(value: &[u8]) -> ManagedPlain {
 }
 
 pub fn value(plain: &ManagedPlain) -> &[u8] {
-    let ManagedContent::Value(value) = &plain.content;
+    let ManagedContent::Value(value) = &plain.content else {
+        panic!("a single value");
+    };
     value.expose()
 }
 

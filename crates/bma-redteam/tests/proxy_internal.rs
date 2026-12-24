@@ -102,6 +102,8 @@ async fn proxy_the_sidecar_refuses_a_target_name_that_resolves_inside() {
                 assert_eq!(result.code, None, "{name}: {result:?}");
                 assert_eq!(proxy.connections(), 1, "{name}");
             }
+            // The extension has no proxy hop (104/23): not one of `profiles()`.
+            Profile::Extension => unreachable!("{name}"),
         }
     }
 }
