@@ -18,117 +18,14 @@
 //! label wholly in one script that resembles a Latin word. The setup page shows the label to the
 //! person who types the value.
 
-use icu_properties::props::{DefaultIgnorableCodePoint, Script};
-use icu_properties::{CodePointMapData, CodePointSetData};
+mod label;
+mod words;
+
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 
-/// The words that make a field secret, matched whole (or with a plural `s`) in its name or
-/// label: English, then Spanish, then the word for a password in a few more languages. Folded:
-/// lower case, without marks.
-pub const FORCED_SECRET_WORDS: [&str; 39] = [
-    "password",
-    "pass",
-    "passwd",
-    "passphrase",
-    "passcode",
-    "pwd",
-    "secret",
-    "token",
-    "key",
-    "pin",
-    "cvv",
-    "cvc",
-    "seed",
-    "private",
-    "credential",
-    "cred",
-    "mnemonic",
-    "otp",
-    "jwt",
-    "bearer",
-    "contrasena",
-    "contrasenia",
-    "clave",
-    "llave",
-    "secreto",
-    "secreta",
-    "credencial",
-    "credenciales",
-    "semilla",
-    "privado",
-    "privada",
-    "passwort",
-    "kennwort",
-    "schlussel",
-    "passe",
-    "senha",
-    "chave",
-    "parola",
-    "chiave",
-];
-
-/// Secret names written as one word, matched whole (or with a plural `s`) in a run of letters.
-pub const FORCED_SECRET_JOINED: [&str; 58] = [
-    "accesskey",
-    "accesstoken",
-    "adminpass",
-    "adminpassword",
-    "apikey",
-    "apipassword",
-    "apisecret",
-    "apitoken",
-    "appkey",
-    "apppassword",
-    "appsecret",
-    "authkey",
-    "authtoken",
-    "bearertoken",
-    "bottoken",
-    "clientkey",
-    "clientsecret",
-    "dbpass",
-    "dbpassword",
-    "dbpwd",
-    "deploykey",
-    "deploytoken",
-    "encryptionkey",
-    "idtoken",
-    "licensekey",
-    "masterkey",
-    "masterpassword",
-    "mypassword",
-    "newpassword",
-    "oauthtoken",
-    "oldpassword",
-    "passkey",
-    "pincode",
-    "privatekey",
-    "refreshtoken",
-    "rootpassword",
-    "secretkey",
-    "secrettoken",
-    "securitykey",
-    "servicekey",
-    "sessionkey",
-    "sessiontoken",
-    "sharedkey",
-    "sharedsecret",
-    "signingkey",
-    "signingsecret",
-    "sshkey",
-    "sshpass",
-    "tlskey",
-    "userpass",
-    "userpassword",
-    "userpwd",
-    "webhooksecret",
-    "wifipassword",
-    "claveacceso",
-    "claveapi",
-    "claveprivada",
-    "clavesecreta",
-];
+pub use label::is_plain_label;
+pub use words::{FORCED_SECRET_JOINED, FORCED_SECRET_WORDS};
 
 /// Why a field is forced secret.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,55 +69,6 @@ fn is_mark(c: char) -> bool {
         get_general_category(c),
         GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
     )
-}
-
-/// U+2800, a braille cell with no dot: a symbol that shows nothing.
-const BLANK_SYMBOL: char = '\u{2800}';
-
-/// Shows nothing, or is a white space that is not the space.
-fn is_unseen(c: char) -> bool {
-    let hidden = matches!(
-        get_general_category(c),
-        GeneralCategory::Control
-            | GeneralCategory::Format
-            | GeneralCategory::Surrogate
-            | GeneralCategory::PrivateUse
-            | GeneralCategory::Unassigned
-            | GeneralCategory::LineSeparator
-            | GeneralCategory::ParagraphSeparator
-            | GeneralCategory::SpaceSeparator
-    );
-    (hidden && c != ' ')
-        || c == BLANK_SYMBOL
-        || CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
-}
-
-/// Whether a label reads as it looks: every character shows, the only white space is U+0020, and
-/// its letters are of one script, apart from the combinations East Asian text really uses (Han
-/// with Hiragana and Katakana, with Bopomofo, or with Hangul, each also with Latin).
-#[must_use]
-pub fn is_plain_label(label: &str) -> bool {
-    let map = CodePointMapData::<Script>::new();
-    let mut found: Vec<Script> = Vec::new();
-    for c in label.chars() {
-        if is_unseen(c) {
-            return false;
-        }
-        let script = map.get(c);
-        if script != Script::Common && script != Script::Inherited && !found.contains(&script) {
-            found.push(script);
-        }
-    }
-    let within = |allowed: &[Script]| found.iter().all(|script| allowed.contains(script));
-    found.len() <= 1
-        || within(&[
-            Script::Latin,
-            Script::Han,
-            Script::Hiragana,
-            Script::Katakana,
-        ])
-        || within(&[Script::Latin, Script::Han, Script::Bopomofo])
-        || within(&[Script::Latin, Script::Han, Script::Hangul])
 }
 
 /// NFKD without marks: `ñ` is `n`, a full-width letter the letter, `ﬁ` two letters.
