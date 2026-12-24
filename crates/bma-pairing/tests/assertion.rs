@@ -5,8 +5,9 @@
 mod support;
 
 use bma_approval::Refusal;
-use bma_approval::gates::GateSet;
+use bma_approval::gates::{GateSet, MAX_SAFE_INTEGER};
 use bma_approval::local::gates_strict;
+use bma_pairing::enrol::MAX_ENROLMENT_REV;
 use bma_types::Code;
 use support::{Browser, Helper, ORIGIN, Passkey, approved};
 
@@ -46,9 +47,17 @@ fn a_weaker_gate_set_or_another_origin_is_refused() {
     let person = Passkey::new(1, support::USER);
     let mut dropped = GateSet::builtin();
     dropped.rules.pop();
-    // Dropping a rule is refused; a strict default only tightens and is accepted.
+    let at_rev = |rev| GateSet {
+        rev,
+        ..GateSet::builtin()
+    };
+    // Dropping a rule is refused; a strict default only tightens and is accepted. A `rev` with
+    // little room left above it would refuse every later change, signed ones too.
     for (gates, accepted) in [
         (dropped, false),
+        (at_rev(MAX_ENROLMENT_REV), true),
+        (at_rev(MAX_ENROLMENT_REV + 1), false),
+        (at_rev(MAX_SAFE_INTEGER - 1), false),
         (gates_strict(&GateSet::builtin(), true), true),
     ] {
         let browser = Browser {

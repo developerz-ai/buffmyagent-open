@@ -1,10 +1,13 @@
 //! `consumed.redb`: the single-use ledger on disk. Request nonces, `ExecRequest.id` values and
 //! statement nonces until `exp` plus 120 s, and task-scope use counters. A transaction commits
 //! durably before the request is sent, so a replay after a crash or a restart is still refused.
+//! A purge drops what is past its life and keeps the latest `until` it dropped: anything that
+//! ends no later counts as consumed, so a clock set back never makes a dropped record usable.
 //!
 //! It also anchors the trust files: the SHA-256 of the last `pins.json` and `gates.json` this
 //! helper wrote ([`crate::store::TrustDir`]). A deleted file, or an older file sealed under the same
-//! key and copied back, no longer matches its anchor and is read as tampered.
+//! key and copied back, no longer matches its anchor and is read as tampered. And it keeps the
+//! highest version seen of each sealed item ([`Consumed::highest_seen`]), which no purge drops.
 
 use std::path::Path;
 
@@ -16,6 +19,10 @@ use crate::reason::{Reason, Refusal};
 const ONCE: TableDefinition<&str, u64> = TableDefinition::new("once");
 const USES: TableDefinition<&str, (u32, u64)> = TableDefinition::new("uses");
 const ANCHORS: TableDefinition<&str, &str> = TableDefinition::new("anchors");
+/// One row, [`DROPPED`]: the latest `until` a purge dropped.
+const PURGED: TableDefinition<&str, u64> = TableDefinition::new("purged");
+const DROPPED: &str = "until";
+const VERSIONS: TableDefinition<&str, u64> = TableDefinition::new("versions");
 
 /// The ledger file.
 pub struct Consumed {
@@ -33,7 +40,7 @@ fn unreadable<E>(_: E) -> Refusal {
 }
 
 impl Consumed {
-    /// Opens `path`, creating it with both tables.
+    /// Opens `path`, creating it with its tables.
     ///
     /// # Errors
     ///
@@ -44,6 +51,8 @@ impl Consumed {
         txn.open_table(ONCE).map_err(unreadable)?;
         txn.open_table(USES).map_err(unreadable)?;
         txn.open_table(ANCHORS).map_err(unreadable)?;
+        txn.open_table(PURGED).map_err(unreadable)?;
+        txn.open_table(VERSIONS).map_err(unreadable)?;
         txn.commit().map_err(unreadable)?;
         Ok(Self { db })
     }
@@ -106,6 +115,32 @@ impl Consumed {
         txn.commit().map_err(unreadable)
     }
 
+    /// Records that `version` of `item` was seen, and returns the highest version seen of it, this
+    /// one included. Written only when `version` is the highest.
+    ///
+    /// # Errors
+    ///
+    /// The ledger cannot be read or written.
+    pub fn highest_seen(&self, item: &str, version: u64) -> Result<u64, Refusal> {
+        let read = self.db.begin_read().map_err(unreadable)?;
+        let table = read.open_table(VERSIONS).map_err(unreadable)?;
+        let held = table.get(item).map_err(unreadable)?.map(|v| v.value());
+        if let Some(held) = held.filter(|held| *held >= version) {
+            return Ok(held);
+        }
+        let txn = self.db.begin_write().map_err(unreadable)?;
+        let highest = {
+            let mut table = txn.open_table(VERSIONS).map_err(unreadable)?;
+            // Read again: another call may have written since.
+            let held = table.get(item).map_err(unreadable)?.map(|v| v.value());
+            let highest = held.unwrap_or(0).max(version);
+            table.insert(item, highest).map_err(unreadable)?;
+            highest
+        };
+        txn.commit().map_err(unreadable)?;
+        Ok(highest)
+    }
+
     /// Removes one single-use `key`: only for a request id admitted and then refused before
     /// anything of it was sent (`bma_exec::Admission::release`). Never for a nonce or a
     /// statement, which a proof has spent.
@@ -122,7 +157,7 @@ impl Consumed {
         txn.commit().map_err(unreadable)
     }
 
-    /// Drops every record past its `until`.
+    /// Drops every record past its `until`, and keeps the latest `until` it dropped.
     ///
     /// # Errors
     ///
@@ -130,14 +165,33 @@ impl Consumed {
     pub fn purge(&self, now: u64) -> Result<(), Refusal> {
         let txn = self.db.begin_write().map_err(unreadable)?;
         {
+            let mut purged = txn.open_table(PURGED).map_err(unreadable)?;
+            let before = dropped_until(&purged)?;
+            let mut latest = before;
+            let mut keep = |until: u64| {
+                let kept = until >= now;
+                if !kept {
+                    latest = latest.max(Some(until));
+                }
+                kept
+            };
             let mut once = txn.open_table(ONCE).map_err(unreadable)?;
-            once.retain(|_, until| until >= now).map_err(unreadable)?;
+            once.retain(|_, until| keep(until)).map_err(unreadable)?;
             let mut uses = txn.open_table(USES).map_err(unreadable)?;
-            uses.retain(|_, (_, until)| until >= now)
+            uses.retain(|_, (_, until)| keep(until))
                 .map_err(unreadable)?;
+            if let Some(latest) = latest.filter(|_| latest != before) {
+                purged.insert(DROPPED, latest).map_err(unreadable)?;
+            }
         }
         txn.commit().map_err(unreadable)
     }
+}
+
+/// The latest `until` a purge dropped, if any did.
+fn dropped_until(purged: &impl ReadableTable<&'static str, u64>) -> Result<Option<u64>, Refusal> {
+    let found = purged.get(DROPPED).map_err(unreadable)?;
+    Ok(found.map(|entry| entry.value()))
 }
 
 impl Ledger for Consumed {
@@ -158,6 +212,15 @@ impl Ledger for Consumed {
         let replayed = Refusal::approval(Reason::Replayed);
         let txn = self.db.begin_write().map_err(unreadable)?;
         {
+            // What ends no later than a dropped record may be that record.
+            let ends = consumption
+                .task
+                .as_ref()
+                .map_or(consumption.until, |task| task.until.min(consumption.until));
+            let dropped = dropped_until(&txn.open_table(PURGED).map_err(unreadable)?)?;
+            if dropped.is_some_and(|dropped| ends <= dropped) {
+                return Err(replayed);
+            }
             let mut once = txn.open_table(ONCE).map_err(unreadable)?;
             for key in &consumption.once {
                 if once

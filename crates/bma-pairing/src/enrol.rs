@@ -18,6 +18,10 @@ pub use crate::wire::{
     START_PATH, Started, TOKEN_PATH,
 };
 
+/// The highest `rev` of the gate set an enrolment starts from. A set at the end of the counter
+/// could never change again, not even by a signed change; this leaves room for any real history.
+pub const MAX_ENROLMENT_REV: u64 = 1 << 32;
+
 /// What passed [`Enrolment::check`]: the words to show, and what will be written on yes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Checked {
@@ -164,10 +168,12 @@ impl Enrolment<'_> {
 
     /// What every answer must hold: ES256 keys of one person, an origin the helper was pointed at,
     /// a slug the state directory may be named after, and a gate set that keeps every built-in
-    /// rule (a strict `consent_from_cloud` only tightens, so it is accepted).
+    /// rule (a strict `consent_from_cloud` only tightens, so it is accepted) with room left to
+    /// change ([`MAX_ENROLMENT_REV`]).
     fn shape_ok(&self, approved: &Approved, person: &str) -> bool {
-        let gates_ok =
-            approved.gates.validate().is_ok() && keeps_rules(&GateSet::builtin(), &approved.gates);
+        let gates_ok = approved.gates.validate().is_ok()
+            && approved.gates.rev <= MAX_ENROLMENT_REV
+            && keeps_rules(&GateSet::builtin(), &approved.gates);
         let origin_ok = approved.origins.iter().any(|origin| origin == self.origin);
         // Every approver key is the approving person's own: the words cover the keys, not who
         // holds them, so a key the cloud labelled as someone else's is refused.

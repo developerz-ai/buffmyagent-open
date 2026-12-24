@@ -53,9 +53,12 @@ pub fn host() -> Arc<TestHost> {
         r#"{{"pins":[{{"device":"pk","user":"{}","name":"a passkey","keys":[],"added_by":"pair"}}],"origins":[],"rp_id":"x"}}"#,
         sql::PERSON
     );
-    std::fs::write(dir.path().join("pins.json"), pins).unwrap();
     let key = bma_approval::sealed::MacKey::new([7; 32]);
     let seal = bma_egress::seal::open_in(dir.path(), key).unwrap();
+    let file = bma_approval::sealed::seal(seal.key(), pins.as_bytes());
+    std::fs::write(dir.path().join("pins.json"), &file).unwrap();
+    let sha = bma_approval::encoding::sha256_hex(&file);
+    seal.ledger().set_anchor("pins.json", &sha).unwrap();
     Arc::new(TestHost { seal, dir })
 }
 

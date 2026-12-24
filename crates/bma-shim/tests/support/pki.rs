@@ -81,6 +81,9 @@ impl Recorded {
 pub type Answer = (u16, Vec<(String, String)>, Vec<u8>);
 pub type Handler = Arc<dyn Fn(&Recorded) -> Answer + Send + Sync>;
 
+/// A header of an [`Answer`] this server keeps to itself: how long it holds the answer back.
+pub const DELAY_MS: &str = "x-fake-delay-ms";
+
 /// Serves `handler` over TLS on loopback until the test ends.
 pub async fn serve(config: Arc<ServerConfig>, handler: Handler) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -104,6 +107,11 @@ pub async fn serve(config: Arc<ServerConfig>, handler: Handler) -> SocketAddr {
                     body.len()
                 );
                 for (name, value) in headers {
+                    if name == DELAY_MS {
+                        let delay = std::time::Duration::from_millis(value.parse().unwrap());
+                        tokio::time::sleep(delay).await;
+                        continue;
+                    }
                     head.push_str(&format!("{name}: {value}\r\n"));
                 }
                 head.push_str("\r\n");

@@ -5,7 +5,7 @@
 //! | Part | On a helper |
 //! |---|---|
 //! | broker | the system's resolver, direct dials, the bundled roots ([`Net`]), `Profile::Helper` |
-//! | keyring | [`VaultKeyring`]: this enrolment's vault key and the writers in `writers.json` |
+//! | keyring | [`VaultKeyring`]: this enrolment's vault key and the writers in `writers.json`; no version older than one opened here |
 //! | `op`, `bw` | the CLIs when found in the directories the binary passes, else none |
 //! | handles | [`handle_sink`]: the enrolment's `bma-handles` store (`105/10`) |
 //! | gate, approvals | [`LocalGate`], [`LedgerApprovals`] over `pins.json`, `gates.json`, `consumed.redb` |
@@ -71,10 +71,20 @@ pub struct VaultKeyring {
     trust: Arc<Trust>,
 }
 
+impl VaultKeyring {
+    /// Over the enrolment's vault key and its trust files.
+    #[must_use]
+    pub fn new(vault: Arc<KeyPair>, trust: Arc<Trust>) -> Self {
+        Self { vault, trust }
+    }
+}
+
 impl Keyring for VaultKeyring {
     fn open(&self, item: &SealedItem) -> Result<Opened, Code> {
         let writers = self.trust.writers();
-        HelperKeyring::new(&*self.vault, &writers).open(item)
+        let opened = HelperKeyring::new(&*self.vault, &writers).open(item)?;
+        (self.trust).admit_version(item.address.item, item.address.version)?;
+        Ok(opened)
     }
 }
 
@@ -153,10 +163,7 @@ impl Executors {
         };
         let parts = Parts {
             broker,
-            keyring: Arc::new(VaultKeyring {
-                vault: setup.vault,
-                trust: Arc::clone(&setup.trust),
-            }),
+            keyring: Arc::new(VaultKeyring::new(setup.vault, Arc::clone(&setup.trust))),
             op: setup.sources.0,
             bw: setup.sources.1,
             clock: Arc::clone(&clock),

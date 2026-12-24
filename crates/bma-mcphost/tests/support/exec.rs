@@ -225,10 +225,14 @@ pub fn resolve_body(runner: &str, package: &str, version: Option<&str>) -> Value
     body
 }
 
-/// Pins [`PERSON`] as the helper's owner in `enrolment`, as pairing does (`bma_egress::Owner`).
-pub fn seed_owner(enrolment: &std::path::Path) {
+/// Pins [`PERSON`] as the helper's owner in `enrolment`, as pairing does (`bma_egress::Owner`):
+/// sealed and anchored with `seal`.
+pub fn seed_owner(enrolment: &std::path::Path, seal: &std::sync::Arc<dyn bma_egress::seal::Seal>) {
     let pins = format!(
         r#"{{"pins":[{{"device":"pk","user":"{PERSON}","name":"a passkey","keys":[],"added_by":"pair"}}],"origins":[],"rp_id":"x"}}"#
     );
-    std::fs::write(enrolment.join("pins.json"), pins).unwrap();
+    let file = bma_approval::sealed::seal(seal.key(), pins.as_bytes());
+    std::fs::write(enrolment.join("pins.json"), &file).unwrap();
+    let sha = bma_approval::encoding::sha256_hex(&file);
+    seal.ledger().set_anchor("pins.json", &sha).unwrap();
 }

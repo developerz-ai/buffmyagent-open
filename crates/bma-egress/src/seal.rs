@@ -107,6 +107,18 @@ pub(crate) fn read(dir: &Path, name: &str, max: u64) -> Read {
     }
 }
 
+/// Reads `dir/name`, a file sealed under the enrolment's key that has no anchor, at most `max`
+/// bytes: [`Read::Tampered`] without a good MAC, or with no key to check it.
+pub(crate) fn read_unanchored(dir: &Path, name: &str, max: u64) -> Read {
+    match read_bounded(&dir.join(name), max) {
+        Err(()) => Read::Tampered,
+        Ok(None) => Read::Missing,
+        Ok(Some(file)) => seal_for(dir)
+            .and_then(|seal| sealed::open(seal.key(), &file).map(<[u8]>::to_vec))
+            .map_or(Read::Tampered, Read::Body),
+    }
+}
+
 /// Writes `body` to `dir/name` sealed, and moves its anchor from the bytes there now: refused
 /// when the file is not the anchored one (never clobbered), or when no key is registered.
 ///

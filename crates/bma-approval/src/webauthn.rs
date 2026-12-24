@@ -88,7 +88,8 @@ pub fn challenge(nonce32: &[u8], digest: &[u8], user: &str) -> [u8; 32] {
 ///
 /// # Errors
 ///
-/// The first check that fails, in the order Ultimate runs them.
+/// The first check that fails. The challenge is checked before the origin, where Ultimate checks
+/// it after: which evidence is accepted is the same, only the reported fault may differ.
 pub fn verify(
     party: RelyingParty<'_>,
     spki_der: &[u8],

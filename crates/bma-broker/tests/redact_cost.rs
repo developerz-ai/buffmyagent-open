@@ -136,6 +136,7 @@ fn the_other_minimal_spellings_are_scrubbed() {
 mod support;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bma_broker::{Credential, Injection, PreparedScrub, Scope};
 use support::{BOUND_IP, Net, Pki, Server, binding, broker, call, reply};
@@ -200,15 +201,36 @@ async fn prepared_needles_scrub_their_credential_and_never_stand_in_for_another(
     assert_eq!(body, b"a [redacted] z");
 }
 
-#[tokio::test]
-async fn a_large_secret_is_scrubbed_by_a_matcher_built_off_the_worker() {
+/// The one blocking thread of the runtime is held: what is built there waits for it, and what is
+/// built on the worker does not.
+#[test]
+fn a_large_secret_is_scrubbed_by_a_matcher_built_off_the_worker() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
     let value = large_secret(16 * 1024);
     assert!(value.len() > bma_broker::INLINE_BUILD_MAX);
     // No line break: the value has to be a header.
     let value: Vec<u8> = value.into_iter().filter(|byte| *byte != b'\n').collect();
     let echo = [b"<".as_slice(), &value, b">"].concat();
-    assert_eq!(
-        echoed(&SecretBytes::new(value), echo, None).await,
-        b"<[redacted]>"
-    );
+    let (large, small) = (SecretBytes::new(value), SecretBytes::new(vec![b's'; 32]));
+    runtime.block_on(async {
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let holding = tokio::task::spawn_blocking(move || held.recv());
+        assert_eq!(
+            echoed(&small, [b's'; 32].to_vec(), None).await,
+            b"[redacted]"
+        );
+        let mut call = std::pin::pin!(echoed(&large, echo, None));
+        let early = tokio::time::timeout(Duration::from_secs(1), &mut call).await;
+        assert!(
+            early.is_err(),
+            "answered with no blocking thread to build on"
+        );
+        release.send(()).unwrap();
+        assert_eq!(call.await, b"<[redacted]>");
+        holding.await.unwrap().unwrap();
+    });
 }

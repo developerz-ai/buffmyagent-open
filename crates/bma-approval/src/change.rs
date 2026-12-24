@@ -5,7 +5,7 @@
 //! | Change | Rule |
 //! |---|---|
 //! | `bma.gate-change.v1` signed by a pinned `high` key | `rev` strictly greater, `before_sha256` equals the stored set, SHA-256 of the replacement's JCS equals the signed `after_sha256` |
-//! | Unsigned gate config | Additive only (106 decision 066): every existing rule byte for byte, `consent_from_cloud` unchanged, new ids appended |
+//! | Unsigned gate config | Additive only (106 decision 066): every existing rule byte for byte, `consent_from_cloud` unchanged, new ids beside them in any place |
 //! | Approver add or resume | Refused until `108/08` lands the device statements |
 //! | Unsigned approver revoke | Suspends the pin: it can only deny |
 

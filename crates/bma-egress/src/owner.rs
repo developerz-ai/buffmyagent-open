@@ -3,7 +3,7 @@
 //! | Source, in order | Read as |
 //! |---|---|
 //! | `enrolment.json`'s `owner` (`bma_pairing::files::EnrolmentRecord`) | the person whose passkey approved the enrolment |
-//! | else `pins.json`: the first pin added by `pair` that is not revoked | a record written before `owner` was kept |
+//! | no owner there: `pins.json`'s first pin added by `pair` that is not revoked | a record written before `owner` was kept |
 //! | else | [`Owner::Unknown`] |
 //!
 //! The pin rule is only a fallback: pairing again keeps the old pins as revoked tombstones and
@@ -14,14 +14,16 @@
 //! A `--code-file` enrolment pins and records nobody: its owner is [`Owner::Unknown`] until a
 //! person pairs at the machine. See [`crate::admit`] for what that allows.
 //!
-//! Both files are read without their MAC: whoever can write them can write `grants.json` too, and
-//! local access is trusted by contract. A file that does not read is skipped.
+//! Both files are believed as `local.json` and `grants.json` are ([`crate::seal`]): the MAC of the
+//! enrolment's key, and for `pins.json` its anchor (`enrolment.json` is written once, by the
+//! pairing that made the key, and has none). A record that was changed names nobody: the pins are
+//! not asked instead.
 
 use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::store::read_bounded;
+use crate::seal::{self, Read};
 
 /// The pins file inside the enrolment's directory (`bma-approval`'s name).
 pub const PINS_FILE: &str = "pins.json";
@@ -51,31 +53,24 @@ struct Record {
     owner: Option<String>,
 }
 
-/// The JSON body of a sealed file (`bma-sealed v1 <mac>` on the first line), unverified.
-fn body(bytes: &[u8]) -> &[u8] {
-    match bytes.iter().position(|b| *b == b'\n') {
-        Some(at) if bytes.starts_with(b"bma-sealed ") => &bytes[at + 1..],
-        _ => bytes,
+/// The recorded owner, `Ok(None)` when no record names one, `Err` when the record is not to be
+/// believed.
+fn recorded(enrolment_dir: &Path) -> Result<Option<String>, ()> {
+    match seal::read_unanchored(enrolment_dir, ENROLMENT_FILE, MAX_BYTES) {
+        Read::Missing => Ok(None),
+        Read::Body(body) => {
+            let record = serde_json::from_slice::<Record>(&body).map_err(|_| ())?;
+            Ok(record.owner.filter(|owner| !owner.is_empty()))
+        }
+        Read::Tampered => Err(()),
     }
 }
 
-fn read(enrolment_dir: &Path, name: &str) -> Option<Vec<u8>> {
-    read_bounded(&enrolment_dir.join(name), MAX_BYTES)
-        .ok()
-        .flatten()
-}
-
-fn recorded(enrolment_dir: &Path) -> Option<String> {
-    let bytes = read(enrolment_dir, ENROLMENT_FILE)?;
-    serde_json::from_slice::<Record>(body(&bytes))
-        .ok()?
-        .owner
-        .filter(|owner| !owner.is_empty())
-}
-
 fn first_active_pair_pin(enrolment_dir: &Path) -> Option<String> {
-    let bytes = read(enrolment_dir, PINS_FILE)?;
-    serde_json::from_slice::<Pins>(body(&bytes))
+    let Read::Body(body) = seal::read(enrolment_dir, PINS_FILE, MAX_BYTES) else {
+        return None;
+    };
+    serde_json::from_slice::<Pins>(&body)
         .ok()?
         .pins
         .into_iter()
@@ -96,9 +91,11 @@ impl Owner {
     /// The owner of the enrolment in `enrolment_dir`: see the module table.
     #[must_use]
     pub fn load(enrolment_dir: &Path) -> Self {
-        recorded(enrolment_dir)
-            .or_else(|| first_active_pair_pin(enrolment_dir))
-            .map_or(Self::Unknown, Self::Known)
+        match recorded(enrolment_dir) {
+            Ok(Some(owner)) => Self::Known(owner),
+            Ok(None) => first_active_pair_pin(enrolment_dir).map_or(Self::Unknown, Self::Known),
+            Err(()) => Self::Unknown,
+        }
     }
 
     /// True when `person` is the owner.

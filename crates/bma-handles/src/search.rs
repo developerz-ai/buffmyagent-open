@@ -5,11 +5,12 @@
 //! chunks; when either stops it, or a 51st match exists, `next` is where the following call
 //! resumes.
 //!
-//! Matches are found within a line. A line longer than 1 MiB is searched in 1 MiB pieces, and a
-//! match across the boundary of two pieces is not found. A search stopped by the clock inside a
-//! long line resumes where it stopped (`next.from`, the byte offset; that point is a piece
-//! boundary too), and a call stops for the clock only after it searched something, so paging
-//! always advances.
+//! Matches are found within a line. A line longer than 1 MiB is searched in 1 MiB pieces that
+//! overlap by 4 KiB: a match of up to 4 KiB (every literal, and a pattern's match of that length)
+//! is found wherever the pieces are cut; a longer one that starts near the end of a piece may be
+//! cut short there. A search stopped by the clock inside a long line resumes where it stopped
+//! (`next.from`, the byte offset; a piece starts there too), and a call stops for the clock only
+//! once that point moved, so paging always advances.
 //! Every number of a `next` comes from the caller: one that does not fit the body (`at` or
 //! `from` past its end, `from` before `at`) is refused, and the counters saturate.
 
@@ -29,6 +30,9 @@ pub const MATCHES_MAX: u64 = 50;
 pub const QUERY_MAX: usize = 256;
 const CONTEXT: usize = 200;
 const SEGMENT: usize = 1024 * 1024;
+/// The bytes two pieces of one long line share: over four times [`QUERY_MAX`], the longest
+/// literal in bytes.
+const OVERLAP: usize = 4096;
 
 /// Where a search resumes: the line, the byte offset its line starts at, the first column, and
 /// the byte offset scanning resumes at (the line's start unless a search stopped inside it).
@@ -91,13 +95,19 @@ struct Scan {
 }
 
 impl Scan {
-    /// Searches one piece of the current line, whose first byte is at column `base`.
-    fn piece(&mut self, piece: &[u8], base: u64) {
-        for m in self.regex.find_iter(piece) {
-            let column = base.saturating_add(m.start() as u64);
-            if column < self.skip {
-                continue;
+    /// Searches one piece of the current line, whose first byte is at column `base`, for the
+    /// matches that start before `cut`: the next piece starts there.
+    fn piece(&mut self, piece: &[u8], cut: usize, base: u64) {
+        // From the end of the last match, which may lie past the start of this piece.
+        let mut at = usize::try_from(self.skip.saturating_sub(base)).unwrap_or(usize::MAX);
+        while at <= piece.len() {
+            let Some(m) = self.regex.find_at(piece, at) else {
+                return;
+            };
+            if m.start() >= cut && cut < piece.len() {
+                return;
             }
+            let column = base.saturating_add(m.start() as u64);
             if self.found.len() == self.max {
                 self.next = Some(Resume {
                     line: self.line,
@@ -107,12 +117,19 @@ impl Scan {
                 });
                 return;
             }
-            self.skip = column.saturating_add(1);
+            at = m.end().max(m.start() + 1);
+            self.skip = base.saturating_add(at as u64);
             let context = context(piece, m.start(), m.end());
             self.found
                 .push(json!({ "line": self.line, "column": column, "context": context }));
         }
     }
+}
+
+/// Where a piece that the line goes on after is cut: its last [`OVERLAP`] bytes are searched with
+/// what follows them.
+fn boundary(piece: &[u8]) -> usize {
+    piece.len().saturating_sub(OVERLAP)
 }
 
 fn context(piece: &[u8], start: usize, end: usize) -> String {
@@ -165,19 +182,21 @@ pub(crate) fn search(
     let mut base = from - after.at;
     let mut timed_out = false;
     while scan.next.is_none() {
-        // The clock stops a call only once it searched something, so paging always advances.
-        let late = Instant::now() >= deadline && c.pos > from;
+        // What was gathered of this line is searched before stopping, up to where the next call
+        // resumes. The clock stops a call only once that point moved, so paging always advances.
+        let cut = boundary(&piece);
+        let resume = scan.line_at.saturating_add(base).saturating_add(cut as u64);
+        let late = Instant::now() >= deadline && resume > from;
         if late || cancel.is_cancelled() {
-            // What was gathered of this line is searched before stopping: the next call
-            // resumes after it, as at a piece boundary.
-            scan.piece(&piece, base);
+            scan.piece(&piece, cut, base);
+            base = base.saturating_add(cut as u64);
             timed_out = scan.next.is_none();
             break;
         }
         let (used, newline) = {
             let slice = c.slice()?;
             if slice.is_empty() {
-                scan.piece(&piece, base);
+                scan.piece(&piece, piece.len(), base);
                 break;
             }
             let (body, newline) = match slice.iter().position(|&b| b == b'\n') {
@@ -191,9 +210,14 @@ pub(crate) fn search(
         };
         c.pos += used as u64;
         if piece.len() == SEGMENT || newline {
-            scan.piece(&piece, base);
-            base = base.saturating_add(piece.len() as u64);
-            piece.clear();
+            let cut = if newline {
+                piece.len()
+            } else {
+                boundary(&piece)
+            };
+            scan.piece(&piece, cut, base);
+            base = base.saturating_add(cut as u64);
+            piece.drain(..cut);
         }
         if newline {
             scan.line = scan.line.saturating_add(1);
@@ -213,7 +237,7 @@ pub(crate) fn search(
             line: scan.line,
             at: scan.line_at,
             column: scan.skip,
-            from: Some(c.pos),
+            from: Some(scan.line_at.saturating_add(base)),
         };
         answer.insert("next".into(), resume(next));
         answer.insert("cut".into(), Value::from("time"));

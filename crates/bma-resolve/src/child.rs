@@ -1,6 +1,6 @@
 //! The child of one [`crate::subprocess::Cli::run`]: its pipes read on their own threads within
-//! their caps, its exit awaited until the deadline, and, past it, its whole process group
-//! killed and the child reaped.
+//! their caps, its exit awaited until the deadline, then its whole process group killed and only
+//! then the child reaped, whether it ended by itself or not.
 
 use std::io::Read;
 use std::process::Child;
@@ -56,10 +56,10 @@ pub(crate) fn collect(child: &mut Child, call: &Call<'_>) -> Result<Finished, Co
     let readers = match (child.stdout.take(), child.stderr.take()) {
         (Some(out), Some(err)) => reader(out, call.stdout_cap)
             .and_then(|out| Ok((out, reader(err, STDERR_CAP)?)))
-            .and_then(|readers| Ok((readers, wait_until(child, call.deadline)?))),
+            .and_then(|readers| wait_until(child, call.deadline).map(|()| readers)),
         _ => Err(Code::SecretSourceUnavailable),
     };
-    let Ok(((out, err), status)) = readers else {
+    let Ok((out, err)) = readers else {
         kill_group(child);
         let _ = child.kill();
         let _ = child.wait();
@@ -69,6 +69,7 @@ pub(crate) fn collect(child: &mut Child, call: &Call<'_>) -> Result<Finished, Co
     // A clean exit too: anything the CLI left behind (holding stdout open, say) is not ours to
     // keep, and the pipes close only when it is gone.
     kill_group(child);
+    let status = child.wait().map_err(|_| Code::SecretSourceUnavailable)?;
     let finished = Finished {
         success: status.success(),
         stdout: received(&out, call.deadline)?,
@@ -81,13 +82,11 @@ pub(crate) fn collect(child: &mut Child, call: &Call<'_>) -> Result<Finished, Co
         .ok_or(Code::SecretSourceUnavailable)
 }
 
-fn wait_until(child: &mut Child, deadline: Instant) -> Result<std::process::ExitStatus, Code> {
+/// Waits for the child to end, at most until `deadline`, and leaves it unreaped on Unix.
+fn wait_until(child: &mut Child, deadline: Instant) -> Result<(), Code> {
     loop {
-        if let Some(status) = child
-            .try_wait()
-            .map_err(|_| Code::SecretSourceUnavailable)?
-        {
-            return Ok(status);
+        if ended(child).map_err(|_| Code::SecretSourceUnavailable)? {
+            return Ok(());
         }
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -97,11 +96,22 @@ fn wait_until(child: &mut Child, deadline: Instant) -> Result<std::process::Exit
     }
 }
 
-/// Kills the child's process group: the CLI and anything it started. On the refusal path the
-/// child is not reaped yet, so the id is still its own. After a clean exit the child is reaped,
-/// but Linux and the BSDs never hand out a pid that is still some group's id: while anything of
-/// the group lives the id is ours, and once nothing does there is nothing to signal (a new
-/// process given the number is not a group leader unless it makes itself one in that instant).
+/// Whether the child ended. It is not reaped here (`WNOWAIT`): its pid stays its own.
+#[cfg(unix)]
+fn ended(child: &mut Child) -> std::io::Result<bool> {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    Ok(waitid(WaitId::Pid(Pid::from_child(child)), options)?.is_some())
+}
+
+/// Whether the child ended.
+#[cfg(not(unix))]
+fn ended(child: &mut Child) -> std::io::Result<bool> {
+    Ok(child.try_wait()?.is_some())
+}
+
+/// Kills the child's process group: the CLI and anything it started. Called before the child is
+/// reaped, ended or not, so the group's id is still the child's and names no other group.
 fn kill_group(child: &Child) {
     #[cfg(unix)]
     {
@@ -112,4 +122,22 @@ fn kill_group(child: &Child) {
     }
     #[cfg(not(unix))]
     let _ = child;
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    #[test]
+    fn a_child_that_ended_is_not_reaped_until_its_group_was_killed() {
+        let mut child = Command::new("true").process_group(0).spawn().unwrap();
+        wait_until(&mut child, Instant::now() + Duration::from_secs(10)).unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+        let state = stat.rsplit_once(") ").unwrap().1;
+        assert!(state.starts_with('Z'), "ended and still ours: {state}");
+        kill_group(&child);
+        assert!(child.wait().unwrap().success());
+    }
 }
