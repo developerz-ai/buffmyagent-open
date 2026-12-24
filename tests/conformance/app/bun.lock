@@ -5,33 +5,33 @@
     "": {
       "name": "bma-tunnel-conformance",
       "dependencies": {
-        "@ultimat3/core": "32.1.0",
-        "@ultimat3/realtime": "32.1.0",
+        "@ultimat3/core": "33.2.0",
+        "@ultimat3/realtime": "33.2.0",
       },
     },
   },
   "packages": {
-    "@ultimat3/cache": ["@ultimat3/cache@32.1.0", "", { "dependencies": { "@ultimat3/core": "32.1.0" } }, "sha512-0/aSW0Tp3+iSm9SUSWMF7pOQzZcll8uCAwo3giynxU2DEYNhibVI+5mumknc4SbRPxqvDKLzg7csDLybM16W0g=="],
+    "@ultimat3/cache": ["@ultimat3/cache@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0" } }, "sha512-tHUgttYa4kurSL1Cegvrjbr76235ckB1VSBU6omynRkmiQqowXDikKccY2e5KWZ08pUklFedAVxNtly5xl2LGg=="],
 
-    "@ultimat3/core": ["@ultimat3/core@32.1.0", "", { "dependencies": { "@ultimat3/schema": "32.1.0" } }, "sha512-3zj/HfgOgq+PfLJlLpApJlNJAJRCYvcP+L1LRko/u6PflvLD7NjB9ikHN5hQkcM5uEzSCmSBPte1ZOWEvKGsTw=="],
+    "@ultimat3/core": ["@ultimat3/core@33.2.0", "", { "dependencies": { "@ultimat3/schema": "33.2.0" } }, "sha512-vhdcRUdQJFbnq3Hvfh9kY8z3X/aKnVj6z0qdf3CurRClBQpEBN8kOrsoA9AoWvW4tGCZGj7Pr5R1786ONKKajg=="],
 
-    "@ultimat3/db": ["@ultimat3/db@32.1.0", "", { "dependencies": { "@ultimat3/core": "32.1.0" }, "peerDependencies": { "@electric-sql/pglite": ">=0.5.0" }, "optionalPeers": ["@electric-sql/pglite"] }, "sha512-Tb1OH/KvynWKifA5Pj5bZRuMtKsGkZAc5Sr3pXd86s9fat5GHnLnghOh99GTiH9V6UvZ+nmM6br7prd5vbESCg=="],
+    "@ultimat3/db": ["@ultimat3/db@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0" }, "peerDependencies": { "@electric-sql/pglite": ">=0.5.0" }, "optionalPeers": ["@electric-sql/pglite"] }, "sha512-rAbFbEwrILQYIOw38yPI5aZPWuTQ2jjje2YdzuQVbWIb2TiDbOgxx/7kUd3tPhmpXDV2bznbfY0kWF8L+vtAlg=="],
 
-    "@ultimat3/entity": ["@ultimat3/entity@32.1.0", "", { "dependencies": { "@ultimat3/core": "32.1.0", "@ultimat3/db": "32.1.0", "@ultimat3/schema": "32.1.0", "@ultimat3/time": "32.1.0" } }, "sha512-y7WqZTtdDQXF5YI9kfafG7TNkCm6xFhNzZwYZ1s7aTUlZGtC+/0p0lVSuwgxm93OHWgTGx/t3yi/aPphsaNrVg=="],
+    "@ultimat3/entity": ["@ultimat3/entity@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0", "@ultimat3/db": "33.2.0", "@ultimat3/schema": "33.2.0", "@ultimat3/time": "33.2.0" } }, "sha512-GC8aRIYLWQjXQTdDMp2jOAITEmRWtKWA979q7DcuFKOnb4o3kkmnvP8zqjCIMZ6u096qcO0Uba7R5a6WQd3JSg=="],
 
-    "@ultimat3/http": ["@ultimat3/http@32.1.0", "", { "dependencies": { "@ultimat3/core": "32.1.0", "@ultimat3/db": "32.1.0", "@ultimat3/i18n": "32.1.0", "@ultimat3/schema": "32.1.0", "@ultimat3/time": "32.1.0" } }, "sha512-s9r3naxawqOryMyTwv1XTfhf86sjyxPKHMIUUN3tJDa6u+0BYv5awzsbqMPbNMC9rhCGrmJS4M4xD7OVcEDp5w=="],
+    "@ultimat3/http": ["@ultimat3/http@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0", "@ultimat3/db": "33.2.0", "@ultimat3/i18n": "33.2.0", "@ultimat3/schema": "33.2.0", "@ultimat3/time": "33.2.0" } }, "sha512-izUgjYGAdg9Bo6xC5VuN/FrcFrt9BkjCmF2KgYpA0Bb8ZqdWMNWzFeASV0YysjNLdiGQM6jCSQVj5rk5zNKfEQ=="],
 
-    "@ultimat3/i18n": ["@ultimat3/i18n@32.1.0", "", { "dependencies": { "@ultimat3/core": "32.1.0" } }, "sha512-FBp5gdlnuFE6+9SJyfje3A6aZJXb5eAdXzGW4KjYyQ9E1VHEgb8zpfV4KlstPFuXsR7do1OEzIvGVfRjjZzFHQ=="],
+    "@ultimat3/i18n": ["@ultimat3/i18n@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0" } }, "sha512-6MSgE3oDPGYG/7Pqn5utgwxMUDWS7QF086zoWXIgr6mFeI9N1mBDZ8GlXlExm7hm3V+P/EwHM20lLHJQeVghvw=="],
 
-    "@ultimat3/policy": ["@ultimat3/policy@32.1.0", "", { "dependencies": { "@ultimat3/core": "32.1.0" } }, "sha512-FBNkQP3Kd+mDgtOsEDugPFNoj7KdiT1+33BZzRh9HK41A2Izp201DAJb5ry5Uq5lFB4LIEMXyecHzfBGUZNxAg=="],
+    "@ultimat3/policy": ["@ultimat3/policy@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0" } }, "sha512-N/P5Ucl0JhRCGtg/jX0M+rWJgbPiKCNCzlko0h/HVFtI11afdliTlQl3/nyYz/uxSCOi64uYeIJOJrXnNkEgbA=="],
 
-    "@ultimat3/query": ["@ultimat3/query@32.1.0", "", { "dependencies": { "@ultimat3/cache": "32.1.0", "@ultimat3/core": "32.1.0", "@ultimat3/db": "32.1.0", "@ultimat3/entity": "32.1.0", "@ultimat3/http": "32.1.0", "@ultimat3/policy": "32.1.0", "@ultimat3/schema": "32.1.0" } }, "sha512-2O9bb02fxaRuk9df1wRr3tkldVdXrzChX4PAbFvUFNTb+sUanHwqbwvIeMeNfP7Xn4l8G0Co3TmXQLwy2nvrxw=="],
+    "@ultimat3/query": ["@ultimat3/query@33.2.0", "", { "dependencies": { "@ultimat3/cache": "33.2.0", "@ultimat3/core": "33.2.0", "@ultimat3/db": "33.2.0", "@ultimat3/entity": "33.2.0", "@ultimat3/http": "33.2.0", "@ultimat3/policy": "33.2.0", "@ultimat3/schema": "33.2.0" } }, "sha512-yzk2run2LhqXTnYtdMdSZXdpVWUw5PhaIN3TQPmtzu+MLX0TrmO7utVf0We/U+Es5AqOi9vEE06MZQw39eLdfg=="],
 
-    "@ultimat3/realtime": ["@ultimat3/realtime@32.1.0", "", { "dependencies": { "@ultimat3/core": "32.1.0", "@ultimat3/entity": "32.1.0", "@ultimat3/policy": "32.1.0", "@ultimat3/query": "32.1.0", "nats": "2.29.3" } }, "sha512-zEURxaFbu5epfDrQ3xNXHQnbKtpUh/YfJ0TILaYrd2GNFQnFoJQYUOoF7o7saPImeMOxd4wm3ocfNYmzbcv/cQ=="],
+    "@ultimat3/realtime": ["@ultimat3/realtime@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0", "@ultimat3/entity": "33.2.0", "@ultimat3/policy": "33.2.0", "@ultimat3/query": "33.2.0", "nats": "2.29.3" } }, "sha512-5IGXKHBQxxzFLTlG4NUzZyp2nddubY0R9xLx8ON41kVc2JYtMtxuRzHP6/v6JqpZ/X9bxvS240EbfELk6y42Zg=="],
 
-    "@ultimat3/schema": ["@ultimat3/schema@32.1.0", "", {}, "sha512-tzYT0vFsZ+zdQkv0vyjehqmEXlVAjKlWwlr2Zpu0HxV0moB2cbPSwl0IrqXloZjde4Oj0RNxN4YdJPSgfG1VZA=="],
+    "@ultimat3/schema": ["@ultimat3/schema@33.2.0", "", {}, "sha512-v+cEHUTfvIB8xpTQzk7JEv7kg9ol4rmKAyb2l+mlCc4tUu0uvFeEgb1Xjjoplbw6YXvhzRkAV1drteAXpVbZNg=="],
 
-    "@ultimat3/time": ["@ultimat3/time@32.1.0", "", { "dependencies": { "@ultimat3/core": "32.1.0", "@ultimat3/schema": "32.1.0" } }, "sha512-xSARBVFgGQLXuc1VCtmIFvlBbG20gd6TbsxkKLQOx7XU8ZqbU2MdY6lfU4rOeIuI7Wa1jBZFKXSRTuvCFgIKVQ=="],
+    "@ultimat3/time": ["@ultimat3/time@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0", "@ultimat3/schema": "33.2.0" } }, "sha512-AAF5N+5wmwqaZUG53yr+4SWiudVq7VhG6Rosvuz0dNcmHyZi6Y2hU9NbVvuGnNR8O6T5lT7nWyPF9bXFlnCMjw=="],
 
     "nats": ["nats@2.29.3", "", { "dependencies": { "nkeys.js": "1.1.0" } }, "sha512-tOQCRCwC74DgBTk4pWZ9V45sk4d7peoE2njVprMRCBXrhJ5q5cYM7i6W+Uvw2qUrcfOSnuisrX7bEx3b3Wx4QA=="],
 
