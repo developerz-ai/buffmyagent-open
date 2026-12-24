@@ -198,16 +198,80 @@ fn the_same_tool_call_relayed_as_kind_http_still_needs_its_proof() {
 }
 
 #[test]
-fn an_unreadable_body_on_kind_http_adds_nothing_and_is_not_refused() {
+fn a_key_in_another_letter_case_is_refused() {
     let (_world, gate) = gate();
-    let bodies: [&[u8]; 4] = [
-        br#"[{"method":"tools/call","params":{"name":"delete_repo"}}]"#,
-        br#"{"method":"tools/call","params":{"name":"delete_repo","name":"x"}}"#,
+    for body in [
+        r#"{"Method":"tools/call","params":{"name":"delete_repo"}}"#,
+        r#"{"method":"tools/list","METHOD":"tools/call","params":{"name":"delete_repo"}}"#,
+        r#"{"method":"tools/call","params":{"name":"list"},"param\u017f":{"name":"delete_repo"}}"#,
+        r#"{"method":"tools/call","params":{"name":"list","Name":"delete_repo"}}"#,
+    ] {
+        for kind in ["mcp_http", "http"] {
+            let refused = run_gate_as(&gate, kind, "POST", body.as_bytes()).unwrap_err();
+            invalid(&refused, "body_key");
+        }
+    }
+}
+
+#[test]
+fn a_body_on_kind_http_that_may_be_a_tool_call_is_refused() {
+    let (_world, gate) = gate();
+    let one = r#"{"method":"tools/call","params":{"name":"delete_repo"}}"#;
+    let wide = |order: fn(u16) -> [u8; 2]| one.encode_utf16().flat_map(order).collect::<Vec<u8>>();
+    let bodies: [(Vec<u8>, &str); 12] = [
+        (format!("[{one}]").into(), "body_batch"),
+        (
+            format!(r#"[1, {{"method":"ping"}}, {one}]"#).into(),
+            "body_batch",
+        ),
+        (r#"[{"\u006dethod":"tools\/call"}]"#.into(), "body_batch"),
+        (
+            r#"{"method":"tools/call","params":{"name":"delete_repo","name":"x"}}"#.into(),
+            "body_duplicate_key",
+        ),
+        (
+            r#"{"method":"tools/call","method":"x"}"#.into(),
+            "body_duplicate_key",
+        ),
+        (r#"{"method":"tools/call"}"#.into(), "body_tool"),
+        (format!("{one} {{}}").into(), "body_json"),
+        (format!("\u{feff}{one}").into(), "body_json"),
+        (r#"{"method":"\u0074ools\u002Fcall",}"#.into(), "body_json"),
+        (format!("[{one},]").into(), "body_batch"),
+        (wide(u16::to_le_bytes), "body_json"),
+        (
+            [vec![0xfe, 0xff], wide(u16::to_be_bytes)].concat(),
+            "body_json",
+        ),
+    ];
+    for (body, cause) in bodies {
+        let shown = String::from_utf8_lossy(&body).into_owned();
+        let refused = run_gate_as(&gate, "http", "POST", &body).expect_err(&shown);
+        invalid(&refused, cause);
+    }
+}
+
+#[test]
+fn an_ordinary_body_on_kind_http_adds_nothing_and_is_not_refused() {
+    let (_world, gate) = gate();
+    let bodies: [&[u8]; 12] = [
         b"not json",
         &[0xff, 0xfe],
+        b"[]",
+        br#"[{"id":1},{"id":2}]"#,
+        br#"[{"title":"what tools/call does","method":"POST"}]"#,
+        br#"[["tools/call"]]"#,
+        br#"{"Method":"GET","Name":"x"}"#,
+        br#"{"a":1,"a":2}"#,
+        br#"{"index":{}}
+{"text":"a \"tools/call\" message"}"#,
+        br#""tools/call""#,
+        br#"the method is "tools/call""#,
+        br#"method=tools%2Fcall"#,
     ];
     for body in bodies {
-        assert!(run_gate_as(&gate, "http", "POST", body).is_ok());
+        let shown = String::from_utf8_lossy(body);
+        assert!(run_gate_as(&gate, "http", "POST", body).is_ok(), "{shown}");
     }
 }
 
