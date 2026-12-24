@@ -21,7 +21,7 @@ use bma_approval::encoding::sha256_hex;
 use bma_approval::sealed::{self, MacKey, Opened};
 use bma_approval::store::TrustDir;
 use bma_pairing::files::{self as pairing_files, EnrolmentRecord};
-use bma_types::Code;
+use bma_types::{Code, ItemId};
 use bma_vault::TrustedSigners;
 use bma_vault::hpke::{PublicKeyBytes, check_public_key};
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,26 @@ impl Trust {
     #[must_use]
     pub fn ledger(&self) -> &Consumed {
         &self.ledger
+    }
+
+    /// Refuses a version of `item` below the highest one opened on this helper: which version is
+    /// current is the app's word, and an app that names an older one gets nothing opened. Called
+    /// once the version's writer is authenticated, so nobody else moves the record.
+    ///
+    /// # Errors
+    ///
+    /// `X_SECRET_VERSION_CONFLICT` for an older version; `X_HELPER_BUSY` when the ledger cannot
+    /// say.
+    pub fn admit_version(&self, item: ItemId, version: u64) -> Result<(), Code> {
+        let highest = self
+            .ledger
+            .highest_seen(&item.to_string(), version)
+            .map_err(|_| Code::HelperBusy)?;
+        if version < highest {
+            tracing::warn!("a sealed item came back at an older version than one opened here");
+            return Err(Code::SecretVersionConflict);
+        }
+        Ok(())
     }
 
     /// Drops ledger records past their `until`. Run at open and with every `status`.
