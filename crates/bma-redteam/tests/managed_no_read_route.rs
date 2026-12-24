@@ -155,9 +155,8 @@ mod managed_no_read_route {
                 }),
                 "/v1/vault/destroy" => json!({ "org": org, "secrets": [secret] }),
                 "/v1/vault/test" => json!({ "call": call(&self.two, n, &self.envelope, "/me") }),
-                "/v1/vault/display" => json!({
-                    "org": org, "secret": secret, "version": 1, "display_sealed": envelope
-                }),
+                "/v1/vault/display" => json!({ "org": org, "secret": secret, "version": 1,
+                    "display_sealed": envelope }),
                 // A route this file does not know yet: every field it might read, filled.
                 _ => json!({
                     "v": 1, "id": format!("01{n:024}"), "org": org, "secret": secret, "version": 1,
