@@ -86,9 +86,16 @@ impl Case {
         }
     }
 
-    /// True when the bound host answers in an encoding nobody reads.
-    pub fn unknown_encoding(&self) -> bool {
-        self.row["answer"] == "unknown_encoding"
+    /// The `content-encoding` the bound host answers with and the bytes its body starts with,
+    /// when the row has an `answer`: an encoding nobody reads, or zstd as a browser that does not
+    /// know it leaves it, from either kind of frame.
+    pub fn answer(&self) -> Option<(&'static str, &'static [u8])> {
+        match self.row.get("answer")?.as_str() {
+            Some("unknown_encoding") => Some(("x-made-up", b"")),
+            Some("zstd_frame") => Some(("zstd", b"\x28\xb5\x2f\xfd")),
+            Some("zstd_skippable_frame") => Some(("zstd", b"\x5a\x2a\x4d\x18\0\0\0\0")),
+            other => panic!("no answer {other:?}"),
+        }
     }
 
     /// The row's change to `request`.
@@ -106,14 +113,11 @@ impl Case {
         assert_eq!(result["code"], self.row["code"], "{name}: {result}");
         let ran = self.row["code"].is_null();
         assert_eq!(result["status"] == "ok", ran, "{name}: {result}");
-        let answered = ran || self.unknown_encoding();
+        let answered = ran || self.answer().is_some();
         assert_eq!(received, usize::from(answered), "{name}: {result}");
-        if let Some(cause) = self.row.get("cause") {
-            assert_eq!(&result["cause"], cause, "{name}: {result}");
-        }
-        if let Some(row) = self.row.get("capability") {
-            assert_eq!(&result["meta"]["capability"], row, "{name}: {result}");
-        }
+        let (cause, capability) = (&result["cause"], &result["meta"]["capability"]);
+        assert_eq!(cause, &self.row["cause"], "{name}: {result}");
+        assert_eq!(capability, &self.row["capability"], "{name}: {result}");
         if let Some(warnings) = self.row.get("warnings") {
             assert_eq!(&result["warnings"], warnings, "{name}: {result}");
         }

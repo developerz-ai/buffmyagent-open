@@ -208,6 +208,7 @@ impl ManagedVault {
     ///
     /// `consumed/<org>/…` markers are left to their own timer on purpose: without them an entry
     /// captured before the deletion could be sealed again for a secret that never had a pointer.
+    /// So are `requests/<org>/…` markers, by the same rule: the sweep deletes both.
     ///
     /// # Errors
     ///

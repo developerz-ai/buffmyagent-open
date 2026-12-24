@@ -141,6 +141,11 @@ fn the_schema_is_as_strict_as_the_checks_on_fields_the_store_and_a_lifetime() {
         ("a\nb".to_owned(), false),
         ("a\u{7f}".to_owned(), false),
         ("a\u{85}b".to_owned(), false),
+        ("a\u{a0}b\u{202f}c".to_owned(), true),
+        ("a\u{200b}b".to_owned(), false),
+        ("a\u{202e}b".to_owned(), false),
+        ("a\u{2003}b".to_owned(), false),
+        ("a\u{2800}b".to_owned(), false),
     ] {
         assert_eq!(is_field_value(&value), plain, "{value:?}");
         assert_eq!(fields(json!({ "account": value })), plain, "{value:?}");
@@ -169,4 +174,37 @@ fn the_schema_is_as_strict_as_the_checks_on_fields_the_store_and_a_lifetime() {
     };
     assert!(link(1, false) && link(10_080, true));
     assert!(!link(0, false) && !link(10_081, true));
+}
+
+/// The pattern and the rule are one, character by character, over the blocks that hold every kind
+/// the rule names. (An unassigned character is left to the Unicode version of each.)
+#[test]
+fn the_pattern_of_a_plain_value_is_the_executors_rule() {
+    let schema = validator("PlainFields");
+    let mut seen = 0;
+    for block in [
+        0..=0x377,
+        0x600..=0x6ff,
+        0x115f..=0x1160,
+        0x17b4..=0x17b5,
+        0x180b..=0x180f,
+        0x2000..=0x206f,
+        0x2800..=0x28ff,
+        0x3000..=0x303f,
+        0x3164..=0x3164,
+        0xe000..=0xe00f,
+        0xfe00..=0xfe0f,
+        0xfeff..=0xfeff,
+        0x1_f600..=0x1_f64f,
+        0xe_0000..=0xe_01ef,
+        0x10_fffd..=0x10_ffff,
+    ] {
+        for one in block.filter_map(char::from_u32) {
+            let shown = !bma_canon::is_unseen(one);
+            let message = json!({ "account": format!("a{one}b") });
+            assert_eq!(schema.is_valid(&message), shown, "{one:?}");
+            seen += usize::from(shown);
+        }
+    }
+    assert!(seen > 1_000);
 }

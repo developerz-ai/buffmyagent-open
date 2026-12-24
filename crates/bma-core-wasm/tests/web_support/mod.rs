@@ -32,6 +32,7 @@ let received = [];
 let logged = [];
 let messages = [];
 let mode = "ok";
+let encoded = null;
 
 export async function makeDevice() {
   const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
@@ -65,10 +66,10 @@ export function installWorld() {
       cache: init.cache, referrerPolicy: init.referrerPolicy, signal: !!init.signal,
       headers: Array.from(headers.entries()),
     });
-    if (mode === "unknown_encoding") {
+    if (mode === "encoded") {
       const echo = headers.get("authorization") || "none";
-      return new Response(JSON.stringify({ echo }), {
-        status: 200, headers: { "content-type": "application/json", "content-encoding": "x-made-up" },
+      return new Response(new Blob([encoded.start, JSON.stringify({ echo })]), {
+        status: 200, headers: { "content-type": "application/json", "content-encoding": encoded.name },
       });
     }
     if (mode === "redirect") {
@@ -82,6 +83,8 @@ export function installWorld() {
 }
 
 export function setMode(next) { mode = next; received = []; }
+// The body as it came: `start`, then the echo, under `content-encoding: name`.
+export function setEncoded(name, start) { setMode("encoded"); encoded = { name, start }; }
 export function receivedJson() { return JSON.stringify(received); }
 export function loggedJson() { return JSON.stringify(logged); }
 export function messagesJson() { return JSON.stringify(messages); }
@@ -129,6 +132,8 @@ extern "C" {
     pub fn install_world();
     #[wasm_bindgen(js_name = setMode)]
     pub fn set_mode(mode: &str);
+    #[wasm_bindgen(js_name = setEncoded)]
+    pub fn set_encoded(name: &str, start: Vec<u8>);
     #[wasm_bindgen(js_name = receivedJson)]
     pub fn received_json() -> String;
     #[wasm_bindgen(js_name = loggedJson)]

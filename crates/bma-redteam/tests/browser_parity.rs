@@ -25,16 +25,15 @@ use exec_support::{
 };
 use support::{Recorded, broker, reply, single};
 
-/// Echoes the request's `authorization`, in an encoding nobody reads when `unknown`.
-fn echo(unknown: bool) -> support::Handler {
+/// Echoes the request's `authorization`, after the bytes and under the encoding of `answer`.
+fn echo(answer: Option<(&'static str, &'static [u8])>) -> support::Handler {
     Arc::new(move |request: &Recorded| {
         let auth = request.header("authorization").unwrap_or("none");
-        let headers = [
-            ("content-type", "application/json"),
-            ("content-encoding", "x-made-up"),
-        ];
-        let sent = if unknown { &headers[..] } else { &headers[..1] };
-        reply(200, sent, format!("{{\"echo\":\"{auth}\"}}").as_bytes())
+        let mut headers = vec![("content-type", "application/json")];
+        headers.extend(answer.map(|(encoding, _)| ("content-encoding", encoding)));
+        let start = answer.map_or(&b""[..], |(_, start)| start);
+        let echo = format!("{{\"echo\":\"{auth}\"}}");
+        reply(200, &headers, &[start, echo.as_bytes()].concat())
     })
 }
 
@@ -69,7 +68,7 @@ fn executor(broker: Broker, dir: &std::path::Path) -> Executor {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_native_executor_answers_the_shared_table() {
     for case in parity::cases() {
-        let (net, pki, server) = single(echo(case.unknown_encoding())).await;
+        let (net, pki, server) = single(echo(case.answer())).await;
         let dir = tempfile::tempdir().unwrap();
         let exec = executor(broker(&net, &pki), dir.path());
         let (inject, value) = case.sealed();

@@ -23,11 +23,10 @@ async fn the_browser_core_answers_the_shared_table() {
     for case in parity::cases() {
         let (inject, value) = case.sealed();
         let world = world_with(&value, inject, &JsValue::TRUE).await;
-        web_support::set_mode(if case.unknown_encoding() {
-            "unknown_encoding"
-        } else {
-            "ok"
-        });
+        match case.answer() {
+            Some((encoding, start)) => web_support::set_encoded(encoding, start.to_vec()),
+            None => web_support::set_mode("ok"),
+        }
         let (result, _) = run(&world, |request| case.edit(request)).await;
         case.judge(&result, received().len());
     }

@@ -111,6 +111,11 @@ pub struct LimitsSchema {
 /// executor counts bytes, so it is the looser of the two.
 pub struct PlainFields;
 
+/// `bma_canon::is_unseen` as a pattern: each character is one of the three spaces, or none of the
+/// categories, the property and the symbol the rule names.
+const SHOWN: &str =
+    "^(?:[ \\u00a0\\u202f]|[^\\p{C}\\p{Z}\\p{Default_Ignorable_Code_Point}\\u2800])*$";
+
 impl JsonSchema for PlainFields {
     fn schema_name() -> Cow<'static, str> {
         "PlainFields".into()
@@ -118,13 +123,14 @@ impl JsonSchema for PlainFields {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
+            "description": "Plain values by field name. Every character of a value shows: no control, format, private use or unassigned character, no line or paragraph separator, no default-ignorable character, no U+2800, and no white space but U+0020, U+00A0 and U+202F. The pattern is ECMA-262 and needs the `u` flag. The executor refuses two things more: a value over 4096 bytes of UTF-8 (`maxLength` counts characters), and a character its own version of Unicode does not have.",
             "type": "object",
             "maxProperties": bma_canon::MAX_FIELDS,
             "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,31}$" },
             "additionalProperties": {
                 "type": "string",
                 "maxLength": bma_canon::MAX_FIELD_VALUE,
-                "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
+                "pattern": SHOWN,
             },
         })
     }

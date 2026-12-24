@@ -1,19 +1,19 @@
 {
-  "about": "One table of requests, run through the native executor (crates/bma-redteam/tests/browser_parity.rs, with the helper's gate, its admission and the extension's capability set) and through the browser core in Chrome (crates/bma-core-wasm/tests/web_parity.rs): the same answer from both. `patch` is a JSON merge patch (RFC 7386) on the base request, a GET of https://api.example.com/v1/items with a sealed bearer. `body` is sent as JSON. The gate set is the built-in one and a rule on an MCP tool with the word `delete`. `inject` seals the value for another injection. `code` null: the call runs, and the bound host gets one request; a refused call reaches nobody, unless `answer` says the host answered. `cause`, `capability`, `flags` and `warnings` are compared when a case names them.",
+  "about": "One table of requests, run through the native executor (crates/bma-redteam/tests/browser_parity.rs, with the helper's gate, its admission and the extension's capability set) and through the browser core in Chrome (crates/bma-core-wasm/tests/web_parity.rs): the same answer from both. `patch` is a JSON merge patch (RFC 7386) on the base request, a GET of https://api.example.com/v1/items with a sealed bearer. `body` is sent as JSON. The gate set is the built-in one and a rule on an MCP tool with the word `delete`. `inject` seals the value for another injection. `code` null: the call runs, and the bound host gets one request; a refused call reaches nobody, unless `answer` says the host answered. `cause` and `capability` are compared in every case: one that names none says there is none. `flags` and `warnings` are compared when a case names them. `answer` is a body in an encoding the executor does not read: a made-up one, or zstd as a browser that does not know it leaves it, from either kind of frame.",
   "cases": [
     {"name": "a read with a bearer runs", "patch": {}, "code": null},
     {"name": "a caller header passes", "patch": {"request": {"headers": [["accept", "application/json"]]}}, "code": null},
     {"name": "the caller's mark of tainted input is in the answer", "patch": {"tainted_input": true}, "flags": ["tainted_input"], "code": null},
     {"name": "and in a refusal", "patch": {"tainted_input": true, "connection": {"scope": {"methods": ["POST"]}}}, "flags": ["tainted_input"], "code": "X_HOST_METHOD_NOT_ALLOWED"},
-    {"name": "a destructive MCP tool sent as http is gated", "patch": {"request": {"method": "POST", "headers": [["content-type", "application/json"]]}}, "body": {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "delete_repo", "arguments": {}}}, "code": "X_HELPER_APPROVAL_REFUSED"},
+    {"name": "a destructive MCP tool sent as http is gated", "patch": {"request": {"method": "POST", "headers": [["content-type", "application/json"]]}}, "body": {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "delete_repo", "arguments": {}}}, "cause": "no_approver", "code": "X_HELPER_APPROVAL_REFUSED"},
     {"name": "a harmless MCP tool sent as http runs", "patch": {"request": {"method": "POST", "headers": [["content-type", "application/json"]]}}, "body": {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_repos", "arguments": {}}}, "code": null},
     {"name": "an approval that is not one", "patch": {"approval": {"v": 1}}, "cause": "bad_signature", "code": "X_HELPER_APPROVAL_REFUSED"},
     {"name": "an expiry past the ceiling", "patch": {"exp": 1900086400}, "cause": "exp", "code": "X_BROKER_REQUEST_INVALID"},
     {"name": "an expiry in the past", "patch": {"exp": 1899999999}, "code": "X_BROKER_REQUEST_EXPIRED"},
-    {"name": "a relay", "patch": {"egress": {"mode": "relay"}}, "capability": "egress_modes", "code": "X_HELPER_UNSUPPORTED"},
+    {"name": "a relay", "patch": {"egress": {"mode": "relay"}}, "cause": "egress relay", "capability": "egress_modes", "code": "X_HELPER_UNSUPPORTED"},
     {"name": "a bulk item that is not at its place", "patch": {"bulk": {"hashes": ["abababababababababababababababababababababababababababababababab"], "index": 0}}, "cause": "bulk hash", "code": "X_BROKER_REQUEST_INVALID"},
     {"name": "a bulk index outside its list", "patch": {"bulk": {"hashes": ["abababababababababababababababababababababababababababababababab"], "index": 1}}, "cause": "bulk", "code": "X_BROKER_REQUEST_INVALID"},
-    {"name": "a body over the cap", "patch": {"request": {"method": "POST", "headers": [["content-type", "application/json"]]}, "limits": {"max_request_bytes": 16}}, "body": {"text": "longer than sixteen bytes"}, "code": "X_BROKER_REQUEST_INVALID"},
+    {"name": "a body over the cap", "patch": {"request": {"method": "POST", "headers": [["content-type", "application/json"]]}, "limits": {"request_body_bytes": 16}}, "body": {"text": "longer than sixteen bytes"}, "code": "X_HOST_RESPONSE_TOO_LARGE"},
     {"name": "a method outside the scope", "patch": {"connection": {"scope": {"methods": ["POST"]}}}, "code": "X_HOST_METHOD_NOT_ALLOWED"},
     {"name": "a path outside the scope", "patch": {"connection": {"scope": {"path_prefixes": ["/v2"]}}}, "code": "X_HOST_PATH_NOT_ALLOWED"},
     {"name": "a host the item is not bound to", "patch": {"request": {"url": "https://api.example.net/v1/items"}}, "code": "X_HOST_NOT_BOUND"},
@@ -23,9 +23,11 @@
     {"name": "plain field values beside a single value", "patch": {"connection": {"fields": {"account": "acme"}}}, "code": "X_SECRET_BINDING_MISMATCH"},
     {"name": "a revoked secret", "patch": {"connection": {"secret": {"revoked": true}}}, "code": "X_SECRET_REVOKED"},
     {"name": "a request of another org", "patch": {"org": "0192f0c0-1111-7000-8000-0000000000ff", "items": [], "connection": {"secret": null}}, "cause": "org", "code": "X_BROKER_REQUEST_INVALID"},
-    {"name": "a member the contract does not have", "patch": {"trusted": true}, "code": "X_BROKER_REQUEST_INVALID"},
+    {"name": "a member the contract does not have", "patch": {"trusted": true}, "cause": "shape", "code": "X_BROKER_REQUEST_INVALID"},
     {"name": "a whole upstream token set", "patch": {}, "inject": "oauth_access_token", "capability": "injection_kinds", "code": "X_HELPER_UNSUPPORTED"},
     {"name": "a value in the query", "patch": {}, "inject": "query", "capability": "injection_kinds", "code": "X_HELPER_UNSUPPORTED"},
-    {"name": "an answer in an encoding nobody reads", "patch": {}, "answer": "unknown_encoding", "code": "X_HOST_UNREACHABLE"}
+    {"name": "an answer in an encoding nobody reads", "patch": {}, "answer": "unknown_encoding", "code": "X_HOST_UNREACHABLE"},
+    {"name": "an answer the browser left in zstd", "patch": {}, "answer": "zstd_frame", "code": "X_HOST_UNREACHABLE"},
+    {"name": "and one that starts with a skippable frame", "patch": {}, "answer": "zstd_skippable_frame", "code": "X_HOST_UNREACHABLE"}
   ]
 }
