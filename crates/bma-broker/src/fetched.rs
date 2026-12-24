@@ -11,7 +11,8 @@ pub struct Fetched {
     pub status: u16,
     /// Allowed headers, scrubbed.
     pub headers: Vec<(String, String)>,
-    /// The URL of the last hop, scrubbed.
+    /// The URL of the last hop, without what the injection wrote into it; scrubbed after a
+    /// redirect.
     pub final_url: String,
     /// The body, decoded, capped and scrubbed as it is read.
     pub body: Body,

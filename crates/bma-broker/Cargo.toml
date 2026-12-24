@@ -24,6 +24,9 @@ http = { workspace = true }
 bytes = { workspace = true }
 zeroize = { workspace = true, features = ["serde"] }
 aho-corasick = { workspace = true }
+# A substring search in linear time over a secret and what a rule rendered from it. The version
+# aho-corasick already links: no new crate in the tree.
+memchr = "~2.8"
 base64 = { workspace = true }
 hex = { workspace = true }
 flate2 = { workspace = true }

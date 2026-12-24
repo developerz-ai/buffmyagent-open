@@ -98,7 +98,7 @@ impl Broker {
             Ok(Err(refusal)) => return Err(scrub_refusal(refusal, &needles)),
             Err(_) => return Err(Refusal::from(Code::HostTimeout)),
         };
-        let head = Head::of(&landed.answer.headers, &landed.url, &needles);
+        let head = Head::of(&landed, &needles);
         let decoder = Decoder::for_encoding(head.encoding.as_deref())
             .map_err(|code| scrub_refusal(code.into(), &needles))?;
         let (incoming, held) = landed.answer.body;

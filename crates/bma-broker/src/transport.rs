@@ -80,8 +80,10 @@ pub trait Transport {
 pub struct Landed<S> {
     /// The answer.
     pub answer: Answer<S>,
-    /// The URL that answered.
+    /// The URL that answered, without what the injection wrote into it.
     pub url: BoundUrl,
+    /// A redirect led to it: the URL is a server's text, not the caller's.
+    pub redirected: bool,
 }
 
 /// Runs `call` through `transport` under `set`: every hop admitted by the binding and the scope,
@@ -194,7 +196,13 @@ pub async fn drive<T: Transport>(
                 }
                 (url, method, body) = (next, next_method, next_body);
             }
-            Next::Stop => return Ok(Landed { answer, url }),
+            Next::Stop => {
+                return Ok(Landed {
+                    answer,
+                    url,
+                    redirected: index > 0,
+                });
+            }
         }
     }
     Err(Code::HostRedirectLimit.into())
@@ -204,7 +212,9 @@ pub async fn drive<T: Transport>(
 pub struct Head {
     /// Allowed headers, scrubbed.
     pub headers: Vec<(String, String)>,
-    /// The URL that answered, scrubbed.
+    /// The URL that answered, without what the injection wrote into it. Scrubbed when a
+    /// redirect led there; else it is the caller's own, answered as given and compared with
+    /// nothing.
     pub final_url: String,
     /// The upstream's `mcp-session-id`, scrubbed.
     pub upstream_session: Option<String>,
@@ -215,11 +225,16 @@ pub struct Head {
 }
 
 impl Head {
-    /// The caller's view of `headers` from `url`, scrubbed with `needles`.
+    /// The caller's view of `landed`, scrubbed with `needles`.
     #[must_use]
-    pub fn of(headers: &HeaderMap, url: &BoundUrl, needles: &Needles) -> Self {
+    pub fn of<S>(landed: &Landed<S>, needles: &Needles) -> Self {
+        let headers = &landed.answer.headers;
         let (allowed, header_hits) = filter_response(headers, needles);
-        let (final_url, url_hits) = needles.scrub_str(url.as_str());
+        let (final_url, url_hits) = if landed.redirected {
+            needles.scrub_str(landed.url.as_str())
+        } else {
+            (landed.url.as_str().to_owned(), 0)
+        };
         let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
         Self {
             headers: allowed,
@@ -231,11 +246,16 @@ impl Head {
     }
 }
 
-/// `refusal` with its cause and meta scrubbed by `needles`.
+/// `refusal` with its cause and meta scrubbed by `needles`. `meta.header` stays as it is: it is
+/// the caller's own header name.
 #[must_use]
 pub fn scrub_refusal(mut refusal: Refusal, needles: &Needles) -> Refusal {
     refusal.cause = refusal.cause.map(|cause| needles.scrub_str(&cause).0);
-    for (_, value) in &mut refusal.meta {
+    for (_, value) in refusal
+        .meta
+        .iter_mut()
+        .filter(|(name, _)| *name != "header")
+    {
         *value = needles.scrub_str(value).0;
     }
     refusal

@@ -16,6 +16,7 @@
 use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use bma_types::Code;
 use bytes::Bytes;
+use memchr::memmem;
 
 use crate::forms::encodings;
 use crate::secret::SecretBytes;
@@ -32,6 +33,7 @@ pub const SHORT_SECRET: usize = 8;
 
 /// The most secret bytes of one call that are looked for in the spellings of a web page and a URL
 /// too (`web_forms.rs`). They double what the matcher holds; a key file's lines are far under it.
+/// Only the secrets count: the plain text a rule writes around one does not.
 pub const WEB_FORMS_MAX: usize = 16 * 1024;
 
 /// The forms of the secrets used in one call.
@@ -56,7 +58,10 @@ impl Needles {
     /// The needles for `secrets` and for `extra` forms an injection builds (the `basic` pair).
     /// A secret under [`MIN_SECRET`] bytes is [`Code::SecretValueInvalid`], the code a seal refuses it with; one under
     /// [`SHORT_SECRET`] adds a warning.
-    pub fn build(secrets: &[&SecretBytes], extra: &[&[u8]]) -> Result<(Self, Vec<Warning>), Code> {
+    pub fn build<'s>(
+        secrets: &[&'s SecretBytes],
+        extra: &[&'s [u8]],
+    ) -> Result<(Self, Vec<Warning>), Code> {
         let mut forms: Vec<crate::escape_forms::Form> = Vec::new();
         let mut warnings = Vec::new();
         for secret in secrets {
@@ -69,17 +74,27 @@ impl Needles {
             }
         }
         // One text of many rules is encoded once.
-        let secrets = secrets.iter().map(|secret| secret.expose());
+        let distinct = |mut texts: Vec<&'s [u8]>| {
+            texts.sort_unstable();
+            texts.dedup();
+            texts
+        };
+        let secrets = distinct(secrets.iter().map(|secret| secret.expose()).collect());
         let extra = extra.iter().copied();
-        let mut texts: Vec<&[u8]> = secrets
-            .chain(extra.filter(|value| value.len() >= MIN_SECRET))
-            .collect();
-        texts.sort_unstable();
-        texts.dedup();
-        let web = texts.iter().map(|text| text.len()).sum::<usize>() <= WEB_FORMS_MAX;
-        for text in texts {
+        let extra = distinct(extra.filter(|value| value.len() >= MIN_SECRET).collect());
+        let web = secrets.iter().map(|text| text.len()).sum::<usize>() <= WEB_FORMS_MAX;
+        for text in &secrets {
             forms.extend(encodings(text));
             if web {
+                forms.extend(web_forms(text));
+            }
+        }
+        for text in extra {
+            forms.extend(encodings(text));
+            // A page and a URL are written character by character: a text with a secret in it is
+            // shown with that secret in the same spelling, which is looked for already.
+            let holds = |secret: &&[u8]| memmem::find(text, secret).is_some();
+            if web && !secrets.iter().any(holds) {
                 forms.extend(web_forms(text));
             }
         }
