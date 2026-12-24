@@ -143,6 +143,11 @@ mod form_placeholder_elsewhere {
                 Err("X_SECRET_REFERENCE_INVALID".to_owned()),
                 "{what}: {text}"
             );
+            // It says what it refused and where the field may stand, by the rule's own position.
+            assert_eq!(result["meta"]["field"], "password", "{what}: {text}");
+            let allowed = json!(["json:/auth/password"]);
+            assert_eq!(result["meta"]["allowed"], allowed, "{what}: {text}");
+            assert!(result["meta"]["at"].is_string(), "{what}: {text}");
             assert!(
                 !text.contains(AGENT_TEXT),
                 "{what}: the agent's text is in the answer"

@@ -114,3 +114,59 @@ fn the_schema_refuses_what_the_types_refuse() {
     bad["code"] = json!("X_NOT_A_CODE");
     assert!(!validator("ExecResult").is_valid(&bad));
 }
+
+/// What the executor refuses by a rule of its own, the schema refuses too, so a caller that
+/// validates learns it before it sends: the plain values of a form, the store's fields with
+/// their kind only, a link's lifetime.
+#[test]
+fn the_schema_is_as_strict_as_the_checks_on_fields_the_store_and_a_lifetime() {
+    use bma_canon::{MAX_FIELD_VALUE, MAX_FIELDS, is_field_value};
+    let request = validator("ExecRequest");
+    let with = |edit: &dyn Fn(&mut Value)| {
+        let mut message = http_request("https://api.example.com/", &["api.example.com"]);
+        edit(&mut message);
+        request.is_valid(&message)
+    };
+    let fields = |fields: Value| with(&|m| m["connection"]["fields"] = fields.clone());
+    let many = |n: usize| -> Value {
+        let named = (0..n).map(|i| (format!("field_{i}"), json!("x")));
+        Value::Object(named.collect())
+    };
+    assert!(fields(many(MAX_FIELDS)) && !fields(many(MAX_FIELDS + 1)));
+    for (value, plain) in [
+        ("x".repeat(MAX_FIELD_VALUE), true),
+        ("x".repeat(MAX_FIELD_VALUE + 1), false),
+        ("Ana \u{f1}".to_owned(), true),
+        ("a\0b".to_owned(), false),
+        ("a\nb".to_owned(), false),
+        ("a\u{7f}".to_owned(), false),
+        ("a\u{85}b".to_owned(), false),
+    ] {
+        assert_eq!(is_field_value(&value), plain, "{value:?}");
+        assert_eq!(fields(json!({ "account": value })), plain, "{value:?}");
+    }
+    for name in ["Account", "", "1st", "a-b"] {
+        assert!(!fields(json!({ name: "x" })), "{name}");
+    }
+
+    let store = json!({ "endpoint": "s3.example.com", "bucket": "b", "path_style": true });
+    let kind = |kind: &str, s3: Option<&Value>| {
+        with(&|m| {
+            m["connection"]["kind"] = json!(kind);
+            if let Some(s3) = s3 {
+                m["connection"]["s3"] = s3.clone();
+            }
+        })
+    };
+    assert!(kind("s3_presign", Some(&store)) && !kind("s3_presign", None));
+    assert!(kind("http", None) && !kind("http", Some(&store)));
+
+    let presign = validator("PresignRequest");
+    let link = |minutes: u64, share: bool| {
+        presign.is_valid(&json!({
+            "method": "GET", "bucket": "b", "key": "k", "minutes": minutes, "share": share
+        }))
+    };
+    assert!(link(1, false) && link(10_080, true));
+    assert!(!link(0, false) && !link(10_081, true));
+}

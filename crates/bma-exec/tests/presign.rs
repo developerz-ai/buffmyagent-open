@@ -228,3 +228,41 @@ async fn a_link_works_for_the_signed_object_and_method_only() {
     let (status, _) = send(&world, None, Method::GET, &other, &[], b"").await;
     assert_eq!(status, 403);
 }
+
+/// Whoever holds an upload link sends the headers. An `x-amz-` header the link does not sign
+/// changes what the store does with a `PUT`: `x-amz-copy-source` makes it a copy of another
+/// object the key can read. The store must refuse one.
+#[tokio::test]
+async fn a_header_the_link_does_not_sign_copies_no_other_object() {
+    let Some(store) = store() else { return };
+    let (world, bucket) = live(&store, Arc::new(Shifted(0)), false).await;
+    let other = "private/other.txt";
+    let url = format!("https://{HOST}/{bucket}/{other}");
+    let (status, _) = send(&world, Some(&store), Method::PUT, &url, &[], b"other").await;
+    assert_eq!(status, 200);
+    // The store does copy for the key's own signature: the header arrives and means that.
+    let copy = |source: &str| vec![("x-amz-copy-source".to_owned(), source.to_owned())];
+    let source = format!("/{bucket}/{other}");
+    let url = format!("https://{HOST}/{bucket}/{PREFIX}control.txt");
+    let (status, answer) = send(&world, Some(&store), Method::PUT, &url, &copy(&source), b"").await;
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    assert!(
+        status == 200 && answer.contains("CopyObjectResult"),
+        "{status} {answer}"
+    );
+    let sources = [format!("/{bucket}/{other}"), format!("{bucket}/{other}")];
+    for (n, source) in sources.into_iter().enumerate() {
+        let key = format!("{PREFIX}copied-{n}.txt");
+        let up = put_url(&world, &store, &bucket, &key, "text/plain", 5).await;
+        for body in [&b"hello"[..], b""] {
+            let mut headers = up.headers_to_send.clone();
+            headers.extend(copy(&source));
+            let (status, answer) = send(&world, None, Method::PUT, &up.url, &headers, body).await;
+            let answer = String::from_utf8_lossy(&answer).into_owned();
+            assert_eq!(status, 403, "{answer}");
+            let down = get_url(&world, &store, &bucket, &key).await;
+            let (found, _) = send(&world, None, Method::GET, &down.url, &[], b"").await;
+            assert_eq!(found, 404, "the refused upload left an object");
+        }
+    }
+}

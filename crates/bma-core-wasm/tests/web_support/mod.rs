@@ -1,5 +1,5 @@
 //! The browser around the core in `tests/web.rs`: a device key in WebCrypto (non-extractable,
-//! as in the extension), a host over a `chrome.storage.session` stub, recorders for `console`,
+//! as in the extension), a host over a `chrome.storage` stub, recorders for `console`,
 //! `postMessage` and runtime messages, a `fetch` double, and sealed items and requests built with
 //! the vault's own writer. Made-up values and `example.com` hosts only.
 //!
@@ -15,6 +15,7 @@ use std::str::FromStr;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use bma_approval::GateSet;
 use bma_types::{Code, ItemId, OrgId};
 use bma_vault::{
     Content, Injection, ItemAddress, ItemBinding, ItemPlain, Random, SecretValue, UserVaultKey,
@@ -62,6 +63,12 @@ export function installWorld() {
       cache: init.cache, referrerPolicy: init.referrerPolicy, signal: !!init.signal,
       headers: Array.from(headers.entries()),
     });
+    if (mode === "unknown_encoding") {
+      const echo = headers.get("authorization") || "none";
+      return new Response(JSON.stringify({ echo }), {
+        status: 200, headers: { "content-type": "application/json", "content-encoding": "x-made-up" },
+      });
+    }
     if (mode === "redirect") {
       return { type: "opaqueredirect", status: 0, headers: new Headers(), body: null };
     }
@@ -77,13 +84,16 @@ export function receivedJson() { return JSON.stringify(received); }
 export function loggedJson() { return JSON.stringify(logged); }
 export function messagesJson() { return JSON.stringify(messages); }
 
-export function makeHost(device, nowMs) {
+const timeout = AbortSignal.timeout;
+export function setTimeoutSupport(on) { AbortSignal.timeout = on ? timeout : undefined; }
+
+export function makeHost(device, nowMs, persistent) {
   const session = globalThis.chrome.storage.session;
   return {
     now: () => nowMs,
     deriveBits: device.derive,
     nonces: {
-      persistent: true,
+      persistent,
       has: async (keys) => Object.keys(await session.get(keys)).length > 0,
       put: async (keys, until) => session.set(Object.fromEntries(keys.map((k) => [k, until]))),
     },
@@ -124,7 +134,13 @@ extern "C" {
     #[wasm_bindgen(js_name = messagesJson)]
     pub fn messages_json() -> String;
     #[wasm_bindgen(js_name = makeHost)]
-    pub fn make_host(device: &JsValue, now_ms: f64) -> bma_core_wasm::host::Host;
+    pub fn make_host(
+        device: &JsValue,
+        now_ms: f64,
+        persistent: &JsValue,
+    ) -> bma_core_wasm::host::Host;
+    #[wasm_bindgen(js_name = setTimeoutSupport)]
+    pub fn set_timeout_support(on: bool);
     #[wasm_bindgen(js_name = devicePublic)]
     pub fn device_public(device: &JsValue) -> Vec<u8>;
     #[wasm_bindgen(js_name = reachableContains)]
@@ -159,18 +175,19 @@ pub fn item_id() -> ItemId {
     ItemId::from_str("0192f0c0-7777-7000-8000-000000000001").unwrap()
 }
 
-/// The core's configuration: the device's public key and the one writer.
-pub fn config(device: &[u8], writer: &UserVaultKey) -> String {
+/// The core's configuration: the device's public key, the one writer and the gate set.
+pub fn config(device: &[u8], writer: &UserVaultKey, gates: &GateSet) -> String {
     json!({
         "org": ORG,
         "device_public": URL_SAFE_NO_PAD.encode(device),
         "writers": [URL_SAFE_NO_PAD.encode(writer.public().signing)],
+        "gates": gates,
     })
     .to_string()
 }
 
-/// A private-vault `bearer` value bound to `api.example.com`, wrapped to `device`.
-pub fn sealed(writer: &UserVaultKey, device: &[u8], value: &[u8]) -> Value {
+/// A private-vault value bound to `api.example.com` for `inject`, wrapped to `device`.
+pub fn sealed(writer: &UserVaultKey, device: &[u8], value: &[u8], inject: Injection) -> Value {
     let plain = ItemPlain {
         content: Content::Value(SecretValue::new(Zeroizing::new(value.to_vec())).unwrap()),
         binding: ItemBinding {
@@ -179,7 +196,7 @@ pub fn sealed(writer: &UserVaultKey, device: &[u8], value: &[u8]) -> Value {
             allow_private: false,
             database: None,
         },
-        inject: Injection::Bearer,
+        inject,
         tags: vec![],
         created_by: PERSON.into(),
         created_at: 1_893_456_000,

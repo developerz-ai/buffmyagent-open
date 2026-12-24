@@ -4,10 +4,16 @@
 //! storage, no messaging, no console, no code loading. A JavaScript wrapper that grew a second
 //! way out of the module would show up here first.
 //!
-//! The import section is read with a small parser below, proven on planted modules first. The
-//! test needs the built module: `target/bma-core-wasm/bma_core_bg.wasm`, or the file named by
-//! `BMA_CORE_WASM`. Without it the check says so and passes, unless `BMA_WASM_REQUIRED` is set
-//! (CI builds the module first and sets it).
+//! An import's name says little for a constructor: wasm-bindgen names every one of them
+//! `__wbg_new_<hash>`, a `Headers` and a `WebSocket` alike. What it constructs is in the
+//! generated glue (`bma_core.js`), so the glue is held to a list too: what it may construct, and
+//! the names it may not hold. And what the module and the glue export is a list: a new way in, or
+//! a new thing handed out, is a change to this file.
+//!
+//! The sections are read with a small parser below, proven on planted modules first. The test
+//! needs the built module and its glue: `target/bma-core-wasm/`, or the folder of the file named
+//! by `BMA_CORE_WASM`. Without them the check says so and passes, unless `BMA_WASM_REQUIRED` is
+//! set (CI builds the module first and sets it).
 
 #![allow(
     clippy::unwrap_used,
@@ -26,6 +32,7 @@ const ALLOWED: &[&str] = &[
     "now",
     "deriveBits",
     "nonces",
+    "persistent",
     "has",
     "put",
     "fetch",
@@ -93,6 +100,52 @@ const NEVER: &[&str] = &[
     "browser",
     "document",
     "cookie",
+];
+
+/// What the glue may construct: `new <name>(`.
+const CONSTRUCTED: &[&str] = &[
+    // For the core: the request's headers, bytes, arrays, plain objects, promises, errors.
+    "Headers",
+    "Uint8Array",
+    "Array",
+    "Object",
+    "Promise",
+    "Error",
+    // The glue's own: reading strings and memory, freeing dropped objects, loading the .wasm
+    // beside it.
+    "DataView",
+    "TextDecoder",
+    "TextEncoder",
+    "FinalizationRegistry",
+    "URL",
+    "WebAssembly",
+];
+
+/// Identifiers of the glue that hold a [`NEVER`] name and are not one: the import object's own
+/// names. `import` itself may stand only in `import.meta` ([`refused_glue`]).
+const GLUE_NAMES: &[&str] = &["__wbg_get_imports", "imports", "import0"];
+
+/// The loader's own three warnings, on how the `.wasm` was served or the loader called: fixed
+/// texts, and at most the browser's error for the first. No other line may name the console.
+const LOADER_WARNINGS: &[&str] = &[
+    "console.warn(\"`WebAssembly.instantiateStreaming` failed because",
+    "console.warn('using deprecated parameters for `initSync()`;",
+    "console.warn('using deprecated parameters for the initialization function;",
+];
+
+/// What the glue exports: this crate's surface and wasm-bindgen's two ways to load the module.
+const GLUE_EXPORTS: &[&str] = &["Core", "check_host", "initSync", "default"];
+
+/// What the module exports, beside the names wasm-bindgen's runtime owns ([`runtime_export`]).
+const EXPORTS: &[&str] = &[
+    "memory",
+    "core_new",
+    "core_run",
+    "check_host",
+    "__wbg_core_free",
+    // wasm-bindgen's runtime: whether the module aborted, and what its glue calls then.
+    "__abort_handler",
+    "__instance_terminated",
 ];
 
 /// One import: module, name, and its kind (0 function, 1 table, 2 memory, 3 global, 4 tag).
@@ -183,6 +236,117 @@ fn imports(module: &[u8]) -> Vec<Import> {
     found
 }
 
+/// The names in the export section of a WebAssembly module.
+fn exports(module: &[u8]) -> Vec<String> {
+    let mut reader = Reader {
+        bytes: module,
+        at: 8,
+    };
+    let mut found = Vec::new();
+    while reader.at < module.len() {
+        let id = reader.byte();
+        let size = usize::try_from(reader.leb()).unwrap();
+        let end = reader.at + size;
+        if id == 7 {
+            for _ in 0..reader.leb() {
+                found.push(reader.name());
+                reader.byte();
+                reader.leb();
+            }
+        }
+        reader.at = end;
+    }
+    found
+}
+
+/// A name the wasm-bindgen runtime exports for its glue: memory management, the table of
+/// JavaScript values, the closures it calls back.
+fn runtime_export(name: &str) -> bool {
+    ["__wbindgen_", "__externref_", "wasm_bindgen_"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// The exports outside [`EXPORTS`].
+fn refused_exports(found: &[String]) -> Vec<String> {
+    let known = |name: &String| EXPORTS.contains(&name.as_str()) || runtime_export(name);
+    found.iter().filter(|name| !known(name)).cloned().collect()
+}
+
+/// The glue's text without its comments and strings, as identifiers and single characters.
+fn tokens(glue: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut rest = glue;
+    while let Some(first) = rest.chars().next() {
+        let taken = if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if rest.starts_with("/*") {
+            rest.find("*/").map_or(rest.len(), |end| end + 2)
+        } else if first == '_' || first == '$' || first.is_alphanumeric() {
+            let end = rest.find(|c: char| !(c == '_' || c == '$' || c.is_alphanumeric()));
+            let end = end.unwrap_or(rest.len());
+            found.push(rest[..end].to_owned());
+            end
+        } else {
+            if !first.is_whitespace() {
+                found.push(first.to_string());
+            }
+            first.len_utf8()
+        };
+        rest = &rest[taken..];
+    }
+    found
+}
+
+/// What the glue holds that it may not: a constructor outside [`CONSTRUCTED`], a [`NEVER`] name,
+/// an `import(` or `import ... from`, an export outside [`GLUE_EXPORTS`]. A string's text counts
+/// as code: a name reached through `globalThis["..."]` is a name.
+fn refused_glue(glue: &str) -> Vec<String> {
+    let warns = |line: &str| {
+        let line = line.trim_start();
+        LOADER_WARNINGS.iter().any(|known| line.starts_with(known))
+    };
+    let read: Vec<&str> = glue.lines().filter(|line| !warns(line)).collect();
+    let tokens = tokens(&read.join("\n"));
+    let after = |at: usize, by: usize| tokens.get(at + by).map_or("", String::as_str);
+    let mut bad = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let next = after(at, 1);
+        match token.as_str() {
+            "new" if !CONSTRUCTED.contains(&next) => bad.push(format!("new {next}")),
+            "import" if next != "." || after(at, 2) != "meta" => bad.push("import".to_owned()),
+            "import" => {}
+            "export" => bad.extend(refused_exported(&tokens[at + 1..])),
+            // A mangled Rust name of a closure, called on the module's own exports.
+            name if GLUE_NAMES.contains(&name) || name.starts_with("wasm_bindgen_") => {}
+            name if NEVER.iter().any(|never| name.contains(never)) => bad.push(name.to_owned()),
+            _ => {}
+        }
+    }
+    bad
+}
+
+/// The names one `export` statement (`after` it) gives out that are not in [`GLUE_EXPORTS`].
+fn refused_exported(after: &[String]) -> Vec<String> {
+    let names: Vec<&str> = match after.first().map(String::as_str) {
+        Some("{") => {
+            let list = after[1..].split(|token| token == "}").next().unwrap();
+            let each = list.split(|token| token == ",");
+            each.filter_map(|one| one.last())
+                .map(String::as_str)
+                .collect()
+        }
+        Some("class" | "function" | "const" | "let") => vec![after[1].as_str()],
+        Some("async") => vec![after[2].as_str()],
+        Some(other) => vec![other],
+        None => Vec::new(),
+    };
+    let unknown = names
+        .into_iter()
+        .filter(|name| !GLUE_EXPORTS.contains(name));
+    unknown.map(|name| format!("export {name}")).collect()
+}
+
 /// `__wbg_<name>_<hash>` as `<name>`; `__wbindgen_*` runtime intrinsics as themselves.
 fn bare(name: &str) -> &str {
     let Some(rest) = name.strip_prefix("__wbg_") else {
@@ -229,7 +393,6 @@ fn planted(module: &str, name: &str) -> Vec<u8> {
 #[test]
 fn the_rule_refuses_planted_socket_and_storage_imports() {
     for bad in [
-        "__wbg_new_WebSocket_0123456789abcdef",
         "__wbg_send_0123456789abcdef",
         "__wbg_postMessage_0123456789abcdef",
         "__wbg_log_0123456789abcdef",
@@ -245,8 +408,69 @@ fn the_rule_refuses_planted_socket_and_storage_imports() {
     assert!(refused(&imports(&planted("wbg", "__wbindgen_throw"))).is_empty());
 }
 
+/// The glue wasm-bindgen writes for one import, as it writes a constructor.
+fn glue(line: &str) -> String {
+    format!(
+        "function __wbg_get_imports() {{\n const import0 = {{\n  \
+         __wbg_new_0a8efe8dec333e26: function(arg0, arg1) {{\n   {line}\n  }},\n }};\n}}\n"
+    )
+}
+
+/// A socket's constructor has the import name of `Headers`: only the glue tells them apart.
 #[test]
-fn the_built_core_imports_only_what_the_allow_list_names() {
+fn a_constructor_is_judged_by_what_the_glue_constructs() {
+    let name = "__wbg_new_0a8efe8dec333e26";
+    assert!(refused(&imports(&planted("wbg", name))).is_empty());
+    assert!(refused_glue(&glue("const ret = new Headers();")).is_empty());
+    let import = "import".to_owned();
+    for (line, found) in [
+        (
+            "const ret = new WebSocket(getStringFromWasm0(arg0, arg1));",
+            vec!["new WebSocket".to_owned(), "WebSocket".to_owned()],
+        ),
+        ("return new Worker(arg0);", vec!["new Worker".to_owned()]),
+        (
+            "return new globalThis[arg0]();",
+            vec!["new globalThis".to_owned()],
+        ),
+        ("arg0.sendBeacon(arg1);", vec!["sendBeacon".to_owned()]),
+        ("console.warn(arg0);", vec!["console".to_owned()]),
+        (
+            "return globalThis['localStorage'];",
+            vec!["localStorage".to_owned()],
+        ),
+        ("return import(arg0);", vec![import.clone()]),
+        ("} import { a } from './snippets/a.js'; {", vec![import]),
+        ("} export function key() {", vec!["export key".to_owned()]),
+        (
+            "} export { Core, secret as key }; {",
+            vec!["export key".to_owned()],
+        ),
+    ] {
+        assert_eq!(refused_glue(&glue(line)), found, "{line}");
+    }
+    assert!(refused_glue("export { initSync, __wbg_init as default };").is_empty());
+    assert!(
+        refused_glue("const a = new URL('a.wasm', import.meta.url); // a WebSocket").is_empty()
+    );
+}
+
+#[test]
+fn an_export_outside_the_list_is_refused() {
+    let known = [
+        "memory",
+        "core_run",
+        "__wbindgen_malloc",
+        "__externref_table_alloc",
+    ];
+    let mut found: Vec<String> = known.iter().map(|name| (*name).to_owned()).collect();
+    assert!(refused_exports(&found).is_empty());
+    found.push("core_open".to_owned());
+    assert_eq!(refused_exports(&found), ["core_open"]);
+}
+
+#[test]
+fn the_built_core_holds_only_what_the_lists_name() {
     let path = std::env::var_os("BMA_CORE_WASM").map_or_else(
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/bma-core-wasm/bma_core_bg.wasm"),
         PathBuf::from,
@@ -270,4 +494,12 @@ fn the_built_core_imports_only_what_the_allow_list_names() {
         "the core must reach the network through fetch"
     );
     assert_eq!(refused(&found), Vec::<String>::new());
+    let given = exports(&module);
+    assert!(given.iter().any(|name| name == "core_run"), "{given:?}");
+    assert_eq!(refused_exports(&given), Vec::<String>::new());
+    let glue = path.with_file_name("bma_core.js");
+    let glue = fs::read_to_string(&glue)
+        .unwrap_or_else(|_| panic!("{} is missing: run bin/build-wasm", glue.display()));
+    assert!(glue.contains("new Headers()"), "the glue of another build");
+    assert_eq!(refused_glue(&glue), Vec::<String>::new());
 }
