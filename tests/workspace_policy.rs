@@ -313,6 +313,24 @@ fn the_gate_reads_the_whole_graph_on_a_stable_toolchain() {
     assert!(pins_a_stable_release(&read("rust-toolchain.toml")));
 }
 
+/// The gate formats one package at a time, by the globs the workspace takes its members from: a
+/// member under another glob would go unread.
+#[test]
+fn the_gate_formats_every_member_of_the_workspace() {
+    let read = |file: &str| fs::read_to_string(root().join(file)).unwrap();
+    let (cargo, check) = (read("Cargo.toml"), read("bin/check"));
+    assert!(cargo.contains("\nmembers = [\"crates/*\", \"bins/*\"]\n"));
+    assert!(cargo.contains("\nname = \"bma-workspace\"\n"));
+    for line in [
+        "\ncargo fmt -p bma-workspace -- --check || unformatted=1\n",
+        "\nfor manifest in crates/*/Cargo.toml bins/*/Cargo.toml; do\n",
+        "\n  cargo fmt --manifest-path \"$manifest\" -- --check || unformatted=1\n",
+        "\n[ \"$unformatted\" -eq 0 ] || exit 1\n",
+    ] {
+        assert!(check.contains(line), "{line}");
+    }
+}
+
 #[test]
 fn a_planted_long_file_is_found() {
     let dir = std::env::temp_dir().join(format!("bma-policy-{}", std::process::id()));
