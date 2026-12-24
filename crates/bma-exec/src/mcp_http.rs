@@ -48,9 +48,13 @@ use crate::pools::full;
 use crate::result::{ExecResult, ExecWarning};
 use crate::{egress, hooks, output, placeholder_ref, secret};
 
-/// The caller headers an MCP exchange may carry.
-pub const PASSED_HEADERS: [&str; 4] = [
+/// The caller headers an MCP exchange may carry. `mcp-method` and `mcp-name` repeat the body's method
+/// and tool: a server of the current protocol refuses a request without them, or where they differ
+/// from the body.
+pub const PASSED_HEADERS: [&str; 6] = [
     "mcp-protocol-version",
+    "mcp-method",
+    "mcp-name",
     "accept",
     "content-type",
     "last-event-id",
