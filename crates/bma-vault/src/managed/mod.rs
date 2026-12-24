@@ -18,7 +18,7 @@
 //! | [`gates`] | [`SignedGates`] and the [`GateChange`] statement |
 //! | [`fields`], [`forced`], [`inject_rules`] | A sealed credential form (104/27): its fields, the forced-secret rule, its inject rules |
 //! | [`mask`] | The display envelope: the last 4 characters of a `token` field |
-//! | [`carry`] | Step 18: one more sealed field, everything else kept |
+//! | [`carry`] | Step 18: one more sealed field, everything else kept, and the statement an approver signs for it |
 
 pub mod aad;
 pub mod carry;
@@ -45,7 +45,7 @@ use bma_canon::Json;
 use bma_types::{Code, ItemId, OrgId};
 
 pub use aad::EnvelopeAad;
-pub use carry::carry;
+pub use carry::{CarryStatement, carry};
 pub use certificate::{EntryCertificate, EntryPublic, OfflineRoot, SignedCertificate};
 pub use entry::{
     EntryInfo, EntryLink, entry_key_aad, open_entry, open_linked_entry, seal_entry,

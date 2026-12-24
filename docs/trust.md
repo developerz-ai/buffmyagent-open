@@ -208,7 +208,9 @@ An entry made from a setup link carries the link's single-use id and the setup r
 
 #### Raising a field to secret
 
-`POST /v1/vault/seal` with `carry: { envelope }` takes an entry that holds only the raised field. The sidecar opens the active envelope, adds the field and seals the next version. The entry must state the same hosts, ports, rules, tags, gates and extension keys as the active version, exactly, or the seal is refused with `X_SECRET_BINDING_MISMATCH`; a field cannot be removed or replaced this way. Activation retires the old key as always.
+`POST /v1/vault/seal` with `carry` takes an entry that holds only the raised fields. The sidecar opens the active envelope, adds the values and seals the next version. The entry must state the same hosts, ports, rules, tags, gates and extension keys as the active version, exactly, or the seal is refused with `X_SECRET_BINDING_MISMATCH`. It lists the raised fields and no other, each a plain field of the old form with the label and type it had there: a field cannot be added, removed, renamed or replaced this way. Activation retires the old key as always.
+
+Under signed gates an approver of the secret agrees first. A raised field may be one a rule writes, and once it is sealed no approval shows its value, so a key of the active version's set signs a statement (`bma.managed-carry.v1`): the org, the secret, the version the carry makes, the names of the raised fields, the SHA-256 of the entry, and an expiry at most a day ahead. Without it, or for anything it does not name, the answer is `X_HELPER_GATE_SIGNATURE`. It lets one entry in, and an entry seals once. An approval given for the version before does not run the new one: the version is in the canonical request.
 
 ### Owner-blocked
 

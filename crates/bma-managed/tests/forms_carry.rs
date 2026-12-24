@@ -4,7 +4,7 @@
 #![cfg(test)]
 
 use bma_managed::testing::{KEY_ID, TestField, World, activation, address, form, item};
-use bma_managed::{SealForm, SealRequest, Sealed, UNUSABLE_RULES};
+use bma_managed::{CarryOnto, SealForm, SealRequest, Sealed, UNUSABLE_RULES};
 use bma_resolve::ManagedKeys;
 use bma_types::Code;
 use bma_vault::Content;
@@ -26,6 +26,15 @@ fn sample(now: u64) -> ManagedPlain {
         ("username", "User", FieldType::Username, None),
     ];
     form(&fields, RULES, now)
+}
+
+/// Onto `envelope`, with no approver's statement.
+fn onto(envelope: &[u8]) -> CarryOnto<'_> {
+    CarryOnto {
+        envelope,
+        statement: None,
+        signature: None,
+    }
 }
 
 fn world() -> (tempfile::TempDir, World) {
@@ -66,7 +75,7 @@ fn a_carry_adds_one_field_and_keeps_the_rest() {
         };
         let form = SealForm {
             link: None,
-            carry: Some(envelope),
+            carry: Some(onto(envelope)),
         };
         world
             .b
@@ -87,13 +96,31 @@ fn a_carry_adds_one_field_and_keeps_the_rest() {
     ] {
         assert_eq!(carry(&plain, &old.envelope).unwrap_err(), code);
     }
-    // A field that is sealed already cannot be carried in again.
+    // Only plain fields of the old form, as it lists them: not one that is sealed already, not
+    // one it never had, no other label or type, and nothing listed beside the raised field.
     let key = words(8);
-    let again: [TestField<'_>; 1] = [("api_key", "API key", FieldType::Token, Some(&key))];
-    assert_eq!(
-        carry(&form(&again, RULES, now), &old.envelope).unwrap_err(),
-        Code::SecretValueInvalid
+    let raise = (
+        "username",
+        "User",
+        FieldType::Username,
+        Some(key.as_slice()),
     );
+    let not_raised: [&[TestField<'_>]; 5] = [
+        &[("api_key", "API key", FieldType::Token, Some(&key))],
+        &[("username", "Account", FieldType::Username, Some(&key))],
+        &[("username", "User", FieldType::Token, Some(&key))],
+        &[
+            ("notes", "Notes", FieldType::Text, Some(&key)),
+            ("username", "User", FieldType::Username, Some(&key)),
+        ],
+        &[("notes", "Notes", FieldType::Text, None), raise],
+    ];
+    for fields in not_raised {
+        assert_eq!(
+            carry(&form(fields, RULES, now), &old.envelope).unwrap_err(),
+            Code::SecretValueInvalid
+        );
+    }
     let new = carry(&raised(RULES, "api.example.com"), &old.envelope).unwrap();
     world.b.vault.activate(&activation(v2, &new)).unwrap();
     let opened = world
@@ -125,7 +152,7 @@ fn a_carry_adds_one_field_and_keeps_the_rest() {
     };
     let stale = SealForm {
         link: None,
-        carry: Some(&old.envelope),
+        carry: Some(onto(&old.envelope)),
     };
     assert!(world.a.vault.seal_from(&request, &stale).is_err());
 }

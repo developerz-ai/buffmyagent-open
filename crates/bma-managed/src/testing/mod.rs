@@ -8,7 +8,7 @@ mod approver;
 mod forms;
 mod interpose;
 
-pub use approver::{Approver, gate_change, gate_change_until};
+pub use approver::{Approver, carry_statement, gate_change, gate_change_until};
 pub use forms::{TestField, form, form_plain, sealed_fields};
 pub use interpose::Interposed;
 

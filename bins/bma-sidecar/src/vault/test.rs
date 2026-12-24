@@ -121,10 +121,11 @@ fn summary(body: &[u8]) -> String {
 #[serde(transparent)]
 struct Inline(#[serde(with = "bma_exec::schema::b64")] Vec<u8>);
 
-/// The route's answer for an executor's result.
+/// The route's answer for an executor's result, a refusal with the facts it had.
 fn answer_of(result: ExecResult) -> Result<Value, Refusal> {
     if result.status != Status::Ok {
-        let refusal = Refusal::from(result.code.unwrap_or(Code::BrokerRequestInvalid));
+        let mut refusal = Refusal::from(result.code.unwrap_or(Code::BrokerRequestInvalid));
+        refusal.meta = result.meta.pairs();
         return Err(match result.cause {
             Some(cause) => refusal.with_cause(cause),
             None => refusal,

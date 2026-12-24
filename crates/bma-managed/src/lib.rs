@@ -87,6 +87,7 @@ pub use regate::{GateSignature, RegateRequest};
 pub use release::{RELEASE_CTX, ReleaseRequest, release_info};
 pub use rotate::RotateReport;
 pub use seal::{SealForm, SealRequest, Sealed};
+pub use seal_form::CarryOnto;
 pub use sweep::SweepReport;
 pub use tokens::{CurrentTokens, TokenSeal, TokenSlot};
 

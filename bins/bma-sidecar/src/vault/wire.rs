@@ -10,7 +10,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::wire_form::segment;
-pub use super::wire_form::{Carry, DisplayBody};
+pub use super::wire_form::{Carry, DisplayBody, GateSignatureBody};
 
 /// A version: a whole number from 1, as the contract's `minimum: 1` says. `0` is a body that
 /// does not parse (HTTP 400), not a refusal of the vault.
@@ -94,8 +94,8 @@ pub struct SealBody {
     /// The single-use id of the setup link the entry came from, or null: one entry per link.
     #[serde(default, deserialize_with = "segment")]
     pub link: Option<String>,
-    /// Step 18: the entry holds only one more sealed field, added to this active envelope of
-    /// the version before.
+    /// Step 18: the entry holds only one more sealed field, added to the active envelope of the
+    /// version before.
     #[serde(default)]
     pub carry: Option<Carry>,
 }
@@ -159,18 +159,6 @@ pub struct OrgBody {
 pub struct SweepBody {
     /// The org. Required.
     pub org: OrgId,
-}
-
-/// The approver's signature on a gate change.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GateSignatureBody {
-    /// The signer's P-256 public key, SPKI DER.
-    #[serde(with = "b64")]
-    pub signer_spki: Vec<u8>,
-    /// DER ECDSA P-256 over the statement.
-    #[serde(with = "b64")]
-    pub signature: Vec<u8>,
 }
 
 /// `POST /v1/vault/regate`.

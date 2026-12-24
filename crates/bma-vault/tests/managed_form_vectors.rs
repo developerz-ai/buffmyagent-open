@@ -13,10 +13,10 @@ use std::path::PathBuf;
 use bma_vault::hpke::{self, KeyPair};
 use bma_vault::managed::mask::{open_display, peek_display};
 use bma_vault::managed::{
-    DataKey, EntryLink, ManagedContent, ManagedPlain, open_envelope, open_linked_entry,
-    peek_envelope,
+    CarryStatement, DataKey, EntryLink, ManagedContent, ManagedPlain, open_envelope,
+    open_linked_entry, peek_envelope,
 };
-use managed_support::forms::{password_value, token_value};
+use managed_support::forms::{carry_statement, password_value, raised_value, token_value};
 use managed_support::{ITEM, KEY_ID, ORG, at, gcm, here, hex, info, unhex};
 use serde_json::Value;
 
@@ -141,7 +141,8 @@ fn managed_form_carry_is_the_old_version_plus_the_raised_field() {
     let ManagedContent::Fields(fields) = &opened.content else {
         panic!("a form");
     };
-    assert_eq!(fields.names(), ["api_key", "password", "signing_key"]);
+    assert_eq!(fields.names(), ["api_key", "password", "username"]);
+    assert_eq!(sealed(&opened, "username"), raised_value());
     assert_eq!(sealed(&opened, "api_key"), token_value());
     assert_eq!(opened.request(), None, "the request is the carried entry's");
     let aad = text(carry, "aad");
@@ -149,6 +150,34 @@ fn managed_form_carry_is_the_old_version_plus_the_raised_field() {
     let digest = |aad: &str| aad.split(r#""inject_sha256":""#).nth(1).unwrap()[..64].to_owned();
     assert_eq!(digest(aad), digest(before), "the rules moved");
     assert!(aad.contains(r#""hosts":["api.example.com"]"#));
+}
+
+#[test]
+fn managed_form_carry_statement_reads_in_its_one_spelling() {
+    let file = file();
+    let shown = text(&file["form"]["carry"], "statement");
+    assert_eq!(
+        CarryStatement::from_bytes(shown.as_bytes()).unwrap(),
+        carry_statement()
+    );
+    let digest = &carry_statement().entry_sha256;
+    for other in [
+        shown.replace("bma.managed-carry.v1", "bma.managed-gate-change.v1"),
+        shown.replace(r#"["username"]"#, "[]"),
+        shown.replace(r#"["username"]"#, r#"["username","account"]"#),
+        shown.replace(r#"["username"]"#, r#"["username","username"]"#),
+        shown.replace(r#"["username"]"#, r#"["User"]"#),
+        shown.replace(digest.as_str(), &digest.to_uppercase()),
+        shown.replace(r#""version":4"#, r#""version":0"#),
+        shown.replace(r#""version":4"#, r#""note":"x","version":4"#),
+        shown.replace(':', ": "),
+    ] {
+        assert_ne!(other, shown);
+        assert!(
+            CarryStatement::from_bytes(other.as_bytes()).is_err(),
+            "{other}"
+        );
+    }
 }
 
 #[test]

@@ -40,8 +40,8 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use bma_broker::Refusal;
 use bma_managed::{
-    Abandoned, ActivateRequest, GateSignature, ManagedVault, Refused, RegateRequest,
-    ReleaseRequest, SealForm, SealRequest,
+    Abandoned, ActivateRequest, ManagedVault, Refused, RegateRequest, ReleaseRequest, SealForm,
+    SealRequest,
 };
 use bma_types::{Code, ItemId, OrgId};
 use bma_vault::managed::EntryLink;
@@ -55,8 +55,8 @@ use crate::outcome::outcome;
 use crate::routes::counted;
 pub use metrics::metrics_text;
 use wire::{
-    AbandonBody, ActivateBody, PointerAnswer, RegateBody, ReleaseBody, SealBody, SealedAnswer,
-    dk_id,
+    AbandonBody, ActivateBody, Carry, GateSignatureBody, PointerAnswer, RegateBody, ReleaseBody,
+    SealBody, SealedAnswer, dk_id,
 };
 
 /// The largest body a vault route reads: an entry or an envelope is at most 192 KiB of plaintext.
@@ -192,7 +192,7 @@ async fn seal(State(state): State<Arc<AppState>>, body: Body) -> Response {
         });
         let form = SealForm {
             link: link.as_ref(),
-            carry: input.carry.as_ref().map(|carry| carry.envelope.as_slice()),
+            carry: input.carry.as_ref().map(Carry::onto),
         };
         let request = SealRequest {
             address: input.address.into(),
@@ -278,10 +278,7 @@ async fn regate(State(state): State<Arc<AppState>>, body: Body) -> Response {
                 address: input.address.into(),
                 envelope: &input.envelope,
                 statement: &input.statement,
-                signature: input.signature.as_ref().map(|signed| GateSignature {
-                    signer_spki: &signed.signer_spki,
-                    signature: &signed.signature,
-                }),
+                signature: input.signature.as_ref().map(GateSignatureBody::by),
             })
             .map_err(explained)?;
         let next = input.address.version.saturating_add(1);

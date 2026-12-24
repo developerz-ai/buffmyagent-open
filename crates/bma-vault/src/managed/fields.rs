@@ -139,21 +139,23 @@ impl SealedFields {
         (self.values, self.form, self.rules)
     }
 
-    /// `fields` with `more` added: step 18's carry. `more`'s form entries replace those of the
-    /// same name; its rules and request are the caller's to judge.
+    /// `fields` with the values of `more` added: step 18's carry. `more` lists the raised fields
+    /// and no other, each a plain field of this form with the same label and type. Its rules and
+    /// request are the caller's to judge.
     pub(crate) fn merged(self, more: Self) -> Result<Self, Code> {
-        let (mut values, mut form) = (self.values, self.form);
-        for (name, value) in more.values {
-            if values.insert(name, value).is_some() {
-                return Err(Code::SecretValueInvalid);
-            }
+        let raised = |field: &FormField| {
+            more.values.contains_key(&field.name)
+                && !self.values.contains_key(&field.name)
+                && self.field(&field.name) == Some(field)
+        };
+        if !more.form.iter().all(raised) {
+            return Err(Code::SecretValueInvalid);
         }
-        form.retain(|old| more.form.iter().all(|new| new.name != old.name));
-        form.extend(more.form);
-        form.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut values = self.values;
+        values.extend(more.values);
         let fields = Self {
             values,
-            form,
+            form: self.form,
             rules: self.rules,
             request: more.request,
         };

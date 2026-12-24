@@ -2,8 +2,8 @@
 //! fields plaintext, its entry bound to a setup link, its envelope and display envelope, the
 //! carry of one more field, and the reject cases. Built from the same fixed keys as the rest.
 
-use bma_vault::format::hex;
-use bma_vault::managed::carry::carry;
+use bma_vault::format::{hex, sha256_hex};
+use bma_vault::managed::carry::{CarryStatement, carry};
 use bma_vault::managed::envelope::seal_envelope_with_nonce;
 use bma_vault::managed::mask::seal_display_with_nonce;
 use bma_vault::managed::{
@@ -36,11 +36,9 @@ pub fn password_value() -> Vec<u8> {
 }
 pub const RULES: &str = r#"[{"kind":"header","name":"x-api-key","template":"{{api_key}}"},{"kind":"basic","password":"password","username":"username"}]"#;
 
-/// A made-up value of two lines, each long enough to be scrubbed on its own. One letter
-/// repeated: its base64 is plainly not a key.
-pub fn two_lines() -> Vec<u8> {
-    let line = "a".repeat(24);
-    format!("{line}\n{line}\n").into_bytes()
+/// The value typed when `username` is raised.
+pub fn raised_value() -> Vec<u8> {
+    b"made-up-user-name".to_vec()
 }
 
 fn secret(value: &[u8]) -> SecretValue {
@@ -93,11 +91,11 @@ pub fn form_plain() -> ManagedPlain {
     form_of(fields, ENTRY_NONCE)
 }
 
-/// An entry that holds only one more field, `signing_key`, stating the sample's hosts and rules.
+/// An entry that raises the sample's plain `username`, stating the sample's hosts and rules.
 pub fn raised_entry() -> ManagedPlain {
     let fields = SealedFields::new(
-        vec![("signing_key".into(), secret(&two_lines()))],
-        vec![field("signing_key", "Signing key", FieldType::KeyFile)],
+        vec![("username".into(), secret(&raised_value()))],
+        vec![field("username", "User", FieldType::Username)],
         InjectRules::from_text(RULES).unwrap(),
         None,
     )
@@ -167,6 +165,16 @@ pub fn carried_envelope() -> Vec<u8> {
     .unwrap()
 }
 
+/// What an approver signs to let the sample's `username` be raised, were it under signed gates.
+pub fn carry_statement() -> CarryStatement {
+    CarryStatement {
+        address: at(ORG, ITEM, 4),
+        fields: vec!["username".into()],
+        entry_sha256: sha256_hex(b"the entry's ciphertext"),
+        exp: NOW + 300,
+    }
+}
+
 /// The `form` member of the vectors file.
 pub fn vectors() -> Value {
     let envelope = form_envelope();
@@ -210,6 +218,7 @@ pub fn vectors() -> Value {
             "aad": String::from_utf8(carried_aad.to_vec()).unwrap(),
             "aad_sha256": hex(&carried_header.aad_sha256), "nonce": hex(&CARRY_NONCE),
             "plain": envelope_text(&carried), "bytes": hex(&carried),
+            "statement": String::from_utf8(carry_statement().to_bytes().unwrap()).unwrap(),
         },
         "rejects": super::form_rejects::rejects(&plain),
     })

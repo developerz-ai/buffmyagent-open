@@ -11,7 +11,7 @@ The managed vault keeps no key in the app's database. A root key in a hardware-p
 | `dk/<org>/<secret>/<version>/<dk id>` | The Unix second the candidate was sealed (8 bytes, big-endian), then a data key wrapped by the org key. A re-wrap (an org key rotation, an activation) copies the seal time: a candidate's 8 minutes to activate and 10 minutes to the sweep count from it, never from the object's date in the bucket | At seal, as a candidate |
 | `active/<org>/<secret>` | The active pointer `{ version, dk_id, aad_sha256, state }` | `activate` and `destroy`, compare-and-swap on the generation |
 | `consumed/<org>/<nonce>` | A spent entry nonce | Seal, create-only |
-| `requests/<org>/<link id>` | The setup link an entry was sealed for: one entry per link (plan 104 slice 27) | Seal, create-only |
+| `requests/<org>/<link id>` | The setup link an entry was sealed for, and that entry's nonce: one entry per link (plan 104 slice 27). The same entry may be sent again until its own nonce is spent | Seal, create-only |
 | `entry/<key id>` | An entry key's private half, wrapped by the root | Provisioned |
 
 Names are segments of `[A-Za-z0-9._-]` joined by `/`, at most 512 bytes, ids only. Every object that belongs to an org carries the org as its second segment, so the cloud's own audit log shows access per org for those. Three kinds of name carry no org, because they belong to none: `entry/<key id>` and `entrycert/<key id>` (the entry keys every org seals to) and `locks/sweep` (the sweep's turn). And one request reads across orgs: the timer sweep lists the bare prefixes `active/`, `dk/`, `oauth/`, `consumed/`, `approvals/`, `released/`, `gatechanges/`, `abandoned/` and `locks/` (spec step 8), so its listing calls are not attributable to one org in that log.

@@ -19,6 +19,7 @@ use crate::gate_classes::{Refused, check_classes};
 use crate::metrics::bump;
 use crate::names::not_custody;
 use crate::orgkey_object::OrgKeys;
+use crate::seal_form::CarryOnto;
 use crate::store::{Put, root_version_of};
 use crate::{ManagedVault, dk_object};
 
@@ -44,9 +45,9 @@ pub struct SealForm<'a> {
     /// entry's `info` binds both, a sealed form states the request again inside, and one entry
     /// seals per link (point 11).
     pub link: Option<&'a EntryLink>,
-    /// Step 18: the active envelope of the version before, to which the entry adds one sealed
-    /// field. `None`: the entry is the whole secret.
-    pub carry: Option<&'a [u8]>,
+    /// Step 18: the entry adds one sealed field to the version before. `None`: the entry is the
+    /// whole secret.
+    pub carry: Option<CarryOnto<'a>>,
 }
 
 /// A sealed candidate: what the app stores and later activates.
@@ -76,6 +77,7 @@ impl ManagedVault {
     /// this secret ([`crate::UNREACHABLE_CLASS`]) or for inject rules no call could use
     /// ([`crate::UNUSABLE_RULES`]); `X_SECRET_BINDING_MISMATCH` for a sealed form that names
     /// another request than its entry, or a carried entry that changes a host, a rule or a gate;
+    /// `X_HELPER_GATE_SIGNATURE` for a carry under signed gates that no listed key signed;
     /// `X_BROKER_REQUEST_REPLAYED` for an entry sealed before, or a second entry of one setup
     /// link; and as [`Self::seal_internal`].
     pub fn seal(&self, request: &SealRequest<'_>) -> Result<Sealed, Refused> {
@@ -107,22 +109,26 @@ impl ManagedVault {
         {
             return Err(Code::SecretExpired.into());
         }
-        let markers = self.entry_markers(request.address.org, form.link, &entry)?;
+        // A sealed form names the setup request its page showed: the entry's own (a single value
+        // names none, and so does an entry without a link).
+        if entry.request() != form.link.and_then(|from| from.request.as_deref()) {
+            return Err(Code::SecretBindingMismatch.into());
+        }
         let plain = match form.carry {
-            Some(envelope) => self.carried(&request.address, envelope, entry)?,
+            Some(onto) => self.carried(request, &onto, entry)?,
             None => entry,
         };
         check_classes(&plain)?;
         check_rules(&plain, now)?;
-        // The candidate is written first and the entry spent second, so a key service failure in
-        // between never spends a person's entry for nothing. Each marker names the candidate it
-        // was written for: `<entered_at>.<dk id>`.
+        // The candidate is written first and the entry spent second, so a key service that fails
+        // before the entry's nonce is spent costs the person nothing: the same call again seals.
         let sealed = self.seal_internal(&request.address, &plain)?;
-        let content = format!("{}.{}", plain.entered_at, sealed.dk_id.to_hex());
-        for marker in &markers {
-            if let Err(code) = self.spend(marker, &content) {
-                // A replay: the marker names another candidate. This one's envelope is never
-                // returned, so its key goes now (and with the sweep, if this delete fails).
+        let entered = (plain.entered_at, plain.entry_nonce.as_str());
+        let markers = Self::entry_markers(request.address.org, form.link, entered, &sealed.dk_id)?;
+        for (marker, content) in &markers {
+            if let Err(code) = self.spend(marker, content) {
+                // A replay: this candidate's envelope is never returned, so its key goes now (and
+                // with the sweep, if this delete fails).
                 if code == Code::BrokerRequestReplayed {
                     let _ = self
                         .store
@@ -136,9 +142,10 @@ impl ManagedVault {
 
     /// Creates `marker` with `content`, once.
     ///
-    /// `X_BROKER_REQUEST_REPLAYED` when it exists and names another candidate. When it is
-    /// unknown whether the marker was written and it cannot be read, the key service's code: the
-    /// candidate is then left for the sweep, since nobody holds its envelope.
+    /// `X_BROKER_REQUEST_REPLAYED` when it exists with another content. When it is unknown
+    /// whether the marker was written and it cannot be read, the key service's code: the
+    /// candidate is then left for the sweep, since nobody holds its envelope. If that was the
+    /// nonce's marker and the write had landed, the entry is spent: the person types it again.
     fn spend(&self, marker: &str, content: &str) -> Result<(), Code> {
         let created = self
             .store
@@ -146,8 +153,8 @@ impl ManagedVault {
         if matches!(created, Ok(Put::Done(_))) {
             return Ok(());
         }
-        // The write may have landed with its answer lost (a timeout after the commit): the
-        // marker then names this call's candidate, and the entry was spent on this envelope.
+        // The write may have landed with its answer lost (a timeout after the commit), or it is
+        // an earlier try of this entry: the marker then says what this call would write.
         let ours = self
             .store
             .get(marker)

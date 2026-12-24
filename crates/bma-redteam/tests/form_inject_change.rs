@@ -41,8 +41,9 @@ mod form_inject_change {
     /// The form as sealed: a key in a header, a password in basic authentication.
     fn sealed_form(now: u64, rules: &str) -> ManagedPlain {
         let (key, password) = (key(), password());
-        let fields: [TestField<'_>; 3] = [
+        let fields: [TestField<'_>; 4] = [
             ("api_key", "API key", FieldType::Token, Some(&key)),
+            ("notes", "Notes", FieldType::Text, None),
             ("password", "Password", FieldType::Password, Some(&password)),
             ("username", "User", FieldType::Username, None),
         ];
@@ -52,8 +53,7 @@ mod form_inject_change {
     /// An entry that raises `notes` to secret, stating `rules` and `hosts` for the secret.
     fn raising(now: u64, rules: &str, hosts: &[&str]) -> ManagedPlain {
         let value = made_up(&["raised", "note", "not", "real"], 3);
-        let fields: [TestField<'_>; 1] =
-            [("notes", "Notes", FieldType::MultilineSecret, Some(&value))];
+        let fields: [TestField<'_>; 1] = [("notes", "Notes", FieldType::Text, Some(&value))];
         let mut plain = form(&fields, rules, now);
         plain.binding.hosts = hosts.iter().map(|host| (*host).to_owned()).collect();
         plain

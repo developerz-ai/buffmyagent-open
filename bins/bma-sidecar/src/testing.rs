@@ -46,7 +46,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 pub use bma_managed::testing::{
-    Approver, TestField, address, form, form_plain, gate_change, plain, sealed_fields,
+    Approver, TestField, address, carry_statement, form, form_plain, gate_change, plain,
+    sealed_fields,
 };
 pub use calls::{
     activate_body, context_of, exec_request, form_proof, managed_exec, managed_item, proof_of,

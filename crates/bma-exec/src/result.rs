@@ -185,6 +185,32 @@ impl ResultMeta {
     }
 }
 
+impl ResultMeta {
+    /// The facts as a refusal carries them: what [`ResultMeta::of`] reads back. For an answer
+    /// that is made from another's result.
+    #[must_use]
+    pub fn pairs(&self) -> Vec<(&'static str, String)> {
+        let flag = |on: bool| on.then(|| "true".to_owned());
+        let allowed = self.allowed.iter().cloned().map(Some);
+        [
+            ("pool", flag(self.pool)),
+            ("breaker", flag(self.breaker)),
+            (
+                "retry_after_ms",
+                self.retry_after_ms.map(|ms| ms.to_string()),
+            ),
+            ("capability", self.capability.clone()),
+            ("field", self.field.clone()),
+            ("at", self.at.clone()),
+            ("position", self.position.clone()),
+        ]
+        .into_iter()
+        .chain(allowed.map(|place| ("allowed", place)))
+        .filter_map(|(name, value)| value.map(|value| (name, value)))
+        .collect()
+    }
+}
+
 /// What an executor answers.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

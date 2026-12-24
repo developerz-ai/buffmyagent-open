@@ -36,7 +36,7 @@
         }
       },
       "Outcome": {
-        "description": "A value or a refusal: status as in ExecResult; result when ok, else code and cause.",
+        "description": "A value or a refusal: status as in ExecResult; result when ok, else code and cause. meta, when there are facts to act on, is ResultMeta of proto/exec.v1.schema.json.",
         "type": "object",
         "required": ["status", "code", "cause", "result"],
         "additionalProperties": false,
@@ -44,7 +44,8 @@
           "status": { "enum": ["ok", "refused", "error"] },
           "code": { "type": ["string", "null"] },
           "cause": { "type": ["string", "null"] },
-          "result": {}
+          "result": {},
+          "meta": { "type": "object" }
         }
       },
       "HandleRead": {
@@ -145,7 +146,7 @@
         }
       },
       "VaultSeal": {
-        "description": "An entry sealed in the person's browser or phone to the entry key of GET /v1/key: one value, or a sealed credential form (slice 27: fields, the form's field list, inject rules, the setup request). result: { version, envelope, dk_id, aad_sha256, display_sealed }, a candidate that opens nothing until activate; display_sealed is the form's display envelope for POST /v1/vault/display, null for a single value. link is the single-use id of the setup link the entry came from and request the setup request's id: the entry opens only when forwarded with the two it was sealed for (X_SECRET_DECRYPT_FAILED otherwise), a form that states another request is X_SECRET_BINDING_MISMATCH, and one entry seals per link (X_BROKER_REQUEST_REPLAYED). A request without a link is X_BROKER_REQUEST_INVALID. carry: { envelope } (slice 25 step 18): the entry holds only one more sealed field and envelope is the active envelope of version - 1; the sidecar adds the field and keeps hosts, rules, tags and gates, and refuses with X_SECRET_BINDING_MISMATCH an entry that restates any of them differently. X_SECRET_REFERENCE_INVALID for a secret id that is a version 8 UUID: that id space is OAuth custody's, which only the sidecar writes, and the same holds for activate, abandon, destroy, regate, release and display. X_SECRET_VALUE_INVALID for a form field of a secret type (password, token, multiline_secret, key_file, totp_seed) or with a secret word in its name or label that the entry does not seal; with a cause for inject rules no call could use, and when the entry's signed gates list a class that could never match the secret (payment needs the tag payments, production_deploy the tag production); without a cause for an entry that has both signed gates and extension keys.",
+        "description": "An entry sealed in the person's browser or phone to the entry key of GET /v1/key: one value, or a sealed credential form (slice 27: fields, the form's field list, inject rules, the setup request). result: { version, envelope, dk_id, aad_sha256, display_sealed }, a candidate that opens nothing until activate; display_sealed is the form's display envelope for POST /v1/vault/display, null for a single value. link is the single-use id of the setup link the entry came from and request the setup request's id: the entry opens only when forwarded with the two it was sealed for (X_SECRET_DECRYPT_FAILED otherwise), a form that states another request is X_SECRET_BINDING_MISMATCH, and one entry seals per link (X_BROKER_REQUEST_REPLAYED). A request without a link is X_BROKER_REQUEST_INVALID. carry: { envelope, statement, signature } (slice 25 step 18): the entry holds only the values of raised fields and envelope is the active envelope of version - 1; the sidecar adds the values and keeps hosts, rules, tags and gates. It refuses with X_SECRET_BINDING_MISMATCH an entry that restates any of them differently, and with X_SECRET_VALUE_INVALID one that lists anything but plain fields of the old form, with their label and type. When that version has signed gates, statement is required: the JCS of { ctx: bma.managed-carry.v1, entry_sha256, exp, fields, org, secret, version }, where fields are the raised names, sorted, entry_sha256 the hex SHA-256 of the entry ciphertext, version the one the carry makes and exp at most a day ahead; signature is by a key of that set. X_HELPER_GATE_SIGNATURE without them or for a statement that names anything else, X_SECRET_EXPIRED past exp. X_SECRET_REFERENCE_INVALID for a secret id that is a version 8 UUID: that id space is OAuth custody's, which only the sidecar writes, and the same holds for activate, abandon, destroy, regate, release and display. X_SECRET_VALUE_INVALID for a form field of a secret type (password, token, multiline_secret, key_file, totp_seed) or with a secret word in its name or label that the entry does not seal; with a cause for inject rules no call could use, and when the entry's signed gates list a class that could never match the secret (payment needs the tag payments, production_deploy the tag production); without a cause for an entry that has both signed gates and extension keys.",
         "type": "object",
         "required": ["org", "secret", "version", "key_id", "entry"],
         "additionalProperties": false,
@@ -161,7 +162,11 @@
             "type": ["object", "null"],
             "required": ["envelope"],
             "additionalProperties": false,
-            "properties": { "envelope": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" } }
+            "properties": {
+              "envelope": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" },
+              "statement": { "type": ["string", "null"], "pattern": "^[A-Za-z0-9_-]*$" },
+              "signature": { "type": ["object", "null"], "required": ["signer_spki", "signature"], "additionalProperties": false, "properties": { "signer_spki": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" }, "signature": { "type": "string", "pattern": "^[A-Za-z0-9_-]*$" } }}
+            }
           }
         }
       },
