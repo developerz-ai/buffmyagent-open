@@ -11,10 +11,11 @@ use std::path::PathBuf;
 
 use bma_vault::SecretValue;
 use bma_vault::managed::forced::{
-    FORCED_SECRET_JOINED, FORCED_SECRET_WORDS, Forced, is_credential_header, is_plain_label,
-    words_of,
+    ENCLOSED_LETTERS, FORCED_SECRET_ENDINGS, FORCED_SECRET_PHRASES, FORCED_SECRET_WORDS, Forced,
+    LATIN_LOOKALIKES, OTHER_LOOKALIKES, SMALL_CAPITALS, acronym_words_of, is_credential_name,
+    is_plain_label, words_of,
 };
-use bma_vault::managed::{FieldType, FormField, InjectRules, SealedFields};
+use bma_vault::managed::{AskedField, FieldType, FormField, InjectRules, SealedFields, check_form};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -55,10 +56,9 @@ fn stand_in(kind: FieldType) -> SecretValue {
 /// file has.
 fn forced_secret_verdicts() -> Value {
     let mut file = fixture("forced-secret.json");
-    let types = FieldType::ALL.iter().filter(|(kind, _)| kind.is_secret());
-    file["types"] = types.map(|(_, name)| json!(name)).collect();
-    file["words"] = json!(FORCED_SECRET_WORDS.as_slice());
-    file["joined"] = json!(FORCED_SECRET_JOINED.as_slice());
+    for (key, value) in lists() {
+        file[key] = value;
+    }
     let mut each = |list: &str, verdict: &str, give: &dyn Fn(&Value) -> Value| {
         for case in file[list].as_array_mut().unwrap() {
             case[verdict] = give(case);
@@ -66,6 +66,9 @@ fn forced_secret_verdicts() -> Value {
     };
     each("words_of", "words", &|case| {
         json!(words_of(text(case, "text")))
+    });
+    each("words_of", "acronym_words", &|case| {
+        json!(acronym_words_of(text(case, "text")))
     });
     each("cases", "forced", &|case| match field(case).forced() {
         Some(Forced::Type) => json!("type"),
@@ -75,23 +78,57 @@ fn forced_secret_verdicts() -> Value {
     each("labels", "plain", &|case| {
         json!(is_plain_label(text(case, "label")))
     });
-    each("headers", "credential", &|case| {
-        json!(is_credential_header(text(case, "name")))
+    each("credential_names", "credential", &|case| {
+        json!(is_credential_name(text(case, "name")))
+    });
+    each("made", "fault", &|case| {
+        let asked = AskedField {
+            field: field(case),
+            secret: text(case, "visibility") == "secret",
+        };
+        json!(check_form(&[asked]).err().map(|fault| fault.to_string()))
     });
     file
+}
+
+/// The lists of the file, by their member.
+fn lists() -> Vec<(&'static str, Value)> {
+    let types = |of: fn(FieldType) -> bool| -> Value {
+        let of = FieldType::ALL.iter().filter(|(kind, _)| of(*kind));
+        of.map(|(_, name)| json!(name)).collect()
+    };
+    let table = |rows: &[(&str, &str)]| -> Value {
+        let rows = rows
+            .iter()
+            .map(|(letter, looks)| ((*letter).to_owned(), json!(looks)));
+        Value::Object(rows.collect())
+    };
+    let enclosed = ENCLOSED_LETTERS.map(|(first, last)| [u32::from(first), u32::from(last)]);
+    vec![
+        ("types", types(FieldType::is_secret)),
+        ("picked_types", types(FieldType::is_picked)),
+        ("words", json!(FORCED_SECRET_WORDS.as_slice())),
+        ("endings", json!(FORCED_SECRET_ENDINGS.as_slice())),
+        ("phrases", json!(FORCED_SECRET_PHRASES.as_slice())),
+        ("latin_lookalikes", table(&LATIN_LOOKALIKES)),
+        ("other_lookalikes", table(&OTHER_LOOKALIKES)),
+        ("small_capitals", json!(SMALL_CAPITALS)),
+        ("enclosed_letters", json!(enclosed)),
+    ]
 }
 
 #[test]
 fn the_forced_secret_file_states_this_crates_lists_and_verdicts() {
     let (file, ours) = (fixture("forced-secret.json"), forced_secret_verdicts());
-    for list in ["types", "words", "joined"] {
-        assert_eq!(file[list], ours[list], "{list}");
+    for (list, of_this_crate) in lists() {
+        assert_eq!(file[list], of_this_crate, "{list}");
     }
     for (list, least) in [
         ("words_of", 150),
         ("cases", 100),
         ("labels", 30),
-        ("headers", 15),
+        ("credential_names", 30),
+        ("made", 15),
     ] {
         let (theirs, ours) = (
             file[list].as_array().unwrap(),

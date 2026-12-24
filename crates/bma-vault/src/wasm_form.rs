@@ -3,10 +3,10 @@
 //! is not secret ([`FormEntry::seal`]). Nothing reads a value back: [`FormEntry`] has no getter,
 //! and the one output is the sealed entry.
 //!
-//! The same rules run here as in the sidecar (`managed::fields::check`): a form field of a
-//! secret type, or with a secret word in its name or label, that was not added as a sealed field
+//! The same rules run here as in the sidecar (`managed::form_check`): a form field of a secret
+//! type, or with a secret word in its name or label, that was not added as a sealed field
 //! refuses the seal. So a page that forgets the forced-secret rule fails here, before anything
-//! leaves the browser.
+//! leaves the browser. [`check_form`] asks the same of a form nobody has answered yet.
 
 use bma_canon::Json;
 use bma_types::Code;
@@ -17,8 +17,8 @@ use crate::hpke::KeyPair;
 use crate::managed::json::{members, number, parse, sorted_set, string, strings};
 use crate::managed::plain::new_entry_nonce;
 use crate::managed::{
-    EntryInfo, EntryLink, FieldType, FormField, InjectRules, ManagedAddress, ManagedContent,
-    ManagedPlain, SealedFields, seal_linked_entry,
+    AskedField, EntryInfo, EntryLink, FieldType, FormField, InjectRules, ManagedAddress,
+    ManagedContent, ManagedPlain, SealedFields, form_check, seal_linked_entry,
 };
 use crate::plain::{Injection, ItemBinding, SecretValue};
 use crate::random::OsRandom;
@@ -73,6 +73,44 @@ fn form_of(json: &Json) -> Option<Vec<FormField>> {
         })
     };
     listed.iter().map(field).collect()
+}
+
+/// Why the form `form` is refused, in words for whoever wrote it, or `undefined` for a form a
+/// person can answer. Call it when a form is made, and before a page asks for a value. `form` is
+/// a JSON array of `{ "name", "label", "type", "visibility" }`, each with exactly these members;
+/// `visibility` is `agent`, `person` or `secret`.
+///
+/// # Errors
+///
+/// `X_SECRET_VALUE_INVALID` for a text that is not such an array.
+#[wasm_bindgen(js_name = checkForm)]
+pub fn check_form(form: &str) -> Result<Option<String>, JsError> {
+    let bad = Code::SecretValueInvalid;
+    let tree = parse(form.as_bytes(), bad).map_err(refuse)?;
+    let asked = asked_of(&tree).ok_or_else(|| refuse(bad))?;
+    Ok(form_check::check_form(&asked)
+        .err()
+        .map(|fault| fault.to_string()))
+}
+
+fn asked_of(json: &Json) -> Option<Vec<AskedField>> {
+    let Json::Array(listed) = json else {
+        return None;
+    };
+    let asked = |json: &Json| {
+        let m = members(json, &["name", "label", "type", "visibility"])?;
+        let visibility = string(m[3])?;
+        let known = ["agent", "person", "secret"].contains(&visibility.as_str());
+        known.then_some(AskedField {
+            field: FormField {
+                name: string(m[0])?,
+                label: string(m[1])?,
+                kind: FieldType::parse(&string(m[2])?)?,
+            },
+            secret: visibility == "secret",
+        })
+    };
+    listed.iter().map(asked).collect()
 }
 
 #[wasm_bindgen]

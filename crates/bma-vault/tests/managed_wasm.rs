@@ -166,3 +166,23 @@ fn managed_wasm_form_refuses_a_forced_field_that_was_not_added() {
     assert!(entry.add("api_key", VALUE.to_vec()).is_ok());
     assert!(entry.add("api_key", VALUE.to_vec()).is_err());
 }
+
+#[wasm_bindgen_test]
+fn managed_wasm_check_form_says_what_to_change_before_anyone_types() {
+    use bma_vault::wasm_form::check_form;
+    let asked = |label: &str, kind: &str, visibility: &str| {
+        let form = format!(
+            r#"[{{"name":"project","label":"{label}","type":"{kind}","visibility":"{visibility}"}}]"#
+        );
+        check_form(&form).ok().unwrap()
+    };
+    let cause = asked("Project key", "text", "agent").unwrap();
+    assert!(cause.contains("field project ") && cause.contains("rename it"));
+    assert_eq!(asked("Project key", "text", "secret"), None);
+    assert_eq!(asked("Key type", "select", "agent"), None);
+    assert_eq!(asked("Project code", "text", "agent"), None);
+    for unread in ["", "{}", r#"[{"name":"a"}]"#] {
+        assert!(check_form(unread).is_err(), "{unread}");
+    }
+    assert!(check_form("[]").ok().unwrap().is_some());
+}

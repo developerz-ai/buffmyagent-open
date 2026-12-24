@@ -17,6 +17,7 @@
 //! | [`certificate`] | The entry key's certificate, signed by the offline root |
 //! | [`gates`] | [`SignedGates`] and the [`GateChange`] statement |
 //! | [`fields`], [`forced`], [`inject_rules`] | A sealed credential form (104/27): its fields, the forced-secret rule, its inject rules |
+//! | [`form_check`] | What a form must be when it is made, and when its entry is sealed |
 //! | [`mask`] | The display envelope: the last 4 characters of a `token` field |
 //! | [`carry`] | Step 18: one more sealed field, everything else kept, and the statement an approver signs for it |
 
@@ -28,6 +29,7 @@ pub mod envelope;
 pub mod field_type;
 pub mod fields;
 pub mod forced;
+pub mod form_check;
 pub mod gates;
 pub mod hierarchy;
 mod inject_rule_json;
@@ -54,6 +56,7 @@ pub use entry::{
 pub use envelope::{EnvelopeHeader, open_envelope, peek_envelope, seal_envelope};
 pub use field_type::FieldType;
 pub use fields::{FormField, SealedFields};
+pub use form_check::{AskedField, FormFault, check_form};
 pub use gates::{GateChange, SignedGates};
 pub use hierarchy::{
     DataKey, DkId, OrgKey, org_key_aad, rewrap_data_key, unwrap_data_key, wrap_data_key,

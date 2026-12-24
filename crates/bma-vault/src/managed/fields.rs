@@ -10,9 +10,9 @@
 //! ```
 //!
 //! `form` lists every field of the form that holds a value, sealed or not, sorted by name. It is
-//! what lets the sidecar apply the forced-secret rule where the value is opened ([`check`]): a
-//! listed field whose type or name is forced must be among `fields`, and at call time a plain
-//! value is accepted only for a listed field that is not forced (`bma-exec`).
+//! what lets the sidecar apply the forced-secret rule when an entry is sealed
+//! ([`super::form_check`]), and at call time a plain value is accepted only for a listed field
+//! that is not among `fields` (`bma-exec`).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -22,7 +22,8 @@ pub use bma_canon::{MAX_FIELD_NAME, MAX_FIELDS, is_field_name};
 use bma_types::Code;
 
 use super::field_type::FieldType;
-use super::forced::{Forced, forced_by_name, is_plain_label};
+use super::forced::{Forced, forced_by_name};
+use super::form_check::check_sealing;
 use super::inject_rules::InjectRules;
 use super::json::{members, object, string, text};
 use super::names::segment;
@@ -47,11 +48,15 @@ pub struct FormField {
 }
 
 impl FormField {
-    /// Why the field must be sealed, or `None` when it need not be.
+    /// Why the field must be sealed, or `None` when it need not be: a value that is picked,
+    /// not typed, holds no secret whatever the field is called.
     #[must_use]
     pub fn forced(&self) -> Option<Forced> {
         if self.kind.is_secret() {
             return Some(Forced::Type);
+        }
+        if self.kind.is_picked() {
+            return None;
         }
         forced_by_name(&self.name, &self.label).then_some(Forced::Name)
     }
@@ -79,11 +84,11 @@ impl fmt::Debug for SealedFields {
 }
 
 impl SealedFields {
-    /// The fields of an entry. `form` is sorted here.
+    /// The fields of a new entry. `form` is sorted here.
     ///
     /// # Errors
     ///
-    /// `X_SECRET_VALUE_INVALID` when [`check`] refuses them.
+    /// `X_SECRET_VALUE_INVALID` when [`check`] or [`check_sealing`] refuses them.
     pub fn new(
         values: Vec<(String, SecretValue)>,
         mut form: Vec<FormField>,
@@ -102,7 +107,8 @@ impl SealedFields {
             rules,
             request,
         };
-        check(&fields).map(|()| fields)
+        check(&fields)?;
+        check_sealing(&fields).map(|()| fields)
     }
 
     /// The sealed field names, sorted: the envelope's `field_names`.
@@ -228,14 +234,15 @@ impl SealedFields {
 /// The rules of a fields plaintext, applied when an entry is built and wherever one is opened:
 ///
 /// - 1 to [`MAX_FIELDS`] form fields, names unique and sorted, labels at most
-///   [`MAX_LABEL_CHARS`] characters that read as they look ([`is_plain_label`]);
+///   [`MAX_LABEL_CHARS`] characters;
 /// - every sealed field is a form field, and at least one field is sealed;
 /// - a sealed value has at least [`MIN_FORM_VALUE`] bytes;
-/// - forced secret: a form field of a secret type, or with a secret word in its name or label,
-///   is sealed;
 /// - a sealed value spans lines only for `multiline_secret` and `key_file`, and all of them
 ///   together fit the longest single value;
 /// - `request` is one path segment.
+///
+/// What a label may hold and which fields must be sealed is asked when an entry is sealed, not
+/// here ([`check_sealing`]).
 ///
 /// # Errors
 ///
@@ -245,9 +252,7 @@ pub fn check(fields: &SealedFields) -> Result<(), Code> {
     let shaped = (1..=MAX_FIELDS).contains(&form.len())
         && form.windows(2).all(|pair| pair[0].name < pair[1].name)
         && form.iter().all(|field| {
-            is_field_name(&field.name)
-                && field.label.chars().count() <= MAX_LABEL_CHARS
-                && is_plain_label(&field.label)
+            is_field_name(&field.name) && field.label.chars().count() <= MAX_LABEL_CHARS
         })
         && fields
             .request
@@ -270,10 +275,7 @@ pub fn check(fields: &SealedFields) -> Result<(), Code> {
                     || !value.expose().iter().any(|b| matches!(b, b'\n' | b'\r'))
             })
         });
-    let forced_ok = form
-        .iter()
-        .all(|field| field.forced().is_none() || fields.values.contains_key(&field.name));
-    (shaped && sealed_ok && forced_ok)
+    (shaped && sealed_ok)
         .then_some(())
         .ok_or(Code::SecretValueInvalid)
 }

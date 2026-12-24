@@ -14,7 +14,7 @@ use bma_vault::managed::{
     PointerState, open_linked_entry, peek_envelope, seal_envelope, wrap_data_key,
 };
 
-use crate::form_rules::check_rules;
+use crate::form_rules::{check_rules, check_sealing};
 use crate::gate_classes::{Refused, check_classes};
 use crate::metrics::bump;
 use crate::names::not_custody;
@@ -114,6 +114,7 @@ impl ManagedVault {
         if entry.request() != form.link.and_then(|from| from.request.as_deref()) {
             return Err(Code::SecretBindingMismatch.into());
         }
+        check_sealing(&entry)?;
         let plain = match form.carry {
             Some(onto) => self.carried(request, &onto, entry)?,
             None => entry,

@@ -65,6 +65,13 @@ impl FieldType {
         )
     }
 
+    /// A type whose value a person picks from what the page offers and does not type: it holds
+    /// no secret, whatever the field is called. A `number` is typed: a PIN is one.
+    #[must_use]
+    pub const fn is_picked(self) -> bool {
+        matches!(self, Self::Select | Self::Switch | Self::Date)
+    }
+
     /// A type whose value may span lines.
     #[must_use]
     pub const fn is_multiline(self) -> bool {

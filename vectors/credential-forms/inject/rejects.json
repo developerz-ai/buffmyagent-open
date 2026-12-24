@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "about": "Rule lists and entries a sealing page must not build and the sidecar refuses. `where` says which check refuses: `shape` (the rule does not read: X_SECRET_FORMAT_UNSUPPORTED when an entry is opened), `forced` (a form field that must be sealed is not: X_SECRET_VALUE_INVALID), `label` (a label holds an unseen character or mixes scripts: X_SECRET_VALUE_INVALID), `reference` (a rule names a field the entry does not hold as it must, or writes a credential header without a sealed field: X_SECRET_VALUE_INVALID at seal). `form` is sorted by field name, as an entry writes it.",
+  "about": "Rule lists and entries a sealing page must not build and the sidecar refuses. `where` says which check refuses: `shape` (the rule does not read: X_SECRET_FORMAT_UNSUPPORTED when an entry is opened), `forced` (a form field that must be sealed is not: X_SECRET_VALUE_INVALID), `label` (a label holds an unseen character, an enclosed letter or a small capital, or a word of two scripts: X_SECRET_VALUE_INVALID), `reference` (a rule names a field the entry does not hold as it must, or writes a header, query parameter, form field or JSON member named as a credential without a sealed field: X_SECRET_VALUE_INVALID at seal). `form` is sorted by field name, as an entry writes it.",
   "cases": [
     {
       "name": "unknown-kind",
@@ -452,6 +452,224 @@
           "username": "username",
           "password": "password",
           "database": "database"
+        }
+      ]
+    },
+    {
+      "name": "a-credential-query-parameter-from-a-plain-field",
+      "where": "reference",
+      "form": [
+        {
+          "label": "Account",
+          "name": "account",
+          "type": "text"
+        },
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "header",
+          "name": "x-api-key",
+          "template": "{{api_key}}"
+        },
+        {
+          "kind": "query",
+          "name": "access_token",
+          "template": "{{account}}"
+        }
+      ]
+    },
+    {
+      "name": "a-credential-form-field-of-fixed-text",
+      "where": "reference",
+      "form": [
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "header",
+          "name": "x-api-key",
+          "template": "{{api_key}}"
+        },
+        {
+          "kind": "form_body",
+          "name": "client_secret",
+          "template": "fixed"
+        }
+      ]
+    },
+    {
+      "name": "a-credential-json-member-from-a-plain-field",
+      "where": "reference",
+      "form": [
+        {
+          "label": "Account",
+          "name": "account",
+          "type": "text"
+        },
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "header",
+          "name": "x-api-key",
+          "template": "{{api_key}}"
+        },
+        {
+          "kind": "json_body",
+          "pointer": "/auth/password",
+          "template": "{{account}}"
+        }
+      ]
+    },
+    {
+      "name": "a-joined-secret-name-left-plain",
+      "where": "forced",
+      "form": [
+        {
+          "label": "SMTPpassword",
+          "name": "account",
+          "type": "text"
+        },
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "header",
+          "name": "x-api-key",
+          "template": "{{api_key}}"
+        }
+      ]
+    },
+    {
+      "name": "a-lookalike-secret-name-left-plain",
+      "where": "forced",
+      "form": [
+        {
+          "label": "Pɑssword",
+          "name": "account",
+          "type": "text"
+        },
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "header",
+          "name": "x-api-key",
+          "template": "{{api_key}}"
+        }
+      ]
+    },
+    {
+      "name": "a-number-with-a-secret-name-left-plain",
+      "where": "forced",
+      "form": [
+        {
+          "label": "PIN",
+          "name": "account",
+          "type": "number"
+        },
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "header",
+          "name": "x-api-key",
+          "template": "{{api_key}}"
+        }
+      ]
+    },
+    {
+      "name": "a-label-of-enclosed-letters",
+      "where": "label",
+      "form": [
+        {
+          "label": "Ⓟassword",
+          "name": "account",
+          "type": "text"
+        },
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "header",
+          "name": "x-api-key",
+          "template": "{{api_key}}"
+        }
+      ]
+    },
+    {
+      "name": "a-label-in-small-capitals",
+      "where": "label",
+      "form": [
+        {
+          "label": "ᴘɪɴ",
+          "name": "account",
+          "type": "text"
+        },
+        {
+          "label": "API key",
+          "name": "api_key",
+          "type": "token"
+        }
+      ],
+      "sealed": [
+        "api_key"
+      ],
+      "inject": [
+        {
+          "kind": "header",
+          "name": "x-api-key",
+          "template": "{{api_key}}"
         }
       ]
     }

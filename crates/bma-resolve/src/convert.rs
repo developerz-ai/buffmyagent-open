@@ -8,7 +8,7 @@
 use bma_broker::inject_plan::Fields;
 use bma_broker::{Binding, HostPattern, InjectRule, Injection as Broker, SecretBytes};
 use bma_types::Code;
-use bma_vault::managed::forced::is_credential_header;
+use bma_vault::managed::forced::is_credential_name;
 use bma_vault::managed::{InjectRules, SealedFields};
 use bma_vault::{Injection, ItemBinding};
 
@@ -76,7 +76,7 @@ pub fn rules(sealed: &InjectRules) -> Result<Vec<InjectRule>, Code> {
 
 /// A sealed form as the executor uses it: the sealed values moved into the broker's locked
 /// buffers, the rules, and the names a plain value may be handed in under (a form field that is
-/// neither sealed nor forced to be).
+/// not sealed; the forced-secret rule had its say when the entry was sealed).
 ///
 /// # Errors
 ///
@@ -86,7 +86,7 @@ pub fn form(sealed: SealedFields) -> Result<ResolvedForm, Code> {
     let rules = rules(&sealed_rules)?;
     let plain_names = listed
         .iter()
-        .filter(|field| field.forced().is_none() && !values.contains_key(&field.name))
+        .filter(|field| !values.contains_key(&field.name))
         .map(|field| field.name.clone())
         .collect();
     let mut fields = Fields::new();
@@ -108,9 +108,10 @@ pub fn form(sealed: SealedFields) -> Result<ResolvedForm, Code> {
 /// field of the form has, a password, secret key or seed slot that names a field which is not
 /// sealed, two rules on one position, a one-time-code variable that shadows a field or that
 /// nothing reads, and a seed that is not base32. Two rules a plan would build are refused as
-/// well: a credential header (`authorization`, a cookie, a name like `x-api-key`) that reads
-/// nothing sealed, so a key was typed where it is not sealed, and a database login whose user or
-/// database is sealed, which no `sql` call can use.
+/// well: a header, query parameter, form field or JSON member with the name of a credential
+/// (`authorization`, a cookie, a name like `x-api-key` or `access_token`) that reads nothing
+/// sealed, so a key was typed where it is not sealed (`credential_name`), and a database login
+/// whose user or database is sealed, which no `sql` call can use.
 ///
 /// # Errors
 ///
@@ -140,15 +141,27 @@ pub fn check_usable(sealed: &SealedFields, now: u64) -> Result<(), Code> {
             |rule: &InjectRule| matches!(rule, InjectRule::Totp { into, .. } if into == name);
         rules.iter().any(into)
     };
+    let is_picked = |name: &str| {
+        sealed
+            .field(name)
+            .is_some_and(|field| field.kind.is_picked())
+    };
     for rule in &rules {
-        let fits = match rule {
-            InjectRule::Header { name, .. } if is_credential_header(name) => rule
-                .reads()?
-                .iter()
-                .any(|name| is_sealed(name) || is_code(name)),
-            InjectRule::SqlLogin {
-                username, database, ..
-            } => !is_sealed(username) && !is_sealed(database),
+        let fits = match (rule, credential_name(rule)) {
+            (_, Some(at)) => {
+                let read = rule.reads()?;
+                // A value picked from the page is no key; a header by such a name is a
+                // credential whatever it reads.
+                let picked = at == At::Request && !read.is_empty();
+                read.iter().any(|name| is_sealed(name) || is_code(name))
+                    || (picked && read.iter().all(|name| is_picked(name)))
+            }
+            (
+                InjectRule::SqlLogin {
+                    username, database, ..
+                },
+                _,
+            ) => !is_sealed(username) && !is_sealed(database),
             _ => true,
         };
         if !fits {
@@ -156,4 +169,31 @@ pub fn check_usable(sealed: &SealedFields, now: u64) -> Result<(), Code> {
         }
     }
     Ok(())
+}
+
+/// Where a rule writes under a credential's name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum At {
+    /// In a header.
+    Header,
+    /// In the query, the form body or the JSON body.
+    Request,
+}
+
+/// Where `rule` writes, when the name it writes under is a credential's. Of a JSON pointer the
+/// name is its last part that is not an index: `/auth/password`, `/keys/0`.
+fn credential_name(rule: &InjectRule) -> Option<At> {
+    let (at, name) = match rule {
+        InjectRule::Header { name, .. } => (At::Header, name.clone()),
+        InjectRule::Query { name, .. } | InjectRule::FormBody { name, .. } => {
+            (At::Request, name.clone())
+        }
+        InjectRule::JsonBody { pointer, .. } => {
+            let is_index = |part: &&str| part.bytes().all(|byte| byte.is_ascii_digit());
+            let name = pointer.rsplit('/').find(|part| !is_index(part))?;
+            (At::Request, name.replace("~1", "/").replace("~0", "~"))
+        }
+        _ => return None,
+    };
+    is_credential_name(&name).then_some(at)
 }

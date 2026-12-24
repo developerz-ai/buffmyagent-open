@@ -11,6 +11,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use bma_vault::hpke::{self, KeyPair};
+use bma_vault::managed::form_check::check_sealing;
 use bma_vault::managed::mask::{open_display, peek_display};
 use bma_vault::managed::{
     CarryStatement, DataKey, EntryLink, ManagedContent, ManagedPlain, open_envelope,
@@ -189,7 +190,13 @@ fn managed_form_rejects_are_refused_with_their_code() {
     for case in rejects {
         let from = link_of(case);
         let entry = unhex(text(case, "entry"));
-        let refused = open_linked_entry(&key, (&info(here(), KEY_ID), from.as_ref()), &entry).err();
+        // As the sidecar takes an entry: opened, then its form judged.
+        let opened = open_linked_entry(&key, (&info(here(), KEY_ID), from.as_ref()), &entry);
+        let refused = opened.and_then(|plain| match &plain.content {
+            ManagedContent::Fields(fields) => check_sealing(fields),
+            ManagedContent::Value(_) => Ok(()),
+        });
+        let refused = refused.err();
         assert_eq!(
             refused.map(|code| code.as_str()),
             Some(text(case, "code")),
