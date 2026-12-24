@@ -252,17 +252,19 @@ fn no_crate_depends_on_reqwest_openssl_or_native_tls() {
     assert_eq!(banned_in(&lock), [""; 0], "banned crates in Cargo.lock");
 }
 
-/// Whether every `cargo deny` command of a script reads the whole workspace, and there is one.
+/// Whether every `cargo deny` command of a script reads the whole workspace, and there is one. A
+/// command is read wherever it stands on its line, up to what ends it, and a comment is no command.
 fn denies_the_workspace(script: &str) -> bool {
     let commands: Vec<&str> = script
         .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("cargo deny "))
+        .filter_map(|line| line.split('#').next())
+        .flat_map(|code| code.split([';', '&', '|', '(', ')', '`']))
+        .filter_map(|command| command.split_once("cargo deny").map(|(_, rest)| rest))
         .collect();
     !commands.is_empty()
         && commands
             .iter()
-            .all(|command| command.split(' ').any(|word| word == "--workspace"))
+            .all(|rest| rest.split_whitespace().any(|word| word == "--workspace"))
 }
 
 /// Whether a `rust-toolchain.toml` pins a stable release by its exact version.
@@ -279,12 +281,20 @@ fn pins_a_stable_release(toolchain: &str) -> bool {
 
 #[test]
 fn a_planted_narrow_deny_or_nightly_toolchain_is_found() {
-    assert!(denies_the_workspace("cargo deny --workspace check\n"));
+    for whole in [
+        "cargo deny --workspace check\n",
+        "  cargo deny --workspace check # cargo deny check\n",
+    ] {
+        assert!(denies_the_workspace(whole), "{whole}");
+    }
     for planted in [
         "",
         "# cargo deny --workspace check\n",
         "cargo deny check\n",
         "cargo deny --workspace check bans\ncargo deny check advisories\n",
+        "cargo deny --workspace check bans && cargo deny check advisories\n",
+        "cargo deny --workspace check\n(cargo deny check)\n",
+        "cargo deny check # --workspace\n",
     ] {
         assert!(!denies_the_workspace(planted), "{planted}");
     }
