@@ -107,6 +107,10 @@ fn task(
     now: u64,
 ) -> Result<Consumption, Refusal> {
     let scope: TaskScope = parse(text)?;
+    // Before the signatures: no key makes a scope enough here, so `low_tier` would mislead.
+    if !requirement.allows_task_scope() {
+        return Err(Reason::Missing.into());
+    }
     count(
         pins,
         &proof.signatures,
@@ -117,9 +121,6 @@ fn task(
     // Outside its window: past `exp`, or issued in the future (it would live past its 8 hours).
     if now > scope.exp.saturating_add(CLOCK_SKEW) || scope.iat > now.saturating_add(CLOCK_SKEW) {
         return Err(Reason::Expired.into());
-    }
-    if !requirement.allows_task_scope() {
-        return Err(Reason::Missing.into());
     }
     if proof.canonical.as_bytes() != ours || !covers(&scope, released, requirement) {
         return Err(Reason::HashMismatch.into());
@@ -138,7 +139,7 @@ fn task(
 }
 
 /// The request falls inside the scope: org, project, connection, run or client, class, rule,
-/// method and host.
+/// method and host. ([`parse`] took only a scope naming one of a run and a client.)
 fn covers(scope: &TaskScope, released: Released<'_>, requirement: &Requirement) -> bool {
     let request = released.request;
     let who = match (&scope.run, &scope.client) {
@@ -146,9 +147,7 @@ fn covers(scope: &TaskScope, released: Released<'_>, requirement: &Requirement) 
         (None, Some(client)) => released.client == Some(client.as_str()),
         _ => false,
     };
-    (1..=500).contains(&scope.max_uses)
-        && who
-        && scope.org == request.org
+    who && scope.org == request.org
         && scope.project == request.project
         && scope.connection == request.connection
         && requirement.classes.contains(&scope.class)

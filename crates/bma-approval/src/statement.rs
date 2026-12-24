@@ -82,6 +82,10 @@ pub trait Statement: DeserializeOwned {
     const MAX_LIFE: u64;
     /// The common members.
     fn header(&self) -> (&str, &str, u64, u64, &str);
+    /// The kind's own rules between its members.
+    fn well_formed(&self) -> bool {
+        true
+    }
 }
 
 impl Statement for TaskScope {
@@ -89,6 +93,10 @@ impl Statement for TaskScope {
     const MAX_LIFE: u64 = 28_800;
     fn header(&self) -> (&str, &str, u64, u64, &str) {
         (&self.t, &self.org, self.iat, self.exp, &self.nonce)
+    }
+    /// One of a run and a client, and 1 to 500 uses.
+    fn well_formed(&self) -> bool {
+        self.run.is_some() != self.client.is_some() && (1..=500).contains(&self.max_uses)
     }
 }
 
@@ -106,8 +114,8 @@ impl Statement for GateChange {
 /// # Errors
 ///
 /// [`Reason::BadSignature`] for text that is not its own JCS form, an unknown or missing member,
-/// another `t`, `exp` not after `iat`, a life over the kind's limit, or a nonce that is not 16
-/// bytes.
+/// another `t`, `exp` not after `iat`, a life over the kind's limit, a nonce that is not 16
+/// bytes, or members that break the kind's own rules ([`Statement::well_formed`]).
 pub fn parse<S: Statement>(text: &str) -> Result<S, Reason> {
     if !is_canonical(text) {
         return Err(Reason::BadSignature);
@@ -115,7 +123,8 @@ pub fn parse<S: Statement>(text: &str) -> Result<S, Reason> {
     let statement: S = serde_json::from_str(text).map_err(|_| Reason::BadSignature)?;
     let (t, org, iat, exp, nonce) = statement.header();
     let nonce_ok = b64u_decode(nonce).is_some_and(|bytes| bytes.len() == 16);
-    if t != S::T || org.is_empty() || exp <= iat || exp - iat > S::MAX_LIFE || !nonce_ok {
+    let life_ok = exp > iat && exp - iat <= S::MAX_LIFE;
+    if t != S::T || org.is_empty() || !life_ok || !nonce_ok || !statement.well_formed() {
         return Err(Reason::BadSignature);
     }
     Ok(statement)
