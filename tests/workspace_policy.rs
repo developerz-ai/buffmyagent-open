@@ -4,6 +4,9 @@
 //!   system certificate store: one HTTP client (the broker's) and one TLS stack (rustls with
 //!   bundled roots). `Cargo.lock` is the graph, with every optional and platform-specific
 //!   dependency in it.
+//! - `bin/check` runs `cargo deny` over the whole workspace: from the root package alone it reads a
+//!   graph with no dependency and passes whatever the lockfile holds. The toolchain is a stable
+//!   release, which the one ignored advisory in `deny.toml` rests on.
 //! - No HTTP client but the broker's: none of the client crates above is in the graph, and no
 //!   manifest but `bma-broker`'s turns on a `hyper` or `hyper-util` client feature.
 //! - A secret's bytes and the URL parser stay where they belong: `#[allow(clippy::disallowed_methods)]`
@@ -247,6 +250,66 @@ fn no_crate_depends_on_reqwest_openssl_or_native_tls() {
         "Cargo.lock lists no workspace crate"
     );
     assert_eq!(banned_in(&lock), [""; 0], "banned crates in Cargo.lock");
+}
+
+/// Whether every `cargo deny` command of a script reads the whole workspace, and there is one. A
+/// command is read wherever it stands on its line, up to what ends it, and a comment is no command.
+fn denies_the_workspace(script: &str) -> bool {
+    let commands: Vec<&str> = script
+        .lines()
+        .filter_map(|line| line.split('#').next())
+        .flat_map(|code| code.split([';', '&', '|', '(', ')', '`']))
+        .filter_map(|command| command.split_once("cargo deny").map(|(_, rest)| rest))
+        .collect();
+    !commands.is_empty()
+        && commands
+            .iter()
+            .all(|rest| rest.split_whitespace().any(|word| word == "--workspace"))
+}
+
+/// Whether a `rust-toolchain.toml` pins a stable release by its exact version.
+fn pins_a_stable_release(toolchain: &str) -> bool {
+    toolchain
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("channel = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .is_some_and(|channel| {
+            let parts: Vec<&str> = channel.split('.').collect();
+            parts.len() == 3 && parts.iter().all(|part| part.parse::<u32>().is_ok())
+        })
+}
+
+#[test]
+fn a_planted_narrow_deny_or_nightly_toolchain_is_found() {
+    for whole in [
+        "cargo deny --workspace check\n",
+        "  cargo deny --workspace check # cargo deny check\n",
+    ] {
+        assert!(denies_the_workspace(whole), "{whole}");
+    }
+    for planted in [
+        "",
+        "# cargo deny --workspace check\n",
+        "cargo deny check\n",
+        "cargo deny --workspace check bans\ncargo deny check advisories\n",
+        "cargo deny --workspace check bans && cargo deny check advisories\n",
+        "cargo deny --workspace check\n(cargo deny check)\n",
+        "cargo deny check # --workspace\n",
+    ] {
+        assert!(!denies_the_workspace(planted), "{planted}");
+    }
+    assert!(pins_a_stable_release("channel = \"1.100.0\"\n"));
+    for planted in ["stable", "nightly-2026-11-15", "1.101.0-beta.2", "1.100"] {
+        let planted = format!("channel = \"{planted}\"\n");
+        assert!(!pins_a_stable_release(&planted), "{planted}");
+    }
+}
+
+#[test]
+fn the_gate_reads_the_whole_graph_on_a_stable_toolchain() {
+    let read = |file: &str| fs::read_to_string(root().join(file)).unwrap();
+    assert!(denies_the_workspace(&read("bin/check")));
+    assert!(pins_a_stable_release(&read("rust-toolchain.toml")));
 }
 
 #[test]
