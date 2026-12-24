@@ -22,9 +22,9 @@ $ARGUMENTS
 2. Classify it, from the evidence in the table below. Never guess the kind.
 3. The base branch red on the same check? Then the failure is not this change: say so,
    and fix the base first.
-4. Reproduce with `bin/check`, which is `cargo clippy --workspace -- -D warnings && cargo test --workspace && (cd 'tests/conformance/app' && bun test)`: the gate CI runs. Red
-   only in CI? Compare the environment: versions, env vars, file system case, parallelism,
-   timezone.
+4. Reproduce with `bin/check`, the gate CI runs (fmt, clippy, deny, tests and vectors, as
+   `CLAUDE.md` defines). Red only in CI? Compare the environment: versions, env vars, file
+   system case, parallelism, timezone.
 5. One cause per fix. A change that "fixes CI" by touching six things hides which one mattered.
 6. Never disable a test, skip a job, lower a threshold, add `|| true` or retry until green.
    A check that is wrong is fixed in its own change, with the reason.

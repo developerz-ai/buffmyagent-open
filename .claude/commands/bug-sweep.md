@@ -24,8 +24,9 @@ $ARGUMENTS
    A test you never saw red proves nothing.
 3. A defect class that recurred is fixed as a class: a type, a lint rule or a check that
    makes the next one fail, in the same change.
-4. Prove it with `bin/check`, which here is `cargo clippy --workspace -- -D warnings && cargo test --workspace && (cd 'tests/conformance/app' && bun test)`. Red is not a
-   pull request: fix the cause, never silence the check.
+4. Prove it with `bin/check`, the repository's gate (format, clippy, supply chain,
+   tests and vectors, as `CLAUDE.md` defines). Red is not a pull request: fix the
+   cause, never silence the check.
 5. Ship one goal-scoped pull request for the area — one goal, every defect in it, each
    with its test. A defect outside the area is its own pull request, named in the body.
 6. The body lists each defect: the input that broke it, the test that pins it, the fix.

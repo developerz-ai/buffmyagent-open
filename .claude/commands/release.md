@@ -18,8 +18,9 @@ $ARGUMENTS
 
 ## Steps
 
-1. Start from the default branch at a commit CI passed, and prove it here with
-   `bin/check`, which is `cargo clippy --workspace -- -D warnings && cargo test --workspace && (cd 'tests/conformance/app' && bun test)`. Never release a commit CI has not passed.
+1. Start from the default branch at a commit CI passed, and prove it here with `bin/check`,
+   the gate CI runs (fmt, clippy, deny, tests and vectors, as `CLAUDE.md` defines).
+   Never release a commit CI has not passed.
 2. Decide the bump from every change since the last tag, not from habit: a removed or
    changed public API is a major, a new capability a minor, fixes only a patch. Keep one
    source of truth for the version (the manifest or the tag) and derive the rest from it.

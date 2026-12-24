@@ -26,8 +26,8 @@ $ARGUMENTS
 3. The latest patch and minor: take them once the gate is green. A major is its own
    change: one dependency, one pull request, the code adapted to the new API in it and the
    migration notes linked in its body.
-4. Move it with the package manager, never by hand in the lockfile. Then `bin/setup`,
-   which is `cargo fetch && (cd 'tests/conformance/app' && bun install)`, and `bin/check`, which is `cargo clippy --workspace -- -D warnings && cargo test --workspace && (cd 'tests/conformance/app' && bun test)`.
+4. Move it with the package manager, never by hand in the lockfile. Then `bin/setup`
+   (the pinned toolchain and locked dependencies) and `bin/check`, the gate CI runs.
 5. Red? Read which check failed and why; the base branch red on the same check is not
    the bump's failure. Adapt the code, minimally, from the upstream migration guide: call
    sites, types, test fixtures. In a grouped update, pin back the one package that cannot

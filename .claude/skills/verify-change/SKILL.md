@@ -26,8 +26,8 @@ passes it locally passes everywhere.
 | Step | Command | What it is |
 |------|---------|------------|
 | install | `bin/setup` | cargo fetch && (cd 'tests/conformance/app' && bun install) |
-| run | `bin/dev` | cargo run & (cd 'tests/conformance/app' && bun dev) & wait — on developerz.ai runs, start it with code_bash_background when you need a running stack |
-| prove | `bin/check` | cargo clippy --workspace -- -D warnings && cargo test --workspace && (cd 'tests/conformance/app' && bun test) |
+| run | `bin/dev` | type-checks every crate and test, then runs the cloud sidecar on $PORT (default 8443) with a throwaway bearer printed once; `--check` stops after the type-check. On developerz.ai runs, start it with code_bash_background when you need a running stack |
+| prove | `bin/check` | cargo fmt --check, cargo clippy with warnings as errors, cargo deny check, bin/test and bin/vectors --check (the gate CI runs) |
 | stop | `bin/stop` | true — on developerz.ai runs, the platform runs this when your session ends — do not stop the stack yourself |
 
 ## Rules
