@@ -20,7 +20,7 @@ This file is the contract for anyone, person or agent, who changes this reposito
 | Key service smoke test | `bin/keysvc-smoke --fake` (the file-backed fake, no network) or `bin/keysvc-smoke --project <id>` (a real key service; `docs/key-service.md`) |
 | Fuzz | `bin/fuzz [--target <name>] [--minutes <n>]` (pinned nightly and cargo-fuzz; exit 75 when missing) |
 
-`bin/check` runs `cargo fmt --check`, `cargo clippy` with warnings as errors, `cargo deny check`, `bin/test` and `bin/vectors --check`. Run it before every commit. Exit code 75 means the environment cannot run the gate: run `bin/setup`.
+`bin/check` runs `cargo fmt --check`, `cargo clippy` with warnings as errors, `cargo deny --workspace check`, `bin/test` and `bin/vectors --check`. Run it before every commit. Exit code 75 means the environment cannot run the gate: run `bin/setup`.
 
 ## Disk and build cache
 
