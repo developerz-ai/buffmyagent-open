@@ -5,6 +5,8 @@
 // clippy does not see a `wasm_bindgen_test` as a test, so the test allowances are named here.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "../../../tests/support/json_objects.rs"]
+mod json_objects;
 mod parity;
 mod web_support;
 
@@ -75,4 +77,9 @@ async fn a_browser_that_cannot_end_a_call_in_time_sends_none() {
     assert!(received().is_empty());
     let (result, _) = run(&world, |_| {}).await;
     assert_eq!(result["code"], Value::Null, "{result}");
+}
+
+#[wasm_bindgen_test]
+fn an_object_stays_an_object_whatever_its_keys_are_called() {
+    json_objects::stay_objects();
 }

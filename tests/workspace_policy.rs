@@ -465,6 +465,18 @@ fn enables_hyper_client(manifest: &str) -> bool {
     })
 }
 
+/// The lines of a manifest that ask for a feature of `serde_json` that gives a key of its own a
+/// meaning in every JSON text of the build (`support/json_objects.rs`): an object must stay an
+/// object whatever its keys are called. Text that must stay as written is read with
+/// `bma_broker::json_walk`.
+fn keyed_json(manifest: &str) -> Vec<&str> {
+    manifest
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .filter(|line| line.contains("raw_value") || line.contains("arbitrary_precision"))
+        .collect()
+}
+
 /// The library files under `root` (relative paths, `/`-separated) that allow
 /// `clippy::disallowed_methods` without being listed. Test code is exempt.
 fn unlisted_allows(root: &Path) -> Vec<String> {
@@ -507,6 +519,32 @@ fn a_planted_hyper_client_is_found() {
     assert!(!enables_hyper_client(
         "hyperloop = { features = [\"client\"] }"
     ));
+}
+
+#[test]
+fn a_planted_json_feature_is_found() {
+    for planted in [
+        "serde_json = { workspace = true, features = [\"raw_value\"] }",
+        "features = [\n  \"std\",\n  \"arbitrary_precision\",\n]",
+        "[features]\nexact = [\"serde_json/arbitrary_precision\"]",
+    ] {
+        assert_eq!(keyed_json(planted).len(), 1, "{planted}");
+    }
+    assert!(keyed_json("# no raw_value\nserde_json = { workspace = true }").is_empty());
+}
+
+#[test]
+fn no_manifest_asks_for_a_keyed_json_feature() {
+    let mut manifests = vec![root().join("Cargo.toml"), root().join("fuzz/Cargo.toml")];
+    for top in ["crates", "bins"] {
+        files_under(&root().join(top), &mut manifests);
+    }
+    manifests.retain(|path| path.ends_with("Cargo.toml"));
+    assert!(manifests.len() > 20, "the read is not empty");
+    for path in manifests {
+        let manifest = fs::read_to_string(&path).unwrap();
+        assert_eq!(keyed_json(&manifest), [] as [&str; 0], "{}", path.display());
+    }
 }
 
 #[test]

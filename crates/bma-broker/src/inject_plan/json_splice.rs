@@ -12,6 +12,8 @@ use bma_types::Code;
 use serde::de::IgnoredAny;
 use zeroize::Zeroizing;
 
+use crate::json_walk::Reader;
+
 /// A string for the member or element `pointer` names (RFC 6901, not the root).
 pub(crate) type Write<'a> = (&'a str, &'a [u8]);
 
@@ -103,74 +105,7 @@ fn index_of(name: &str) -> Option<usize> {
     name.parse().ok().filter(|_| canonical)
 }
 
-/// A walk over text that is known to be JSON. It never reads past the end: a broken text ends
-/// the walk with a pointer unplaced, which is a refusal.
-struct Reader<'t> {
-    text: &'t [u8],
-    at: usize,
-}
-
 impl Reader<'_> {
-    fn peek(&mut self) -> Option<u8> {
-        while matches!(self.text.get(self.at), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.at += 1;
-        }
-        self.text.get(self.at).copied()
-    }
-
-    /// Takes the next byte that is not white space when it is `expected`.
-    fn take(&mut self, expected: u8) -> bool {
-        let found = self.peek() == Some(expected);
-        self.at += usize::from(found);
-        found
-    }
-
-    /// The bytes of the string that starts here, its quotes included.
-    fn string(&mut self) -> Range<usize> {
-        let start = self.at;
-        self.at += 1;
-        while let Some(byte) = self.text.get(self.at) {
-            self.at += match byte {
-                b'\\' => 2,
-                _ => 1,
-            };
-            if *byte == b'"' {
-                break;
-            }
-        }
-        start..self.at.min(self.text.len())
-    }
-
-    /// Passes over one value of any kind.
-    fn skip(&mut self) {
-        let mut depth = 0usize;
-        while let Some(byte) = self.peek() {
-            match byte {
-                b'"' => drop(self.string()),
-                b'{' | b'[' => {
-                    depth += 1;
-                    self.at += 1;
-                }
-                b'}' | b']' => {
-                    depth = depth.saturating_sub(1);
-                    self.at += 1;
-                }
-                b',' | b':' => {
-                    self.at += 1;
-                    continue;
-                }
-                _ => {
-                    let rest = &self.text[self.at..];
-                    let end = rest.iter().position(|b| b",:]} \t\r\n".contains(b));
-                    self.at += end.unwrap_or(rest.len());
-                }
-            }
-            if depth == 0 {
-                return;
-            }
-        }
-    }
-
     /// Finds the slot of every write in `ahead` in the value that starts here.
     fn descend(
         &mut self,

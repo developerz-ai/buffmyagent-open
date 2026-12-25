@@ -1,0 +1,4 @@
+# Keys a JSON library may take for its own. Random bytes do not find them in a night, so every
+# target is given them (libFuzzer's -dict).
+"$serde_json::private::RawValue"
+"$serde_json::private::Number"
