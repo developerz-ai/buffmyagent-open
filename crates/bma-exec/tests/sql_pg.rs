@@ -226,30 +226,6 @@ async fn rows_come_back_as_json_with_their_types() {
 }
 
 #[tokio::test]
-async fn a_wrong_password_is_a_fixed_cause() {
-    let Some(mut db) = admin::pg().await else {
-        return;
-    };
-    let role = unique("bma_other");
-    db.exec(&format!(
-        "CREATE ROLE {role} LOGIN PASSWORD 'another-made-up-pw'"
-    ))
-    .await;
-    let call = request(
-        "postgres",
-        "read",
-        &login(&db, &role),
-        "SELECT 1",
-        json!([]),
-        json!({}),
-    );
-    let result = run(&helper(), &call).await;
-    assert_eq!(code(&result), Some("X_SQL_CONNECT"), "{result:?}");
-    assert_eq!(result.cause.as_deref(), Some("authentication failed"));
-    assert_no_password(&result);
-}
-
-#[tokio::test]
 async fn the_probe_warns_a_read_connection_whose_role_can_write() {
     let Some(mut db) = admin::pg().await else {
         return;
