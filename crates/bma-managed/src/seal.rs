@@ -116,6 +116,13 @@ impl ManagedVault {
         if entry.request() != form.link.and_then(|from| from.request.as_deref()) {
             return Err(Code::SecretBindingMismatch.into());
         }
+        // Compare the entry's person.
+        if form
+            .entered_by
+            .is_some_and(|person| person != entry.entered_by)
+        {
+            return Err(Code::SecretBindingMismatch.into());
+        }
         check_sealing(&entry)?;
         let plain = match form.carry {
             Some(onto) => self.carried(request, &onto, entry)?,
