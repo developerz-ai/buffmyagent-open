@@ -6,6 +6,7 @@
 
 #[cfg(unix)]
 use std::collections::BTreeMap;
+#[cfg(unix)]
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -17,7 +18,9 @@ use bma_sidecar::config::ProbeConfig;
 use bma_sidecar::config::{Config, ConfigError};
 use bma_sidecar::harden::{HardenError, refuse_database_env};
 use bma_sidecar::probe::{self, Reach};
+#[cfg(unix)]
 use bma_sidecar::wiring::{self, OpError};
+#[cfg(unix)]
 use bma_types::Code;
 
 const BIN: &str = env!("CARGO_BIN_EXE_bma-sidecar");
@@ -230,6 +233,8 @@ async fn the_probe_fails_closed() {
     assert!(!passed(judge(&["no-such-host.invalid:80"], None)).await);
 }
 
+// No vendor CLI is started on Windows: `locate` refuses there, whatever the file.
+#[cfg(unix)]
 #[test]
 fn op_refuses_to_start_without_a_writable_scratch_dir() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sidecar-op");

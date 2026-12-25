@@ -7,7 +7,7 @@ use std::str::FromStr;
 use bma_types::Code;
 
 use crate::addr::{AddrClass, classify, embedded_v4, in_prefix};
-use crate::capability::{CapabilitySet, EXTENSION, HELPER, SIDECAR};
+use crate::capability::{CapabilitySet, EXTENSION, HELPER_HERE, SIDECAR};
 
 /// An address range, `10.42.0.0/16` or `fd00:10::/108`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,12 +88,13 @@ impl Profile {
 }
 
 impl Profile {
-    /// The declared capabilities of this place (`proto/capabilities.v1.json`).
+    /// The declared capabilities of this place (`proto/capabilities.v1.json`), less what this
+    /// system has no part for yet.
     #[must_use]
     pub const fn capabilities(&self) -> &'static CapabilitySet {
         match self {
             Profile::Cloud { .. } => &SIDECAR,
-            Profile::Helper { .. } => &HELPER,
+            Profile::Helper { .. } => &HELPER_HERE,
             Profile::Extension => &EXTENSION,
         }
     }
