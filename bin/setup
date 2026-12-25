@@ -2,10 +2,11 @@
 # bin/setup: everything a fresh clone needs before bin/check. Safe to run again.
 #
 #   1. The Rust toolchain pinned in rust-toolchain.toml, through rustup.
-#   2. cargo-deny, cargo-nextest, gitleaks, bun, wasm-pack, wasm-bindgen and wasm-opt at the
-#      versions pinned in .mise.toml, through mise.
+#   2. cargo-deny, cargo-nextest, gitleaks, bun, wasm-pack, wasm-bindgen, wasm-opt and ulsp at
+#      the versions pinned in .mise.toml, through mise.
 #   3. The locked dependencies, and the conformance app's (tests/conformance/app, Bun).
 #   4. The git hooks in .githooks/ (pre-push runs the secret scan).
+#   5. The code index of bin/ulsp, which agents ask. No check needs it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . bin/lib.sh
@@ -35,5 +36,9 @@ cargo fetch --locked >/dev/null || fail 'cargo fetch --locked failed: Cargo.lock
 
 echo '→ git hooks'
 git config core.hooksPath .githooks
+
+echo '→ code index (bin/ulsp)'
+bin/ulsp sync --no-marker >/dev/null ||
+  echo 'setup: no code index, so bin/ulsp answers nothing yet. fix: bin/ulsp doctor' >&2
 
 echo '✓ setup complete: bin/check is the gate'

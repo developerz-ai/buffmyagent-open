@@ -14,3 +14,5 @@ bun = "1.5.0"
 # crate in Cargo.lock (they move together), and binaryen's wasm-opt.
 "github:wasm-bindgen/wasm-bindgen" = "0.2.130"
 "aqua:WebAssembly/binaryen" = "130"
+# The code index agents ask through `bin/ulsp`. No check needs it, and ci.yml leaves it out.
+"github:developerz-ai/universal-lsp" = "1.1.0"
