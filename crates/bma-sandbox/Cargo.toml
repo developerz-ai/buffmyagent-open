@@ -21,7 +21,7 @@ libc = "~0.2"
 rustix = { workspace = true, features = ["fs"] }
 seccompiler = "~0.5"
 
-[dev-dependencies]
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "~0.2"
 rustix = { workspace = true, features = ["pty"] }
 tempfile = { workspace = true }

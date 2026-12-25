@@ -53,7 +53,7 @@ pub enum Sandbox {
     #[default]
     Off,
     /// The person's keys are out of reach, everything else stays as it is.
-    Keys(Reach),
+    Keys(Box<Reach>),
 }
 
 impl Sandbox {
@@ -68,7 +68,7 @@ impl Sandbox {
         if arg == "off" {
             return Some(Sandbox::Off);
         }
-        Reach::from_arg(arg).map(Sandbox::Keys)
+        Reach::from_arg(arg).map(|reach| Sandbox::Keys(Box::new(reach)))
     }
 }
 
