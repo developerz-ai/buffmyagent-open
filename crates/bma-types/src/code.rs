@@ -79,6 +79,7 @@ codes! {
     SqlTimeout => "X_SQL_TIMEOUT",
     SqlDialect => "X_SQL_DIALECT",
     SqlConnect => "X_SQL_CONNECT",
+    SqlLoginRefused => "X_SQL_LOGIN_REFUSED",
 
     // Broker: the executor's own message and the sidecar's door (104/09, 104/12).
     BrokerRequestInvalid => "X_BROKER_REQUEST_INVALID",
