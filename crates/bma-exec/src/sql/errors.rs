@@ -20,12 +20,18 @@ pub fn connect(error: &sqlx::Error) -> Refusal {
             let number = db
                 .try_downcast_ref::<MySqlDatabaseError>()
                 .map(|e| e.number());
-            let cause = match (state.get(..2), number) {
-                (Some("28"), _) | (_, Some(1045 | 1044 | 1698)) => "authentication failed",
-                (_, Some(1049)) | (Some("3D"), _) => "database not found",
-                _ => "refused by the server",
+            let (code, cause) = match (state.as_str(), number) {
+                // MySQL also turns away an expired password (1862) and a locked account (3118,
+                // 3955): another login is the way on there too.
+                (_, Some(1862 | 3118 | 3955)) => (Code::SqlLoginRefused, "authentication failed"),
+                (state, _) if state.starts_with("28") => {
+                    (Code::SqlLoginRefused, "authentication failed")
+                }
+                ("42501", _) | (_, Some(1044)) => (Code::SqlConnect, "no access to the database"),
+                (_, Some(1049)) | ("3D000", _) => (Code::SqlConnect, "database not found"),
+                _ => (Code::SqlConnect, "refused by the server"),
             };
-            Refusal::from(Code::SqlConnect).with_cause(cause)
+            Refusal::from(code).with_cause(cause)
         }
         _ => Refusal::from(Code::SqlConnect).with_cause("protocol"),
     }

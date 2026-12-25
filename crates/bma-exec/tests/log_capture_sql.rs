@@ -81,7 +81,7 @@ async fn a_failed_statement_leaves_nothing_in_the_log() {
         let quoted = format!("SELECT {NAMED} FROM (SELECT '{IN_SQL}' AS a) AS t");
         let two = format!("SELECT 1; SELECT '{IN_SQL}'");
         let cases: [(&str, &str, &str, Value); 4] = [
-            (&place.wrong, "X_SQL_CONNECT", "SELECT 1", json!([])),
+            (&place.wrong, "X_SQL_LOGIN_REFUSED", "SELECT 1", json!([])),
             (&place.right, "X_SQL_DIALECT", &quoted, json!([])),
             (
                 &place.right,
