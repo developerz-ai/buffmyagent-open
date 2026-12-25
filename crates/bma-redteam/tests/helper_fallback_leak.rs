@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use support::attack::{OWNER, bound_item, call, exec, secret_row, with};
 use support::exec::{CONNECTION, sealed_as};
 use support::seed::{enrol, mark_local, pin};
-use support::watch::{Counter, dead_port, sockets_to};
+use support::watch::{Counter, DeadPort, sockets_to};
 use support::{ORG_A, World};
 
 /// The proxy connection's id: a UUID, as the schema asks.
@@ -43,7 +43,8 @@ async fn helper_fallback_leak_dead_proxy_never_goes_direct() {
     // The owner's own, bound, marked connection: a direct call would reach the target.
     mark_local(&world, &seeded, CONNECTION);
     let target = Counter::start().await;
-    let proxy = dead_port();
+    let dead = DeadPort::hold();
+    let proxy = dead.port();
     let helper = world.start();
     let mut device = world.node.accept().await;
     device.frame("hello").await;

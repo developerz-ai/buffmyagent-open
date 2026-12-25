@@ -12,7 +12,7 @@ egress. Image: [`Dockerfile.sidecar`](../Dockerfile.sidecar) (distroless, uid 65
 
 | Route | Answer |
 |---|---|
-| `GET /healthz` | 200 |
+| `GET /healthz` | 200. This one, `/readyz` and `/metrics` are on `METRICS_PORT` too, as plain HTTP, for a prober without a certificate |
 | `GET /readyz` | 200, 503 `X_BROKER_DRAINING` while draining, 503 `X_SECRET_SOURCE_UNAVAILABLE` while a configured key service does not answer |
 | `POST /v1/exec` | `ExecResult`. A `v` other than 1 is an `ExecResult` with `X_HELPER_UNSUPPORTED`; so is any request carrying an `approval`, with nothing dialed, on a replica without a key service; a body that is not an `ExecRequest` is 400 |
 | `POST /v1/handles/read` | The bytes, at most 128 KiB. 404 `X_BROKER_HANDLE_NOT_FOUND` for an unknown handle or another owner. Send it to the replica the result names |
@@ -37,7 +37,14 @@ egress. Image: [`Dockerfile.sidecar`](../Dockerfile.sidecar) (distroless, uid 65
 | `POST /v1/vault/sweep` | `{ org }`: `{ data_keys, token_envelopes, markers }` for that org. Every org is swept by the replicas themselves, one at a time under the lease `locks/sweep`, about once a minute |
 | `GET /metrics` on `METRICS_PORT` | Prometheus text: counts and durations by route, kind and code, and the vault's counters (`bma_sidecar_vault_*_total`; `unwrap_rate_limited` is the alarm) and gauges (`bma_sidecar_vault_org_keys_in_memory`, `_data_keys_in_memory`) |
 
-Every `/v1` route needs `Authorization: Bearer` with `BROKER_APP_TOKEN` or
+The contract's port speaks TLS 1.3 and lets in only a client certificate of the authority in
+`BROKER_TLS_CLIENT_CA_FILE`, for every route. The sidecar's own certificate and key are
+`BROKER_TLS_CERT_FILE` and `BROKER_TLS_KEY_FILE`; the three go together. The files are read again
+every minute: connections made after that get a renewed certificate, with no restart. Files that do
+not fit together leave the ones before in use and are named in the log. Without them it is plain
+HTTP on `127.0.0.1`, and with a `BROKER_LISTEN` beyond loopback it refuses to start.
+
+Every `/v1` route also needs `Authorization: Bearer` with `BROKER_APP_TOKEN` or
 `BROKER_APP_TOKEN_NEXT`, compared as SHA-256 digests in constant time. Transport errors are
 `{ code, cause }`: 400, 401, 404, 405, 408 (`X_BROKER_REQUEST_INVALID`, cause `timeout`: the body
 did not arrive within 30 s), 413 (over 40 MiB), 503 (`X_BROKER_DRAINING` while draining, or
@@ -65,7 +72,7 @@ Configuration is the environment, read once in `main.rs`: see `src/config.rs`, a
 `src/key_config.rs` for the managed vault (`KEY_SERVICE`, `ENTRY_KEY_IDS`,
 `ENTRY_ROOT_PUBLIC_KEY`; all optional, `docs/key-service.md`; `KEY_SERVICE=fake` exists only in a
 binary built with the `fake-keys` feature, which the image is not). It refuses to
-start as root, with `DATABASE_URL` or any `PG*` variable, without a 32-byte token, or as
+start as root, beyond loopback without a certificate, with `DATABASE_URL` or any `PG*` variable, without a 32-byte token, or as
 `ROLE=relay`, with either limit out of its range, or, when the image has `op`, without a writable `BROKER_SCRATCH_DIR` (default
 `/tmp`, where each `op` call's `HOME` is made) or with an `op` that does not answer as 2.x. With a
 read-only root the pod mounts an `emptyDir` at that path (plan 112; `bin/sidecar-smoke` runs with
@@ -77,8 +84,8 @@ the executor, which zeroizes its value cache.
 
 | Command | Proves |
 |---|---|
-| `cargo test -p bma-sidecar` | The contract, the bearer, private-vault and approval refusals, hardening, two replicas behind a balancer; the vault routes, a call through a managed secret, signed gates, a proof replayed on the other replica, OAuth custody, on two replicas over one fake key store |
-| `docker build -f Dockerfile.sidecar . && bin/sidecar-smoke` | The image: non-root, no shell, `op` 2.x, serves, refuses a database variable and a read-only scratch directory |
+| `cargo test -p bma-sidecar` | The contract, the bearer, who the certificate lets in and its renewal, private-vault and approval refusals, hardening, two replicas behind a balancer; the vault routes, a call through a managed secret, signed gates, a proof replayed on the other replica, OAuth custody, on two replicas over one fake key store |
+| `docker build -f Dockerfile.sidecar . && bin/sidecar-smoke` | The image: non-root, no shell, `op` 2.x, serves a client certificate and nobody without one, refuses plain HTTP beyond loopback, a database variable and a read-only scratch directory |
 | `bin/probe-kind` | The probe fails closed behind `deploy/netpol.kind.yml` in kind (exit 75 without kind). The policy admits 8443 from role `web` and `worker` pods and 9090 (`/metrics`) from the `monitoring` namespace only; plan 112 carries both |
 
 Not yet, by slice: the real key service (112/27: the managed vault runs on the fake in development and tests only); a task-scope or passkey proof on a signed gate; the relay role (24); egress addresses and budgets,

@@ -39,6 +39,7 @@ async fn start(limits: Limits) -> (SocketAddr, Arc<AppState>) {
     tokio::spawn(serve(
         state.clone(),
         main,
+        None,
         metrics,
         std::future::pending(),
         Duration::from_secs(1),

@@ -89,10 +89,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-/// The metrics port's router: `GET /metrics`, no bearer (scraped inside the cluster).
+/// The metrics port's router, plain HTTP with no bearer: `GET /metrics` for the scraper, and the
+/// two health routes for a prober that has no client certificate (a kubelet).
 pub fn metrics_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/metrics", get(routes::metrics))
+        .route("/healthz", get(routes::healthz))
+        .route("/readyz", get(routes::readyz))
         .with_state(state)
 }
 

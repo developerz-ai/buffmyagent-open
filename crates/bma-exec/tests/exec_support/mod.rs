@@ -104,8 +104,20 @@ pub fn sealed_version(
     hosts: &[&str],
     inject: Injection,
 ) -> Value {
+    let value = SecretValue::new(Zeroizing::new(value.to_vec())).unwrap();
+    sealed_content(item, at_version, Content::Value(value), hosts, inject)
+}
+
+/// [`sealed_version`] of any content: a value, or the place of one in a vendor's vault.
+pub fn sealed_content(
+    item: ItemId,
+    at_version: u64,
+    content: Content,
+    hosts: &[&str],
+    inject: Injection,
+) -> Value {
     let plain = ItemPlain {
-        content: Content::Value(SecretValue::new(Zeroizing::new(value.to_vec())).unwrap()),
+        content,
         binding: ItemBinding {
             hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
             ports: vec![443],

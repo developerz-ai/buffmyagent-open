@@ -32,6 +32,7 @@ async fn an_idle_sidecar_drains_at_once() {
     let task = tokio::spawn(serve(
         state.clone(),
         main,
+        None,
         metrics,
         async move {
             let _ = stopped.await;
@@ -70,6 +71,7 @@ async fn a_call_past_the_drain_deadline_is_cut() {
     let task = tokio::spawn(serve(
         state,
         main,
+        None,
         metrics,
         async move {
             let _ = stopped.await;
