@@ -7,6 +7,8 @@ use bma_exec::sql::classify;
 
 #[path = "sql_support/calls_cases.rs"]
 mod calls_cases;
+#[path = "sql_support/owner_cases.rs"]
+mod owner_cases;
 
 /// `(dialect, statement, class)`.
 const CASES: &[(Dialect, &str, &str)] = &[

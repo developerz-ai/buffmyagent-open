@@ -1,5 +1,6 @@
 //! The class of one statement node, without its children: the table of step 3 over
-//! `sqlparser`'s statements. Anything not named here is `unknown`.
+//! `sqlparser`'s statements. Anything not named here is `unknown`. What `CREATE OR REPLACE` and
+//! the clauses of row security add to a class is read off the words ([`super::lex`]).
 //!
 //! A statement that defines code run later (a function, procedure, trigger, rule, operator,
 //! aggregate or macro) is `unknown` too: what the body does happens on a later call or event,
@@ -16,8 +17,6 @@ use super::classify::Class;
 pub(super) fn shallow(statement: &Statement) -> (Class, bool) {
     use Statement as S;
     let class = match statement {
-        // Replacing a definition loses the old one: as destructive as dropping it.
-        S::CreateView(view) if view.or_replace || view.or_alter => Class::Destructive,
         S::CreateFunction(_)
         | S::CreateTrigger(_)
         | S::CreateProcedure { .. }
@@ -64,7 +63,6 @@ pub(super) fn shallow(statement: &Statement) -> (Class, bool) {
         | S::CreateSequence { .. }
         | S::CreateDomain(_)
         | S::CreateType { .. }
-        | S::CreatePolicy(_)
         | S::CreateCollation(_)
         | S::Comment { .. } => Class::Ddl,
         S::AlterTable(alter) if alter.operations.iter().all(adds) => Class::Ddl,
@@ -75,13 +73,11 @@ pub(super) fn shallow(statement: &Statement) -> (Class, bool) {
         | S::AlterFunction(_)
         | S::AlterType(_)
         | S::AlterCollation(_)
-        | S::AlterPolicy(_)
         | S::AlterTrigger(_)
         | S::Drop { .. }
         | S::DropFunction(_)
         | S::DropDomain(_)
         | S::DropProcedure { .. }
-        | S::DropPolicy(_)
         | S::DropRule(_)
         | S::DropTrigger(_)
         | S::Truncate(_)
@@ -93,6 +89,9 @@ pub(super) fn shallow(statement: &Statement) -> (Class, bool) {
         | S::Revoke(_)
         | S::RevokeRole(_)
         | S::AlterDefaultPrivileges(_)
+        | S::CreatePolicy(_)
+        | S::AlterPolicy(_)
+        | S::DropPolicy(_)
         | S::CreateRole(_)
         | S::AlterRole { .. }
         | S::CreateUser(_)

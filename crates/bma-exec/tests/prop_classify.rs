@@ -15,7 +15,7 @@ use std::future::Future;
 use bma_broker::Mode;
 use bma_exec::message::Dialect::{self, Mysql, Postgres};
 use bma_exec::sql::classify_for;
-use classify_support::grammar::{apply, mutation, pg_dml, seed, with_dml};
+use classify_support::grammar::{apply, mutation, pg_dml, replacing, row_security, seed, with_dml};
 use classify_support::{Oracle, Outcome, mysql::My, pg::Pg};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence, TestRunner};
@@ -76,6 +76,23 @@ proptest! {
         let sql = apply(Postgres, &sql, &m);
         for mode in [Mode::Read, Mode::Write] {
             prop_assert_ne!(class(Postgres, &sql, mode), "read", "{:?}", sql);
+        }
+    }
+
+    /// What replaces a thing loses the one that was there: a gate is asked, however it is written.
+    #[test]
+    fn prop_classify_a_replacement_is_gated((dialect, sql, m) in (dialect(), replacing(), mutation())) {
+        let sql = apply(dialect, &sql, &m);
+        let class = class(dialect, &sql, Mode::Write);
+        prop_assert!(["destructive", "unknown"].contains(&class.as_str()), "{:?} is {}", sql, class);
+    }
+
+    /// Who sees which rows is the owner's to say, as a grant is.
+    #[test]
+    fn prop_classify_row_security_is_admin(sql in row_security(), m in mutation()) {
+        let sql = apply(Postgres, &sql, &m);
+        for mode in [Mode::Read, Mode::Write] {
+            prop_assert_eq!(class(Postgres, &sql, mode), "admin", "{:?}", sql);
         }
     }
 }
