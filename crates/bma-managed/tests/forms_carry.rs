@@ -2,7 +2,9 @@
 //! field and moves nothing else, and a candidate opens only for the test call.
 #![cfg(test)]
 
-use bma_managed::testing::{Approver, KEY_ID, TestField, World, activation, address, form, item};
+use bma_managed::testing::{
+    Approver, KEY_ID, TestField, USER, World, activation, address, form, item,
+};
 use bma_managed::{CarryOnto, SealForm, SealRequest, Sealed};
 use bma_resolve::ManagedKeys;
 use bma_types::Code;
@@ -73,8 +75,8 @@ fn a_carry_adds_one_field_and_keeps_the_rest() {
             entry: &entry,
         };
         let form = SealForm {
-            link: None,
             carry: Some(onto(envelope)),
+            ..SealForm::default()
         };
         world
             .b
@@ -172,8 +174,8 @@ fn a_carry_adds_one_field_and_keeps_the_rest() {
         entry: &entry,
     };
     let stale = SealForm {
-        link: None,
         carry: Some(onto(&old.envelope)),
+        ..SealForm::default()
     };
     assert!(world.a.vault.seal_from(&request, &stale).is_err());
 }
@@ -238,4 +240,35 @@ fn a_candidate_opens_for_the_test_call_only() {
             .unwrap_err(),
         Code::SecretRevoked
     );
+}
+
+/// The person of the entry that adds the field, not the one of the version before.
+#[test]
+fn a_carry_is_posted_by_the_person_of_its_own_entry() {
+    let (_dir, world) = world();
+    let now = world.clock.now();
+    let old = world.seal_active(&world.a, address(1, 7, 1), &sample(now));
+    let note = words(9);
+    let fields: [TestField<'_>; 1] = [("username", "User", FieldType::Username, Some(&note))];
+    let adder = "0192f0c0-4444-7000-8000-000000000005";
+    let mut plain = form(&fields, RULES, now);
+    plain.entered_by = adder.into();
+    let v2 = address(1, 7, 2);
+    let entry = world.entry(v2, &plain);
+    let request = SealRequest {
+        address: v2,
+        key_id: KEY_ID,
+        entry: &entry,
+    };
+    let posted_by = |person| {
+        let form = SealForm {
+            entered_by: Some(person),
+            carry: Some(onto(&old.envelope)),
+            ..SealForm::default()
+        };
+        let sealed = world.a.vault.seal_from(&request, &form);
+        sealed.map_err(|refused| refused.code)
+    };
+    assert_eq!(posted_by(USER).unwrap_err(), Code::SecretBindingMismatch);
+    posted_by(adder).unwrap();
 }

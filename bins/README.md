@@ -113,7 +113,8 @@ smoke-tests only.
 
 A message with a field the sidecar does not know is refused whole. So when a contract gains a field,
 the sidecar that knows it goes out before an app that sends it, and is never rolled back behind it:
-an older one would refuse every call that carries the field. `actor.membership` is one of these.
+an older one would refuse every call that carries the field. `actor.membership` is one of these, and
+`entered_by` of `POST /v1/vault/seal`: the app sends it only to a sidecar that knows it.
 
 After the first release, once: a new GHCR package is private. Make it public at
 <https://github.com/orgs/developerz-ai/packages/container/bma-sidecar/settings>, Danger Zone,

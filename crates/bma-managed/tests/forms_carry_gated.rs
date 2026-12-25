@@ -84,6 +84,7 @@ impl Case {
         };
         let form = SealForm {
             link: None,
+            entered_by: None,
             carry: Some(CarryOnto {
                 envelope: &self.old.envelope,
                 statement,
@@ -156,7 +157,7 @@ fn an_entry_whose_nonce_could_not_be_written_seals_on_the_next_try() {
         };
         let form = SealForm {
             link: Some(&link),
-            carry: None,
+            ..SealForm::default()
         };
         let sealed = world.a.vault.seal_from(&request, &form);
         sealed.map_err(|refused| refused.code)
@@ -176,7 +177,7 @@ fn an_entry_whose_nonce_could_not_be_written_seals_on_the_next_try() {
     };
     let form = SealForm {
         link: Some(&link),
-        carry: None,
+        ..SealForm::default()
     };
     let failed = stalled.seal_from(&request, &form).unwrap_err();
     assert_eq!(failed.code, Code::SecretSourceUnavailable);
