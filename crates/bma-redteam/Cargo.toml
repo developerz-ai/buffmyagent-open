@@ -38,6 +38,7 @@ bma-paths = { workspace = true }
 bma-proc = { workspace = true }
 bma-sandbox = { workspace = true }
 bma-update = { workspace = true }
+bma-types = { workspace = true }
 # The library's (below) needs net, rt, time, sync and io-util too.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tracing = { workspace = true }
@@ -50,7 +51,6 @@ tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 bma-sidecar = { path = "../../bins/bma-sidecar", features = ["testing"] }
 bma-managed = { path = "../bma-managed", features = ["testing"] }
 bma-keysvc = { path = "../bma-keysvc", features = ["fake"] }
-bma-types = { workspace = true }
 bma-vault = { workspace = true }
 axum = { workspace = true }
 base64 = { workspace = true }
