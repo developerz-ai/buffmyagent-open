@@ -1,14 +1,16 @@
 //! The stop ladder (slice step 2): interrupt, wait, terminate, wait, kill, each to every process
-//! of the run but its trampoline, which exits by itself once they are gone (a last `SIGKILL`
-//! reaches it if it has not), then count what is still alive from `/proc`. A stop never reports
-//! done over a survivor: [`Stopped::survivors`] is what the kernel still shows, plus one for a
-//! run that lost track of its processes ([`crate::group`]).
+//! of the run but its trampoline, which exits by itself once they are gone. When it has not, the
+//! last step ends what is left, the trampoline at the end (`end` in reaper.rs). Then count what is
+//! still alive from `/proc`. A stop never reports done over a survivor: [`Stopped::survivors`] is
+//! what the kernel still shows, plus one for a run that lost track of its processes
+//! ([`crate::group`]).
 //!
 //! | Step | Default wait after |
 //! |---|---|
 //! | `SIGINT` to every member | 30 s |
 //! | `SIGTERM` to every member | 10 s |
-//! | freeze, then `SIGKILL` to every member | 5 s |
+//! | freeze, then `SIGKILL` to every member | 2 s |
+//! | the same until nobody is found, the trampoline stopped first and killed last | 3 s, at most |
 //!
 //! 45 s in all, the bound the spec states. Tests shorten the waits.
 
@@ -32,8 +34,11 @@ pub struct Ladder {
     pub interrupt: Duration,
     /// After the terminate.
     pub terminate: Duration,
-    /// After the kill, for the kernel to finish.
+    /// After the kill, for the kernel to finish and the trampoline to exit.
     pub kill: Duration,
+    /// The longest the last step takes, for a run that is still there. A busy machine needs more than
+    /// two seconds to end one that starts a program for each it loses.
+    pub last: Duration,
 }
 
 impl Default for Ladder {
@@ -41,7 +46,8 @@ impl Default for Ladder {
         Self {
             interrupt: Duration::from_secs(30),
             terminate: Duration::from_secs(10),
-            kill: Duration::from_secs(5),
+            kill: Duration::from_secs(2),
+            last: Duration::from_secs(3),
         }
     }
 }
@@ -50,7 +56,7 @@ impl Ladder {
     /// The longest a stop takes.
     #[must_use]
     pub fn bound(&self) -> Duration {
-        self.interrupt + self.terminate + self.kill
+        self.interrupt + self.terminate + self.kill + self.last
     }
 }
 
@@ -78,12 +84,18 @@ pub(crate) async fn stop(tracker: &Arc<Mutex<Tracker>>, ladder: Ladder, mode: St
     }
     with(tracker, Tracker::kill_now);
     if !gone_within(tracker, ladder.kill).await {
-        // One more pass for anything a frozen process forked between the last scan and its
-        // stop, then the trampoline itself.
-        with(tracker, Tracker::kill_now);
-        gone_within(tracker, TICK * 5).await;
-        with(tracker, Tracker::kill_leader);
-        gone_within(tracker, TICK * 5).await;
+        // Its trampoline started something after the last look, or something does not die.
+        let run = Arc::clone(tracker);
+        let until = tokio::time::Instant::now() + ladder.last;
+        let ended =
+            tokio::task::spawn_blocking(move || crate::reaper::end(&run, ladder.last)).await;
+        if ended.is_err() {
+            tracing::warn!("the last step of a stop did not finish");
+        }
+        // The trampoline was killed just now: on a busy machine it takes its time to die, and until
+        // then it counts as a survivor.
+        let left = until.saturating_duration_since(tokio::time::Instant::now());
+        gone_within(tracker, left.max(TICK * 5)).await;
     }
     count(tracker)
 }

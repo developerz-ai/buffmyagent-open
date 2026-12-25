@@ -244,8 +244,14 @@ impl World {
 
     /// The working directory of the live server with leader `pid`.
     pub fn workdir_of(&self, pid: i32) -> PathBuf {
-        // Through the program: the trampoline `pid` is not dumpable, its links are not ours.
-        let program = procs::program_of(pid).unwrap_or(pid);
+        // Through the program: the trampoline `pid` is not dumpable, its links are not ours. It names
+        // the program right after it started it, which can be later than the server's first answer.
+        let named = |_| {
+            std::thread::sleep(Duration::from_millis(10));
+            procs::program_of(pid)
+        };
+        let program = procs::program_of(pid).or_else(|| (0..500).find_map(named));
+        let program = program.expect("the trampoline names its program");
         std::fs::read_link(format!("/proc/{program}/cwd")).unwrap()
     }
 }
