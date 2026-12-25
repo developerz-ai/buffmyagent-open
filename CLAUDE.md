@@ -6,6 +6,10 @@ Status: the broker core, the vault, the resolver, the executor (`bma-exec`), the
 
 This file is the contract for anyone, person or agent, who changes this repository. `AGENTS.md` points here.
 
+## Finding code: ulsp
+
+Ask the `ulsp` MCP server before a grep and read loop: `explore` for where something is and how it works, `relations` for who calls it. Before you change a symbol run `impact`, and fix the cause its callers share. Grep stays right for strings, comments and config.
+
 ## Commands
 
 | Task | Command |
