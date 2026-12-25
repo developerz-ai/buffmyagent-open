@@ -110,9 +110,8 @@ done
 if curl -sS --cacert "$tls/ca.crt" "https://localhost:$port/healthz" >/dev/null 2>&1; then
   fail 'a client without a certificate got an answer'
 fi
-if curl -sS "http://127.0.0.1:$port/healthz" 2>/dev/null | grep -q status; then
-  fail 'plain HTTP got an answer'
-fi
+plain="$(curl -sS "http://127.0.0.1:$port/healthz" 2>/dev/null || true)"
+case "$plain" in *status*) fail 'plain HTTP got an answer' ;; esac
 pass 'nobody without a client certificate gets an answer'
 answer="$(certified -w ' %{http_code}' -X POST -H 'content-type: application/json' -d '{}' "https://localhost:$port/v1/exec")"
 case "$answer" in
@@ -124,9 +123,10 @@ pass '/metrics 200'
 running_uid="$(docker top "$id" -eo pid,uid | awk 'NR == 2 { print $2 }')" || fail 'docker top cannot list the process'
 [ "$running_uid" = "$uid" ] || fail "the process runs as uid '$running_uid', not $uid"
 pass "the process runs as uid $running_uid"
-if docker logs "$id" 2>&1 | grep -q "$token"; then
-  fail 'the token is in the log'
-fi
+# Read whole before it is searched: `docker logs | grep -q` ends docker at the first hit, and
+# pipefail then calls that hit none.
+log="$(docker logs "$id" 2>&1)" || fail 'the log cannot be read'
+case "$log" in *"$token"*) fail 'the token is in the log' ;; esac
 pass 'the token is not in the log'
 
 # 5. Without a certificate it serves nobody but itself.
