@@ -73,13 +73,15 @@ fn values_read_as_ecmascript_reads_them() {
 
 #[test]
 fn nesting_past_the_limit_is_refused_not_a_stack_overflow() {
-    let ok = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
-    assert!(parse_json_text(&ok, "v").is_ok());
+    let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    assert!(parse_json_text(&nested(MAX_DEPTH), "v").is_ok());
+    // One more, with nothing in it.
+    assert!(parse_json_text(&nested(MAX_DEPTH + 1), "v").is_err());
     let deep = "[".repeat(100_000);
     let fault = parse_json_text(&deep, "v").unwrap_err();
     assert_eq!(
         fault.reason(),
-        format!("nesting is deeper than 512 at offset {}", MAX_DEPTH + 1)
+        format!("JSON nesting too deep at offset {}", MAX_DEPTH + 1)
     );
 }
 

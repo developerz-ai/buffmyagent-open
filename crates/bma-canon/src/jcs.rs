@@ -10,9 +10,11 @@ use crate::fault::Fault;
 use crate::number::format_number;
 use crate::path::Path;
 
-/// The deepest nesting the reader and the serializer accept. Past it a hostile document would
+/// How many arrays and objects may stand inside each other. Past it a hostile document would
 /// exhaust the stack, which aborts instead of refusing.
 pub const MAX_DEPTH: usize = 512;
+/// Why a value past [`MAX_DEPTH`] is refused.
+pub(crate) const TOO_DEEP: &str = "JSON nesting too deep";
 
 /// A JSON value. An object keeps its members in the order they were added; the serializer sorts
 /// them, and a key present twice is refused.
@@ -70,8 +72,8 @@ pub fn canonicalize_to_bytes(value: &Json, field: &str) -> Result<Vec<u8>, Fault
 }
 
 fn serialize(value: &Json, path: &Path<'_>, depth: usize, out: &mut String) -> Result<(), Fault> {
-    if depth > MAX_DEPTH {
-        return Err(path.fault("nesting is deeper than 512"));
+    if depth >= MAX_DEPTH && matches!(value, Json::Array(_) | Json::Object(_)) {
+        return Err(path.fault(TOO_DEEP));
     }
     match value {
         Json::Null => out.push_str("null"),

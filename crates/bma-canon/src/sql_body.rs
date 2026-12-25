@@ -17,7 +17,7 @@ pub enum SqlType {
     Bool,
     /// `int8`: a decimal integer within 64 bits, no `-0`.
     Int8,
-    /// `float8`: a decimal with an optional lowercase `e` exponent.
+    /// `float8`: a decimal with an optional lowercase `e` exponent, finite as a double, no `-0`.
     Float8,
     /// `numeric`: a decimal with no exponent.
     Numeric,
@@ -25,7 +25,7 @@ pub enum SqlType {
     Text,
     /// `bytea`: base64url with no padding.
     Bytea,
-    /// `timestamptz`: RFC 3339 in UTC with microseconds.
+    /// `timestamptz`: RFC 3339 in UTC with microseconds, a real date and time, no leap second.
     Timestamptz,
     /// `jsonb`: JSON text already in its canonical form.
     Jsonb,
@@ -106,13 +106,18 @@ fn is_float8(value: &str) -> bool {
     let Some(rest) = integer_part(value).and_then(fraction_part) else {
         return false;
     };
-    match rest.strip_prefix('e') {
+    let shape = match rest.strip_prefix('e') {
         None => rest.is_empty(),
         Some(exponent) => {
             let digits = exponent.strip_prefix(['+', '-']).unwrap_or(exponent);
             !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
         }
-    }
+    };
+    let negative_zero = |number: f64| number == 0.0 && number.is_sign_negative();
+    shape
+        && value
+            .parse::<f64>()
+            .is_ok_and(|number| number.is_finite() && !negative_zero(number))
 }
 
 fn is_bytea(value: &str) -> bool {
@@ -120,14 +125,38 @@ fn is_bytea(value: &str) -> bool {
     value.bytes().all(alphabet) && value.len() % 4 != 1
 }
 
-/// `\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z`
+/// `\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z`, a day its month has and a time of day.
 fn is_timestamptz(value: &str) -> bool {
     const SHAPE: &[u8] = b"0000-00-00T00:00:00.000000Z";
-    value.len() == SHAPE.len()
+    let shape = value.len() == SHAPE.len()
         && value.bytes().zip(SHAPE).all(|(byte, &shape)| match shape {
             b'0' => byte.is_ascii_digit(),
             other => byte == other,
-        })
+        });
+    let part = |from: usize, to: usize| value.get(from..to).and_then(|part| part.parse().ok());
+    let (Some(year), Some(month), Some(day)) = (part(0, 4), part(5, 7), part(8, 10)) else {
+        return false;
+    };
+    let (Some(hour), Some(minute), Some(second)) = (part(11, 13), part(14, 16), part(17, 19))
+    else {
+        return false;
+    };
+    shape
+        && (1..=days_in_month(year, month)).contains(&day)
+        && hour <= 23
+        && minute <= 59
+        && second <= 59
+}
+
+/// The days `month` has, 0 for a number that is no month.
+fn days_in_month(year: u16, month: u16) -> u16 {
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    match month {
+        2 => 28 + u16::from(leap),
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => 0,
+    }
 }
 
 /// The reference's order: syntax and duplicate keys, the number range, lone surrogates, then
