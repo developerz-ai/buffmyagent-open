@@ -189,8 +189,7 @@ pub(crate) fn leader_cpu(_pid: i32) -> Duration {
     Duration::ZERO
 }
 
-/// The longest it may take until a killed run is gone.
-#[cfg(target_os = "linux")]
+/// The longest it may take until a dropped run, or one that failed to start, is gone.
 const GONE_WITHIN: Duration = Duration::from_secs(5);
 /// How long after a look the next one starts.
 #[cfg(target_os = "linux")]
@@ -209,17 +208,17 @@ fn starts_nothing(leader: i32) -> bool {
     !Pid::from_raw(leader).is_some_and(running)
 }
 
-/// Ends a whole run, its trampoline `leader` last. The trampoline is stopped first ([`Tracker`]
-/// says why), then every process below it is killed until nobody is found, or [`GONE_WITHIN`] is
-/// over.
-fn end(leader: i32, tracker: &Mutex<Tracker>) {
+/// Ends a whole run, its trampoline last. The trampoline is stopped first ([`Tracker`] says why),
+/// then every process below it is killed until nobody is found, or `within` is over. Every way a run
+/// ends by force ends here: the last step of a stop ([`crate::stop`]) too.
+pub(crate) fn end(tracker: &Mutex<Tracker>, within: Duration) {
     lock(tracker).stop_leader();
     #[cfg(target_os = "linux")]
     {
-        let until = Instant::now() + GONE_WITHIN;
+        let until = Instant::now() + within;
         loop {
             // Asked before the look: what a trampoline started before it stopped is there by then.
-            let stopped = lock(tracker).is_leader_reaped() || starts_nothing(leader);
+            let stopped = lock(tracker).leader_pid().is_none_or(starts_nothing);
             if lock(tracker).kill_now() && stopped {
                 break;
             }
@@ -231,17 +230,20 @@ fn end(leader: i32, tracker: &Mutex<Tracker>) {
         }
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = leader;
+    {
+        let _ = within;
+        lock(tracker).kill_now();
+    }
     lock(tracker).kill_leader();
 }
 
 /// Kills what a dropped run still has: every member, the trampoline last. The record stays
 /// until nothing is left, so a crash before the kill lands still finds the run.
-pub(crate) fn drop_run(leader: i32, tracker: &Mutex<Tracker>, record: Option<&std::path::Path>) {
+pub(crate) fn drop_run(tracker: &Mutex<Tracker>, record: Option<&std::path::Path>) {
     let alive = !lock(tracker).members().is_empty();
     if alive {
         tracing::warn!("a run was dropped while alive: killing its processes");
-        end(leader, tracker);
+        end(tracker, GONE_WITHIN);
         return;
     }
     if let Some(record) = record {
@@ -267,7 +269,7 @@ impl Drop for Abort {
             return;
         };
         tracing::warn!("a run failed to start after its trampoline did: killing it");
-        end(self.pid, &tracker);
+        end(&tracker, GONE_WITHIN);
         let mut leaders = crate::adopt::registry();
         if let Some(pid) = rustix::process::Pid::from_raw(self.pid) {
             use rustix::process::{WaitOptions, waitpid};

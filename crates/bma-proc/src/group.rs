@@ -108,9 +108,10 @@ impl Tracker {
         self.lost |= lost;
     }
 
-    /// Whether the leader was reaped: its pid may name another process from then on.
-    pub(crate) fn is_leader_reaped(&self) -> bool {
-        self.leader_reaped
+    /// The leader's pid, until it was reaped: from then on it may name another process.
+    pub(crate) fn leader_pid(&self) -> Option<i32> {
+        let leader = self.leader.filter(|_| !self.leader_reaped);
+        leader.map(|leader| leader.pid)
     }
 
     /// The helper sent the leader its `SIGKILL`.

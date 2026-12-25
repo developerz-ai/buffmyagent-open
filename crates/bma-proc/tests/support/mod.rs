@@ -30,7 +30,8 @@ pub fn spawner() -> Spawner {
     Spawner::new(trampoline()).with_ladder(Ladder {
         interrupt: Duration::from_millis(300),
         terminate: Duration::from_millis(300),
-        kill: Duration::from_secs(3),
+        kill: Duration::from_secs(1),
+        last: Duration::from_secs(2),
     })
 }
 

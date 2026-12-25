@@ -57,7 +57,8 @@ async fn a_child_that_honours_interrupt_stops_at_the_first_step() {
         .with_ladder(Ladder {
             interrupt: Duration::from_secs(20),
             terminate: Duration::from_secs(20),
-            kill: Duration::from_secs(5),
+            kill: Duration::from_secs(2),
+            last: Duration::from_secs(3),
         })
         .spawn("polite", sh(dir.path(), "w", "echo ready; exec sleep 600"))
         .unwrap();

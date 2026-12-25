@@ -1,19 +1,27 @@
-//! What a trampoline starts while its run is being ended.
+//! What a trampoline starts while its run is being ended, by each way a run ends.
 
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 
 use super::*;
 use crate::group::Member;
+use crate::stop::{Ladder, StopMode};
 
-/// Leads a session of its own and starts one program, as a trampoline does.
-fn trampoline(script: &str) -> (Child, i32, Mutex<Tracker>) {
+/// Starts twenty programs, and another one whenever one ends. Whoever ends the run meets a start that
+/// is under way, and causes the next one with each program it kills.
+const NEVER_DONE: &str = "for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
+                          sleep 600 & done; while :; do wait -n; sleep 600 & done";
+
+/// Leads a session of its own and starts programs, as a trampoline does.
+fn trampoline(script: &str) -> (Child, i32, Arc<Mutex<Tracker>>) {
     let mut command = Command::new("setsid");
-    command.args(["sh", "-c", script]).stdin(Stdio::null());
+    command.args(["bash", "-c", script]);
+    command.stdin(Stdio::null()).stderr(Stdio::null());
     let leader = command.spawn().unwrap();
     let pid = i32::try_from(leader.id()).unwrap();
     let start = crate::procfs::stat(pid).unwrap().start;
     let tracker = Tracker::new(pid, start, Some(Member { pid, start }), &[]);
-    (leader, pid, Mutex::new(tracker))
+    (leader, pid, Arc::new(Mutex::new(tracker)))
 }
 
 /// Who beside `leader`, which may still be dying, lives in its session: pid and name. Ended here, so
@@ -32,20 +40,57 @@ fn left(leader: i32) -> Vec<(i32, Option<String>)> {
     left
 }
 
-/// The program starts sooner or later than the look for it. Each round is ended a little later.
-#[test]
-fn no_program_is_left_whenever_its_trampoline_starts_it() {
-    for round in 0..120 {
-        let (mut leader, pid, tracker) = trampoline("sleep 600 & wait");
-        std::thread::sleep(Duration::from_micros(100) * round);
-        end(pid, &tracker);
+/// Ends a run with `ends`, each round a little later. Nothing may be left.
+fn nothing_left(ends: impl Fn(i32, &Arc<Mutex<Tracker>>)) {
+    for round in 0..ROUNDS {
+        let (mut leader, pid, tracker) = trampoline(NEVER_DONE);
+        std::thread::sleep(STEP * round);
+        ends(pid, &tracker);
         let left = left(pid);
-        leader.wait().unwrap();
+        // `Abort` has reaped it already.
+        let _ = leader.wait();
         assert!(
             left.is_empty(),
             "round {round}: {left:?} runs with no handle"
         );
     }
+}
+
+/// Together about as long as the stand-in needs until all its programs run.
+const ROUNDS: u32 = 8;
+const STEP: Duration = Duration::from_micros(1500);
+
+#[test]
+fn a_dropped_run_leaves_no_program() {
+    nothing_left(|_, tracker| drop_run(tracker, None));
+}
+
+#[test]
+fn a_start_that_fails_leaves_no_program() {
+    nothing_left(|pid, tracker| {
+        drop(Abort {
+            pid,
+            tracker: Some(Arc::clone(tracker)),
+        });
+    });
+}
+
+#[test]
+fn a_stop_that_waits_for_nothing_leaves_no_program() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let ladder = Ladder {
+        interrupt: Duration::ZERO,
+        terminate: Duration::ZERO,
+        kill: Duration::ZERO,
+        last: GONE_WITHIN,
+    };
+    nothing_left(|_, tracker| {
+        let stopped = runtime.block_on(crate::stop::stop(tracker, ladder, StopMode::Kill));
+        assert_eq!(stopped.survivors, 0, "{stopped:?}");
+    });
 }
 
 #[test]
@@ -58,7 +103,7 @@ fn a_stopped_trampoline_starts_nothing_and_a_running_one_may() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(starts_nothing(pid));
-    end(pid, &tracker);
+    end(&tracker, GONE_WITHIN);
     leader.wait().unwrap();
     assert!(left(pid).is_empty());
 }
