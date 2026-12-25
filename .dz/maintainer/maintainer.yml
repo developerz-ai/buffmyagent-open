@@ -25,6 +25,13 @@ pr:
       - '.github/**'
       - '.githooks/**'
       - '.dz/**'
+      # These steer agents, or say where a weakness is reported.
+      - CLAUDE.md
+      - '**/CLAUDE.md'
+      - AGENTS.md
+      - '**/AGENTS.md'
+      - '.claude/**'
+      - SECURITY.md
       - .mise.toml
       - deny.toml
       - rust-toolchain.toml
