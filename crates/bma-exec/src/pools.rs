@@ -7,7 +7,7 @@
 //! |---|---|---|---|---|---|
 //! | HTTP | org, connection, secret version, proxy or none, pin | 8 | 5 s | 60 s | 10 min |
 //! | SQL | org, connection, role, secret version (and dialect, read only, place, pin) | 4 | 5 s | 5 min | 30 min |
-//! | MCP session | org, project, connection, secret version | 2 | 5 s | 10 min | 60 min |
+//! | MCP session | org, project, connection, secret version, proxy or none, server and plain values | 2 | 5 s | 10 min | 60 min |
 //!
 //! Every number is [`PoolsConfig`], with these defaults.
 

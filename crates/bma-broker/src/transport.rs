@@ -137,6 +137,10 @@ pub async fn drive<T: Transport>(
         call.scope.check(&method, &url)?;
         // Inject from the secret itself, on every hop, after the binding admitted this URL.
         let mut headers = caller_headers.clone();
+        if url.authority() != call.url.authority() {
+            // A session is known to the server that named it, not to the one it redirects to.
+            headers.remove(SESSION_HEADER);
+        }
         transport.defaults(&mut headers);
         let mut outgoing = Outgoing {
             method: &method,
