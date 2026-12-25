@@ -266,3 +266,30 @@ async fn the_answers_are_what_this_executor_says_to_the_applications_requests() 
         .collect();
     assert!(changed.is_empty(), "{}", changed.join("\n"));
 }
+
+/// A form is filled in by its own rules, never sent as one token, which would look up the same
+/// name: one more rule, for a field the request does not give, and the request is refused.
+#[tokio::test]
+async fn a_form_goes_out_by_its_own_rules() {
+    let text = fs::read(path("exec-requests.json")).unwrap();
+    let file: Value = serde_json::from_slice(&text).unwrap();
+    let now = file["now"].as_u64().unwrap();
+    let requests = file["requests"].as_array().unwrap().iter();
+    let forms: Vec<&Value> = requests
+        .filter(|entry| entry.get("form").is_some())
+        .collect();
+    assert!(!forms.is_empty());
+    for entry in forms {
+        let mut entry = entry.clone();
+        let form = &mut entry["form"];
+        form["fields"].as_array_mut().unwrap().push(json!({
+            "name": "workspace", "label": "Workspace", "type": "text",
+        }));
+        form["rules"].as_array_mut().unwrap().push(json!({
+            "kind": "header", "name": "x-workspace", "template": "{{workspace}}",
+        }));
+        let answer = answer(&entry, now).await;
+        let refused = json!(Code::SecretFormatUnsupported);
+        assert_eq!(answer["refused"], refused, "{answer}");
+    }
+}
