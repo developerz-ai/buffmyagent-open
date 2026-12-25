@@ -92,6 +92,8 @@ pub const NODE: &str = "#!/bin/sh\nexec /bin/sh \"$@\"\n";
 pub const NPM: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> '@LOG@'
 printf 'userconfig=%s globalconfig=%s\n' "$npm_config_userconfig" "$npm_config_globalconfig" >> '@LOG@.env'
+# As the real one: a settings file is never both.
+[ "$npm_config_userconfig" != "$npm_config_globalconfig" ] || { echo double-loading config >&2; exit 1; }
 case "$1" in
   pack) cp '@FIX@/pkg.tgz' "$4/example-server-1.0.0.tgz"; echo '[]' ;;
   install)
