@@ -181,11 +181,14 @@ pub async fn install(
 /// private `home` and, unless `scripts`, `npm_config_ignore_scripts` too.
 fn npm_env(ctx: &Ctx<'_>, home: &Path, scripts: bool) -> Result<bma_proc::ChildEnv, Refusal> {
     crate::command::private_dir(home)?;
-    let npmrc = home.join("npmrc");
-    std::fs::write(&npmrc, b"").map_err(|_| Code::HelperPathRefused)?;
+    // Two files: npm refuses one that is named as both.
+    let [user, global] = ["npmrc", "npmrc-global"].map(|name| home.join(name));
+    for npmrc in [&user, &global] {
+        std::fs::write(npmrc, b"").map_err(|_| Code::HelperPathRefused)?;
+    }
     let mut env = base(ctx.config, home)?
-        .listed("npm_config_userconfig", &npmrc)?
-        .listed("npm_config_globalconfig", &npmrc)?
+        .listed("npm_config_userconfig", &user)?
+        .listed("npm_config_globalconfig", &global)?
         // A git dependency fails: there is no git here.
         .listed("npm_config_git", home.join("no-git-here"))?;
     if !scripts {
