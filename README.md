@@ -80,7 +80,7 @@ bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 | `crates/bma-proc` | Process supervision, run trees and workspaces |
 | `crates/bma-paths` | Path containment: the only writer under `.claude` |
 | `crates/bma-control` | Kill switch, local logs, doctor and report |
-| `crates/bma-sandbox` | A stub: the sandbox for each operating system |
+| `crates/bma-sandbox` | Not switched on yet: rules that keep the person's keys and sessions away from a program the helper starts. Linux so far |
 | `crates/bma-update` | A stub: the signed update client |
 
 ### Shared, binaries and proof

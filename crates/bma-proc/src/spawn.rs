@@ -54,7 +54,7 @@ pub struct CommandSpec {
     pub cwd: WorkDir,
     /// Its standard input.
     pub stdin: Stdin,
-    /// Its sandbox (`105/12`).
+    /// What it may reach (`105/12`).
     pub sandbox: Sandbox,
     /// The person's proxy for runs, if any.
     pub proxy: Option<ProxySetting>,
@@ -113,6 +113,7 @@ impl Spawner {
     /// - [`Code::HostProxyRefused`]: the proxy needs a login. Nothing is started.
     /// - [`Code::HelperPathRefused`]: the working directory changed since its lookup, or the run
     ///   id is not a file name.
+    /// - [`Code::HelperSandboxUnavailable`]: its rules name a path that is no text.
     /// - [`Code::HelperUnsupported`]: the trampoline could not start, or this system has no
     ///   process groups yet (Windows).
     pub fn spawn(&self, run: &str, spec: CommandSpec) -> Result<Child, Code> {
@@ -124,16 +125,18 @@ impl Spawner {
             env.proxy(proxy)?;
         }
         spec.cwd.recheck()?;
+        let args = crate::trampoline::args(
+            spec.cwd.path(),
+            &spec.sandbox,
+            spec.program.path(),
+            &spec.args,
+        )
+        .map_err(|why| why.code())?;
         let mut command = std::process::Command::new(&self.trampoline);
         command
             .env_clear()
             .envs(env.pairs())
-            .args(crate::trampoline::args(
-                spec.cwd.path(),
-                spec.sandbox,
-                spec.program.path(),
-                &spec.args,
-            ))
+            .args(args)
             .stdin(match spec.stdin {
                 Stdin::Null => Stdio::null(),
                 Stdin::Piped => Stdio::piped(),

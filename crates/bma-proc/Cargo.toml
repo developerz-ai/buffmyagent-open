@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 bma-broker = { workspace = true }
 bma-capability = { workspace = true }
+bma-sandbox = { workspace = true }
 bma-shim = { workspace = true }
 bma-types = { workspace = true }
 bytes = { workspace = true }
