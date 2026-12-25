@@ -5,12 +5,12 @@
 // that keep `unwrap` and `panic` out of library code do not apply.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub mod bundle;
 pub mod front;
 
-use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bma_tunnel::{
@@ -26,26 +26,6 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
-
-pub fn app_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/conformance/app")
-}
-
-/// `bun install --frozen-lockfile` once per test binary, so `cargo test` needs nothing first.
-fn installed() {
-    static DONE: OnceLock<()> = OnceLock::new();
-    DONE.get_or_init(|| {
-        let status = std::process::Command::new("bun")
-            .args(["install", "--frozen-lockfile", "--silent"])
-            .current_dir(app_dir())
-            .status()
-            .expect("bun is required for the conformance tests: run bin/setup");
-        assert!(
-            status.success(),
-            "bun install failed in tests/conformance/app"
-        );
-    });
-}
 
 /// The running app's control routes. `Copy`, so a spawned task can call it.
 #[derive(Clone, Copy, Debug)]
@@ -65,23 +45,18 @@ impl std::ops::Deref for App {
     }
 }
 
-pub fn ensure_installed() {
-    installed();
-}
-
 impl App {
     /// Starts the app on a port the system gives it and waits for it to say which.
     pub async fn start(heartbeat_ms: u64) -> Self {
-        installed();
         let mut child = Command::new("bun")
-            .arg("server.ts")
-            .current_dir(app_dir())
+            .arg(bundle::file())
+            .current_dir(bundle::app_dir())
             .env("PORT", "0")
             .env("HEARTBEAT_MS", heartbeat_ms.to_string())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .expect("bun server.ts");
+            .expect("the bundled server.ts");
         let stdout = child.stdout.take().unwrap();
         let mut line = String::new();
         tokio::time::timeout(
