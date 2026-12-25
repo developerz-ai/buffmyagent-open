@@ -77,22 +77,54 @@ async fn uv_installs_with_required_hashes_narrowed_to_the_pin_and_no_builds() {
 #[tokio::test(flavor = "multi_thread")]
 async fn what_uv_resolves_to_is_a_wheel_and_never_the_source_archive() {
     for (wheel, source) in [("ab", "cd"), ("cd", "ab")] {
-        let (mut world, _, _, integrity) = uv_world_with(wheel, source);
+        let (mut world, log, _, integrity) = uv_world_with(wheel, source);
         let body = resolve_body("uvx", "example-server==1.0.0", None);
         let resolved = world.send("mcp.resolve", body).await.unwrap();
         assert_eq!(resolved["integrity"], integrity.as_str());
         assert_eq!(resolved["integrities"].as_array().unwrap().len(), 2);
+        // Without the flag one of them would run a package's code, for a person who only looks.
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let compiles: Vec<&str> = calls.lines().collect();
+        assert_eq!(compiles.len(), 2, "{calls}");
+        for call in compiles {
+            let words: Vec<&str> = call.split(' ').collect();
+            assert!(words.starts_with(&["pip", "compile"]), "{call}");
+            assert!(words.contains(&"--no-build"), "{call}");
+        }
     }
+}
+
+/// The one to pin comes from the second lock and has to stand in the first: that is the one whose
+/// digest the person approves.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wheel_the_lock_does_not_list_is_not_pinned() {
+    let (mut world, _, _, integrity) = uv_world();
+    let listed = integrity.strip_prefix("sha256:").unwrap();
+    let uv = world.fakebin.join("uv");
+    let script = std::fs::read_to_string(&uv).unwrap();
+    // The first one it writes is that of `pylock.toml`.
+    support::fake::script(&uv, &script.replacen(listed, &"ef".repeat(32), 1));
+    let body = resolve_body("uvx", "example-server==1.0.0", None);
+    let refused = world.send("mcp.resolve", body).await.unwrap_err();
+    assert_eq!(refused.code, Code::HelperUnsupported);
+    assert_eq!(refused.cause.as_deref(), Some("uv_wheel"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_package_without_a_wheel_for_this_machine_says_so() {
+    // As uv 0.14 says it: of one version, of a range, broken into lines, and of another system.
     let no_wheels = "Because example-server==1.0.0 has no usable wheels and you require it";
+    let of_a_range = "Because all versions of helper-lib have no usable wheels and you require it";
+    let broken = "Because helper-lib==2.0.0 has no usable\n         wheels and only";
     let other_system = "Because example-server==1.0.0 has no wheels with a matching platform tag";
+    let of_all = "Because all versions of helper-lib have no wheels with a matching Python ABI tag";
     let no_version = "Because there is no version of example-server==1.0.0";
     for (says, cause) in [
         (no_wheels, "no_wheel"),
+        (of_a_range, "no_wheel"),
+        (broken, "no_wheel"),
         (other_system, "no_wheel"),
+        (of_all, "no_wheel"),
         (no_version, "uv_compile"),
     ] {
         let (mut world, _, _, _) = uv_world();

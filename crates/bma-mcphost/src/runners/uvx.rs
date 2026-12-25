@@ -38,7 +38,12 @@ const LOCK_MAX: u64 = 16 * 1024 * 1024;
 pub const NO_WHEEL: &str = "no_wheel";
 
 /// How `uv` says that. It chooses the cause and nothing else: in other words it is a failed compile.
-const SAYS_NO_WHEEL: &[&str] = &["has no usable wheels", "has no wheels with a matching"];
+const SAYS_NO_WHEEL: &[&str] = &[
+    "has no usable wheels",
+    "have no usable wheels",
+    "has no wheels with a matching",
+    "have no wheels with a matching",
+];
 
 /// Has `uv` write what `name==version` needs into `file`, with these flags beside the usual ones.
 async fn compile_to(
@@ -73,6 +78,8 @@ async fn compile_to(
     .await?;
     if !ran.ok() {
         let said = String::from_utf8_lossy(&ran.stderr);
+        // It breaks its lines where they get long.
+        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
         let no_wheel = SAYS_NO_WHEEL.iter().any(|words| said.contains(words));
         return Err(failed(if no_wheel { NO_WHEEL } else { "uv_compile" }));
     }
