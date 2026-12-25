@@ -10,7 +10,7 @@
 //! | [`hello`] | `hello` and `status` frames, `hello.result` |
 //! | [`rest`], [`tokens`], [`net`] | The control plane's REST routes, the `bmh_` token, roots and links |
 //! | [`sealed`], [`runs`] | Messages sealed to this helper; a run's token, held for its shim session only |
-//! | [`ipc`], [`daemon`], [`harden`] | The local socket, the process, core dumps and the panic hook |
+//! | [`ipc`], [`daemon`], [`harden`] | The local socket, the process, and core dumps |
 //! | [`control`] | The socket's `stop-all` and `resume`: the kill switch and the resume at the machine |
 //!
 //! The daemon binds no TCP or UDP listener: its only listener is the Unix socket of [`ipc`].

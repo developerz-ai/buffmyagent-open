@@ -42,7 +42,8 @@ pub enum State {
 pub enum Refusal {
     /// `MAX_IN_FLIGHT` requests are already running.
     Busy,
-    /// The handler panicked.
+    /// The handler panicked, in a program that lets it: the helper installs
+    /// `bma_types::contain`, whose hook ends the process first.
     Failed,
     /// The handler's answer is larger than a frame.
     TooLarge,

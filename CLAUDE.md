@@ -109,6 +109,7 @@ These hold in every crate. A change that breaks one is refused in review, whatev
 - Rust edition 2024. The toolchain is pinned in `rust-toolchain.toml` and bumped on purpose, in its own pull request.
 - No file under `crates/` is longer than 300 lines. Split by topic before it gets there.
 - `unwrap`, `expect`, `panic!`, `println!` and `dbg!` are denied outside tests. Return an error.
+- A panic ends the process, but for the places marked with `bma_types::contain::contained`: work on bytes somebody else wrote, with no lock and no shared state. `tests/panic_policy.rs` lists them.
 - Errors are `thiserror` enums. Async is tokio, with named features only. The HTTP server is axum.
 - A test comes first and fails first. A rule is proven on a planted case before it is run on the real tree.
 - Actions in workflows are pinned by full commit id.

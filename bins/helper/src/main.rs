@@ -22,6 +22,7 @@
 use std::path::PathBuf;
 
 use bma_cli::Env;
+use bma_types::contain;
 use tracing::Level;
 
 const DEFAULT_ORIGIN: &str = "https://buffmyagent.com";
@@ -185,7 +186,16 @@ fn options() -> Option<bma_daemon::Options> {
     })
 }
 
+/// A panic's line on stderr and in the local log (`105/14`): its place, never its message, which
+/// could quote what the helper was working on. No crash reporter: nothing is sent.
+fn report_panic(place: &str) {
+    eprintln!("buffmyagent: internal error at {place}");
+    tracing::error!(target: "bma.panic", at = %place, code = "panic", "internal error");
+}
+
 fn main() {
+    // First, for every way this program runs: daemon, shim, command, trampoline.
+    contain::install(report_panic);
     // A run's trampoline (`105/11`): a new session, then the program. It starts no runtime and
     // no logging, and reads nothing from the environment.
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();

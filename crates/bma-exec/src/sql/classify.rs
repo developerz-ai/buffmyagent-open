@@ -9,6 +9,8 @@
 use std::ops::ControlFlow;
 
 use bma_broker::Mode;
+use bma_types::Code;
+use bma_types::contain::{Alone, contained};
 use sqlparser::ast::{Expr, ObjectName, Query, Select, Statement, TableFactor, Visit, Visitor};
 use sqlparser::dialect::{Dialect as SqlDialect, MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
@@ -128,6 +130,26 @@ pub fn classify_for(dialect: Dialect, sql: &str, mode: Mode) -> Classified {
         calls_functions: walk.calls,
         statements: lexed.statements,
     }
+}
+
+/// A statement as an agent wrote it, to be read and nothing else.
+struct Written<'a> {
+    dialect: Dialect,
+    sql: &'a str,
+    mode: Mode,
+}
+
+impl Alone for Written<'_> {}
+
+/// [`classify_for`] for a call. The parser reads what somebody else wrote, so a panic in it ends
+/// this call and no other.
+///
+/// # Errors
+///
+/// [`Code::SqlUnparseable`] when the parser panicked: the statement does not run.
+pub fn classify_call(dialect: Dialect, sql: &str, mode: Mode) -> Result<Classified, Code> {
+    let written = Written { dialect, sql, mode };
+    contained(written, |w| classify_for(w.dialect, w.sql, w.mode)).map_err(|_| Code::SqlUnparseable)
 }
 
 /// The walk over one statement's tree.

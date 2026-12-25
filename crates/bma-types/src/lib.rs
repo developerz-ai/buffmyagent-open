@@ -4,8 +4,10 @@
 //! - [`Code`]: the one list of refusal codes. Every refusal maps to one.
 //! - [`OrgId`], [`ConnectionId`], [`ItemId`], [`RequestId`]: UUID identifiers.
 //! - [`ProjectRef`]: a project as it is written on the wire, `<org>/<project>`.
+//! - [`contain`]: what a panic ends.
 
 mod code;
+pub mod contain;
 mod id;
 mod project_ref;
 

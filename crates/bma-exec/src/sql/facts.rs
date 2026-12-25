@@ -10,7 +10,7 @@ use bma_canon::{CanonicalRequest, SqlParam};
 use bma_resolve::Resolved;
 use bma_types::Code;
 
-use super::classify::{Class, classify_for};
+use super::classify::{Class, classify_call};
 use super::credential::{self, Login};
 use super::target::{self, Place};
 use super::{Classified, params, rows};
@@ -66,7 +66,8 @@ fn admit_class(classified: &Classified, mode: Mode) -> Result<Class, Refusal> {
 /// statement could be a `DROP`: the gate sees it as destructive.
 pub(crate) fn gate_class(sql: &SqlRequest, class: Class, resolved: &Resolved) -> Class {
     let class = if resolved.signed_gates.is_some() {
-        Class::from_name(&classify_for(sql.dialect, &sql.sql, Mode::Write).class)
+        classify_call(sql.dialect, &sql.sql, Mode::Write)
+            .map_or(Class::Unknown, |facts| Class::from_name(&facts.class))
     } else {
         class
     };
@@ -85,7 +86,10 @@ pub(crate) async fn build(
     let sql = parse(request).map_err(fail)?;
     // The same function `POST /v1/classify/sql` answers with: the two never disagree.
     let mode = request.connection.scope.mode;
-    let class = admit_class(&classify_for(sql.dialect, &sql.sql, mode), mode).map_err(fail)?;
+    let class = classify_call(sql.dialect, &sql.sql, mode)
+        .map_err(Refusal::from)
+        .and_then(|facts| admit_class(&facts, mode))
+        .map_err(fail)?;
     let max_rows = rows::max_rows(sql.max_rows).map_err(fail)?;
     let params = params::canonical(&sql.params).map_err(fail)?;
     let started = Instant::now();

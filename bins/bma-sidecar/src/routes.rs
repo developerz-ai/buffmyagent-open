@@ -178,7 +178,13 @@ pub async fn classify_sql(State(state): State<Arc<AppState>>, body: Body) -> Res
     let started = Instant::now();
     match parse::<ClassifyBody>(&state, body).await {
         Ok(input) => {
-            let classified = sql::classify_for(input.dialect, &input.sql, input.mode);
+            let classified = match sql::classify_call(input.dialect, &input.sql, input.mode) {
+                Ok(classified) => classified,
+                Err(code) => {
+                    let error = ApiError::new(StatusCode::BAD_REQUEST, code, "statement");
+                    return counted(&state, "classify_sql", "sql", started, error);
+                }
+            };
             state
                 .metrics
                 .observe("classify_sql", "sql", OK, started.elapsed());
