@@ -37,6 +37,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # The code index agents ask (bin/ulsp): no job needs it, so none downloads it.
+  MISE_DISABLE_TOOLS: github:developerz-ai/universal-lsp
 
 jobs:
   check:

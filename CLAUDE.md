@@ -8,7 +8,15 @@ This file is the contract for anyone, person or agent, who changes this reposito
 
 ## Finding code: ulsp
 
-Ask the `ulsp` MCP server before a grep and read loop: `explore` for where something is and how it works, `relations` for who calls it. Before you change a symbol run `impact`, and fix the cause its callers share. Grep stays right for strings, comments and config.
+One call instead of a grep and read loop. `bin/ulsp` is a command, so it waits for no MCP server, and it asks the checkout it lies in: in a worktree, `<worktree>/bin/ulsp`.
+
+| Question | Ask |
+|---|---|
+| where is it, how does it work | `bin/ulsp explore "<question, or names>"` |
+| who calls it, what does it use | `bin/ulsp relations <name>` |
+| what breaks when I change it | `bin/ulsp impact <name>`, before the edit; then fix the cause its callers share |
+
+The `ulsp` MCP server answers the same, where a session has it. Grep stays right for strings, comments and config.
 
 ## Commands
 
