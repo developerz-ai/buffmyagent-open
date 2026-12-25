@@ -72,10 +72,11 @@ async fn a_failed_statement_leaves_nothing_in_the_log() {
     tracing::info!("the databases are set up");
     let hidden = [PASSWORD, IN_SQL, NAMED, PARAM].map(str::as_bytes);
     for place in places.into_iter().flatten() {
-        // Each server quotes the value it could not read in its error.
+        // Fails when it runs, not when it is prepared: only a statement that runs gets to the
+        // driver's own log. Each server quotes the value it could not read in its error.
         let unread = match place.dialect {
-            "postgres" => "SELECT CAST($1 AS int)",
-            _ => "SELECT UUID_TO_BIN(?)",
+            "postgres" => format!("SELECT CAST($1 AS int), '{IN_SQL}'"),
+            _ => format!("SELECT UUID_TO_BIN(?), '{IN_SQL}'"),
         };
         let quoted = format!("SELECT {NAMED} FROM (SELECT '{IN_SQL}' AS a) AS t");
         let two = format!("SELECT 1; SELECT '{IN_SQL}'");
@@ -85,7 +86,7 @@ async fn a_failed_statement_leaves_nothing_in_the_log() {
             (
                 &place.right,
                 "X_SQL_DIALECT",
-                unread,
+                &unread,
                 json!([{ "t": "text", "v": PARAM }]),
             ),
             (&place.right, "X_SQL_MULTI_STATEMENT", &two, json!([])),
