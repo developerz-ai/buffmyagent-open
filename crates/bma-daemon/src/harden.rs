@@ -4,7 +4,6 @@
 //! |---|---|---|
 //! | `RLIMIT_CORE` 0: no core file holds a key, a token or a value | unix | refuse to start |
 //! | `PR_SET_DUMPABLE` 0: no ptrace by the same user, no `/proc/<pid>/mem`, `environ` or `fd` | Linux | refuse to start |
-//! | A panic writes its location only, to stderr and one local log line: never its message, which could quote payload memory | everywhere | - |
 //! | Memory locking | everywhere | each secret's own pages, through `bma_broker::SecretBytes` only; nothing process-wide |
 //!
 //! No `unsafe`: the limit goes through `rustix`.
@@ -20,9 +19,8 @@ pub enum HardenError {
     Dumpable,
 }
 
-/// Turns core dumps off, makes the process not dumpable (unless `keep_dumpable`, which only a
-/// debug build's end-to-end tests set, to read the daemon's own `/proc` entries), and installs the
-/// panic hook.
+/// Turns core dumps off and makes the process not dumpable (unless `keep_dumpable`, which only a
+/// debug build's end-to-end tests set, to read the daemon's own `/proc` entries).
 ///
 /// # Errors
 ///
@@ -44,15 +42,6 @@ pub fn apply(keep_dumpable: bool) -> Result<(), HardenError> {
     }
     #[cfg(not(target_os = "linux"))]
     let _ = keep_dumpable;
-    std::panic::set_hook(Box::new(|info| {
-        let place = info
-            .location()
-            .map(|at| format!("{}:{}", at.file(), at.line()))
-            .unwrap_or_else(|| "an unknown place".to_owned());
-        eprintln!("buffmyagent: internal error at {place}");
-        // The local log's line (`105/14`): the place only. No crash reporter: nothing is sent.
-        tracing::error!(target: "bma.panic", at = %place, code = "panic", "internal error");
-    }));
     Ok(())
 }
 

@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 /// What the library adds to the binary's list.
-const LIBRARY_ONLY: [&str; 12] = [
+const LIBRARY_ONLY: [&str; 11] = [
     // Slice 17: hostile TLS peers.
     "rustls",
     "tokio-rustls",
@@ -16,7 +16,6 @@ const LIBRARY_ONLY: [&str; 12] = [
     "bma-keysvc",
     "bma-managed",
     "bma-sidecar",
-    "bma-types",
     "bma-vault",
     "hex",
     "http",

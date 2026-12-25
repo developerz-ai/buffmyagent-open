@@ -48,7 +48,7 @@ use bma_types::Code;
 use serde::Serialize;
 
 pub use calls::PURE_FUNCTIONS;
-pub use classify::{Class, EXPLAIN_PLAN_ONLY, MAX_OBJECTS, classify_for};
+pub use classify::{Class, EXPLAIN_PLAN_ONLY, MAX_OBJECTS, classify_call, classify_for};
 pub use guard::Tag as CancelTag;
 pub use params::{MAX_PARAMS, Param};
 pub use probe::WRITE_WARNING;

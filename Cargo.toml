@@ -186,7 +186,9 @@ serde_json = { opt-level = 2 }
 [profile.release]
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+# A panic can be caught, and still ends the process outside the few marked places: the hook of
+# `bma_types::contain` sees to it.
+panic = "unwind"
 strip = "symbols"
 overflow-checks = true
 

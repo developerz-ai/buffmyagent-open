@@ -19,6 +19,7 @@ use bma_keysvc::{KeyService, system_clock};
 use bma_sidecar::vault::sweep;
 use bma_sidecar::{AppState, Config, KeyServiceConfig, ProbeConfig, Tls};
 use bma_sidecar::{harden, probe, serve, tls, wiring};
+use bma_types::contain;
 use bma_vault::{OsRandom, Random};
 use tokio::net::TcpListener;
 
@@ -27,6 +28,8 @@ fn main() -> ExitCode {
         .fmt_fields(SafeFields)
         .with_writer(std::io::stderr)
         .try_init();
+    // Its place, never its message: that could quote an answer or a statement.
+    contain::install(|place| tracing::error!(at = %place, code = "panic", "internal error"));
     let mut vars: BTreeMap<String, String> = std::env::vars_os()
         .map(|(k, v)| {
             (

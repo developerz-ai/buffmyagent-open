@@ -3,8 +3,12 @@
 //! ahead of what it decodes to) and scrubbed.
 //! The native [`Body`](crate::Body) feeds it hyper's frames; the WebAssembly core feeds it the
 //! chunks of the browser's stream. One copy of the caps and the redactor for both.
+//!
+//! Both read what an upstream wrote, so each step runs [`contained`]: a panic in it ends this body
+//! as a broken encoding does, and no other call.
 
 use bma_types::Code;
+use bma_types::contain::{Alone, contained};
 use bytes::Bytes;
 
 use crate::decode::Decoder;
@@ -13,10 +17,25 @@ use crate::redact::Redactor;
 
 /// A body's decoder, meter and redactor. Push chunks in order, then [`Pipe::finish`].
 pub struct Pipe {
+    /// Moved into each step and back. Gone once a step panicked.
+    parts: Option<Parts>,
+    redactions: u64,
+}
+
+struct Parts {
     decoder: Decoder,
     redactor: Redactor,
     meter: Meter,
 }
+
+/// One step of one body: its parts, and the chunk it reads.
+struct Step<'a> {
+    parts: Parts,
+    chunk: Option<&'a [u8]>,
+}
+
+/// The parts are this body's own, and the chunk is only read.
+impl Alone for Step<'_> {}
 
 impl Pipe {
     /// A pipe that decodes with `decoder`, refuses past `max` decoded bytes, and scrubs with
@@ -24,13 +43,16 @@ impl Pipe {
     #[must_use]
     pub fn new(decoder: Decoder, redactor: Redactor, max: u64) -> Self {
         Self {
-            decoder,
-            redactor,
-            meter: Meter {
-                encoded: 0,
-                decoded: 0,
-                max,
-            },
+            parts: Some(Parts {
+                decoder,
+                redactor,
+                meter: Meter {
+                    encoded: 0,
+                    decoded: 0,
+                    max,
+                },
+            }),
+            redactions: 0,
         }
     }
 
@@ -42,6 +64,42 @@ impl Pipe {
     /// [`Code::HostResponseTooLarge`] past the cap or a ratio, [`Code::HostUnreachable`] for a
     /// broken encoding.
     pub fn push(&mut self, data: &[u8]) -> Result<Bytes, Code> {
+        self.step(Some(data))
+    }
+
+    /// The end of the stream: the decoder's last bytes and the redactor's held tail.
+    ///
+    /// # Errors
+    ///
+    /// As [`Pipe::push`].
+    pub fn finish(&mut self) -> Result<Bytes, Code> {
+        self.step(None)
+    }
+
+    /// Replacements the redactor made so far.
+    #[must_use]
+    pub fn redactions(&self) -> u64 {
+        self.redactions
+    }
+
+    fn step(&mut self, chunk: Option<&[u8]>) -> Result<Bytes, Code> {
+        let parts = self.parts.take().ok_or(Code::HostUnreachable)?;
+        let (parts, out) = contained(Step { parts, chunk }, |Step { mut parts, chunk }| {
+            let out = match chunk {
+                Some(data) => parts.push(data),
+                None => parts.finish(),
+            };
+            (parts, out)
+        })
+        .map_err(|_| Code::HostUnreachable)?;
+        self.redactions = parts.redactor.count();
+        self.parts = Some(parts);
+        out
+    }
+}
+
+impl Parts {
+    fn push(&mut self, data: &[u8]) -> Result<Bytes, Code> {
         self.meter.encoded += data.len() as u64;
         let mut decoded = Vec::new();
         let meter = &mut self.meter;
@@ -51,12 +109,7 @@ impl Pipe {
         Ok(self.redactor.push(&decoded))
     }
 
-    /// The end of the stream: the decoder's last bytes and the redactor's held tail.
-    ///
-    /// # Errors
-    ///
-    /// As [`Pipe::push`].
-    pub fn finish(&mut self) -> Result<Bytes, Code> {
+    fn finish(&mut self) -> Result<Bytes, Code> {
         let mut decoded = Vec::new();
         // An empty body (a `HEAD`, a 204 or 304 with the GET's headers) has no stream to finish,
         // whatever its `content-encoding` says.
@@ -68,12 +121,6 @@ impl Pipe {
         let mut out = self.redactor.push(&decoded).to_vec();
         out.extend_from_slice(&self.redactor.finish());
         Ok(Bytes::from(out))
-    }
-
-    /// Replacements the redactor made so far.
-    #[must_use]
-    pub fn redactions(&self) -> u64 {
-        self.redactor.count()
     }
 }
 

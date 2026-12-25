@@ -193,6 +193,8 @@ impl Session {
         let cancel = Cancel::new(cancelled.clone());
         tokio::spawn(async move {
             let request = frame.clone();
+            // Not in the helper: a handler takes locks, so there a panic ends the process
+            // (`bma_types::contain`). This answers in a host that has no such hook.
             let work = async { handlers.on_request(frame, cancel).await };
             let body = match AssertUnwindSafe(work).catch_unwind().await {
                 Ok(body) => body,
