@@ -1,5 +1,6 @@
 //! [`Pipe`]: what every response body goes through, whichever transport carried it: decoded,
-//! capped (the decoded size, and a decoded size over 100 times the encoded one) and scrubbed.
+//! capped (the decoded size, a decoded size over 100 times the encoded one, and input that runs
+//! ahead of what it decodes to) and scrubbed.
 //! The native [`Body`](crate::Body) feeds it hyper's frames; the WebAssembly core feeds it the
 //! chunks of the browser's stream. One copy of the caps and the redactor for both.
 
@@ -7,7 +8,7 @@ use bma_types::Code;
 use bytes::Bytes;
 
 use crate::decode::Decoder;
-use crate::limits::{DECODE_RATIO, RATIO_FLOOR};
+use crate::limits::{DECODE_RATIO, ENCODED_RATIO, RATIO_FLOOR};
 use crate::redact::Redactor;
 
 /// A body's decoder, meter and redactor. Push chunks in order, then [`Pipe::finish`].
@@ -38,14 +39,15 @@ impl Pipe {
     ///
     /// # Errors
     ///
-    /// [`Code::HostResponseTooLarge`] past the cap or the ratio, [`Code::HostUnreachable`] for
-    /// a broken encoding.
+    /// [`Code::HostResponseTooLarge`] past the cap or a ratio, [`Code::HostUnreachable`] for a
+    /// broken encoding.
     pub fn push(&mut self, data: &[u8]) -> Result<Bytes, Code> {
         self.meter.encoded += data.len() as u64;
         let mut decoded = Vec::new();
         let meter = &mut self.meter;
         self.decoder
             .push(data, &mut |bytes| meter.take(bytes, &mut decoded))?;
+        self.meter.check_encoded()?;
         Ok(self.redactor.push(&decoded))
     }
 
@@ -92,6 +94,14 @@ impl Meter {
             return Err(Code::HostResponseTooLarge);
         }
         out.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Refuses input that runs ahead of what it decodes to, such as a row of empty blocks.
+    fn check_encoded(&self) -> Result<(), Code> {
+        if self.encoded > RATIO_FLOOR + self.decoded.saturating_mul(ENCODED_RATIO) {
+            return Err(Code::HostResponseTooLarge);
+        }
         Ok(())
     }
 }

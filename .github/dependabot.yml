@@ -5,7 +5,8 @@
 # image from an ARG) and tests/conformance/app, whose Ultimate packages are moved by hand.
 #
 # Monthly, and grouped so a quiet month is one pull request per ecosystem. A group holds minor and
-# patch updates only. A major update is a breaking change, and it arrives on its own.
+# patch updates only. A major update is a breaking change, and it arrives on its own, or with the
+# crate it has to match (`brotli`).
 #
 # The 14-day cooldown lets a compromised release be caught before it reaches this repository.
 # Security updates are not delayed by it.
@@ -38,6 +39,9 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     groups:
+      # `brotli` packs in tests what `brotli-decompressor` reads, and its majors need that crate's.
+      brotli:
+        patterns: ["brotli", "brotli-decompressor"]
       cargo:
         patterns: ["*"]
         update-types: [minor, patch]

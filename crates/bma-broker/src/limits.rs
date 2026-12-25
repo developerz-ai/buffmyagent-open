@@ -27,6 +27,9 @@ pub const REPLAYABLE_BODY_BYTES: u64 = MIB;
 pub const DECODE_RATIO: u64 = 100;
 /// Below this many decoded bytes the ratio is not checked: small bodies compress well.
 pub const RATIO_FLOOR: u64 = MIB;
+/// Past [`RATIO_FLOOR`] encoded bytes a body may be at most this many times what it decodes to.
+/// Encoding makes a body smaller, or larger by a few bytes for each piece it was flushed in.
+pub const ENCODED_RATIO: u64 = 2;
 
 /// The limits as a request states them. A missing value takes the default.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
