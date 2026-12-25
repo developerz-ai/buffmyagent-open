@@ -661,63 +661,87 @@
     },
     {
       "actor": "user:0192f0c0-4444-7000-8000-000000000001",
-      "cause": "one host and one port",
-      "name": "sql.postgres.cloud.direct",
-      "refused": "X_SECRET_BINDING_MISMATCH"
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "sql.query.cloud.direct"
     },
     {
       "actor": "user:0192f0c0-4444-7000-8000-000000000001",
-      "cause": "one host and one port",
-      "name": "sql.mysql.cloud.direct",
-      "refused": "X_SECRET_BINDING_MISMATCH"
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "sql.execute.cloud.direct"
     },
     {
       "actor": "user:0192f0c0-4444-7000-8000-000000000001",
-      "cause": "one host and one port",
-      "name": "sql.test.cloud.direct",
-      "refused": "X_SECRET_BINDING_MISMATCH"
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "sql.delete.cloud.direct"
     },
     {
       "actor": "user:0192f0c0-4444-7000-8000-000000000001",
-      "cause": "one host and one port",
-      "name": "sql.read-only.cloud",
-      "refused": "X_SECRET_BINDING_MISMATCH"
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "sql.test.cloud.direct"
     },
     {
       "actor": "user:0192f0c0-4444-7000-8000-000000000001",
-      "cause": "sql needs a secret",
-      "name": "sql.no-secret.cloud",
-      "refused": "X_SECRET_NOT_FOUND"
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "sql.read-only.cloud"
     },
     {
       "actor": "user:0192f0c0-4444-7000-8000-000000000001",
-      "cause": "one host and one port",
-      "name": "sql.postgres.helper.direct",
-      "refused": "X_SECRET_BINDING_MISMATCH"
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "sql.mysql.cloud"
     },
     {
       "actor": "user:0192f0c0-4444-7000-8000-000000000001",
-      "cause": "one host and one port",
-      "name": "sql.mysql.helper.direct",
-      "refused": "X_SECRET_BINDING_MISMATCH"
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "sql.query.helper.direct"
     },
     {
       "actor": "user:0192f0c0-4444-7000-8000-000000000001",
-      "cause": "one host and one port",
-      "name": "sql.test.helper.direct",
-      "refused": "X_SECRET_BINDING_MISMATCH"
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "sql.execute.helper.direct"
     },
     {
       "actor": "user:0192f0c0-4444-7000-8000-000000000001",
-      "cause": "one host and one port",
-      "name": "sql.read-only.helper",
-      "refused": "X_SECRET_BINDING_MISMATCH"
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "sql.delete.helper.direct"
     },
     {
       "actor": "user:0192f0c0-4444-7000-8000-000000000001",
-      "cause": "sql needs a secret",
-      "name": "sql.no-secret.helper",
-      "refused": "X_SECRET_NOT_FOUND"
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "sql.test.helper.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "sql.read-only.helper"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "sql.mysql.helper"
     },
     {
       "actor": "user:0192f0c0-4444-7000-8000-000000000001",
@@ -790,6 +814,6 @@
       "name": "vault.test.cloud"
     }
   ],
-  "requests_sha256": "eb4ad9f9a7279eab3d6adf82686994e17b4fa269b3d20f7c1416adb039c2b884",
+  "requests_sha256": "34e707267b71bc94fc319cc8ca149f443a78b339cd656d4dc4da33a8a455ed2f",
   "schema": 1
 }

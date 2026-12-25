@@ -1,7 +1,8 @@
 //! A database login goes only to the server it was sealed for: with a row that names another one,
 //! no socket is opened there. Two real listeners on loopback play the servers, on the helper's
 //! profile, and speak just enough of Postgres to be handed the password in cleartext, so the one
-//! the login is sealed for shows what the other would have been given.
+//! the login is sealed for shows what the other would have been given. And a row that lacks its
+//! login or its port reaches neither: nothing is assumed in their place.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -10,7 +11,7 @@ mod sql_support;
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
-use sql_support::{Login, PASSWORD, assert_no_password, code, helper, request, run};
+use sql_support::{Login, PASSWORD, assert_no_password, code, helper, probe, request, run};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -38,6 +39,16 @@ impl Server {
             }
         });
         Self { port, got }
+    }
+
+    /// The login sealed for this server.
+    fn login(&self) -> Login<'static> {
+        Login {
+            host: "127.0.0.1",
+            port: self.port,
+            database: "app",
+            user: "app",
+        }
     }
 
     fn connections(&self) -> usize {
@@ -74,12 +85,7 @@ async fn asked(mut tcp: TcpStream) -> std::io::Result<Vec<u8>> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_login_is_sent_to_no_server_but_the_one_it_is_sealed_for() {
     let (ours, other) = (Server::start().await, Server::start().await);
-    let login = Login {
-        host: "127.0.0.1",
-        port: ours.port,
-        database: "app",
-        user: "app",
-    };
+    let login = ours.login();
     let sealed = request("postgres", "read", &login, "SELECT 1", json!([]), json!({}));
     let executor = helper();
     let (mismatch, unbound) = ("X_SECRET_BINDING_MISMATCH", "X_HOST_NOT_BOUND");
@@ -114,4 +120,38 @@ async fn a_login_is_sent_to_no_server_but_the_one_it_is_sealed_for() {
     assert_no_password(&result);
     assert!(ours.was_given_the_password(), "{result:?}");
     assert_eq!(other.connections(), 0);
+}
+
+/// The sealed port is known and Postgres has a usual one: neither stands in for a row's own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_row_without_its_login_or_its_port_opens_no_connection() {
+    let server = Server::start().await;
+    let login = server.login();
+    let row = || request("postgres", "read", &login, "SELECT 1", json!([]), json!({}));
+    let mut no_login = row();
+    no_login["connection"]["secret"] = json!(null);
+    no_login["items"] = json!([]);
+    let mut empty_ports = row();
+    empty_ports["connection"]["ports"] = json!([]);
+    let mut no_ports = row();
+    no_ports["connection"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ports");
+    let executor = helper();
+    for (row, mut call, refused) in [
+        ("no login", no_login, "X_SECRET_NOT_FOUND"),
+        ("empty ports", empty_ports, "X_SECRET_BINDING_MISMATCH"),
+        ("no ports", no_ports, "X_SECRET_BINDING_MISMATCH"),
+    ] {
+        let result = run(&executor, &call).await;
+        assert_eq!(server.connections(), 0, "{row}: {result:?}");
+        assert_no_password(&result);
+        assert_eq!(code(&result), Some(refused), "{row}: {result:?}");
+        // The connection test takes the dialect alone, and has a check of its own for the login.
+        call["request"] = json!({ "dialect": "postgres" });
+        let tested = probe(&call).await.map_err(|refusal| refusal.code.as_str());
+        assert_eq!(server.connections(), 0, "{row}: {tested:?}");
+        assert_eq!(tested.err(), Some(refused), "{row}");
+    }
 }
