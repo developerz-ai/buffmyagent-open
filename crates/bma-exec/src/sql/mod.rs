@@ -13,6 +13,7 @@
 //! proxy (`X_HELPER_UNSUPPORTED`, cause `sql via proxy`) and never sends it direct. See
 //! `docs/sql-roles.md`, "Known limits and follow-ups".
 
+mod apart;
 mod calls;
 mod classify;
 mod collect;

@@ -30,8 +30,9 @@ use super::target::{Session, Tls};
 use crate::result::SqlColumn;
 
 /// The session's `sql_mode`: MySQL 8's default, without `PIPES_AS_CONCAT`,
-/// `NO_BACKSLASH_ESCAPES`, `ANSI_QUOTES` or `ANSI`.
-const SQL_MODE: &str = "SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,\
+/// `NO_BACKSLASH_ESCAPES`, `ANSI_QUOTES` or `ANSI`, nor `IGNORE_SPACE`, which the driver turns on
+/// and [`super::apart`] counts on being off.
+pub(super) const SQL_MODE: &str = "SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,\
     NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'";
 
 /// The server's `max_execution_time` is this much later than the client's timer.
@@ -88,7 +89,7 @@ pub async fn connect(
 /// its id. Never reused: `sqlx` cannot send `COM_RESET_CONNECTION`, and a reset that cannot run
 /// is a failed reset, so the pool closes the session after its call.
 pub struct MySession {
-    conn: MySqlConnection,
+    pub(super) conn: MySqlConnection,
     options: MySqlConnectOptions,
     id: u64,
 }
@@ -173,11 +174,13 @@ async fn transaction(
         // the classifier saw it go on. The mode is pinned, the server's default otherwise.
         SQL_MODE,
         // A read session refuses DDL too: `START TRANSACTION READ ONLY` alone does not, since
-        // MySQL commits the transaction before a DDL statement and runs it outside.
+        // MySQL commits the transaction before a DDL statement and runs it outside. Said in SQL:
+        // the variable behind it is `tx_read_only` on MariaDB 10.11 and `transaction_read_only` on
+        // MySQL 8. A server that refuses one of these runs nothing of the call.
         if session.read_only {
-            "SET SESSION transaction_read_only = ON"
+            "SET SESSION TRANSACTION READ ONLY"
         } else {
-            "SET SESSION transaction_read_only = OFF"
+            "SET SESSION TRANSACTION READ WRITE"
         },
         if session.read_only {
             "START TRANSACTION READ ONLY"
