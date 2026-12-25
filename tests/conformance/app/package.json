@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@ultimat3/core": "33.2.0",
-    "@ultimat3/realtime": "33.2.0"
+    "@ultimat3/core": "33.3.0",
+    "@ultimat3/realtime": "33.3.0"
   }
 }
