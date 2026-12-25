@@ -26,7 +26,7 @@ printf '%s\n' "$@" >> "$D/calls"
 [ -f "$HOME/.config/bws/config" ] && /bin/cat "$HOME/.config/bws/config" > "$D/config"
 eval "last=\${$#}"
 f="$D/$2-$last.json"
-if [ -f "$f" ]; then /bin/cat "$f"; else echo 'Error: [404 Not Found] Resource not found.' >&2; exit 1; fi"#;
+if [ -f "$f" ]; then /bin/cat "$f"; else printf 'Error: \n   0: Received error message from server: [404 Not Found] {"object":"error","message":"Resource not found."}\n' >&2; exit 1; fi"#;
 
 fn listed(id: &str, key: &str) -> String {
     format!(
