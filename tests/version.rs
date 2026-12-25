@@ -49,7 +49,8 @@ fn repeated(manifest: &str) -> Vec<&str> {
 /// Whether a workflow that a release tag starts has its tag checked.
 fn checks_its_tag(workflow: &str) -> bool {
     workflow.lines().any(|line| {
-        line.trim_start().trim_start_matches("run: ") == "bin/release-version \"$REF_NAME\""
+        let step = line.trim_start().trim_start_matches("- ");
+        step.trim_start_matches("run: ") == "bin/release-version \"$REF_NAME\""
     })
 }
 
@@ -152,8 +153,8 @@ fn a_tag_that_names_another_version_is_refused() {
     let (code, version) = run("");
     let version = version.trim_end();
     assert_eq!(code, Some(0));
-    // What a helper says it is.
-    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    let named = format!("version = \"{version}\"");
+    assert!(table(&read("Cargo.toml"), "workspace.package").contains(&named.as_str()));
 
     for right in [format!("v{version}"), format!("sidecar-v{version}")] {
         assert_eq!(run(&right).0, Some(0), "{right}");
