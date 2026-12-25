@@ -1,0 +1,23 @@
+name: release-tag
+
+# A `vX.Y.Z` tag names the version every crate is built with, which a helper tells the app. One
+# that names another fails here. Nothing is built or published: there is no helper to download yet.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          REF_NAME: ${{ github.ref_name }}
+        run: bin/release-version "$REF_NAME"

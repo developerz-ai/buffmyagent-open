@@ -5,6 +5,9 @@ members = ["crates/*", "bins/*"]
 resolver = "3"
 
 [workspace.package]
+# The one version of this repository: every crate takes it, a helper tells it to the app, and a
+# release tag names it (bin/release-version).
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -19,31 +22,31 @@ publish = false
 # system, no system store. `rustls-platform-verifier`, `rustls-native-certs`, `native-tls`,
 # `openssl` and `reqwest` are refused by deny.toml and by tests/workspace_policy.rs.
 [workspace.dependencies]
-bma-types = { path = "crates/bma-types", version = "0.1.0" }
-bma-proto = { path = "crates/bma-proto", version = "0.1.0" }
-bma-tunnel = { path = "crates/bma-tunnel", version = "0.1.0" }
-bma-broker = { path = "crates/bma-broker", version = "0.1.0" }
-bma-shim = { path = "crates/bma-shim", version = "0.1.0" }
-bma-cli = { path = "crates/bma-cli", version = "0.1.0" }
-bma-canon = { path = "crates/bma-canon", version = "0.1.0" }
-bma-vault = { path = "crates/bma-vault", version = "0.1.0" }
-bma-resolve = { path = "crates/bma-resolve", version = "0.1.0" }
-bma-exec = { path = "crates/bma-exec", version = "0.1.0" }
-bma-approval = { path = "crates/bma-approval", version = "0.1.0" }
-bma-pairing = { path = "crates/bma-pairing", version = "0.1.0" }
+bma-types = { path = "crates/bma-types" }
+bma-proto = { path = "crates/bma-proto" }
+bma-tunnel = { path = "crates/bma-tunnel" }
+bma-broker = { path = "crates/bma-broker" }
+bma-shim = { path = "crates/bma-shim" }
+bma-cli = { path = "crates/bma-cli" }
+bma-canon = { path = "crates/bma-canon" }
+bma-vault = { path = "crates/bma-vault" }
+bma-resolve = { path = "crates/bma-resolve" }
+bma-exec = { path = "crates/bma-exec" }
+bma-approval = { path = "crates/bma-approval" }
+bma-pairing = { path = "crates/bma-pairing" }
 # The helper (105/06): the capability registry, the daemon, and one crate per capability. Each
 # lands as a stub that answers X_HELPER_UNSUPPORTED and is filled by its own slice.
-bma-capability = { path = "crates/bma-capability", version = "0.1.0" }
-bma-daemon = { path = "crates/bma-daemon", version = "0.1.0" }
-bma-dbbridge = { path = "crates/bma-dbbridge", version = "0.1.0" }
-bma-mcphost = { path = "crates/bma-mcphost", version = "0.1.0" }
-bma-handles = { path = "crates/bma-handles", version = "0.1.0" }
-bma-proc = { path = "crates/bma-proc", version = "0.1.0" }
-bma-sandbox = { path = "crates/bma-sandbox", version = "0.1.0" }
-bma-paths = { path = "crates/bma-paths", version = "0.1.0" }
-bma-control = { path = "crates/bma-control", version = "0.1.0" }
-bma-egress = { path = "crates/bma-egress", version = "0.1.0" }
-bma-update = { path = "crates/bma-update", version = "0.1.0" }
+bma-capability = { path = "crates/bma-capability" }
+bma-daemon = { path = "crates/bma-daemon" }
+bma-dbbridge = { path = "crates/bma-dbbridge" }
+bma-mcphost = { path = "crates/bma-mcphost" }
+bma-handles = { path = "crates/bma-handles" }
+bma-proc = { path = "crates/bma-proc" }
+bma-sandbox = { path = "crates/bma-sandbox" }
+bma-paths = { path = "crates/bma-paths" }
+bma-control = { path = "crates/bma-control" }
+bma-egress = { path = "crates/bma-egress" }
+bma-update = { path = "crates/bma-update" }
 
 # async and HTTP
 tokio = { version = "~1.54", default-features = false }

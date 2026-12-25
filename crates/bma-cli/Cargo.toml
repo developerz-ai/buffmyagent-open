@@ -1,6 +1,6 @@
 [package]
 name = "bma-cli"
-version = "0.1.0"
+version.workspace = true
 description = "The helper's command tree: parses arguments and runs each command"
 edition.workspace = true
 rust-version.workspace = true

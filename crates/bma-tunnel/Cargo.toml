@@ -1,6 +1,6 @@
 [package]
 name = "bma-tunnel"
-version = "0.1.0"
+version.workspace = true
 description = "The helper's device socket to the control plane: dial out, beat, answer requests, redial"
 edition.workspace = true
 rust-version.workspace = true

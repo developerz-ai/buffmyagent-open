@@ -1,6 +1,6 @@
 [package]
 name = "bma-proto"
-version = "0.1.0"
+version.workspace = true
 description = "The helper message protocol, v1: the envelope inside every tunnel frame, its versioning, sizes and chunked transfers"
 edition.workspace = true
 rust-version.workspace = true

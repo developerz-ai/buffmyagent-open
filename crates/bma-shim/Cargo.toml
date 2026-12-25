@@ -1,6 +1,6 @@
 [package]
 name = "bma-shim"
-version = "0.1.0"
+version.workspace = true
 description = "The stdio MCP server desktop clients launch: forwards to the control plane's /mcp, holds no vault key, runs no tool"
 edition.workspace = true
 rust-version.workspace = true

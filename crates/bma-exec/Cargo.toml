@@ -1,6 +1,6 @@
 [package]
 name = "bma-exec"
-version = "0.1.0"
+version.workspace = true
 description = "The executor: ExecRequest v1 in, ExecResult v1 out, for the http, sql and mcp_http kinds"
 edition.workspace = true
 rust-version.workspace = true

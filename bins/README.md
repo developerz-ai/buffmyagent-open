@@ -90,10 +90,11 @@ dumpable, so `/proc/<pid>/environ` is readable by root only; `op` runs with one 
 
 ### Releasing the image
 
-Push a tag `sidecar-vX.Y.Z` on a commit that is already on `main`:
+Push a tag `sidecar-vX.Y.Z` on a commit that is already on `main`. `X.Y.Z` is the version in
+`Cargo.toml` (`bin/release-version` prints it); a tag that names another stops the run:
 
 ```sh
-git tag -a sidecar-v0.1.0 -m 'sidecar 0.1.0' <commit on main> && git push origin sidecar-v0.1.0
+git tag -a sidecar-v0.4.0 -m 'sidecar 0.4.0' <commit on main> && git push origin sidecar-v0.4.0
 ```
 
 Only a repository admin can create a `sidecar-v*` tag, and nobody can move or delete one: the tag

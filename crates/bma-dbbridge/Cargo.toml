@@ -1,6 +1,6 @@
 [package]
 name = "bma-dbbridge"
-version = "0.1.0"
+version.workspace = true
 description = "Local database targets on the helper (105/07)"
 edition.workspace = true
 rust-version.workspace = true

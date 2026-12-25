@@ -1,6 +1,6 @@
 [package]
 name = "bma-paths"
-version = "0.1.0"
+version.workspace = true
 description = "Path containment: the only writer under .claude (105/13)"
 edition.workspace = true
 rust-version.workspace = true

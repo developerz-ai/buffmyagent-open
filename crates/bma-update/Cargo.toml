@@ -1,6 +1,6 @@
 [package]
 name = "bma-update"
-version = "0.1.0"
+version.workspace = true
 description = "The signed update client (105/16)"
 edition.workspace = true
 rust-version.workspace = true

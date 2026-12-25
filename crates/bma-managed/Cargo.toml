@@ -1,6 +1,6 @@
 [package]
 name = "bma-managed"
-version = "0.1.0"
+version.workspace = true
 description = "The managed vault's service logic: seal, activate, open, destroy, rotate and regate over the key service"
 edition.workspace = true
 rust-version.workspace = true

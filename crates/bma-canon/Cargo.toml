@@ -1,6 +1,6 @@
 [package]
 name = "bma-canon"
-version = "0.1.0"
+version.workspace = true
 description = "The canonical request: RFC 8785 text and SHA-256 hash an approval binds to"
 edition.workspace = true
 rust-version.workspace = true

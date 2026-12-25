@@ -1,6 +1,6 @@
 [package]
 name = "bma-core-wasm"
-version = "0.1.0"
+version.workspace = true
 description = "The broker and approval core for the browser extension: wasm32, fetch as its transport, a declared capability set"
 edition.workspace = true
 rust-version.workspace = true

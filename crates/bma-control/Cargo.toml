@@ -1,6 +1,6 @@
 [package]
 name = "bma-control"
-version = "0.1.0"
+version.workspace = true
 description = "Kill switch, local logs, doctor and report (105/14)"
 edition.workspace = true
 rust-version.workspace = true

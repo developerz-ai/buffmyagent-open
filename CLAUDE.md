@@ -18,6 +18,7 @@ This file is the contract for anyone, person or agent, who changes this reposito
 | The browser build of the vault | `bin/wasm` (needs Chrome; CI runs it as the `wasm` job) |
 | The extension's core, reproducibly | `bin/build-wasm [--check-repro]` (wasm-bindgen and wasm-opt from `.mise.toml`; prints the SHA-256 the extension pins) |
 | Secret scan | `bin/secrets` |
+| The version | `bin/release-version` (one for every crate, in `[workspace.package]`; `bin/release-version <tag>` refuses a release tag that names another) |
 | Key service smoke test | `bin/keysvc-smoke --fake` (the file-backed fake, no network) or `bin/keysvc-smoke --project <id>` (a real key service; `docs/key-service.md`) |
 | Fuzz | `bin/fuzz [--target <name>] [--minutes <n>]` (pinned nightly and cargo-fuzz; exit 75 when missing) |
 
@@ -64,6 +65,7 @@ A Rust target directory is the biggest thing a checkout owns. The dev and test p
 | `crates/bma-redteam` | Test support and cases only. Slice 17's suite against the executor (`unbound_host`, `redirect_exfil`, `sql_host` and `handle_cross_org` through the sidecar's router, the first two also against `naive`, an executor with no checks that must leak; `pool_never_crosses`, the `proxy_` family over `tests/proxy_support/`), and the managed vault's (104/25): 22 `tests/managed_*.rs` files, a compromised app against two sidecar replicas, each case in a module named after its file so `cargo test -p bma-redteam managed_` runs the family; and the sealed forms' (104/27): 7 `tests/form_*.rs` files (`cargo test -p bma-redteam form_`). `tests/gate_probe/` puts the helper's gate and the sidecar's side by side |
 | `bins/*` | Binaries. `bma-sidecar` (104/12): the cloud executor behind `proto/sidecar.v1.openapi.json` (pinned by its `.sha256`), its image `Dockerfile.sidecar` (published to GHCR on a `sidecar-v*` tag by `.github/workflows/release-sidecar.yml`), `bin/sidecar-smoke` and `bin/probe-kind`; see `bins/README.md` |
 | `tests/workspace_policy.rs` | Rules over the whole workspace |
+| `tests/version.rs` | One version, in one place, and release tags that name it |
 | `tests/wasm_imports.rs` | The built browser core imports nothing outside its allow list (needs `bin/build-wasm`; CI sets `BMA_WASM_REQUIRED`) |
 | `proto/` | `helper.v1.schema.json`, generated from `bma-proto` and pinned by its `.sha256`; `examples/` validate against it. Rewrite both with `BMA_PROTO_WRITE=1 cargo test -p bma-proto --test schema_roundtrip`. `exec.v1.schema.json` and `oauth.v1.schema.json` come from `bma-exec` the same way (`--test schema_roundtrip`, `--test oauth_schema`); `enrolment.v1.schema.json`, what the app answers a helper that enrols, comes from `bma-pairing` (`--test enrolment_schema`); `sidecar.v1.openapi.json` is the sidecar's contract. `capabilities.v1.json` is the capability table of `bma-broker` (`BMA_PROTO_WRITE=1 cargo test -p bma-broker --test capability_table`), copied by hash into the app's setup |
 | `tests/conformance/app/` | A minimal Ultimate app (one `deviceSocket`, `@ultimat3/realtime` pinned exact) that `bma-tunnel`'s conformance test runs on Bun |
@@ -73,7 +75,7 @@ A Rust target directory is the biggest thing a checkout owns. The dev and test p
 | `bin/` | The commands above |
 | `.githooks/pre-push` | The secret scan, before anything is published |
 
-A new crate goes under `crates/` or `bins/`. It inherits `edition`, `license`, `rust-version` and `[lints]` from the workspace and takes dependencies with `name = { workspace = true }`. It does not edit the root `Cargo.toml`.
+A new crate goes under `crates/` or `bins/`. It inherits `version`, `edition`, `license`, `rust-version` and `[lints]` from the workspace and takes dependencies with `name = { workspace = true }`. It does not edit the root `Cargo.toml`.
 
 ## Security rules
 
