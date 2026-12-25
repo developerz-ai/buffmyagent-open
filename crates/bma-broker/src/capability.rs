@@ -225,6 +225,22 @@ pub const HELPER: CapabilitySet = CapabilitySet {
     ..SIDECAR
 };
 
+/// The helper on a system where a program it starts can be ended with all that it started, or not.
+const fn helper_where(process_trees_end: bool) -> CapabilitySet {
+    CapabilitySet {
+        vendor_adapters: if process_trees_end {
+            HELPER.vendor_adapters
+        } else {
+            &[]
+        },
+        ..HELPER
+    }
+}
+
+/// The helper as it is built for this system. [`HELPER`] is what the setup page reads; on Windows
+/// a vendor's CLI is not started yet, so `op://` and `bw://` are refused by name.
+pub const HELPER_HERE: CapabilitySet = helper_where(cfg!(unix));
+
 /// The Chrome extension: the WebAssembly core over the browser's `fetch`.
 pub const EXTENSION: CapabilitySet = CapabilitySet {
     name: "extension",
@@ -252,3 +268,29 @@ pub const EXTENSION: CapabilitySet = CapabilitySet {
 
 /// The three sets, in the order `capabilities.v1.json` lists them.
 pub const SETS: [&CapabilitySet; 3] = [&SIDECAR, &HELPER, &EXTENSION];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::need::Need;
+
+    #[test]
+    fn a_helper_that_cannot_end_a_process_tree_starts_no_vendor_cli_and_lacks_nothing_else() {
+        let there = helper_where(false);
+        for scheme in ["op", "bw"] {
+            assert!(
+                helper_where(true)
+                    .admits(&Need::VendorAdapter(scheme))
+                    .is_ok()
+            );
+            let refused = there.admits(&Need::VendorAdapter(scheme));
+            assert_eq!(refused, Err(Capability::VendorAdapters));
+        }
+        let vendor_adapters = HELPER.vendor_adapters;
+        let otherwise = CapabilitySet {
+            vendor_adapters,
+            ..there
+        };
+        assert_eq!(otherwise, HELPER);
+    }
+}

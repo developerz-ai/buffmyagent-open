@@ -74,9 +74,11 @@ Residual: the token in the child's environment. `std::process::Command` holds en
 
 A missing CLI or another major version is `X_SECRET_SOURCE_UNAVAILABLE`.
 
+**Not on Windows yet.** A helper there starts no vendor CLI and refuses a reference to one with `X_HELPER_UNSUPPORTED`, `meta.capability` `vendor_adapters`. Ending a CLI together with all that it started needs a job object there, which the helper does not build yet, and the environment above is too empty for a program that opens a connection on Windows (#98).
+
 ## The sidecar image and the helper
 
-The sidecar image (104/12) ships pinned `op` and `bws` binaries, checksummed in its Dockerfile. The helper finds the user's installed CLI and reports `adapters: { op: "2.x" or null, bw: … }` in its capabilities.
+The sidecar image (104/12) ships pinned `op` and `bws` binaries, checksummed in its Dockerfile. The helper finds the user's installed CLI on Linux and macOS and reports `adapters: { op: "2.x" or null, bw: … }` in its capabilities.
 
 ## Tests
 

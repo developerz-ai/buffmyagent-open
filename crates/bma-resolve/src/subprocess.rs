@@ -12,6 +12,9 @@
 //!   (anything the CLI started too), then the child is reaped. Every wait is bounded by the
 //!   deadline ([`crate::child`]).
 //!
+//! Not on Windows yet: [`locate`] refuses there. Without a job object the deadline would end the CLI
+//! and leave running what it started, and a CLI with no `SystemRoot` reaches no network.
+//!
 //! Residual: `std::process::Command` keeps its environment as `OsString`s, so the token is
 //! copied into a buffer that is not zeroized when dropped, and the kernel copies it into the
 //! child's environment, readable by the same user through `/proc/<pid>/environ` while the
@@ -70,8 +73,11 @@ impl Cli {
 /// # Errors
 ///
 /// `X_SECRET_SOURCE_UNAVAILABLE` when no candidate qualifies: the CLI is missing, or another
-/// major version is installed.
+/// major version is installed. `X_HELPER_UNSUPPORTED` on Windows, where nothing is started.
 pub fn locate(candidates: &[PathBuf], major: u64, scratch: &Path) -> Result<Cli, Code> {
+    if cfg!(not(unix)) {
+        return Err(Code::HelperUnsupported);
+    }
     candidates
         .iter()
         .filter(|path| path.is_absolute() && is_trusted_file(path))
@@ -233,6 +239,18 @@ pub(crate) fn mentions(haystack: &[u8], needle: &str) -> bool {
             .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "subprocess_tests.rs"]
 mod tests;
+
+#[cfg(all(test, not(unix)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_vendor_cli_is_started_on_this_system() {
+        let me = std::env::current_exe().unwrap();
+        let refused = locate(&[me], 1, &std::env::temp_dir()).unwrap_err();
+        assert_eq!(refused, Code::HelperUnsupported);
+    }
+}

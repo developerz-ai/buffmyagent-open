@@ -1,6 +1,8 @@
 //! What a program started by [`Cli::run`] can do in the environment it gets there: this test
-//! binary, started again as if it were a vendor's CLI. On every system, unlike the fake CLIs of
-//! `tests/`, which are shell scripts.
+//! binary, started again as if it were a vendor's CLI.
+//!
+//! Not on Windows, where nothing is started yet: with no `SystemRoot` in its environment a program
+//! reaches no network there.
 
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 
