@@ -91,10 +91,10 @@ impl Class {
 }
 
 /// Classifies `sql` in `dialect` for a `mode` connection: the class its call runs under. On a
-/// write connection a `read`, `write` or `ddl` statement that calls a function outside
-/// [`super::PURE_FUNCTIONS`] is `unknown` (the parser cannot see into the call), and gated as
-/// `destructive`; on a read connection the role and the read-only transaction hold it, so the
-/// class stays. Pure; `run` and `POST /v1/classify/sql` both answer with it.
+/// write connection a `read`, `write` or `ddl` statement that calls a function off the pure list
+/// of its dialect is `unknown` (the parser cannot see into the call), and gated as `destructive`;
+/// on a read connection the role and the read-only transaction hold it, so the class stays.
+/// Pure; `run` and `POST /v1/classify/sql` both answer with it.
 #[must_use]
 pub fn classify_for(dialect: Dialect, sql: &str, mode: Mode) -> Classified {
     let parser_dialect: &dyn SqlDialect = match dialect {
@@ -108,7 +108,7 @@ pub fn classify_for(dialect: Dialect, sql: &str, mode: Mode) -> Classified {
         replaces: false,
         executable: false,
     });
-    let mut walk = Walk::default();
+    let mut walk = Walk::new(dialect);
     let class = match Parser::parse_sql(parser_dialect, sql) {
         Ok(statements) if statements.len() == 1 => {
             walk.top(&statements[0]);
@@ -160,8 +160,8 @@ pub fn classify_call(dialect: Dialect, sql: &str, mode: Mode) -> Result<Classifi
 }
 
 /// The walk over one statement's tree.
-#[derive(Default)]
 struct Walk {
+    dialect: Dialect,
     class: Class,
     objects: Vec<String>,
     unbounded: bool,
@@ -169,6 +169,16 @@ struct Walk {
 }
 
 impl Walk {
+    fn new(dialect: Dialect) -> Self {
+        Self {
+            dialect,
+            class: Class::default(),
+            objects: Vec::new(),
+            unbounded: false,
+            calls: false,
+        }
+    }
+
     fn raise(&mut self, class: Class) {
         self.class = self.class.max(class);
     }
@@ -228,7 +238,7 @@ impl Visitor for Walk {
     }
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-        self.calls |= impure_expr(expr);
+        self.calls |= impure_expr(self.dialect, expr);
         if reaches_out(Some(expr), None) {
             self.raise(Class::Admin);
         }
@@ -236,7 +246,7 @@ impl Visitor for Walk {
     }
 
     fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
-        self.calls |= impure_table(factor);
+        self.calls |= impure_table(self.dialect, factor);
         if reaches_out(None, Some(factor)) {
             self.raise(Class::Admin);
         }
