@@ -12,7 +12,7 @@ use bma_types::Code;
 use crate::executor::Executor;
 use serde::Deserialize;
 
-use crate::message::{ExecRequest, Kind, TokenKind, VERSION};
+use crate::message::{Actor, ExecRequest, Kind, VERSION};
 
 /// A ULID: 26 characters of upper-case Crockford base32, the first at most `7`.
 #[must_use]
@@ -139,8 +139,23 @@ pub fn exp_within_ceiling(exp: u64, now: u64) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The canonical request's context: who asks, for which project, until when. The actor is the
-/// agent when there is one, else the person. `secrets` is every secret the call uses
+/// Who asks, as the canonical request names them: the agent when there is one, else the person.
+/// The kind of token does not decide it: an agent token that names no agent is its person's, and
+/// a gate reads its kind on its own ([`crate::gate_facts`]).
+///
+/// # Errors
+///
+/// `X_BROKER_REQUEST_INVALID`, cause `actor`, for neither, or for an id that is no UUID.
+pub fn canonical_actor(actor: &Actor) -> Result<String, Refusal> {
+    match (&actor.agent, &actor.person) {
+        (Some(agent), _) if is_uuid(agent) => Ok(format!("agent:{agent}")),
+        (None, Some(person)) if is_uuid(person) => Ok(format!("user:{person}")),
+        _ => Err(invalid("actor")),
+    }
+}
+
+/// The canonical request's context: who asks ([`canonical_actor`]), for which project, until
+/// when. `secrets` is every secret the call uses
 /// (`secret_use`).
 ///
 /// # Errors
@@ -148,13 +163,7 @@ pub fn exp_within_ceiling(exp: u64, now: u64) -> Result<(), Refusal> {
 /// `X_BROKER_REQUEST_INVALID`, cause `actor`.
 pub fn context(request: &ExecRequest, secrets: Vec<SecretUse>) -> Result<RequestContext, Refusal> {
     let actor = &request.actor;
-    let who = match (&actor.agent, &actor.person, actor.token_kind) {
-        (Some(agent), _, _) if is_uuid(agent) => format!("agent:{agent}"),
-        (None, Some(person), TokenKind::Client | TokenKind::Api) if is_uuid(person) => {
-            format!("user:{person}")
-        }
-        _ => return Err(invalid("actor")),
-    };
+    let who = canonical_actor(actor)?;
     let run = match &actor.run {
         Some(run) if is_uuid(run) => Some(run.clone()),
         Some(_) => return Err(invalid("actor")),

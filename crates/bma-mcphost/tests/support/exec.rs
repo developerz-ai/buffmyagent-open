@@ -9,6 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::{Broker, Direct, Lookup, Profile, Refusal, Resolve, Trust};
 use bma_canon::SecretUse;
+use bma_exec::message::TokenKind;
 use bma_exec::{
     Executor, GateCheck, GateInput, GateOutcome, MemoryApprovals, MemoryHandles, Parts,
 };
@@ -106,6 +107,8 @@ pub struct TestGate {
     pub tags: Mutex<Vec<Vec<String>>>,
     /// The secrets each call it saw names.
     pub secrets: Mutex<Vec<Vec<SecretUse>>>,
+    /// Who each call it saw is by, and the kind of token it came in with.
+    pub actors: Mutex<Vec<(String, TokenKind)>>,
 }
 
 impl GateCheck for TestGate {
@@ -118,6 +121,11 @@ impl GateCheck for TestGate {
         self.tags.lock().unwrap().push(input.tags.to_vec());
         let named = input.canonical.secrets.clone();
         self.secrets.lock().unwrap().push(named);
+        let who = (
+            input.canonical.actor.clone(),
+            input.request.actor.token_kind,
+        );
+        self.actors.lock().unwrap().push(who);
         if self.refuse.load(Ordering::SeqCst) {
             return Err(Code::HelperApprovalRefused.into());
         }
