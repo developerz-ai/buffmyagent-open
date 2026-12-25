@@ -153,22 +153,22 @@ fn a_grandchild_holding_stdout_after_a_clean_exit_is_killed_and_the_answer_retur
     );
 }
 
-/// True while `pid` lives and is not a zombie, waiting up to 2 s for it to go.
+/// Whether `pid` still runs 2 s from now: false at the first look that finds it dead. A killed
+/// process is a zombie (`Z`), then dead (`X`), then gone, so no look after that one is asked.
 #[cfg(target_os = "linux")]
 fn grandchild_alive(pid: &str) -> bool {
-    let alive = || {
+    let runs = || {
         std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
-            !stat
-                .rsplit(')')
-                .next()
-                .unwrap_or("")
-                .trim_start()
-                .starts_with('Z')
+            let state = stat.rsplit(')').next().unwrap_or("").trim_start();
+            !state.starts_with(['Z', 'X', 'x'])
         })
     };
     let until = Instant::now() + Duration::from_secs(2);
-    while alive() && Instant::now() < until {
+    while runs() {
+        if Instant::now() >= until {
+            return true;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
-    alive()
+    false
 }
