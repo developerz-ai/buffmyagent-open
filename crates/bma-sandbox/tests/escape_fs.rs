@@ -145,6 +145,29 @@ fn what_the_session_starts_by_itself_is_read_and_never_written() {
 }
 
 #[test]
+fn what_other_programs_keep_in_the_temporary_folders_is_closed() {
+    for folder in ["/tmp", "/var/tmp"] {
+        let theirs = tempfile::Builder::new().tempdir_in(folder).unwrap();
+        let file = theirs.path().join("log");
+        std::fs::write(&file, KEY).unwrap();
+        let file = file.to_str().unwrap();
+        refused("their file", nothing, &format!("cat {file}"), nothing);
+        refused("their names", nothing, &format!("ls {folder}"), nothing);
+        let mine = format!("{folder}/bma-try-{}", std::process::id());
+        refused(
+            "a file for them to find",
+            nothing,
+            &format!("echo mine > {mine} && rm {mine}"),
+            nothing,
+        );
+
+        let mut home = Home::new();
+        home.reach.exceptions = vec![Exception::Read(theirs.path().to_owned())];
+        assert!(works(&home, &format!("cat {file}")).contains(KEY));
+    }
+}
+
+#[test]
 fn an_exception_opens_what_it_names_and_nothing_beside_it() {
     let mut home = Home::new();
     home.reach.exceptions = vec![

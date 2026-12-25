@@ -90,7 +90,9 @@ fn keys_are_closed_work_is_open_and_what_the_session_starts_is_read_only() {
     for (path, access) in [
         ("/usr/bin/env", Access::Read),
         ("/etc/passwd", Access::Read),
-        ("/tmp/x", Access::Write),
+        ("/tmp/x", Access::Closed),
+        ("/var/tmp/x", Access::Closed),
+        ("/srv/x", Access::Write),
         ("/dev/null", Access::Write),
         ("/dev/sda", Access::Closed),
         ("/dev/input/event0", Access::Closed),

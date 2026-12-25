@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::links::{both, directly_in, inside};
 use crate::mounts::{Mount, views};
-use crate::places::{DEVICES, KEYS, SESSIONS, STARTED_FROM, WRITABLE};
+use crate::places::{DEVICES, KEYS, SESSIONS, STARTED_FROM, TEMPORARY, WRITABLE};
 use crate::{Exception, Reach, Why};
 
 /// What a program may do with a file or folder and all below it.
@@ -81,6 +81,9 @@ impl Rules {
     fn system(&mut self) {
         for path in WRITABLE {
             self.set(Path::new(path), Access::Write);
+        }
+        for path in TEMPORARY {
+            self.set(Path::new(path), Access::Closed);
         }
         self.0.insert("/dev".into(), Access::Closed);
         for path in DEVICES {

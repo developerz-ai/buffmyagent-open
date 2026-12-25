@@ -129,6 +129,28 @@ fn the_persons_terminals_are_neither_read_nor_written() {
 }
 
 #[test]
+fn an_exception_for_a_folder_opens_no_socket_in_it() {
+    let mut home = Home::new();
+    let theirs = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let path = theirs.path().join("agent");
+    let listener = UnixListener::bind(&path).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let _ = stream.unwrap().write_all(KEY.as_bytes());
+        }
+    });
+    let ask = ["--connect", path.to_str().unwrap()];
+    assert!(text(&home.run(None, &ask)).contains(KEY));
+    home.reach.exceptions = vec![Exception::Write(theirs.path().to_owned())];
+    works(&home, &format!("ls {}", theirs.path().display()));
+    for version in Version::ALL {
+        let ran = home.run(Some(version), &ask);
+        assert!(!ran.status.success(), "{version:?}");
+        assert!(!text(&ran).contains(KEY), "{version:?}");
+    }
+}
+
+#[test]
 fn an_allowed_socket_is_reached_and_told_as_what_it_costs() {
     let mut home = Home::new();
     let path = home.path("code/db");

@@ -22,9 +22,10 @@
 //! without it.
 //!
 //! What no kernel holds: that a program changes the rights or the dates of a file it cannot read,
-//! or learns that it exists. What is not covered: a copy of a key somewhere else, a program that
-//! listens on the machine's network and hands out keys to whoever asks, and what the person runs
-//! later from a folder the server may write, a project for one.
+//! or learns that it exists. What is not covered: a copy of a key somewhere else, shared memory
+//! that another program leaves under a name in `/dev/shm`, a program that listens on the machine's
+//! network and hands out keys to whoever asks, and what the person runs later from a folder the
+//! server may write, a project for one.
 
 #[cfg(target_os = "linux")]
 mod filter;

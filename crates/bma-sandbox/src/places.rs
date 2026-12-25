@@ -128,15 +128,11 @@ pub const STARTED_FROM: &[&str] = &[
 
 /// Where a server may write outside the home, besides its own folders. The rest of the system it
 /// may read, as far as the person may.
-pub const WRITABLE: &[&str] = &[
-    "/media",
-    "/mnt",
-    "/proc",
-    "/run/media",
-    "/srv",
-    "/tmp",
-    "/var/tmp",
-];
+pub const WRITABLE: &[&str] = &["/media", "/mnt", "/proc", "/run/media", "/srv"];
+
+/// Where every program of the person leaves its temporary files, most of them for itself alone:
+/// closed. A server has a folder of its own for them.
+pub const TEMPORARY: &[&str] = &["/tmp", "/var/tmp"];
 
 /// The devices a server may use. No disk, no keyboard, no camera, no security key.
 ///
@@ -144,6 +140,9 @@ pub const WRITABLE: &[&str] = &[
 /// server read what is typed there. Landlock cannot tell a program's own from the others, so one
 /// that opens a terminal for itself (python's `pty`) needs an exception, which opens them all.
 /// `/dev/ptmx` alone opens none of them.
+///
+/// `/dev/shm` is open: browsers and python's `multiprocessing` keep shared memory there. So a server
+/// can read what another program leaves there under a name.
 pub const DEVICES: &[&str] = &[
     "/dev/dri",
     "/dev/full",
