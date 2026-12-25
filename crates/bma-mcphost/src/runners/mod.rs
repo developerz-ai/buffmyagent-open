@@ -4,7 +4,7 @@
 //!
 //! | Step | `npx` | `uvx` | `docker` | `binary` |
 //! |---|---|---|---|---|
-//! | resolve | `npm pack`, sha512 of the tarball, its `package.json` | `uv pip compile --generate-hashes` | `docker pull` a tag, its repo digest | sha256 of the file |
+//! | resolve | `npm pack`, sha512 of the tarball, its `package.json` | `uv pip compile --generate-hashes`, a wheel that fits this machine | `docker pull` a tag, its repo digest | sha256 of the file |
 //! | install | lock, root entry checked, `npm ci --ignore-scripts` | lock narrowed to the pinned hash, `uv pip install --require-hashes --only-binary :all:` | `docker pull` by digest | the file re-hashed |
 //! | launch | `node <bin> args` | `<venv>/bin/<name> args` | `docker run --rm -i --pull=never ... image@digest args` | the file, re-hashed first |
 
@@ -12,6 +12,7 @@ pub mod binary;
 pub mod docker;
 pub mod npx;
 pub mod tarball;
+mod uv_lock;
 pub mod uvx;
 
 use std::ffi::OsString;

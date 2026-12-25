@@ -1,6 +1,7 @@
 //! One runner command (`npm ci`, `uv pip compile`, `docker pull`, `node --version`), run to its
 //! end through `bma-proc`: its own session and group, the base environment, a daemon-made
-//! directory. Its standard output is kept up to [`STDOUT_MAX`]; its standard error is dropped.
+//! directory. Its standard output is kept up to [`STDOUT_MAX`], its standard error up to
+//! [`STDERR_MAX`]: a runner says there why it failed. Neither is logged or sent.
 //!
 //! A command ends at its timeout or at the request's `Cancel` (its group is killed), and while it
 //! runs it is held in the enrolment's [`Commands`] with its request's [`Tag`], so a kill of its
@@ -23,6 +24,8 @@ use bma_types::Code;
 
 /// The most standard output a runner command may print that is kept.
 pub const STDOUT_MAX: usize = 4 * 1024 * 1024;
+/// The most standard error that is kept.
+pub const STDERR_MAX: usize = 64 * 1024;
 
 /// How a command ended.
 #[derive(Debug)]
@@ -31,6 +34,8 @@ pub struct Ran {
     pub code: Option<i32>,
     /// Its standard output, cut at [`STDOUT_MAX`].
     pub stdout: Vec<u8>,
+    /// Its standard error, cut at [`STDERR_MAX`].
+    pub stderr: Vec<u8>,
 }
 
 impl Ran {
@@ -105,18 +110,19 @@ async fn run_held(how: &How<'_>, child: &Child, timeout: Duration) -> Result<Ran
         return Err(Code::HelperUnsupported.into());
     };
     let read = async {
-        let mut stdout = Vec::new();
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
         while let Some(item) = lines.next().await {
-            if let Output::Line {
-                stream: Stream::Stdout,
-                bytes,
-                cut,
-            } = item
-                && stdout.len() + bytes.len() < STDOUT_MAX
-            {
-                stdout.extend_from_slice(&bytes);
+            let Output::Line { stream, bytes, cut } = item else {
+                continue;
+            };
+            let (text, most) = match stream {
+                Stream::Stdout => (&mut stdout, STDOUT_MAX),
+                Stream::Stderr => (&mut stderr, STDERR_MAX),
+            };
+            if text.len() + bytes.len() < most {
+                text.extend_from_slice(&bytes);
                 if !cut {
-                    stdout.push(b'\n');
+                    text.push(b'\n');
                 }
             }
         }
@@ -124,6 +130,7 @@ async fn run_held(how: &How<'_>, child: &Child, timeout: Duration) -> Result<Ran
         Ran {
             code: exit.code,
             stdout,
+            stderr,
         }
     };
     let cause = tokio::select! {
