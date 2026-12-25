@@ -29,6 +29,7 @@ use bma_exec::{AllowAll, Executor, MemoryApprovals, MemoryHandles, Parts, check}
 use bma_resolve::{Keyring, Opened, SealedItem};
 use bma_types::{Code, ItemId};
 use bma_vault::format::sha256_hex;
+use bma_vault::managed::{FieldType, FormField, InjectRules, SealedFields};
 use bma_vault::{Content, Injection, ItemBinding, ItemPlain, SecretValue};
 use exec_support::{FixedClock, PERSON, bytes};
 use serde_json::{Value, json};
@@ -71,6 +72,8 @@ struct Seal {
     database: Option<String>,
     inject: Injection,
     value: &'static [u8],
+    /// The credential form the item holds in place of `value`, as the entry of the file tells it.
+    form: Option<Value>,
 }
 
 /// Opens each item of a request as sealed for exactly the place the request names: the ciphertext
@@ -78,10 +81,15 @@ struct Seal {
 struct SealedForTheCall(HashMap<ItemId, Seal>);
 
 impl SealedForTheCall {
-    fn of(request: &ExecRequest) -> Self {
+    fn of(request: &ExecRequest, form: Option<&Value>) -> Self {
         let mut seals = HashMap::new();
         if let Some(secret) = &request.connection.secret {
-            seals.insert(secret.item, connection_seal(&request.connection));
+            let mut seal = connection_seal(&request.connection);
+            if let Some(form) = form {
+                seal.inject = Injection::Rules;
+                seal.form = Some(form.clone());
+            }
+            seals.insert(secret.item, seal);
         }
         if let Some(proxy) = &request.proxy
             && let Some(secret) = &proxy.secret
@@ -93,6 +101,7 @@ impl SealedForTheCall {
                 database: None,
                 inject: Injection::ProxyBasic { username },
                 value: b"a made-up proxy password",
+                form: None,
             };
             seals.insert(secret.item, seal);
         }
@@ -109,6 +118,7 @@ fn connection_seal(connection: &Connection) -> Seal {
             database: Some("app".into()),
             inject: Injection::SqlPassword,
             value: br#"{"user":"app","password":"a made-up password"}"#,
+            form: None,
         },
         _ => Seal {
             hosts,
@@ -116,17 +126,38 @@ fn connection_seal(connection: &Connection) -> Seal {
             database: None,
             inject: Injection::Bearer,
             value: b"a made-up token",
+            form: None,
         },
     }
+}
+
+/// A credential form as a page seals it: the fields a person read, a made-up value for each sealed
+/// one, and the application's own rules. The vault's checks of an entry run here too.
+fn sealed_form(form: &Value) -> SealedFields {
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let fields = form["fields"].as_array().unwrap().iter();
+    let fields = fields.map(|field| FormField {
+        name: text(&field["name"]),
+        label: text(&field["label"]),
+        kind: FieldType::parse(field["type"].as_str().unwrap()).unwrap(),
+    });
+    let made_up = || SecretValue::new(Zeroizing::new(b"a made-up value".to_vec())).unwrap();
+    let sealed = form["sealed"].as_array().unwrap().iter();
+    let values = sealed.map(|name| (text(name), made_up()));
+    let rules = InjectRules::from_text(&form["rules"].to_string()).unwrap();
+    SealedFields::new(values.collect(), fields.collect(), rules, None).unwrap()
 }
 
 impl Keyring for SealedForTheCall {
     fn open(&self, item: &SealedItem) -> Result<Opened, Code> {
         let seal = self.0.get(&item.address.item).ok_or(Code::SecretNotFound)?;
-        let value = SecretValue::new(Zeroizing::new(seal.value.to_vec()))?;
+        let content = match &seal.form {
+            Some(form) => Content::Fields(sealed_form(form)),
+            None => Content::Value(SecretValue::new(Zeroizing::new(seal.value.to_vec()))?),
+        };
         Ok(Opened {
             plain: ItemPlain {
-                content: Content::Value(value),
+                content,
                 binding: ItemBinding {
                     hosts: seal.hosts.clone(),
                     ports: seal.ports.clone(),
@@ -177,7 +208,7 @@ async fn answer(entry: &Value, now: u64) -> Value {
             trust: Trust::bundled().unwrap(),
             profile,
         },
-        keyring: Arc::new(SealedForTheCall::of(&request)),
+        keyring: Arc::new(SealedForTheCall::of(&request, entry.get("form"))),
         op: None,
         bw: None,
         clock: Arc::new(FixedClock(now)),
@@ -234,4 +265,31 @@ async fn the_answers_are_what_this_executor_says_to_the_applications_requests() 
         .map(|(theirs, ours)| format!("written {theirs}\n    now {ours}"))
         .collect();
     assert!(changed.is_empty(), "{}", changed.join("\n"));
+}
+
+/// A form is filled in by its own rules, never sent as one token, which would look up the same
+/// name: one more rule, for a field the request does not give, and the request is refused.
+#[tokio::test]
+async fn a_form_goes_out_by_its_own_rules() {
+    let text = fs::read(path("exec-requests.json")).unwrap();
+    let file: Value = serde_json::from_slice(&text).unwrap();
+    let now = file["now"].as_u64().unwrap();
+    let requests = file["requests"].as_array().unwrap().iter();
+    let forms: Vec<&Value> = requests
+        .filter(|entry| entry.get("form").is_some())
+        .collect();
+    assert!(!forms.is_empty());
+    for entry in forms {
+        let mut entry = entry.clone();
+        let form = &mut entry["form"];
+        form["fields"].as_array_mut().unwrap().push(json!({
+            "name": "workspace", "label": "Workspace", "type": "text",
+        }));
+        form["rules"].as_array_mut().unwrap().push(json!({
+            "kind": "header", "name": "x-workspace", "template": "{{workspace}}",
+        }));
+        let answer = answer(&entry, now).await;
+        let refused = json!(Code::SecretFormatUnsupported);
+        assert_eq!(answer["refused"], refused, "{answer}");
+    }
 }
