@@ -16,6 +16,7 @@ use sqlparser::dialect::{Dialect as SqlDialect, MySqlDialect, PostgreSqlDialect}
 use sqlparser::parser::Parser;
 
 use super::Classified;
+use super::apart::Apart;
 use super::calls::{impure_expr, impure_table, reaches_out};
 use super::lex::{Lexed, lex};
 use super::statement::shallow;
@@ -107,8 +108,9 @@ pub fn classify_for(dialect: Dialect, sql: &str, mode: Mode) -> Classified {
         admin: false,
         replaces: false,
         executable: false,
+        apart: Apart::default(),
     });
-    let mut walk = Walk::new(dialect);
+    let mut walk = Walk::new(dialect, &lexed.apart);
     let class = match Parser::parse_sql(parser_dialect, sql) {
         Ok(statements) if statements.len() == 1 => {
             walk.top(&statements[0]);
@@ -160,18 +162,20 @@ pub fn classify_call(dialect: Dialect, sql: &str, mode: Mode) -> Result<Classifi
 }
 
 /// The walk over one statement's tree.
-struct Walk {
+struct Walk<'a> {
     dialect: Dialect,
+    apart: &'a Apart,
     class: Class,
     objects: Vec<String>,
     unbounded: bool,
     calls: bool,
 }
 
-impl Walk {
-    fn new(dialect: Dialect) -> Self {
+impl<'a> Walk<'a> {
+    fn new(dialect: Dialect, apart: &'a Apart) -> Self {
         Self {
             dialect,
+            apart,
             class: Class::default(),
             objects: Vec::new(),
             unbounded: false,
@@ -213,7 +217,7 @@ impl Walk {
     }
 }
 
-impl Visitor for Walk {
+impl Visitor for Walk<'_> {
     type Break = ();
 
     fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<()> {
@@ -238,7 +242,7 @@ impl Visitor for Walk {
     }
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-        self.calls |= impure_expr(self.dialect, expr);
+        self.calls |= impure_expr(self.dialect, self.apart, expr);
         if reaches_out(Some(expr), None) {
             self.raise(Class::Admin);
         }
@@ -246,7 +250,7 @@ impl Visitor for Walk {
     }
 
     fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
-        self.calls |= impure_table(self.dialect, factor);
+        self.calls |= impure_table(self.dialect, self.apart, factor);
         if reaches_out(None, Some(factor)) {
             self.raise(Class::Admin);
         }

@@ -11,7 +11,7 @@ use std::net::IpAddr;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bma_types::Code;
-use sqlx::mysql::MySqlConnectOptions;
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, ConnectOptions};
 
@@ -25,7 +25,8 @@ const BUDGET: Budget = Budget {
     inline_bytes: 1 << 16,
 };
 
-fn admin_url(var: &str) -> Option<String> {
+/// The superuser URL of a throwaway server in `var`, or `None` (skip) when it is not set.
+pub(super) fn admin_url(var: &str) -> Option<String> {
     match std::env::var(var) {
         Ok(url) if !url.is_empty() => Some(url),
         _ if std::env::var("BMA_TEST_SQL_REQUIRED").as_deref() == Ok("1") => {
@@ -90,12 +91,10 @@ async fn postgres_read_session_refuses_a_plain_insert() {
     assert_eq!(done.affected, 1);
 }
 
-#[tokio::test]
-async fn mysql_read_session_refuses_a_plain_insert_and_ddl() {
-    let Some(url) = admin_url("BMA_TEST_MYSQL_ADMIN_URL") else {
-        return;
-    };
-    let options: MySqlConnectOptions = url.parse().unwrap();
+/// A `MySQL` user with every right on a database `<user>_db`, which holds an empty table `t`. Answers
+/// the superuser's connection, the server's port and the user.
+async fn mysql_owner() -> Option<(MySqlConnection, u16, String)> {
+    let options: MySqlConnectOptions = admin_url("BMA_TEST_MYSQL_ADMIN_URL")?.parse().unwrap();
     let mut admin = options.connect().await.unwrap();
     let user = unique("bma_l2");
     for sql in [
@@ -109,8 +108,16 @@ async fn mysql_read_session_refuses_a_plain_insert_and_ddl() {
             .await
             .unwrap();
     }
+    Some((admin, options.get_port(), user))
+}
+
+#[tokio::test]
+async fn mysql_read_session_refuses_a_plain_insert_and_ddl() {
+    let Some((mut admin, port, user)) = mysql_owner().await else {
+        return;
+    };
     let database = format!("{user}_db");
-    let target = fixture::target("127.0.0.1", options.get_port(), &database, vec![LOOPBACK]);
+    let target = fixture::target("127.0.0.1", port, &database, vec![LOOPBACK]);
     let login = fixture::login(&user, PASSWORD);
     let read = fixture::session(&target, &login, true);
     for sql in [
@@ -137,4 +144,30 @@ async fn mysql_read_session_refuses_a_plain_insert_and_ddl() {
         .await
         .unwrap();
     assert_eq!(rows, 0);
+}
+
+#[tokio::test]
+async fn mysql_runs_nothing_when_the_read_only_transaction_cannot_start() {
+    let Some((_admin, port, user)) = mysql_owner().await else {
+        return;
+    };
+    let database = format!("{user}_db");
+    let target = fixture::target("127.0.0.1", port, &database, vec![LOOPBACK]);
+    let login = fixture::login(&user, PASSWORD);
+    let read = fixture::session(&target, &login, true);
+    let mut session = mysql::open(&read).await.unwrap();
+    // Inside an XA transaction, which may write, the server starts no other one.
+    sqlx::raw_sql("XA START 'other'")
+        .execute(&mut session.conn)
+        .await
+        .unwrap();
+    let insert = "INSERT INTO t VALUES (1)";
+    let refused = mysql::run(&mut session, &read, insert, &[], BUDGET).await;
+    assert!(refused.is_err(), "{:?}", refused.map(|done| done.affected));
+    // Asked in the same transaction, which would see its own row.
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM t")
+        .fetch_one(&mut session.conn)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "the statement did not run");
 }

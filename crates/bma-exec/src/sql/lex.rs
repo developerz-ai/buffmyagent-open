@@ -9,6 +9,8 @@
 use sqlparser::dialect::{Dialect as SqlDialect, MySqlDialect};
 use sqlparser::tokenizer::{Token, Tokenizer, Whitespace};
 
+use super::apart::Apart;
+
 /// What the tokens say.
 pub(crate) struct Lexed {
     /// Statements with at least one token, split on top-level `;`.
@@ -22,6 +24,8 @@ pub(crate) struct Lexed {
     pub replaces: bool,
     /// A MySQL-dialect comment the server may run (`/*M!...*/`): the statement is `unknown`.
     pub executable: bool,
+    /// In the MySQL dialect, the words apart from their `(`. Postgres does not mind the space.
+    pub(super) apart: Apart,
 }
 
 /// First words that are `admin` on their own.
@@ -84,7 +88,7 @@ const MODIFIERS: &[&str] = &[
 
 /// Lexes `sql`, or `None` when the tokenizer refuses it (an unterminated string or comment).
 pub(crate) fn lex(dialect: &dyn SqlDialect, sql: &str) -> Option<Lexed> {
-    let tokens = Tokenizer::new(dialect, sql).tokenize().ok()?;
+    let tokens = Tokenizer::new(dialect, sql).tokenize_with_location().ok()?;
     let mut statements = 0;
     let mut open = false;
     let mut first: Vec<String> = Vec::new();
@@ -92,7 +96,7 @@ pub(crate) fn lex(dialect: &dyn SqlDialect, sql: &str) -> Option<Lexed> {
     let mut executable = false;
     let mysql = dialect.is::<MySqlDialect>();
     for token in &tokens {
-        match token {
+        match &token.token {
             Token::SemiColon => open = false,
             Token::Whitespace(Whitespace::MultiLineComment(text)) if mysql => {
                 let head = text.trim_start().to_ascii_uppercase();
@@ -122,6 +126,11 @@ pub(crate) fn lex(dialect: &dyn SqlDialect, sql: &str) -> Option<Lexed> {
         admin: is_admin(&first, &words),
         replaces: replaces(&words),
         executable,
+        apart: if mysql {
+            Apart::of(&tokens)
+        } else {
+            Apart::default()
+        },
     })
 }
 
