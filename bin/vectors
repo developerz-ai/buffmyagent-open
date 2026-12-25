@@ -13,10 +13,13 @@
 #                                   # match its pin, so one change never re-pins a drift elsewhere
 #   bin/vectors --pin-canonical-secrets # pin vectors/canonical-secrets.json (the secrets and the plain
 #                                   # values a canonical request shows) after an addition
+#   bin/vectors --pin-exec-answers  # pin vectors/exec-answers.json (what the executor says to each
+#                                   # request the application builds) after it was written again
 #   bin/vectors --pin-forms         # pin vectors/credential-forms/ after a deliberate change to the
 #                                   # fixtures written here (forced-secret.json, inject/)
-#   bin/vectors <checkout>          # copy canonical-request.json, pairing-v1.json and the form
-#                                   # fixtures (credential-forms/forms/) from a checkout of the
+#   bin/vectors <checkout>          # copy canonical-request.json, pairing-v1.json,
+#                                   # exec-requests.json and the form fixtures
+#                                   # (credential-forms/forms/) from a checkout of the
 #                                   # application repository
 #   bin/vectors <https url>         # copy canonical-request.json from a URL that serves it
 #
@@ -34,7 +37,7 @@ HASH=vectors/canonical-request.sha256
 SOURCE_PATH=packages/domain/vectors/canonical-request.json
 
 usage() {
-  echo 'usage: bin/vectors --check | --pin-vault (vault-v1 | managed-vault-v1) | --pin-canonical-secrets | --pin-forms | <checkout> | <https url>' >&2
+  echo 'usage: bin/vectors --check | --pin-vault (vault-v1 | managed-vault-v1) | --pin-canonical-secrets | --pin-exec-answers | --pin-forms | <checkout> | <https url>' >&2
   exit 2
 }
 
@@ -48,8 +51,10 @@ fi
 # copied by hash into the application repository (slice 104/14); managed-vault-v1.json likewise
 # (tests/managed_vectors.rs, slice 104/25), and canonical-secrets.json (tests/secret_vectors.rs of
 # bma-canon, slices 104/02 and 104/27). pairing-v1.json is the
-# application's (105/04), run by crates/bma-pairing/tests/phrase_vectors.rs.
-PINNED=(canonical-request canonical-secrets vault-v1 managed-vault-v1 pairing-v1)
+# application's (105/04), run by crates/bma-pairing/tests/phrase_vectors.rs. exec-requests.json is
+# the application's too, and exec-answers.json what the executor says to it, written here
+# (tests/app_requests.rs of bma-exec) and copied back by hash.
+PINNED=(canonical-request canonical-secrets vault-v1 managed-vault-v1 pairing-v1 exec-requests exec-answers)
 VAULT_PINNED=(vault-v1 managed-vault-v1)
 
 # The credential form fixtures (plan 104 slice 27): a directory pinned by one manifest, a line
@@ -102,8 +107,9 @@ if [ "$1" = --check ]; then
     echo '  forced-secret.json and inject/ change only on purpose: bin/vectors --pin-forms.' >&2
   }
   if [ "$status" -ne 0 ]; then
-    echo '  canonical-request.json and pairing-v1.json are never edited here: copy them again with bin/vectors <checkout>.' >&2
+    echo '  canonical-request.json, pairing-v1.json and exec-requests.json are never edited here: copy them again with bin/vectors <checkout>.' >&2
     echo '  canonical-secrets.json only gains names: bin/vectors --pin-canonical-secrets.' >&2
+    echo '  exec-answers.json is written by a test: cargo test -p bma-exec --test app_requests -- --ignored, then bin/vectors --pin-exec-answers.' >&2
     echo '  vault-v1.json and managed-vault-v1.json change only with a new format byte: bin/vectors --pin-vault <name>.' >&2
     exit "$status"
   fi
@@ -134,10 +140,10 @@ if [ "$1" = --pin-forms ]; then
   exit 0
 fi
 
-if [ "$1" = --pin-vault ] || [ "$1" = --pin-canonical-secrets ]; then
-  target="${2:-canonical-secrets}"
+if [ "$1" = --pin-vault ] || [ "$1" = --pin-canonical-secrets ] || [ "$1" = --pin-exec-answers ]; then
+  target="${2:-${1#--pin-}}"
   known=0
-  [ "$1" = --pin-canonical-secrets ] && known=1
+  [ "$1" = --pin-vault ] || known=1
   for name in "${VAULT_PINNED[@]}"; do
     [ "$name" = "$target" ] && known=1
   done
@@ -183,6 +189,13 @@ case "$1" in
       cp -- "$pairing" vectors/pairing-v1.json
       sha256_of vectors/pairing-v1.json > vectors/pairing-v1.sha256
       echo "vectors: pairing copied (sha256 $(cat vectors/pairing-v1.sha256))"
+    fi
+    requests="$1/packages/domain/vectors/exec-requests.json"
+    if [ -f "$requests" ]; then
+      grep -q '"token_kind"' "$requests" || { echo 'vectors: exec-requests.json is not the application'"'"'s requests' >&2; exit 1; }
+      cp -- "$requests" vectors/exec-requests.json
+      sha256_of vectors/exec-requests.json > vectors/exec-requests.sha256
+      echo "vectors: exec requests copied (sha256 $(cat vectors/exec-requests.sha256))"
     fi
     if [ -d "$1/$FORMS_SOURCE" ]; then
       # The application's form fixtures, unchanged. A file that is not a form is refused.

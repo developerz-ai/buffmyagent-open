@@ -97,7 +97,7 @@ These hold in every crate. A change that breaks one is refused in review, whatev
 - Actions in workflows are pinned by full commit id.
 - No field of a tunnel frame may reach a spawned program's path, its first argument or its working directory (105/11). Programs come from a local probe, arguments are arrays, working directories are made by the daemon. Review refuses a change that breaks this.
 - `bma-types::Code` holds the full list. A new code is its own small pull request.
-- `vectors/canonical-request.json` and `vectors/pairing-v1.json` are never edited here. They are copied with `bin/vectors <checkout>` and pinned by their `.sha256`.
+- `vectors/canonical-request.json`, `vectors/pairing-v1.json` and `vectors/exec-requests.json` are never edited here. They are copied with `bin/vectors <checkout>` and pinned by their `.sha256`.
 
 ## This repository is public
 

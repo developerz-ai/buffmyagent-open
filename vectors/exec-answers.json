@@ -1,0 +1,505 @@
+{
+  "answers": [
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.session.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.session.helper"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.client.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.client.helper"
+    },
+    {
+      "actor": "agent:0192f0c0-5555-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.client.with-agent.cloud"
+    },
+    {
+      "actor": "agent:0192f0c0-5555-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.client.with-agent.helper"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.api.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.api.helper"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.agent.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.agent.helper"
+    },
+    {
+      "actor": "agent:0192f0c0-5555-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.agent.with-agent.cloud"
+    },
+    {
+      "actor": "agent:0192f0c0-5555-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.agent.with-agent.helper"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.admin.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.admin.helper"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "actor.guest"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "project.none"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "call.tainted-limited-confirmed"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "mcp.test.cloud.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "mcp.test.cloud.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "mcp.test.cloud.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "mcp.call.cloud.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "mcp.call.cloud.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "mcp.call.cloud.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "mcp.close.cloud.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "mcp.close.cloud.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "mcp.close.cloud.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "mcp.read-only.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "mcp.no-secret.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "mcp.test.helper.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "mcp.test.helper.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "mcp.test.helper.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "mcp.call.helper.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "mcp.call.helper.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "mcp.call.helper.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "mcp.close.helper.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "mcp.close.helper.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "mcp.close.helper.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "mcp.read-only.helper"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "mcp.no-secret.helper"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.get.cloud.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.get.cloud.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.get.cloud.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.post.cloud.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.post.cloud.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.post.cloud.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.test.cloud.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.test.cloud.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.test.cloud.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.read-only.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.no-secret.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.get.helper.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.get.helper.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.get.helper.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.post.helper.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.post.helper.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.post.helper.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.test.helper.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.test.helper.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.test.helper.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.read-only.helper"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.no-secret.helper"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "cause": "one host and one port",
+      "name": "sql.postgres.cloud.direct",
+      "refused": "X_SECRET_BINDING_MISMATCH"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "cause": "one host and one port",
+      "name": "sql.mysql.cloud.direct",
+      "refused": "X_SECRET_BINDING_MISMATCH"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "cause": "one host and one port",
+      "name": "sql.test.cloud.direct",
+      "refused": "X_SECRET_BINDING_MISMATCH"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "cause": "one host and one port",
+      "name": "sql.read-only.cloud",
+      "refused": "X_SECRET_BINDING_MISMATCH"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "cause": "sql needs a secret",
+      "name": "sql.no-secret.cloud",
+      "refused": "X_SECRET_NOT_FOUND"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "cause": "one host and one port",
+      "name": "sql.postgres.helper.direct",
+      "refused": "X_SECRET_BINDING_MISMATCH"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "cause": "one host and one port",
+      "name": "sql.mysql.helper.direct",
+      "refused": "X_SECRET_BINDING_MISMATCH"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "cause": "one host and one port",
+      "name": "sql.test.helper.direct",
+      "refused": "X_SECRET_BINDING_MISMATCH"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "cause": "one host and one port",
+      "name": "sql.read-only.helper",
+      "refused": "X_SECRET_BINDING_MISMATCH"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "cause": "sql needs a secret",
+      "name": "sql.no-secret.helper",
+      "refused": "X_SECRET_NOT_FOUND"
+    }
+  ],
+  "requests_sha256": "63ee22cbcd4b37fa5a3923889ce9ed0442df5830c6c58eedbcc4f85e5d1bff79",
+  "schema": 1
+}
