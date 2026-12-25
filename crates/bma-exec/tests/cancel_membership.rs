@@ -131,20 +131,30 @@ async fn a_running_call_on_the_new_membership_is_answered_after_the_cancel() {
     net.answer(HOST, &[&[BOUND_IP]])
         .route(BOUND_IP, server.addr);
     let exec = Arc::new(executor(broker(&net, &pki), "replica-a"));
-    let run = |membership: Value| {
+    let run = |membership: Value, token_kind: &str| {
         let exec = exec.clone();
-        let call = bytes(&call_on(&membership));
+        let mut call = call_on(&membership);
+        call["actor"]["token_kind"] = json!(token_kind);
+        let call = bytes(&call);
         tokio::spawn(async move { exec.run_json(&call).await })
     };
-    let (ended, new) = (run(json!(ENDED)), run(json!(NEW)));
-    while server.requests() < 2 {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    // An agent token that names no agent is its person's, and stops with their other calls.
+    let ended = [run(json!(ENDED), "api"), run(json!(ENDED), "agent")];
+    let new = run(json!(NEW), "api");
+    let all_running = async {
+        while server.requests() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(10), all_running).await;
+    waited.expect("each call reaches the server");
     let one = json!({ "org": ORG, "actor": format!("user:{PERSON}"), "membership": ENDED });
-    assert_eq!(exec.cancel(&cancel(one)).unwrap(), 1);
-    let ended = ended.await.unwrap();
-    assert_eq!(ended.code, Some(Code::SecretNotGranted), "{ended:?}");
-    assert_eq!(ended.cause.as_deref(), Some("cancelled"));
+    assert_eq!(exec.cancel(&cancel(one)).unwrap(), ended.len());
+    for call in ended {
+        let ended = call.await.unwrap();
+        assert_eq!(ended.code, Some(Code::SecretNotGranted), "{ended:?}");
+        assert_eq!(ended.cause.as_deref(), Some("cancelled"));
+    }
     let new = new.await.unwrap();
     assert_eq!(new.http.expect("it is answered").status, 200);
 }

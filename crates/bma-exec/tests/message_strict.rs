@@ -10,11 +10,14 @@ mod exec_support;
 
 use std::sync::Arc;
 
-use bma_exec::Status;
+use bma_exec::gate_facts::token_kind;
+use bma_exec::{Status, check};
 use bma_types::Code;
-use exec_support::{CONNECTION, NOW, bytes, executor, http_request};
+use exec_support::{CONNECTION, NOW, PERSON, bytes, executor, http_request};
 use serde_json::{Value, json};
 use support::{Net, Pki, broker};
+
+const AGENT: &str = "0192f0c0-5555-7000-8000-000000000005";
 
 fn exec_on_nothing() -> (bma_exec::Executor, Arc<Net>) {
     let net = Arc::new(Net::default());
@@ -214,19 +217,53 @@ async fn a_proxy_id_that_is_not_a_uuid_is_refused_before_anything_is_dialed() {
     assert!(net.dialed.lock().unwrap().is_empty());
 }
 
+/// The request of `person` and `agent`, asked with a token of `kind`.
+fn asked_by(person: Option<&str>, agent: Option<&str>, kind: &str) -> Value {
+    let mut message = request();
+    message["actor"]["person"] = json!(person);
+    message["actor"]["agent"] = json!(agent);
+    message["actor"]["token_kind"] = json!(kind);
+    message
+}
+
+const KINDS: [&str; 3] = ["client", "api", "agent"];
+
 #[tokio::test]
-async fn an_actor_without_a_person_or_agent_is_refused() {
-    let (exec, _) = exec_on_nothing();
-    let mut message = request();
-    message["actor"]["person"] = Value::Null;
-    assert_eq!(
-        code_of(&exec, &message).await,
-        Some(Code::BrokerRequestInvalid)
-    );
-    let mut message = request();
-    message["actor"]["token_kind"] = json!("agent");
-    assert_eq!(
-        code_of(&exec, &message).await,
-        Some(Code::BrokerRequestInvalid)
-    );
+async fn an_actor_that_names_nobody_is_refused() {
+    for kind in KINDS {
+        for (person, agent) in [
+            (None, None),
+            (Some("not-a-uuid"), None),
+            (None, Some("not-a-uuid")),
+            (Some(PERSON), Some("not-a-uuid")),
+        ] {
+            let (exec, net) = exec_on_nothing();
+            let result = exec.run_json(&bytes(&asked_by(person, agent, kind))).await;
+            assert_eq!(
+                (result.code, result.cause.as_deref()),
+                (Some(Code::BrokerRequestInvalid), Some("actor")),
+                "{kind} {person:?} {agent:?}"
+            );
+            assert!(net.dialed.lock().unwrap().is_empty());
+        }
+    }
+}
+
+/// The agent when one is named, else the person: the kind of token does not decide it. An agent
+/// token need not belong to an agent definition; its calls are its person's, and stay an
+/// agent's to a gate.
+#[test]
+fn the_actor_is_the_agent_else_the_person_for_every_kind_of_token() {
+    for kind in KINDS {
+        for (agent, actor) in [
+            (None, format!("user:{PERSON}")),
+            (Some(AGENT), format!("agent:{AGENT}")),
+        ] {
+            let message = bytes(&asked_by(Some(PERSON), agent, kind));
+            let request = check::parse(&message).unwrap();
+            let context = check::context(&request, Vec::new());
+            assert_eq!(context.unwrap().actor, actor, "{kind}");
+            assert_eq!(token_kind(request.actor.token_kind), kind);
+        }
+    }
 }

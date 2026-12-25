@@ -11,6 +11,7 @@ mod support;
 use std::sync::atomic::Ordering;
 
 use bma_capability::{Cancel, Capability, Ctx};
+use bma_exec::message::TokenKind;
 use bma_types::Code;
 use serde_json::json;
 use support::procs::running_under;
@@ -130,6 +131,20 @@ async fn a_bad_call_is_refused_before_the_gate() {
     }
     assert_eq!(world.gate.seen.load(Ordering::SeqCst), 0);
     assert!(world.mcp.servers().is_empty());
+}
+
+/// An agent token need not belong to an agent definition: the call is its person's, and the gate
+/// still reads that an agent asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_token_that_names_no_agent_calls_as_its_person() {
+    let mut world = World::new();
+    let mut body = call_body(CONNECTION, world.binary("normal"), "hello");
+    body["actor"]["token_kind"] = json!("agent");
+    world.send("mcp.call", body).await.unwrap();
+    assert_eq!(
+        *world.gate.actors.lock().unwrap(),
+        [(format!("user:{PERSON}"), TokenKind::Agent)]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

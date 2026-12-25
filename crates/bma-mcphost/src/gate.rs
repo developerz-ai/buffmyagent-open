@@ -18,8 +18,8 @@
 
 use bma_broker::{Refusal, Scope};
 use bma_canon::{CanonicalRequest, RequestContext, SecretUse, mcp_request, parse_json_text};
-use bma_exec::check::{is_nonce, is_uuid};
-use bma_exec::message::{Connection, ExecRequest, Kind, TokenKind};
+use bma_exec::check::{canonical_actor, is_nonce, is_uuid};
+use bma_exec::message::{Connection, ExecRequest, Kind};
 use bma_exec::stdio_env::marker;
 use bma_exec::{Executor, GateInput};
 use bma_types::{Code, OrgId};
@@ -32,21 +32,14 @@ fn invalid(cause: &'static str) -> Refusal {
     Refusal::from(Code::BrokerRequestInvalid).with_cause(cause)
 }
 
-/// Who asks, for which project, until when: the actor is the agent when there is one, else the
-/// person.
+/// Who asks ([`canonical_actor`]), for which project, until when.
 fn context(
     org: OrgId,
     call: &CallBody,
     secrets: Vec<SecretUse>,
 ) -> Result<RequestContext, Refusal> {
     let actor = &call.actor;
-    let who = match (&actor.agent, &actor.person, actor.token_kind) {
-        (Some(agent), _, _) if is_uuid(agent) => format!("agent:{agent}"),
-        (None, Some(person), TokenKind::Client | TokenKind::Api) if is_uuid(person) => {
-            format!("user:{person}")
-        }
-        _ => return Err(invalid("actor")),
-    };
+    let who = canonical_actor(actor)?;
     let run = match &actor.run {
         Some(run) if is_uuid(run) => Some(run.clone()),
         Some(_) => return Err(invalid("actor")),
