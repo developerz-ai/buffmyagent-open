@@ -5,33 +5,35 @@
     "": {
       "name": "bma-tunnel-conformance",
       "dependencies": {
-        "@ultimat3/core": "33.2.0",
-        "@ultimat3/realtime": "33.2.0",
+        "@ultimat3/core": "33.3.0",
+        "@ultimat3/realtime": "33.3.0",
       },
     },
   },
   "packages": {
-    "@ultimat3/cache": ["@ultimat3/cache@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0" } }, "sha512-tHUgttYa4kurSL1Cegvrjbr76235ckB1VSBU6omynRkmiQqowXDikKccY2e5KWZ08pUklFedAVxNtly5xl2LGg=="],
+    "@ultimat3/cache": ["@ultimat3/cache@33.3.0", "", { "dependencies": { "@ultimat3/core": "33.3.0" } }, "sha512-ck+mFhiz01UNmQFFYBXM2FCarvLNRxTPAxrIWg+Vt/cOCTHyiFihoD+PRk0tuFeCMGMAlZ2W/LcIvA2nKcsxag=="],
 
-    "@ultimat3/core": ["@ultimat3/core@33.2.0", "", { "dependencies": { "@ultimat3/schema": "33.2.0" } }, "sha512-vhdcRUdQJFbnq3Hvfh9kY8z3X/aKnVj6z0qdf3CurRClBQpEBN8kOrsoA9AoWvW4tGCZGj7Pr5R1786ONKKajg=="],
+    "@ultimat3/core": ["@ultimat3/core@33.3.0", "", { "dependencies": { "@ultimat3/schema": "33.3.0" } }, "sha512-2ioVVoHP9s4Tdd5wzIzGkjGQ2/54HLruH2qtRE25deBC/ObbKSz1ncgfj57v+1CgrCbxVLfsdUAPeeuevIvoiA=="],
 
-    "@ultimat3/db": ["@ultimat3/db@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0" }, "peerDependencies": { "@electric-sql/pglite": ">=0.5.0" }, "optionalPeers": ["@electric-sql/pglite"] }, "sha512-rAbFbEwrILQYIOw38yPI5aZPWuTQ2jjje2YdzuQVbWIb2TiDbOgxx/7kUd3tPhmpXDV2bznbfY0kWF8L+vtAlg=="],
+    "@ultimat3/db": ["@ultimat3/db@33.3.0", "", { "dependencies": { "@ultimat3/core": "33.3.0" }, "peerDependencies": { "@electric-sql/pglite": ">=0.5.0" }, "optionalPeers": ["@electric-sql/pglite"] }, "sha512-cKuCb2PtYJ2nkVcqIgoh2xmgQmcZbpgVFVN97dax8XaFe5yVPS/An5VSMUjIuGBM2lTpQQSwj4u+7LrEelnuQQ=="],
 
-    "@ultimat3/entity": ["@ultimat3/entity@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0", "@ultimat3/db": "33.2.0", "@ultimat3/schema": "33.2.0", "@ultimat3/time": "33.2.0" } }, "sha512-GC8aRIYLWQjXQTdDMp2jOAITEmRWtKWA979q7DcuFKOnb4o3kkmnvP8zqjCIMZ6u096qcO0Uba7R5a6WQd3JSg=="],
+    "@ultimat3/entity": ["@ultimat3/entity@33.3.0", "", { "dependencies": { "@ultimat3/core": "33.3.0", "@ultimat3/db": "33.3.0", "@ultimat3/money": "33.3.0", "@ultimat3/schema": "33.3.0", "@ultimat3/time": "33.3.0" } }, "sha512-3W6UMPp4FCjm/GoftFUfmfF+ol3Zbtr3S3y1yWAmzQz7EkHXKzQDI1gRN9Nc88vQ/qJx0/v8cNxKH6BOu0uMIg=="],
 
-    "@ultimat3/http": ["@ultimat3/http@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0", "@ultimat3/db": "33.2.0", "@ultimat3/i18n": "33.2.0", "@ultimat3/schema": "33.2.0", "@ultimat3/time": "33.2.0" } }, "sha512-izUgjYGAdg9Bo6xC5VuN/FrcFrt9BkjCmF2KgYpA0Bb8ZqdWMNWzFeASV0YysjNLdiGQM6jCSQVj5rk5zNKfEQ=="],
+    "@ultimat3/http": ["@ultimat3/http@33.3.0", "", { "dependencies": { "@ultimat3/core": "33.3.0", "@ultimat3/db": "33.3.0", "@ultimat3/i18n": "33.3.0", "@ultimat3/schema": "33.3.0", "@ultimat3/time": "33.3.0" } }, "sha512-5K0U38VqawzPCdAiTTr+of1Glx7ruZgKrUhKFZlrJryM5lkfHyO6hfPcZTFPO9xRlcU2dIrVyj6QtDHN7O4nsQ=="],
 
-    "@ultimat3/i18n": ["@ultimat3/i18n@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0" } }, "sha512-6MSgE3oDPGYG/7Pqn5utgwxMUDWS7QF086zoWXIgr6mFeI9N1mBDZ8GlXlExm7hm3V+P/EwHM20lLHJQeVghvw=="],
+    "@ultimat3/i18n": ["@ultimat3/i18n@33.3.0", "", { "dependencies": { "@ultimat3/core": "33.3.0" } }, "sha512-xO8guxBlyCt/JsjHvTjBdMH6bRJSbBylo6d4PHkvDNsbWm1or9pa34/wo7tVtsk02CC8G4BDQREYWi0xS9Wl/Q=="],
 
-    "@ultimat3/policy": ["@ultimat3/policy@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0" } }, "sha512-N/P5Ucl0JhRCGtg/jX0M+rWJgbPiKCNCzlko0h/HVFtI11afdliTlQl3/nyYz/uxSCOi64uYeIJOJrXnNkEgbA=="],
+    "@ultimat3/money": ["@ultimat3/money@33.3.0", "", { "dependencies": { "@ultimat3/core": "33.3.0", "@ultimat3/schema": "33.3.0" } }, "sha512-hue97o/sAvFH9/t9cENPhFUJKqsxJrAB/a8POXt8SLcjadYpX8WLgiTDm/3hUm5GtbUKBiEAw+e6Td25pSimeg=="],
 
-    "@ultimat3/query": ["@ultimat3/query@33.2.0", "", { "dependencies": { "@ultimat3/cache": "33.2.0", "@ultimat3/core": "33.2.0", "@ultimat3/db": "33.2.0", "@ultimat3/entity": "33.2.0", "@ultimat3/http": "33.2.0", "@ultimat3/policy": "33.2.0", "@ultimat3/schema": "33.2.0" } }, "sha512-yzk2run2LhqXTnYtdMdSZXdpVWUw5PhaIN3TQPmtzu+MLX0TrmO7utVf0We/U+Es5AqOi9vEE06MZQw39eLdfg=="],
+    "@ultimat3/policy": ["@ultimat3/policy@33.3.0", "", { "dependencies": { "@ultimat3/core": "33.3.0" } }, "sha512-JdJZsj89d3Y7uyJMM1fe7yRnxjG+V4cdYgLh8KOPpI59bcaj/OnFOJANtxsfZp/RBifcpqVuyPFHAWxTCOWatA=="],
 
-    "@ultimat3/realtime": ["@ultimat3/realtime@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0", "@ultimat3/entity": "33.2.0", "@ultimat3/policy": "33.2.0", "@ultimat3/query": "33.2.0", "nats": "2.29.3" } }, "sha512-5IGXKHBQxxzFLTlG4NUzZyp2nddubY0R9xLx8ON41kVc2JYtMtxuRzHP6/v6JqpZ/X9bxvS240EbfELk6y42Zg=="],
+    "@ultimat3/query": ["@ultimat3/query@33.3.0", "", { "dependencies": { "@ultimat3/cache": "33.3.0", "@ultimat3/core": "33.3.0", "@ultimat3/db": "33.3.0", "@ultimat3/entity": "33.3.0", "@ultimat3/http": "33.3.0", "@ultimat3/policy": "33.3.0", "@ultimat3/schema": "33.3.0" } }, "sha512-kS3NfChNkR/EwVlzmLKDM+bYmpEsbP8yBt8JtJXl9Er2vEQtn0zw18qwVIPiq5lJ9+DLEEM80sf4OHFFW79Xig=="],
 
-    "@ultimat3/schema": ["@ultimat3/schema@33.2.0", "", {}, "sha512-v+cEHUTfvIB8xpTQzk7JEv7kg9ol4rmKAyb2l+mlCc4tUu0uvFeEgb1Xjjoplbw6YXvhzRkAV1drteAXpVbZNg=="],
+    "@ultimat3/realtime": ["@ultimat3/realtime@33.3.0", "", { "dependencies": { "@ultimat3/core": "33.3.0", "@ultimat3/entity": "33.3.0", "@ultimat3/policy": "33.3.0", "@ultimat3/query": "33.3.0", "nats": "2.29.3" } }, "sha512-7esnvA84BAoJUtLO75VVPTCCHUkLujxk5wuAz2YNp7YB71zC91OuBBX7MAW0FlSoSvAvpWRazLMdNSpnCWo/1w=="],
 
-    "@ultimat3/time": ["@ultimat3/time@33.2.0", "", { "dependencies": { "@ultimat3/core": "33.2.0", "@ultimat3/schema": "33.2.0" } }, "sha512-AAF5N+5wmwqaZUG53yr+4SWiudVq7VhG6Rosvuz0dNcmHyZi6Y2hU9NbVvuGnNR8O6T5lT7nWyPF9bXFlnCMjw=="],
+    "@ultimat3/schema": ["@ultimat3/schema@33.3.0", "", {}, "sha512-lOkvw1MesW5Azn+DsySMbvZPCbac/flvdKfmQcPm6+HpGnaP94hRzYbXY5L/SAAgj+GL63PMn6P/BpqGwJeWwA=="],
+
+    "@ultimat3/time": ["@ultimat3/time@33.3.0", "", { "dependencies": { "@ultimat3/core": "33.3.0", "@ultimat3/schema": "33.3.0" } }, "sha512-wT/CBqWv4dmpGEO5F7hrBYInVBkiFgNUZeDb4rGMkgta9LJq4nE75jeNDM1fH52Rzy6FbUvkh/O0jqNRncyM+w=="],
 
     "nats": ["nats@2.29.3", "", { "dependencies": { "nkeys.js": "1.1.0" } }, "sha512-tOQCRCwC74DgBTk4pWZ9V45sk4d7peoE2njVprMRCBXrhJ5q5cYM7i6W+Uvw2qUrcfOSnuisrX7bEx3b3Wx4QA=="],
 
