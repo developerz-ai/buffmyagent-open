@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# bin/ulsp: questions about this checkout's code, answered by ulsp at the version .mise.toml pins,
+# from any folder: `<checkout>/bin/ulsp ...` asks that checkout. No MCP server needed.
+#
+#   bin/ulsp explore "how is a redirect checked"   # how it works, or where it is: source, callers, tests
+#   bin/ulsp relations <name>                      # who uses it, and what it uses, one step each way
+#   bin/ulsp impact <name>                         # everything that depends on it: before you change it
+#   bin/ulsp <any other command>                   # bin/ulsp help
+#
+# A question takes in what changed on disk first, so it never answers from an old index. The first
+# one builds it, in ~/.cache/ulsp, one per checkout; nothing in the repository.
+#
+# Exit codes: ulsp's own (0 answered, 1 no such name), 75 not installed: run bin/setup.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+
+use_pinned_tools
+need ulsp
+
+case "${1:-}" in
+  explore | search | symbol | relations | impact | path | map | trace)
+    # Its line says how many files changed: not part of the answer.
+    ulsp sync --no-marker >/dev/null
+    ;;
+esac
+exec ulsp "$@"
