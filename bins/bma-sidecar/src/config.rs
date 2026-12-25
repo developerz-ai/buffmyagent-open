@@ -16,10 +16,13 @@
 //! | `BROKER_MAX_BODY_BYTES_IN_FLIGHT` | Bytes the bodies in flight may reserve together, 40 MiB to 64 GiB; past it 503 `X_HELPER_BUSY` | `536870912` (512 MiB) |
 //! | `BROKER_SCRATCH_DIR` | An absolute, writable directory for each `op` call's `HOME`. With a read-only root the pod mounts an `emptyDir` here (plan 112) | `/tmp` |
 //!
-//! The managed vault's settings (`KEY_SERVICE` and what it needs) are [`crate::key_config`]'s.
+//! Where the contract's port listens (`BROKER_LISTEN`) and its certificate (`BROKER_TLS_*_FILE`)
+//! are [`crate::tls`]'s, the managed vault's settings (`KEY_SERVICE` and what it needs)
+//! [`crate::key_config`]'s.
 //! `BROKER_EGRESS_ADDRS` (slice 22) is read by that slice; this build ignores it.
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -29,6 +32,7 @@ use zeroize::Zeroizing;
 use crate::http::BODY_MAX;
 use crate::key_config::VaultConfig;
 use crate::limits::{Limits, MAX_BODY_BUDGET, MAX_IN_FLIGHT};
+use crate::tls::{TlsFiles, listen_from_vars};
 use crate::tokens::{AppTokens, MIN_TOKEN_BYTES};
 
 /// `BROKER_SCRATCH_DIR` when unset.
@@ -37,6 +41,10 @@ pub const DEFAULT_SCRATCH: &str = "/tmp";
 /// What the server needs.
 #[derive(Debug)]
 pub struct Config {
+    /// The address the contract's port listens on: loopback without `tls`.
+    pub listen: IpAddr,
+    /// The contract's certificate and its clients' authority; `None`: plain HTTP, on loopback.
+    pub tls: Option<TlsFiles>,
     /// The contract's port.
     pub port: u16,
     /// The metrics port.
@@ -98,6 +106,19 @@ pub enum ConfigError {
     /// A scratch directory that is not an absolute path.
     #[error("BROKER_SCRATCH_DIR must be an absolute path")]
     BadScratch,
+    /// An address to listen on that is none.
+    #[error("BROKER_LISTEN must be an IP address, like 0.0.0.0")]
+    BadListen,
+    /// Plain HTTP where another machine could reach it.
+    #[error(
+        "BROKER_LISTEN beyond this machine needs a certificate: set BROKER_TLS_CERT_FILE, BROKER_TLS_KEY_FILE and BROKER_TLS_CLIENT_CA_FILE, or listen on 127.0.0.1"
+    )]
+    PlainBeyondLoopback,
+    /// One file of the certificate without the others.
+    #[error(
+        "{0} is required: BROKER_TLS_CERT_FILE, BROKER_TLS_KEY_FILE and BROKER_TLS_CLIENT_CA_FILE go together"
+    )]
+    MissingTlsFile(&'static str),
     /// `KEY_SERVICE=fake` without `BROKER_ENV=development` or `test`.
     #[error(
         "KEY_SERVICE=fake keeps its root key on this disk: it starts only with BROKER_ENV=development or BROKER_ENV=test"
@@ -163,8 +184,11 @@ impl Config {
                 within(text, BODY_MAX, MAX_BODY_BUDGET).ok_or(ConfigError::BadBodyBudget)?;
         }
         let vault = VaultConfig::from_vars(vars)?;
+        let (listen, tls) = listen_from_vars(vars)?;
         Ok(Self {
             vault,
+            listen,
+            tls,
             port: port(vars, "PORT", 8443)?,
             metrics_port: port(vars, "METRICS_PORT", 9090)?,
             tokens,

@@ -6,12 +6,14 @@
 #
 # Checks: the configured user is a non-root uid; no shell starts (/bin/sh, /bin/bash, /busybox/sh);
 # `op` 2.x is installed; started as the pod runs it (read-only root, every capability dropped, no
-# new privileges, a tmpfs /tmp) with a token, the process runs as that uid, /healthz and /readyz
-# answer 200, /v1/exec without a bearer answers 401 X_BROKER_UNAUTHORIZED, /metrics answers;
-# started with DATABASE_URL it exits 2; started read-only without the /tmp mount (where `op`'s
-# per-call HOME goes, BROKER_SCRATCH_DIR) it exits 2.
+# new privileges, a tmpfs /tmp) with a token and a certificate drawn for this run, the process runs
+# as that uid, /healthz and /readyz answer 200 to a client certificate and nobody without one gets
+# an answer, both answer on the metrics port without one, /v1/exec without a bearer answers 401
+# X_BROKER_UNAUTHORIZED, /metrics answers; told to listen beyond itself without a certificate it
+# exits 2; started with DATABASE_URL it exits 2; started read-only without the /tmp mount (where
+# `op`'s per-call HOME goes, BROKER_SCRATCH_DIR) it exits 2.
 #
-# Needs docker and curl: exit 75 when either is missing. Exit 1 when a check fails, 2 on bad usage.
+# Needs docker, curl and openssl: exit 75 when one is missing. Exit 1 when a check fails, 2 on bad usage.
 # Removes the containers it started; never an image.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -30,7 +32,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-need docker curl
+need docker curl openssl
 docker info >/dev/null 2>&1 || unavailable 'the docker daemon does not answer'
 
 fail() {
@@ -47,9 +49,11 @@ fi
 docker image inspect "$image" >/dev/null 2>&1 || fail "no image $image"
 
 containers=()
+tls="$(mktemp -d)"
 cleanup() {
   local id
   for id in "${containers[@]}"; do docker rm -f "$id" >/dev/null 2>&1 || true; done
+  rm -rf "$tls"
 }
 trap cleanup EXIT
 
@@ -75,21 +79,42 @@ op_version="$(docker run --rm --entrypoint /usr/local/bin/op "$image" --version 
   || fail '/usr/local/bin/op does not run'
 case "$op_version" in 2.*) pass "op $op_version" ;; *) fail "op reports '$op_version', not 2.x" ;; esac
 
-# 4. Started as the pod runs it.
+# 4. Started as the pod runs it, with an authority of this run that signs both sides.
+draw() { openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 "$@" 2>/dev/null; }
+draw -keyout "$tls/ca.key" -out "$tls/ca.crt" -subj '/CN=sidecar-smoke' || fail 'openssl draws no authority'
+for side in server client; do
+  draw -keyout "$tls/$side.key" -out "$tls/$side.crt" -subj "/CN=$side" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" \
+    -addext 'basicConstraints=critical,CA:FALSE' -addext "extendedKeyUsage=${side}Auth" \
+    -addext 'subjectAltName=DNS:localhost' || fail "openssl draws no $side certificate"
+done
+# The container's user reads them: throwaway keys, gone with this script.
+chmod 755 "$tls" && chmod 644 "$tls"/*
 token="$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')"
 id="$(docker run -d --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
-  -e BROKER_APP_TOKEN="$token" -p 127.0.0.1::8443 -p 127.0.0.1::9090 "$image")" \
+  -e BROKER_APP_TOKEN="$token" -v "$tls:/tls:ro" -e BROKER_TLS_CERT_FILE=/tls/server.crt \
+  -e BROKER_TLS_KEY_FILE=/tls/server.key -e BROKER_TLS_CLIENT_CA_FILE=/tls/ca.crt \
+  -p 127.0.0.1::8443 -p 127.0.0.1::9090 "$image")" \
   || fail 'the container does not start'
 containers+=("$id")
 port="$(docker port "$id" 8443/tcp | head -n1)"
 metrics="$(docker port "$id" 9090/tcp | head -n1)"
 if [ -z "$port" ] || [ -z "$metrics" ]; then fail 'no published port'; fi
+port="${port##*:}"
+certified() { curl -sS --cacert "$tls/ca.crt" --cert "$tls/client.crt" --key "$tls/client.key" "$@"; }
 get() { curl -sS -o /dev/null -w '%{http_code}' --retry 20 --retry-all-errors --retry-delay 1 --retry-max-time 30 "$@"; }
-[ "$(get "http://$port/healthz")" = 200 ] || { docker logs "$id" >&2; fail '/healthz is not 200'; }
-pass '/healthz 200'
-[ "$(get "http://$port/readyz")" = 200 ] || fail '/readyz is not 200'
-pass '/readyz 200'
-answer="$(curl -sS -w ' %{http_code}' -X POST -H 'content-type: application/json' -d '{}' "http://$port/v1/exec")"
+for path in /healthz /readyz; do
+  [ "$(get "http://$metrics$path")" = 200 ] || { docker logs "$id" >&2; fail "$path on the metrics port is not 200"; }
+  [ "$(certified -o /dev/null -w '%{http_code}' "https://localhost:$port$path")" = 200 ] || { docker logs "$id" >&2; fail "$path is not 200"; }
+  pass "$path 200, on both ports"
+done
+if curl -sS --cacert "$tls/ca.crt" "https://localhost:$port/healthz" >/dev/null 2>&1; then
+  fail 'a client without a certificate got an answer'
+fi
+if curl -sS "http://127.0.0.1:$port/healthz" 2>/dev/null | grep -q status; then
+  fail 'plain HTTP got an answer'
+fi
+pass 'nobody without a client certificate gets an answer'
+answer="$(certified -w ' %{http_code}' -X POST -H 'content-type: application/json' -d '{}' "https://localhost:$port/v1/exec")"
 case "$answer" in
   *X_BROKER_UNAUTHORIZED*' 401') pass '/v1/exec without a bearer is 401 X_BROKER_UNAUTHORIZED' ;;
   *) fail "/v1/exec without a bearer answered: $answer" ;;
@@ -104,7 +129,16 @@ if docker logs "$id" 2>&1 | grep -q "$token"; then
 fi
 pass 'the token is not in the log'
 
-# 5. A database variable stops it.
+# 5. Without a certificate it serves nobody but itself.
+set +e
+out="$(docker run --rm -e BROKER_APP_TOKEN="$token" -e BROKER_LISTEN=0.0.0.0 "$image" 2>&1)"
+code=$?
+set -e
+[ "$code" = 2 ] || fail "on 0.0.0.0 without a certificate it exited $code, not 2: $out"
+case "$out" in *'BROKER_LISTEN beyond this machine'*) ;; *) fail "on 0.0.0.0 without a certificate it said: $out" ;; esac
+pass 'plain HTTP beyond loopback refuses to start'
+
+# 6. A database variable stops it.
 set +e
 out="$(docker run --rm -e BROKER_APP_TOKEN="$token" -e DATABASE_URL=postgres://db/x "$image" 2>&1)"
 code=$?
@@ -113,7 +147,7 @@ set -e
 case "$out" in *'DATABASE_URL is set'*) ;; *) fail "with DATABASE_URL it said: $out" ;; esac
 pass 'DATABASE_URL refuses to start'
 
-# 6. A read-only root without the scratch mount stops it: op would have nowhere for its HOME.
+# 7. A read-only root without the scratch mount stops it: op would have nowhere for its HOME.
 set +e
 out="$(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   -e BROKER_APP_TOKEN="$token" "$image" 2>&1)"
