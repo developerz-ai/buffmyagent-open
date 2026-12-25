@@ -110,7 +110,11 @@ fn a_sound_image_with_a_long_log_passes_the_smoke() {
 
 #[test]
 fn a_program_built_for_tests_fails_the_smoke() {
-    let fake = format!("{AUTHORITIES} KEY_SERVICE=fake: the root key is a file on this disk");
+    // The sentence itself: tests/workspace_policy.rs holds it to the source of the fake.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = fs::read_to_string(root.join("bin/sidecar-smoke")).unwrap();
+    let mark = script.split_once("if holds '").unwrap().1;
+    let fake = format!("{AUTHORITIES} {}", mark.split_once('\'').unwrap().0);
     for (name, binary, why) in [
         (
             "authority",
