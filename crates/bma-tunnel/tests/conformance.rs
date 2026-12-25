@@ -8,13 +8,14 @@ use std::time::{Duration, SystemTime};
 use bma_tunnel::State;
 use bma_types::Code;
 use serde_json::json;
+use support::front::Front;
 use support::{App, app_dir, connect, envelope_of, online, until};
 
 const UP: Duration = Duration::from_secs(10);
 
 #[tokio::test(flavor = "multi_thread")]
 async fn connects_answers_a_request_and_round_trips_a_frame() {
-    let app = App::start(0, 15_000).await;
+    let app = App::start(15_000).await;
     let mut device = connect(app.link(), "device-a");
     until(&device.handle, UP, online).await;
 
@@ -34,7 +35,7 @@ async fn connects_answers_a_request_and_round_trips_a_frame() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn too_large_is_refused_before_it_is_sent_on_both_sides() {
-    let app = App::start(0, 15_000).await;
+    let app = App::start(15_000).await;
     let device = connect(app.link(), "device-b");
     until(&device.handle, UP, online).await;
 
@@ -68,7 +69,7 @@ async fn too_large_is_refused_before_it_is_sent_on_both_sides() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_panicking_handler_still_answers_and_request_65_is_busy() {
-    let app = App::start(0, 15_000).await;
+    let app = App::start(15_000).await;
     let device = connect(app.link(), "device-c");
     until(&device.handle, UP, online).await;
 
@@ -123,7 +124,7 @@ async fn a_panicking_handler_still_answers_and_request_65_is_busy() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_client_is_closed_idle_and_redials() {
-    let app = App::start(0, 1_000).await;
+    let app = App::start(1_000).await;
     let device = connect(app.link(), "device-d");
     until(&device.handle, UP, online).await;
 
@@ -138,7 +139,7 @@ async fn a_silent_client_is_closed_idle_and_redials() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_process_on_the_same_enrolment_wins_and_the_first_waits_five_minutes() {
-    let app = App::start(0, 15_000).await;
+    let app = App::start(15_000).await;
     let first = connect(app.link(), "device-e");
     until(&first.handle, UP, online).await;
     let second = connect(app.link(), "device-e");
@@ -161,9 +162,9 @@ async fn a_second_process_on_the_same_enrolment_wins_and_the_first_waits_five_mi
 
 #[tokio::test(flavor = "multi_thread")]
 async fn after_an_app_restart_the_client_is_back_within_its_slot() {
-    let app = App::start(0, 15_000).await;
-    let port = app.port;
-    let device = connect(app.link(), "device-f");
+    let app = App::start(15_000).await;
+    let front = Front::of(&app).await;
+    let device = connect(front.link(), "device-f");
     until(&device.handle, UP, online).await;
 
     let spread = 2_000;
@@ -173,8 +174,10 @@ async fn after_an_app_restart_the_client_is_back_within_its_slot() {
         &json!({ "graceMs": 200, "spreadMs": spread }),
     )
     .await;
+    front.close();
     app.kill().await;
-    let restarted = App::start(port, 15_000).await;
+    let restarted = App::start(15_000).await;
+    front.open(&restarted);
     // The slot is at most `spread`, plus 10 percent jitter, plus one retry if it beat the restart.
     let started = tokio::time::Instant::now();
     until(
@@ -192,7 +195,7 @@ async fn after_an_app_restart_the_client_is_back_within_its_slot() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_token_is_asked_fresh_once_then_auth_failed() {
-    let app = App::start(0, 15_000).await;
+    let app = App::start(15_000).await;
     let device = connect(app.link(), "not-a-device-token");
     until(&device.handle, UP, |s| {
         matches!(s, State::AuthFailed { .. })
@@ -218,7 +221,7 @@ fn the_fixture_copy_equals_the_pinned_package_file() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_199_kib_envelope_rides_the_real_node_and_201_kib_is_refused_inline() {
-    let app = App::start(0, 15_000).await;
+    let app = App::start(15_000).await;
     let device = connect(app.link(), "device-g");
     until(&device.handle, UP, online).await;
 

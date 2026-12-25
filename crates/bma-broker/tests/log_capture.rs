@@ -3,45 +3,20 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod log_support;
 mod support;
 
-use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use bma_broker::{Credential, Injection, Needles, SafeFields, Scope, SecretBytes, is_dropped};
+use bma_broker::{Credential, Injection, Scope, SecretBytes, is_dropped};
+use log_support::record;
 use support::{BOUND_IP, Net, Pki, Server, binding, broker, call, reply};
-use tracing::Level;
 
 const CANARY: &[u8] = b"canary-log-secret-value";
 
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Captured {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn subscriber(captured: &Captured) -> impl tracing::Subscriber + Send + Sync {
-    let writer = captured.clone();
-    tracing_subscriber::fmt()
-        .with_max_level(Level::TRACE)
-        .with_writer(move || writer.clone())
-        .fmt_fields(SafeFields)
-        .finish()
-}
-
 #[tokio::test]
 async fn a_canary_secret_is_absent_from_every_log_line() {
-    let captured = Captured::default();
-    let _guard = tracing::subscriber::set_default(subscriber(&captured));
-
+    let captured = record();
     let pki = Pki::new();
     let server = Server::start(
         pki.server(&["api.example.com"], &[b"http/1.1"]),
@@ -120,16 +95,13 @@ async fn a_canary_secret_is_absent_from_every_log_line() {
         assert!(!body.windows(CANARY.len()).any(|w| w == CANARY));
     }
 
-    let log = captured.0.lock().unwrap().clone();
-    assert!(!log.is_empty(), "the subscriber recorded nothing");
+    let log = captured.bytes();
     let text = String::from_utf8_lossy(&log);
     assert!(
         text.contains("dialed") && text.contains("host=api.example.com"),
         "{text}"
     );
-    let (needles, _) = Needles::build(&[&secret], &[]).unwrap();
-    let (_, hits) = needles.scrub(&log);
-    assert_eq!(hits, 0, "the canary reached the log:\n{text}");
+    captured.assert_free_of(&[CANARY]);
     assert!(!text.contains("page=2"), "a URL query reached the log");
 }
 

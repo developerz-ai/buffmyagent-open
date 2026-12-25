@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::task::JoinHandle;
 
 /// A listener on loopback that accepts, counts and drops every connection.
@@ -56,10 +56,20 @@ impl Drop for Counter {
     }
 }
 
-/// A port nothing listens on: bound, read, closed.
-pub fn dead_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+/// A port that refuses every connection: bound and never listening. It is held until this is
+/// dropped, so no other process can take it meanwhile.
+pub struct DeadPort(TcpSocket);
+
+impl DeadPort {
+    pub fn hold() -> Self {
+        let held = TcpSocket::new_v4().unwrap();
+        held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        Self(held)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.0.local_addr().unwrap().port()
+    }
 }
 
 /// The socket inodes `pid` holds open.
