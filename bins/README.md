@@ -85,7 +85,7 @@ the executor, which zeroizes its value cache.
 | Command | Proves |
 |---|---|
 | `cargo test -p bma-sidecar` | The contract, the bearer, who the certificate lets in and its renewal, private-vault and approval refusals, hardening, two replicas behind a balancer; the vault routes, a call through a managed secret, signed gates, a proof replayed on the other replica, OAuth custody, on two replicas over one fake key store |
-| `docker build -f Dockerfile.sidecar . && bin/sidecar-smoke` | The image: non-root, no shell, `op` 2.x, serves a client certificate and nobody without one, refuses plain HTTP beyond loopback, a database variable and a read-only scratch directory |
+| `docker build -f Dockerfile.sidecar . && bin/sidecar-smoke` | The image: non-root, no shell, `op` 2.x, a program that holds the public authorities and no fake key service, serves a client certificate and nobody without one, refuses plain HTTP beyond loopback, a database variable and a read-only scratch directory |
 | `bin/probe-kind` | The probe fails closed behind `deploy/netpol.kind.yml` in kind (exit 75 without kind). The policy admits 8443 from role `web` and `worker` pods and 9090 (`/metrics`) from the `monitoring` namespace only; plan 112 carries both |
 
 Not yet, by slice: the real key service (112/27: the managed vault runs on the fake in development and tests only); a task-scope or passkey proof on a signed gate; the relay role (24); egress addresses and budgets,
