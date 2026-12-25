@@ -52,6 +52,12 @@ jobs:
         os: ${{ fromJSON((github.event.pull_request.draft && !contains(github.event.pull_request.labels.*.name, 'all-os')) && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      # A gate run links 444 test binaries, one for each file under a `tests/`. Windows, the slowest
+      # system, writes each its debug info in a file of its own, and that is minutes of the job. So it
+      # writes none; the two others gain nothing by that, and keep what Cargo.toml says. A panic still
+      # names its file and line, only the frames of a backtrace lose theirs.
+      CARGO_PROFILE_DEV_DEBUG: ${{ matrix.os == 'windows-latest' && '0' || 'line-tables-only' }}
     defaults:
       run:
         # bin/ is bash on every system. On Windows this is Git Bash.
