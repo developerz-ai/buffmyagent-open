@@ -51,11 +51,12 @@ pub enum Class {
     Write,
     /// Creates or adds to the schema.
     Ddl,
-    /// Drops, truncates, renames, or changes every row.
+    /// Drops, replaces, truncates, renames, or changes every row.
     Destructive,
     /// Not in the table, or not parsed.
     Unknown,
-    /// Roles, grants, server files and programs, procedures: the user runs these themselves.
+    /// Roles, grants, row security, server files and programs, procedures: the user runs these
+    /// themselves.
     Admin,
 }
 
@@ -104,6 +105,7 @@ pub fn classify_for(dialect: Dialect, sql: &str, mode: Mode) -> Classified {
         statements: 1,
         keyword: String::new(),
         admin: false,
+        replaces: false,
         executable: false,
     });
     let mut walk = Walk::default();
@@ -113,6 +115,11 @@ pub fn classify_for(dialect: Dialect, sql: &str, mode: Mode) -> Classified {
             walk.class
         }
         _ => Class::Unknown,
+    };
+    let class = if lexed.replaces {
+        class.max(Class::Destructive)
+    } else {
+        class
     };
     let class = match (lexed.admin, lexed.executable) {
         (true, _) => Class::Admin,

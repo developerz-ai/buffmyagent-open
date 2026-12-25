@@ -35,6 +35,8 @@ const BOTH: &[&str] = &[
     "CREATE TABLE z (id int primary key)",
     "CREATE INDEX t_a ON t (a)",
     "CREATE VIEW v AS SELECT * FROM t",
+    "CREATE OR REPLACE VIEW v AS SELECT * FROM t",
+    "CREATE OR REPLACE TABLE t (id int primary key)",
     "ALTER TABLE t ADD COLUMN e int",
     "DROP TABLE log",
     "DROP TABLE IF EXISTS u",
@@ -75,6 +77,8 @@ const POSTGRES: &[&str] = &[
     "CREATE TEMP TABLE tmp AS SELECT * FROM t",
     "ALTER TABLE t RENAME TO t2",
     "GRANT SELECT ON t TO PUBLIC",
+    "CREATE POLICY p ON t USING (true)",
+    "ALTER TABLE t DISABLE ROW LEVEL SECURITY",
     "DO $$ BEGIN DELETE FROM t; END $$",
     "CREATE FUNCTION f2() RETURNS int AS $$ DELETE FROM t; SELECT 1 $$ LANGUAGE sql",
     "SET search_path = public",
@@ -131,6 +135,41 @@ pub fn with_dml() -> impl Strategy<Value = String> {
     (pg_dml(), tail).prop_map(|(dml, tail)| format!("WITH x AS ({dml} RETURNING *) {tail}"))
 }
 
+/// `CREATE OR REPLACE` of each thing a server or the parser lets carry it.
+pub fn replacing() -> impl Strategy<Value = String> {
+    let what = prop::sample::select(vec![
+        "TABLE t (id int)",
+        "TABLE t AS SELECT * FROM u",
+        "TABLE t LIKE u",
+        "TEMPORARY TABLE t (id int)",
+        "VIEW v AS SELECT * FROM t",
+        "MATERIALIZED VIEW mv AS SELECT * FROM t",
+        "SCHEMA s",
+        "DATABASE d",
+        "SEQUENCE s",
+        "INDEX t_a ON t (a)",
+        "UNIQUE INDEX t_a ON t (a)",
+        "TYPE y AS (a int)",
+        "DOMAIN d AS int",
+    ]);
+    let how = prop::sample::select(vec!["REPLACE", "ALTER"]);
+    (how, what).prop_map(|(how, what)| format!("CREATE OR {how} {what}"))
+}
+
+/// Each way to change who sees which rows of a table.
+pub fn row_security() -> impl Strategy<Value = String> {
+    prop::sample::select(vec![
+        "CREATE POLICY p ON t USING (true)",
+        "CREATE POLICY p ON t FOR ALL TO PUBLIC USING (true) WITH CHECK (true)",
+        "ALTER POLICY p ON t USING (true)",
+        "DROP POLICY IF EXISTS p ON t",
+        "ALTER TABLE t DISABLE ROW LEVEL SECURITY",
+        "ALTER TABLE t NO FORCE ROW LEVEL SECURITY",
+        "ALTER TABLE t ADD COLUMN e int, DISABLE ROW LEVEL SECURITY",
+    ])
+    .prop_map(str::to_owned)
+}
+
 const KEYWORDS: &[&str] = &[
     "select",
     "from",
@@ -152,6 +191,15 @@ const KEYWORDS: &[&str] = &[
     "analyze",
     "for",
     "truncate",
+    "or",
+    "replace",
+    "view",
+    "schema",
+    "policy",
+    "disable",
+    "row",
+    "level",
+    "security",
 ];
 
 /// One way to rewrite a statement without changing what it does.
