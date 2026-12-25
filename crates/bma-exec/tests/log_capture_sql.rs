@@ -72,17 +72,22 @@ async fn a_failed_statement_leaves_nothing_in_the_log() {
     tracing::info!("the databases are set up");
     let hidden = [PASSWORD, IN_SQL, NAMED, PARAM].map(str::as_bytes);
     for place in places.into_iter().flatten() {
-        let (one, number) = match place.dialect {
-            "postgres" => ("$1", "int"),
-            _ => ("?", "signed"),
+        // Each server quotes the value it could not read in its error.
+        let unread = match place.dialect {
+            "postgres" => "SELECT CAST($1 AS int)",
+            _ => "SELECT UUID_TO_BIN(?)",
         };
         let quoted = format!("SELECT {NAMED} FROM (SELECT '{IN_SQL}' AS a) AS t");
-        let cast = format!("SELECT CAST({one} AS {number}) FROM {NAMED}");
         let two = format!("SELECT 1; SELECT '{IN_SQL}'");
         let cases: [(&str, &str, &str, Value); 4] = [
             (&place.wrong, "X_SQL_CONNECT", "SELECT 1", json!([])),
             (&place.right, "X_SQL_DIALECT", &quoted, json!([])),
-            (&place.right, "X_SQL_DIALECT", &cast, json!([PARAM])),
+            (
+                &place.right,
+                "X_SQL_DIALECT",
+                unread,
+                json!([{ "t": "text", "v": PARAM }]),
+            ),
             (&place.right, "X_SQL_MULTI_STATEMENT", &two, json!([])),
         ];
         for (user, wanted, sql, params) in cases {

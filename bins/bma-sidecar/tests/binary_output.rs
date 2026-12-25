@@ -102,7 +102,7 @@ fn post(port: u16, path: &str, bearer: &str, body: &str) -> (u16, String) {
     (status, body.to_owned())
 }
 
-/// A call the executor takes and then refuses: a name that does not resolve, with a value in the
+/// A call the executor takes and then fails: a name that does not resolve, with a value in the
 /// path, the query, a header and the body.
 fn no_such_host(n: u64) -> Value {
     let mut request = exec_request(n, &format!("https://nothing.invalid/{SENT}?note={SENT}"));
@@ -139,15 +139,18 @@ fn the_binary_prints_nothing_of_what_it_was_given() {
         assert!(matches!(status, 401 | 404), "{route} answered {status}");
         for body in [note.as_str(), &format!("{{\"note\": \"{SENT}"), SENT] {
             let (status, said) = post(port, route, TOKEN, body);
-            assert!((400..500).contains(&status), "{route}: {status} {said}");
+            // The OAuth routes answer 200 with the refusal in the body.
+            let refused = (400..500).contains(&status) || said.contains(r#""status":"refused""#);
+            assert!(refused, "{route}: {status} {said}");
             answers.push_str(&said);
         }
     }
-    for (n, call) in [(1, no_such_host(1)), (2, no_such_item(2))] {
+    for (call, code) in [(no_such_host(1), "X_HOST_"), (no_such_item(2), "X_SECRET_")] {
         let (status, said) = post(port, "/v1/exec", TOKEN, &call.to_string());
         assert_eq!(status, 200, "{said}");
         let result: Value = serde_json::from_str(&said).unwrap();
-        assert_eq!(result["status"], "refused", "call {n}: {said}");
+        let given = result["code"].as_str().unwrap_or_default();
+        assert!(given.starts_with(code), "wanted {code}: {said}");
         answers.push_str(&said);
     }
     sidecar.child.kill().unwrap();

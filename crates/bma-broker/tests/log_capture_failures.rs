@@ -80,7 +80,9 @@ async fn refused(addr: SocketAddr, trusted: &Pki, injection: &Injection) -> (Cod
     request.method = Method::POST;
     // Larger than any buffer on the way, so a server that stops reading leaves some of it.
     request.body = Bytes::from(SENT.repeat(20_000));
+    // The deadline is what ends a call the server never answers.
     request.limits.idle = Duration::from_millis(400);
+    request.limits.deadline = Duration::from_secs(3);
     request.credential = Some(Credential {
         injection,
         secret: &secret,
