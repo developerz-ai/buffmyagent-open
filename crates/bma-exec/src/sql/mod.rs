@@ -47,7 +47,6 @@ use bma_canon::SqlParam;
 use bma_types::Code;
 use serde::Serialize;
 
-pub use calls::PURE_FUNCTIONS;
 pub use classify::{Class, EXPLAIN_PLAN_ONLY, MAX_OBJECTS, classify_call, classify_for};
 pub use guard::Tag as CancelTag;
 pub use params::{MAX_PARAMS, Param};
@@ -74,7 +73,8 @@ pub struct Classified {
     pub objects: Vec<String>,
     /// A `DELETE` or `UPDATE` with no `WHERE`.
     pub unbounded: bool,
-    /// It calls a function outside [`PURE_FUNCTIONS`]: `unknown` (gated) on a write connection.
+    /// It calls a function off the pure list of its dialect: `unknown` (gated) on a write
+    /// connection.
     pub calls_functions: bool,
     /// The statements in the text: anything but 1 is `X_SQL_MULTI_STATEMENT` (0 is empty).
     pub statements: usize,

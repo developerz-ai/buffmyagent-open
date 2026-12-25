@@ -1,8 +1,8 @@
 //! Part of `classify_cases.rs`: `EXPLAIN` options, definitions replaced or run later, MariaDB's
 //! executable comments, `MERGE`, `dblink`, and function calls the parser cannot see into (slice
-//! 10, step 5): `Classified.calls_functions` is set for a call off
-//! `bma_exec::sql::PURE_FUNCTIONS`; on a read connection the class stays, on a write one
-//! (`classify`, what the gate sees) it is `unknown`.
+//! 10, step 5): `Classified.calls_functions` is set for a call off the pure list of the dialect
+//! (`src/sql/calls.rs`); on a read connection the class stays, on a write one (`classify`, what
+//! the gate sees) it is `unknown`.
 
 use bma_broker::Mode;
 use bma_exec::message::Dialect::{Mysql, Postgres};
@@ -58,6 +58,65 @@ fn a_call_outside_the_pure_list_is_seen() {
         (Mysql, "SELECT IFNULL(a, 0), DATE_FORMAT(b, '%Y') FROM t"),
     ] {
         assert!(!classify(dialect, sql).calls_functions, "{sql}");
+    }
+}
+
+#[test]
+fn a_call_is_seen_however_it_is_written() {
+    for (dialect, schema, quote, call, class) in [
+        (
+            Postgres,
+            "pg_catalog",
+            '"',
+            "pg_terminate_backend(7)",
+            "unknown",
+        ),
+        (Postgres, "pg_catalog", '"', "pg_read_file('a')", "unknown"),
+        (Postgres, "pg_catalog", '"', "lo_export(1, 'a')", "unknown"),
+        (
+            Postgres,
+            "pg_catalog",
+            '"',
+            "set_config('a', 'b', false)",
+            "unknown",
+        ),
+        (Postgres, "pg_catalog", '"', "nextval('s')", "unknown"),
+        (Postgres, "public", '"', "my_func()", "unknown"),
+        (Postgres, "public", '"', "dblink_exec('a', 'b')", "admin"),
+        (Mysql, "app", '`', "sleep(1)", "unknown"),
+        (Mysql, "app", '`', "load_file('a')", "unknown"),
+        (Mysql, "app", '`', "get_lock('a', 1)", "unknown"),
+        (Mysql, "app", '`', "my_func()", "unknown"),
+    ] {
+        let (name, args) = call.split_once('(').unwrap();
+        for sql in [
+            format!("SELECT {call}"),
+            format!("SELECT {schema}.{call}"),
+            format!("SELECT {quote}{name}{quote}({args}"),
+            format!("SELECT {quote}{schema}{quote}.{quote}{name}{quote}({args}"),
+            format!("SELECT {}({args}", name.to_uppercase()),
+            format!("WITH x AS (SELECT {call}) SELECT * FROM x"),
+            format!("SELECT (SELECT {call}) AS x"),
+            format!("SELECT a FROM t WHERE EXISTS (SELECT {schema}.{call})"),
+        ] {
+            assert_eq!(classify(dialect, &sql).class, class, "{sql}");
+        }
+    }
+}
+
+#[test]
+fn a_name_only_the_other_dialect_has_built_in_is_a_users_function() {
+    for (dialect, sql) in [
+        (Postgres, "SELECT hour()"),
+        (Postgres, "SELECT isnull(a) FROM t"),
+        (Postgres, "SELECT datediff(a, b) FROM t"),
+        (Mysql, "SELECT split_part(a, b, 1) FROM t"),
+        (Mysql, "SELECT date_trunc(a, b) FROM t"),
+        (Mysql, "SELECT pg_catalog.lower(a) FROM t"),
+    ] {
+        let classified = classify(dialect, sql);
+        assert!(classified.calls_functions, "{sql}");
+        assert_eq!(classified.class, "unknown", "{sql}");
     }
 }
 
