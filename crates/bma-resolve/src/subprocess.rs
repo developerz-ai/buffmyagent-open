@@ -232,3 +232,7 @@ pub(crate) fn mentions(haystack: &[u8], needle: &str) -> bool {
             .windows(needle.len())
             .any(|window| window.eq_ignore_ascii_case(needle))
 }
+
+#[cfg(test)]
+#[path = "subprocess_tests.rs"]
+mod tests;
