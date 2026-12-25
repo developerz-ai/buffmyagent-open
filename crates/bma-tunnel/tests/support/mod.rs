@@ -5,6 +5,8 @@
 // that keep `unwrap` and `panic` out of library code do not apply.
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+pub mod front;
+
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,6 +16,7 @@ use std::time::Duration;
 use bma_tunnel::{
     Cancel, Config, Handlers, LinkUrl, Refusal, State, Tokens, Tunnel, TunnelHandle, default_tls,
 };
+use front::link_to;
 use futures_util::StreamExt;
 use futures_util::future::BoxFuture;
 use secrecy::SecretString;
@@ -67,13 +70,13 @@ pub fn ensure_installed() {
 }
 
 impl App {
-    /// Starts the app on `port` (0: any free one) and waits for it to say it listens.
-    pub async fn start(port: u16, heartbeat_ms: u64) -> Self {
+    /// Starts the app on a port the system gives it and waits for it to say which.
+    pub async fn start(heartbeat_ms: u64) -> Self {
         installed();
         let mut child = Command::new("bun")
             .arg("server.ts")
             .current_dir(app_dir())
-            .env("PORT", port.to_string())
+            .env("PORT", "0")
             .env("HEARTBEAT_MS", heartbeat_ms.to_string())
             .stdout(Stdio::piped())
             .kill_on_drop(true)
@@ -143,7 +146,7 @@ impl Control {
     }
 
     pub fn link(&self) -> LinkUrl {
-        LinkUrl::parse(&format!("ws://127.0.0.1:{}/helpers/link", self.port)).unwrap()
+        link_to(self.port)
     }
 }
 
@@ -257,10 +260,7 @@ pub fn online(state: &State) -> bool {
 pub async fn listen() -> (TcpListener, LinkUrl) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    (
-        listener,
-        LinkUrl::parse(&format!("ws://127.0.0.1:{port}/helpers/link")).unwrap(),
-    )
+    (listener, link_to(port))
 }
 
 pub async fn accept(
