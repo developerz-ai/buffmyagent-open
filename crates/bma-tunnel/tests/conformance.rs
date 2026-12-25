@@ -8,8 +8,9 @@ use std::time::{Duration, SystemTime};
 use bma_tunnel::State;
 use bma_types::Code;
 use serde_json::json;
+use support::bundle::{self, app_dir};
 use support::front::Front;
-use support::{App, app_dir, connect, envelope_of, online, until};
+use support::{App, connect, envelope_of, online, until};
 
 const UP: Duration = Duration::from_secs(10);
 
@@ -214,7 +215,7 @@ async fn a_refused_token_is_asked_fresh_once_then_auth_failed() {
 #[test]
 fn the_fixture_copy_equals_the_pinned_package_file() {
     let pinned = app_dir().join("node_modules/@ultimat3/realtime/wire/device-v1.json");
-    support::ensure_installed();
+    bundle::file();
     let ours = include_str!("fixtures/device-v1.json");
     assert_eq!(std::fs::read_to_string(pinned).unwrap(), ours);
 }
