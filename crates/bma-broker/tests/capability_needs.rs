@@ -161,6 +161,21 @@ fn the_extension_caps_responses_at_8_mib_and_120_seconds() {
     );
 }
 
+// Asked through the profile, as every call asks: each system's own run proves its half.
+#[test]
+fn the_helper_starts_a_vendor_cli_only_where_it_can_end_all_that_it_started() {
+    let helper = Profile::Helper {
+        local_marked: false,
+    };
+    for scheme in ["op", "bw"] {
+        let answer = helper.capabilities().check(&[Need::VendorAdapter(scheme)]);
+        assert_eq!(answer.is_ok(), cfg!(unix), "{scheme}");
+        if let Err(refusal) = answer {
+            assert_eq!(refusal.code, Code::HelperUnsupported);
+        }
+    }
+}
+
 #[test]
 fn the_extension_profile_dials_public_addresses_only() {
     let extension = Profile::Extension;
