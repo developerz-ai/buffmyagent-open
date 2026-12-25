@@ -307,6 +307,29 @@
       "looked_up": [
         "api.example.com"
       ],
+      "name": "http.head.cloud.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.head.cloud.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.head.cloud.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
       "name": "http.post.cloud.direct"
     },
     {
@@ -324,6 +347,98 @@
         "proxy.example.net"
       ],
       "name": "http.post.cloud.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.put.cloud.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.put.cloud.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.put.cloud.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.patch.cloud.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.patch.cloud.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.patch.cloud.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.delete.cloud.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.delete.cloud.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.delete.cloud.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.delete-with-body.cloud.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.delete-with-body.cloud.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com",
+        "proxy.example.net"
+      ],
+      "name": "http.delete-with-body.cloud.socks5"
     },
     {
       "actor": "user:0192f0c0-4444-7000-8000-000000000001",
@@ -388,6 +503,27 @@
       "looked_up": [
         "api.example.com"
       ],
+      "name": "http.head.helper.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.head.helper.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.head.helper.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
       "name": "http.post.helper.direct"
     },
     {
@@ -403,6 +539,90 @@
         "proxy.example.net"
       ],
       "name": "http.post.helper.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.put.helper.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.put.helper.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.put.helper.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.patch.helper.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.patch.helper.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.patch.helper.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.delete.helper.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.delete.helper.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.delete.helper.socks5"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "http.delete-with-body.helper.direct"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.delete-with-body.helper.http_connect"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "proxy.example.net"
+      ],
+      "name": "http.delete-with-body.helper.socks5"
     },
     {
       "actor": "user:0192f0c0-4444-7000-8000-000000000001",
@@ -500,6 +720,6 @@
       "refused": "X_SECRET_NOT_FOUND"
     }
   ],
-  "requests_sha256": "63ee22cbcd4b37fa5a3923889ce9ed0442df5830c6c58eedbcc4f85e5d1bff79",
+  "requests_sha256": "c85f55000bc546bb2e5d2eed98f4d7eb238665c338988156449ea724ed584e6a",
   "schema": 1
 }
