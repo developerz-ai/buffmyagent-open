@@ -7,7 +7,9 @@
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
-use bma_daemon::ipc::{ControlPlane, Opening, admit_peer, ask, bind, opening, serve};
+use bma_daemon::ipc::{
+    ControlPlane, MAX_SOCKET_PATH, Opening, admit_peer, ask, bind, opening, path_refusal, serve,
+};
 use bma_daemon::runs::Runs;
 use bma_shim::run_mode::{OsProcesses, own_uid};
 use bma_shim::{Peer, RunHandles};
@@ -117,5 +119,36 @@ async fn a_socket_directory_open_to_others_is_refused() {
     let open = dir.path().join("open");
     std::fs::create_dir(&open).unwrap();
     std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
-    assert!(bind(&open.join("daemon.sock")).await.is_err());
+    let path = open.join("daemon.sock");
+    assert!(bind(&path).await.is_err());
+    // Said with the folder, its rights and the way out; not once it is private, or not made yet.
+    let said = path_refusal(&path).unwrap();
+    for part in [open.to_str().unwrap(), "rights 777", "chmod 700"] {
+        assert!(said.contains(part), "{said}");
+    }
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(path_refusal(&path), None);
+    assert_eq!(path_refusal(&open.join("run/daemon.sock")), None);
+}
+
+/// The limit is the system's own: the longest path it takes is allowed here, and one byte more is
+/// refused by both, with both numbers in the sentence.
+#[test]
+fn a_path_no_socket_can_have_is_named_with_its_length_and_the_limit() {
+    // In a folder that is not made yet, so its length alone is judged.
+    let path = |bytes: usize| std::path::PathBuf::from(format!("/none/{}", "a".repeat(bytes - 6)));
+    let system = |path: &std::path::Path| std::os::unix::net::SocketAddr::from_pathname(path);
+    let longest = path(MAX_SOCKET_PATH);
+    assert!(system(&longest).is_ok());
+    assert_eq!(path_refusal(&longest), None);
+    let over = path(MAX_SOCKET_PATH + 1);
+    assert!(system(&over).is_err());
+    let said = path_refusal(&over).unwrap();
+    for part in [
+        format!("{} bytes long", MAX_SOCKET_PATH + 1),
+        format!("allows {MAX_SOCKET_PATH}"),
+        "BMA_DAEMON_SOCKET".to_owned(),
+    ] {
+        assert!(said.contains(&part), "{said}");
+    }
 }

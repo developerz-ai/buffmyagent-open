@@ -43,7 +43,7 @@ pub const BIN: &str = env!("CARGO_BIN_EXE_buffmyagent-redteam");
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
-/// A scratch directory under the worktree's `tmp/18/`, short enough for a socket path.
+/// A scratch directory under the worktree's `tmp/18/`.
 pub fn scratch() -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tmp/18");
     let name = format!(
@@ -60,6 +60,9 @@ pub fn scratch() -> PathBuf {
 /// The fake cloud and the directories of one helper.
 pub struct World {
     pub dir: PathBuf,
+    /// The daemon's socket is in the system's temporary folder: its path is short, wherever this
+    /// repository is.
+    run: tempfile::TempDir,
     pub pki: Pki,
     pub cloud: Cloud,
     pub node: Node,
@@ -74,6 +77,7 @@ impl World {
         std::fs::write(dir.join("ca.pem"), pki.pem()).unwrap();
         Self {
             dir,
+            run: tempfile::tempdir().unwrap(),
             pki,
             cloud,
             node,
@@ -89,7 +93,8 @@ impl World {
     }
 
     pub fn socket(&self) -> PathBuf {
-        self.dir.join("r/d.sock")
+        // In a folder the daemon makes itself, open to its own user only: it refuses any other.
+        self.run.path().join("r/d.sock")
     }
 
     /// The enrolment directory of `slug`.
