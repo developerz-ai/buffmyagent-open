@@ -79,7 +79,8 @@ pub(crate) async fn stop(tracker: &Arc<Mutex<Tracker>>, ladder: Ladder, mode: St
     with(tracker, Tracker::kill_now);
     if !gone_within(tracker, ladder.kill).await {
         // One more pass for anything a frozen process forked between the last scan and its
-        // stop, then the trampoline itself.
+        // stop, then the trampoline itself, which starts nothing any more.
+        with(tracker, |t| t.stop_leader());
         with(tracker, Tracker::kill_now);
         gone_within(tracker, TICK * 5).await;
         with(tracker, Tracker::kill_leader);

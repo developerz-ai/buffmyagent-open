@@ -265,14 +265,14 @@ impl Drop for Child {
     /// The scan and the kill run on a thread of their own: a drop on the runtime never waits on
     /// `/proc` or on the tracker's lock.
     fn drop(&mut self) {
-        let tracker = Arc::clone(&self.tracker);
+        let (leader, tracker) = (self.pid, Arc::clone(&self.tracker));
         let record = self.record.take();
         let killed = std::thread::Builder::new()
             .name(format!("bma-proc-drop-{}", self.pid))
-            .spawn(move || drop_run(&tracker, record.as_deref()));
+            .spawn(move || drop_run(leader, &tracker, record.as_deref()));
         if killed.is_err() {
             tracing::warn!("no thread for a dropped run: killing its processes here");
-            drop_run(&self.tracker, self.record.as_deref());
+            drop_run(self.pid, &self.tracker, self.record.as_deref());
         }
     }
 }

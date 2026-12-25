@@ -178,3 +178,40 @@ async fn a_trampoline_killed_by_its_child_never_reports_done() {
         "a process it cannot attribute is never signalled"
     );
 }
+
+/// The program detaches a process and ends. The run is dropped before the trampoline started it, or
+/// while it does that, or after.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_dropped_at_any_moment_leaves_no_escapee() {
+    for round in 0..30 {
+        let dir = scratch();
+        let script = "setsid sleep 600 & exit";
+        let child = spawner()
+            .spawn("dropped", sh(dir.path(), "w", script))
+            .unwrap();
+        let work = std::fs::canonicalize(dir.path().join("w")).unwrap();
+        tokio::time::sleep(Duration::from_micros(300) * round).await;
+        let trampoline = child.pid();
+        drop(child);
+        // Before the trampoline is gone, nobody there may only mean that it has not started yet.
+        let gone = || !running(trampoline) && left_in(&work).is_empty();
+        let ended = until(Duration::from_secs(10), gone).await;
+        let left = left_in(&work);
+        for pid in left
+            .iter()
+            .filter_map(|pid| rustix::process::Pid::from_raw(*pid))
+        {
+            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+        }
+        assert!(ended, "round {round}: left running: {left:?}");
+    }
+}
+
+/// Who works in `work`: every process of the run does, in whatever session.
+fn left_in(work: &std::path::Path) -> Vec<i32> {
+    let all = std::fs::read_dir("/proc").unwrap().flatten();
+    let pids = all.filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok());
+    let here =
+        |pid: &i32| std::fs::read_link(format!("/proc/{pid}/cwd")).is_ok_and(|at| at == work);
+    pids.filter(|pid| running(*pid) && here(pid)).collect()
+}

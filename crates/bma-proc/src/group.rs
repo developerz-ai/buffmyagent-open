@@ -25,6 +25,10 @@
 //! nothing new (a stopped process cannot fork), then sends `SIGKILL` to them. The leader keeps
 //! reaping and exits by itself once they are gone; only a last `SIGKILL` reaches it.
 //!
+//! Before that last one the leader is stopped too. It could otherwise start its program after the
+//! last look, and once it is dead nothing holds the run together: a process that then loses its
+//! parent and leaves the session is found by nobody.
+//!
 //! Other Unix systems have no `/proc`: the group is signalled with `kill(-pgid)` and a survivor
 //! is counted when the group still answers (owner-blocked: macOS).
 
@@ -228,8 +232,10 @@ impl Tracker {
         members.iter().filter(|member| send(**member, sig)).count()
     }
 
-    /// Freezes every member but the leader until a pass finds no new one, then kills them.
-    pub(crate) fn kill_now(&mut self) {
+    /// Freezes every member but the leader until a pass finds no new one, then kills them. `true`
+    /// when there was none, in two looks one after the other: a look reads `/proc` entry by entry
+    /// and can miss the child of a process that ends meanwhile.
+    pub(crate) fn kill_now(&mut self) -> bool {
         let mut frozen = std::collections::HashSet::new();
         for _ in 0..FREEZE_PASSES {
             let fresh: Vec<Member> = self
@@ -245,8 +251,18 @@ impl Tracker {
                 frozen.insert(member);
             }
         }
-        for member in self.others() {
-            send(member, Sig::Kill);
+        let last = self.others();
+        for member in &last {
+            send(*member, Sig::Kill);
+        }
+        frozen.is_empty() && last.is_empty()
+    }
+
+    /// Stops the leader: from then on it starts nothing, and stays the parent of every process of
+    /// the run that loses its own.
+    pub(crate) fn stop_leader(&self) {
+        if let Some(leader) = self.leader {
+            send(leader, Sig::Stop);
         }
     }
 
