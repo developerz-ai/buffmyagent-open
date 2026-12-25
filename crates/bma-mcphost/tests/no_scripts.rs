@@ -83,6 +83,31 @@ async fn a_pin_that_allows_install_scripts_lets_them_run() {
     );
 }
 
+/// Both ways in turn, whichever comes first: a pin without scripts never starts what one has made.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_package_with_scripts_and_without_is_two_installs() {
+    for order in [[true, false], [false, true]] {
+        let mut world = World::new();
+        let fixture = NpmFixture::new(&world);
+        for scripts in order {
+            let list = list_body(CONNECTION, fixture.server(scripts));
+            world.send("mcp.list", list).await.unwrap();
+        }
+        let cache = world.scope.dirs.state.join("cache/mcp");
+        let installs = std::fs::read_dir(cache).unwrap().flatten();
+        let installs = installs.map(|entry| entry.path()).filter(|at| at.is_dir());
+        let mut ran: Vec<(bool, bool)> = installs
+            .map(|at| {
+                let name = at.file_name().unwrap().to_str().unwrap();
+                let script = at.join(".home/install-script").exists();
+                (name.ends_with("-scripts"), script)
+            })
+            .collect();
+        ran.sort_unstable();
+        assert_eq!(ran, [(false, false), (true, true)], "{order:?}");
+    }
+}
+
 const KEY: &str = "MADE-UP-KEY-7f3a";
 
 /// Plants a made-up key, and answers a script that reads it into `to`.

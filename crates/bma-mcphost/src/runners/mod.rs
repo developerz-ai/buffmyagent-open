@@ -84,14 +84,16 @@ impl Ctx<'_> {
             .map_err(|_| Refusal::from(Code::HelperUnsupported).with_cause("runner"))
     }
 
-    /// The cache directory of `pin`: `<runner>-<192 bits of sha256(integrity)>`.
+    /// The cache directory of `pin`: `<runner>-<192 bits of sha256(integrity)>`, and `-scripts` for
+    /// one whose install scripts may run. A pin without them never starts what a script has made.
     #[must_use]
     pub fn install_dir(&self, pin: &Pin) -> PathBuf {
         let digest = Sha256::digest(pin.integrity.text().as_bytes());
         self.cache.join(format!(
-            "{}-{}",
+            "{}-{}{}",
             pin.runner.name(),
-            &hex::encode(digest)[..48]
+            &hex::encode(digest)[..48],
+            if pin.install_scripts { "-scripts" } else { "" }
         ))
     }
 }
