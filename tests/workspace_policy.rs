@@ -4,6 +4,9 @@
 //!   system certificate store: one HTTP client (the broker's) and one TLS stack (rustls with
 //!   bundled roots). `Cargo.lock` is the graph, with every optional and platform-specific
 //!   dependency in it.
+//! - Every crate of the graph that is not in this repository comes from crates.io with its
+//!   checksum. A release is built with `--locked`, so no crate of it, the list of trusted
+//!   authorities among them, can be replaced by a `[patch]` or a path.
 //! - `bin/check` runs `cargo deny` over the whole workspace: from the root package alone it reads a
 //!   graph with no dependency and passes whatever the lockfile holds. The toolchain is a stable
 //!   release, which the one ignored advisory in `deny.toml` rests on.
@@ -86,6 +89,25 @@ fn banned_in(lock: &str) -> Vec<&str> {
     locked_packages(lock)
         .into_iter()
         .filter(|name| BANNED.contains(name))
+        .collect()
+}
+
+/// The packages of a `Cargo.lock` that are neither `ours` nor taken from crates.io with a checksum.
+fn from_elsewhere<'a>(lock: &'a str, ours: &[String]) -> Vec<&'a str> {
+    let locked = |package: &str| {
+        package.contains("\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n")
+            && package.contains("\nchecksum = \"")
+    };
+    lock.split("[[package]]")
+        .skip(1)
+        .filter(|package| !locked(package))
+        .flat_map(|package| {
+            package
+                .lines()
+                .find_map(|line| line.strip_prefix("name = \""))
+        })
+        .map(|name| name.trim_end_matches('"'))
+        .filter(|name| !ours.iter().any(|own| own == name))
         .collect()
 }
 
@@ -239,6 +261,55 @@ fn a_planted_banned_crate_is_found() {
         [""; 0]
     );
     assert_eq!(banned_in("[[package]]\nname = \"openssl\"\n"), ["openssl"]);
+}
+
+#[test]
+fn a_planted_crate_from_elsewhere_is_found() {
+    let registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+    let sum = "checksum = \"00\"\n";
+    let package = |name: &str, rest: &str| {
+        format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n{rest}\n")
+    };
+    let lock = [
+        package("bma-types", ""),
+        package("serde", &format!("{registry}{sum}")),
+        // By a path, from a git repository, from another registry, and with no checksum.
+        package("webpki-roots", ""),
+        package("tokio", "source = \"git+https://example.com/tokio#00\"\n"),
+        package(
+            "hyper",
+            &format!("source = \"registry+https://example.com/index\"\n{sum}"),
+        ),
+        package("axum", registry),
+    ]
+    .concat();
+    assert_eq!(
+        from_elsewhere(&lock, &["bma-types".into()]),
+        ["webpki-roots", "tokio", "hyper", "axum"]
+    );
+}
+
+#[test]
+fn every_crate_is_of_this_repository_or_locked_from_crates_io() {
+    let lock = fs::read_to_string(root().join("Cargo.lock")).unwrap();
+    let mut manifests = Vec::new();
+    for dir in ["crates", "bins"] {
+        files_under(&root().join(dir), &mut manifests);
+    }
+    manifests.retain(|path| path.ends_with("Cargo.toml"));
+    manifests.push(root().join("Cargo.toml"));
+    let ours: Vec<String> = manifests
+        .iter()
+        .filter_map(|path| {
+            let manifest = fs::read_to_string(path).unwrap();
+            let name = manifest
+                .lines()
+                .find_map(|line| line.strip_prefix("name = \""))?;
+            Some(name.trim_end_matches('"').to_owned())
+        })
+        .collect();
+    assert!(ours.len() > 20 && lock.contains("name = \"webpki-roots\""));
+    assert_eq!(from_elsewhere(&lock, &ours), [""; 0]);
 }
 
 #[test]

@@ -5,7 +5,8 @@
 #   bin/sidecar-smoke --image bma-sidecar:local                   # an image already tagged
 #
 # Checks: the configured user is a non-root uid; no shell starts (/bin/sh, /bin/bash, /busybox/sh);
-# `op` 2.x is installed; started as the pod runs it (read-only root, every capability dropped, no
+# `op` 2.x is installed; the binary holds the public authorities it checks a server's certificate
+# against, and no fake key service; started as the pod runs it (read-only root, every capability dropped, no
 # new privileges, a tmpfs /tmp) with a token and a certificate drawn for this run, the process runs
 # as that uid, /healthz and /readyz answer 200 to a client certificate and nobody without one gets
 # an answer, both answer on the metrics port without one, /v1/exec without a bearer answers 401
@@ -79,7 +80,24 @@ op_version="$(docker run --rm --entrypoint /usr/local/bin/op "$image" --version 
   || fail '/usr/local/bin/op does not run'
 case "$op_version" in 2.*) pass "op $op_version" ;; *) fail "op reports '$op_version', not 2.x" ;; esac
 
-# 4. Started as the pod runs it, with an authority of this run that signs both sides.
+# 4. The program that ships: `--locked` and no feature (tests/workspace_policy.rs), seen in the binary
+# itself. A build for tests, with another list of authorities or the fake key service, stops here.
+binary="$tls/bma-sidecar"
+id="$(docker create "$image")" || fail 'no container of the image'
+containers+=("$id")
+docker cp "$id:/usr/local/bin/bma-sidecar" "$binary" >/dev/null || fail 'the image has no bma-sidecar'
+holds() { LC_ALL=C grep -aqF "$1" "$binary"; }
+for authority in 'ISRG Root X1' 'DigiCert Global Root G2' 'GTS Root R1' 'Amazon Root CA 1'; do
+  holds "$authority" || fail "the binary does not know the public authority $authority: not a release build"
+done
+pass 'the binary holds the public authorities'
+if holds 'KEY_SERVICE=fake: the root key is a file on this disk'; then
+  fail 'the binary holds the fake key service: not a release build'
+fi
+rm "$binary"
+pass 'the binary holds no fake key service'
+
+# 5. Started as the pod runs it, with an authority of this run that signs both sides.
 draw() { openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 "$@" 2>/dev/null; }
 draw -keyout "$tls/ca.key" -out "$tls/ca.crt" -subj '/CN=sidecar-smoke' || fail 'openssl draws no authority'
 for side in server client; do
@@ -129,7 +147,7 @@ log="$(docker logs "$id" 2>&1)" || fail 'the log cannot be read'
 case "$log" in *"$token"*) fail 'the token is in the log' ;; esac
 pass 'the token is not in the log'
 
-# 5. Without a certificate it serves nobody but itself.
+# 6. Without a certificate it serves nobody but itself.
 set +e
 out="$(docker run --rm -e BROKER_APP_TOKEN="$token" -e BROKER_LISTEN=0.0.0.0 "$image" 2>&1)"
 code=$?
@@ -138,7 +156,7 @@ set -e
 case "$out" in *'BROKER_LISTEN beyond this machine'*) ;; *) fail "on 0.0.0.0 without a certificate it said: $out" ;; esac
 pass 'plain HTTP beyond loopback refuses to start'
 
-# 6. A database variable stops it.
+# 7. A database variable stops it.
 set +e
 out="$(docker run --rm -e BROKER_APP_TOKEN="$token" -e DATABASE_URL=postgres://db/x "$image" 2>&1)"
 code=$?
@@ -147,7 +165,7 @@ set -e
 case "$out" in *'DATABASE_URL is set'*) ;; *) fail "with DATABASE_URL it said: $out" ;; esac
 pass 'DATABASE_URL refuses to start'
 
-# 7. A read-only root without the scratch mount stops it: op would have nowhere for its HOME.
+# 8. A read-only root without the scratch mount stops it: op would have nowhere for its HOME.
 set +e
 out="$(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   -e BROKER_APP_TOKEN="$token" "$image" 2>&1)"
