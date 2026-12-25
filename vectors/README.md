@@ -42,6 +42,17 @@ The file is generated elsewhere and copied here unchanged. `canonical-request.sh
 
 `pairing-v1.json` is the application's (`packages/domain/vectors/`, slice 105/04): the pairing digest and its four words, the approver key list hash, the bytes a signed helper call covers and the `X-BMA-Signature` header shapes. It is copied with `bin/vectors <checkout>` beside the canonical request vectors, pinned by `pairing-v1.sha256`, and run by `crates/bma-pairing/tests/phrase_vectors.rs`, which also checks that `wordlist_sha256` is the hash of this repository's word list.
 
+## The application's requests
+
+`exec-requests.json` is the application's (`packages/domain/vectors/`): every shape of `ExecRequest` it can build, written by the functions that build its calls, with made-up ids and ciphertext. `exec-answers.json` is this repository's: what the executor says to each, up to the first address it would dial, with the hash of the file it answers. The application copies it back.
+
+| Rule | Why |
+|---|---|
+| `bin/vectors <checkout>` copies `exec-requests.json` and pins it | The application builds the requests, nobody writes them here |
+| `cargo test -p bma-exec --test app_requests -- --ignored` writes the answers, then `bin/vectors --pin-exec-answers` | A check that becomes stricter shows in the diff as a request it refuses |
+| An answer has `looked_up` (the request passed every check) or `refused` with its `cause` | The application's own test decides which refusals it expects |
+| A new file on one side stays red on the other until it was copied | `requests_sha256` names the file that was answered |
+
 ## Credential form fixtures
 
 `credential-forms/` holds the fixtures of a sealed credential form (plan 104 slice 27), pinned together by `credential-forms.sha256`: one line per file, `<sha256>  <path>`, sorted. `bin/vectors --check` fails on a changed, added or missing file.
