@@ -1,6 +1,7 @@
 //! What a local server tries for the person's keys, with no sandbox asked for (decision 050 of
 //! the app's repository). Every attack runs twice: without the rules, where it works, and under
 //! them, where it must not.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(target_os = "linux")]
 
 mod support;

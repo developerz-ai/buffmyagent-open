@@ -8,8 +8,9 @@
 //!
 //! Refused where the rules cannot do it ([`Closing`]):
 //!
-//! - every new Unix socket. A pair of connected ones (`socketpair`, how programs speak to those
-//!   they start) stays;
+//! - every new Unix socket. A pair of connected streams (`socketpair`, how programs speak to those
+//!   they start) stays. A pair for single messages does not: each of its ends can send to any
+//!   socket that takes them;
 //! - cutting a file to nothing by its name, or by opening it for anything but writing. The usual
 //!   way, to open it for writing, is the rules' to judge.
 //!
@@ -36,6 +37,10 @@ pub(crate) struct Closing {
     pub(crate) emptying: bool,
 }
 
+const IS: SeccompCmpOp = SeccompCmpOp::Eq;
+/// The kind of a socket, below its flags.
+const KIND: u64 = 0xf;
+
 type Calls = BTreeMap<i64, Vec<SeccompRule>>;
 
 /// The two filters: the calls that are gone (`ENOSYS`, so that a program takes another way), and
@@ -57,7 +62,13 @@ pub(crate) fn programs(closing: Closing) -> Result<Vec<BpfProgram>, Why> {
     let mut refused = Calls::new();
     if closing.sockets {
         let family = u64::try_from(libc::AF_UNIX).map_err(|_| Why::Filter)?;
-        refused.insert(libc::SYS_socket, vec![when(0, SeccompCmpOp::Eq, family)?]);
+        refused.insert(libc::SYS_socket, vec![when(&[(0, IS, family)])?]);
+        // The kernel makes a raw one into the same as one for messages.
+        let messages = [libc::SOCK_DGRAM, libc::SOCK_RAW].into_iter().map(|kind| {
+            let kind = u64::try_from(kind).map_err(|_| Why::Filter)?;
+            when(&[(0, IS, family), (1, SeccompCmpOp::MaskedEq(KIND), kind)])
+        });
+        refused.insert(libc::SYS_socketpair, messages.collect::<Result<_, _>>()?);
     }
     if closing.emptying {
         // Its flags are behind a pointer, where no filter can look.
@@ -74,9 +85,15 @@ pub(crate) fn programs(closing: Closing) -> Result<Vec<BpfProgram>, Why> {
     Ok(programs)
 }
 
-fn when(argument: u8, is: SeccompCmpOp, value: u64) -> Result<SeccompRule, Why> {
-    SeccompCondition::new(argument, SeccompCmpArgLen::Dword, is, value)
-        .and_then(|condition| SeccompRule::new(vec![condition]))
+/// A call whose arguments are all as told: which one, how it is compared, and with what.
+fn when(arguments: &[(u8, SeccompCmpOp, u64)]) -> Result<SeccompRule, Why> {
+    arguments
+        .iter()
+        .map(|(argument, is, value)| {
+            SeccompCondition::new(*argument, SeccompCmpArgLen::Dword, is.clone(), *value)
+        })
+        .collect::<Result<_, _>>()
+        .and_then(SeccompRule::new)
         .map_err(|_| Why::Filter)
 }
 
@@ -88,11 +105,11 @@ fn emptying(argument: u8) -> Result<Vec<SeccompRule>, Why> {
     [libc::O_RDONLY, libc::O_ACCMODE]
         .into_iter()
         .map(|mode| {
-            when(
+            when(&[(
                 argument,
                 SeccompCmpOp::MaskedEq(mask),
                 bits(libc::O_TRUNC | mode)?,
-            )
+            )])
         })
         .collect()
 }
@@ -135,6 +152,7 @@ mod tests {
         let filter = compared(true, true);
         for call in [
             libc::SYS_socket,
+            libc::SYS_socketpair,
             libc::SYS_keyctl,
             libc::SYS_io_uring_setup,
             libc::SYS_openat,

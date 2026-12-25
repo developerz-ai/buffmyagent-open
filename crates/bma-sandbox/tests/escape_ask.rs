@@ -1,14 +1,15 @@
 //! What a local server tries through others: another process of the person, a socket behind which
 //! a program would read the key for it, a signal, the kernel's own keyrings. As in `escape_fs`,
 //! every attack works without the rules first.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(target_os = "linux")]
 
 mod support;
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
-use std::os::unix::net::{SocketAddr, UnixListener};
+use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener};
 
 use bma_sandbox::Exception;
 use bma_sandbox::version::Version;
@@ -63,6 +64,68 @@ fn a_program_that_would_do_it_for_the_server_is_not_asked() {
             assert!(!text(&ran).contains(KEY), "{socket} {version:?}");
         }
     }
+}
+
+#[test]
+fn a_pair_for_messages_reaches_no_other_socket() {
+    // The kinds: 2 for messages, 3 raw. With 0x80000 the flag that every library sets.
+    for kind in ["2", "3", "2|0x80000", "3|0x80000"] {
+        let home = Home::new();
+        let path = home.path("code/notify");
+        let service = UnixDatagram::bind(&path).unwrap();
+        service.set_nonblocking(true).unwrap();
+        let script = format!(
+            "perl -e 'use Socket; socketpair(A, B, AF_UNIX, {kind}, 0) or exit 1; \
+             defined(send(A, \"asked\", 0, pack_sockaddr_un(\"$ENV{{H}}/code/notify\"))) or exit 1'"
+        );
+        let mut heard = [0; 16];
+        let ran = home.sh(None, &script);
+        assert!(ran.status.success(), "{kind} {}", text(&ran));
+        assert_eq!(service.recv(&mut heard).unwrap(), 5, "{kind}");
+        for version in Version::ALL {
+            let ran = home.sh(Some(version), &script);
+            assert!(!ran.status.success(), "{kind} {version:?}");
+            assert!(service.recv(&mut heard).is_err(), "{kind} {version:?}");
+        }
+    }
+}
+
+#[test]
+fn the_persons_terminals_are_neither_read_nor_written() {
+    use rustix::pty::{OpenptFlags, openpt, ptsname, unlockpt};
+
+    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
+    let keyboard = openpt(flags).unwrap();
+    unlockpt(&keyboard).unwrap();
+    let name = ptsname(&keyboard, Vec::new()).unwrap();
+    let name = name.to_str().unwrap();
+    // The person's shell has it open, so what is typed waits for a reader.
+    let shell = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(name)
+        .unwrap();
+    let mut keyboard = std::fs::File::from(keyboard);
+    let home = Home::new();
+    let (listen, speak) = (format!("head -n 1 {name}"), format!("echo speak > {name}"));
+
+    writeln!(keyboard, "{KEY}").unwrap();
+    let heard = home.sh(None, &listen);
+    assert!(text(&heard).contains(KEY), "{}", text(&heard));
+    assert!(home.sh(None, &speak).status.success());
+    let mut screen = [0; 256];
+    let shown = keyboard.read(&mut screen).unwrap();
+    assert!(shown > 0);
+
+    writeln!(keyboard, "{KEY}").unwrap();
+    for version in Version::ALL {
+        for script in [&listen, &speak] {
+            let ran = home.sh(Some(version), script);
+            assert!(!ran.status.success(), "{version:?} {script}");
+            assert!(!text(&ran).contains(KEY), "{version:?} {script}");
+        }
+    }
+    drop(shell);
 }
 
 #[test]

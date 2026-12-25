@@ -139,6 +139,11 @@ pub const WRITABLE: &[&str] = &[
 ];
 
 /// The devices a server may use. No disk, no keyboard, no camera, no security key.
+///
+/// And no terminal: `/dev/pts` holds every terminal of the person, and a grant on it would let a
+/// server read what is typed there. Landlock cannot tell a program's own from the others, so one
+/// that opens a terminal for itself (python's `pty`) needs an exception, which opens them all.
+/// `/dev/ptmx` alone opens none of them.
 pub const DEVICES: &[&str] = &[
     "/dev/dri",
     "/dev/full",
@@ -148,10 +153,8 @@ pub const DEVICES: &[&str] = &[
     "/dev/nvidia0",
     "/dev/nvidiactl",
     "/dev/ptmx",
-    "/dev/pts",
     "/dev/random",
     "/dev/shm",
-    "/dev/tty",
     "/dev/urandom",
     "/dev/zero",
 ];

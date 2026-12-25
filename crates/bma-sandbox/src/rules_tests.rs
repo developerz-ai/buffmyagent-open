@@ -94,6 +94,8 @@ fn keys_are_closed_work_is_open_and_what_the_session_starts_is_read_only() {
         ("/dev/null", Access::Write),
         ("/dev/sda", Access::Closed),
         ("/dev/input/event0", Access::Closed),
+        ("/dev/pts/0", Access::Closed),
+        ("/dev/tty", Access::Closed),
     ] {
         assert_eq!(rules.of(Path::new(path)), access, "{path}");
     }

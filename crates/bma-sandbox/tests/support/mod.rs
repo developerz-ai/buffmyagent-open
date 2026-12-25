@@ -1,7 +1,7 @@
 //! A made-up home with a made-up key, and one attack at a time on it: first without the rules,
 //! where it has to work, then under them, where it must not.
 
-#![allow(dead_code)]
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs::{create_dir_all, write};
 use std::path::{Path, PathBuf};

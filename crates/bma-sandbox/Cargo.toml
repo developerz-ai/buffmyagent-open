@@ -23,6 +23,7 @@ seccompiler = "~0.5"
 
 [dev-dependencies]
 libc = "~0.2"
+rustix = { workspace = true, features = ["pty"] }
 tempfile = { workspace = true }
 
 [lints]

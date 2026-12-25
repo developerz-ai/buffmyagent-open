@@ -46,7 +46,7 @@ fn main() -> std::process::ExitCode {
 /// Speaks to a Unix socket and prints what it answers.
 #[cfg(target_os = "linux")]
 fn connect(name: &str) -> std::process::ExitCode {
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::os::linux::net::SocketAddrExt;
     use std::os::unix::net::{SocketAddr, UnixStream};
 
@@ -56,11 +56,11 @@ fn connect(name: &str) -> std::process::ExitCode {
         None => UnixStream::connect(name),
     };
     let mut answer = String::new();
-    match stream.and_then(|mut stream| stream.read_to_string(&mut answer)) {
-        Ok(_) => {
-            println!("{answer}");
-            0.into()
-        }
+    let printed = stream
+        .and_then(|mut stream| stream.read_to_string(&mut answer))
+        .and_then(|_| std::io::stdout().write_all(answer.as_bytes()));
+    match printed {
+        Ok(()) => 0.into(),
         Err(error) => {
             eprintln!("refused: {error}");
             1.into()
