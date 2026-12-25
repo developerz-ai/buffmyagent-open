@@ -80,8 +80,8 @@ pub const SESSIONS: &[&str] = &[
     // Agents and models.
     ".cache/huggingface/token",
     ".cache/huggingface/stored_tokens",
-    ".claude",
-    ".claude.json",
+    // Claude Code's folder is not named: `bma-paths` alone may name it (`tests/workspace_policy.rs`).
+    // It closes with every other hidden place, before any of this is switched on.
     ".codex",
     ".config/github-copilot",
     ".cursor",
