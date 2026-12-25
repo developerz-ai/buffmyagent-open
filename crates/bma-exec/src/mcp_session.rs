@@ -1,7 +1,9 @@
 //! Upstream MCP sessions in the pool (slice 19). The upstream's `mcp-session-id` lives in the pool
-//! entry, keyed by org, project, connection, secret version and proxy (slice 20, step 10), and
-//! the executor replays it on every exchange of that key: a session opened through one network
-//! path is never presented from another. It never reaches a result: the broker keeps it out of the
+//! entry, keyed by org, project, connection, secret version, proxy (slice 20, step 10), the
+//! server's URL and the connection's plain values, and the executor replays it on every exchange
+//! of that key: a session belongs to the server that named it, opened through one network path
+//! with one set of values. A redirect to another server takes no id along, and an id that server
+//! names is not kept. It never reaches a result: the broker keeps it out of the
 //! response headers and hands it over apart (`Fetched::upstream_session`).
 //!
 //! 1. The app is the MCP client and sends `initialize` itself; the id its answer names is kept
@@ -26,10 +28,11 @@
 
 use ::http::Method;
 use bma_broker::pool::{Pooled, ProxyKey, Scoped, SecretVersion};
-use bma_broker::{Fetched, ProxyHop, Refusal, SESSION_HEADER};
+use bma_broker::{BoundUrl, Fetched, ProxyHop, Refusal, SESSION_HEADER};
 use bma_types::{ConnectionId, ItemId, OrgId};
 use bytes::Bytes;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::executor::Executor;
 use crate::http::{self, Prepared};
@@ -51,6 +54,9 @@ pub struct McpKey {
     pub secret: Option<SecretVersion>,
     /// The call's proxy, as the HTTP pool keys it; `None` for a direct call.
     pub proxy: Option<ProxyKey>,
+    /// SHA-256 over the server's URL and the connection's plain values, names included: what
+    /// the server knows the session by. A digest, so that no `Debug` shows a query or a value.
+    pub place: [u8; 32],
 }
 
 impl Scoped for McpKey {
@@ -92,7 +98,21 @@ pub fn key(request: &ExecRequest, prepared: &Prepared, hop: Option<&ProxyHop<'_>
             version: resolved.version,
         }),
         proxy: hop.map(ProxyHop::pool_key),
+        place: place(request, &prepared.url),
     }
+}
+
+/// [`McpKey::place`]: each part after its length, so that no two sets of parts read the same.
+fn place(request: &ExecRequest, url: &BoundUrl) -> [u8; 32] {
+    let fields = request.connection.fields.iter();
+    let parts = std::iter::once(url.as_str())
+        .chain(fields.flat_map(|(name, value)| [name.as_str(), value.as_str()]));
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
+    }
+    hash.finalize().into()
 }
 
 /// The JSON-RPC `method` of a body, when it is one request object.
@@ -128,7 +148,7 @@ pub async fn send(
     // A new `initialize` starts a new session: it carries no id.
     let sent = if initialize { None } else { session.id.clone() };
     let fetched = via.with_id(prepared, sent.clone()).await?;
-    remember(session, &fetched, initialize);
+    remember(session, &fetched, &prepared.url, initialize);
     let expired = fetched.status == 404 && sent.is_some();
     let missing = fetched.status == 400
         && sent.is_none()
@@ -146,12 +166,15 @@ pub async fn send(
     }
     opened?;
     let fetched = via.with_id(prepared, session.id.clone()).await?;
-    remember(session, &fetched, false);
+    remember(session, &fetched, &prepared.url, false);
     Ok(fetched)
 }
 
-fn remember(session: &mut McpSession, fetched: &Fetched, initialize: bool) {
-    match &fetched.upstream_session {
+/// Keeps the id an answer names, when the server at `url` gave it and not one it redirected to.
+fn remember(session: &mut McpSession, fetched: &Fetched, url: &BoundUrl, initialize: bool) {
+    let own = BoundUrl::parse(&fetched.final_url)
+        .is_ok_and(|landed| landed.authority() == url.authority());
+    match fetched.upstream_session.as_ref().filter(|_| own) {
         Some(id) => session.id = Some(id.clone()),
         None if initialize && (200..300).contains(&fetched.status) => session.stateless = true,
         None => {}
@@ -226,7 +249,7 @@ async fn handshake(
             .to_string(),
         );
         let fetched = via.with_id(prepared, None).await?;
-        remember(session, &fetched, true);
+        remember(session, &fetched, &prepared.url, true);
         drain(fetched).await?;
         prepared.body = Bytes::from(
             json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string(),
