@@ -1,7 +1,8 @@
 //! An npm package fixture (`example-server@1.0.0`, its binary the fake server, an install script
-//! that writes a marker) and the fake `npm` and `node` that serve it, in a world's `fakebin`.
+//! that writes a marker) and the fake `npm` and `node` that serve it, in a world's `fakebin`. The
+//! marker lies in the private home of the install, the one place such a script may write.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 use base64::Engine;
@@ -15,7 +16,7 @@ use super::fake;
 pub struct NpmFixture {
     pub fix: PathBuf,
     pub log: PathBuf,
-    pub marker: PathBuf,
+    cache: PathBuf,
     pub integrity: String,
 }
 
@@ -24,7 +25,6 @@ impl NpmFixture {
         let fix = world.dir.path().join("fixture");
         let package = fix.join("package");
         std::fs::create_dir_all(&package).unwrap();
-        let marker = world.dir.path().join("install-script-ran");
         let manifest = json!({
             "name": "example-server",
             "version": "1.0.0",
@@ -35,7 +35,7 @@ impl NpmFixture {
         std::fs::write(package.join("server.sh"), fake::SERVER).unwrap();
         std::fs::write(
             package.join("install.sh"),
-            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+            "#!/bin/sh\necho ran > \"$HOME/install-script\"\n",
         )
         .unwrap();
         let log = world.dir.path().join("npm.log");
@@ -47,7 +47,7 @@ impl NpmFixture {
         let mut fixture = Self {
             fix,
             log,
-            marker,
+            cache: world.scope.dirs.state.join("cache/mcp"),
             integrity: String::new(),
         };
         fixture.pack();
@@ -94,7 +94,16 @@ impl NpmFixture {
             .collect()
     }
 
-    pub fn marker(&self) -> &Path {
-        &self.marker
+    /// What the install script left, once it ran.
+    pub fn marker(&self) -> Option<String> {
+        let installs = std::fs::read_dir(&self.cache).ok()?.flatten();
+        let left = |at: PathBuf| std::fs::read_to_string(at.join(".home/install-script")).ok();
+        installs.filter_map(|install| left(install.path())).next()
+    }
+
+    /// Has the package's install script do `script`, under the same version.
+    pub fn installs_with(&mut self, script: &str) {
+        std::fs::write(self.fix.join("package/install.sh"), script).unwrap();
+        self.pack();
     }
 }

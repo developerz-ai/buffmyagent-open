@@ -54,6 +54,7 @@ pub(crate) fn explained(mut reply: Reply, no_socket: impl FnOnce() -> bool) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local::Allowed;
 
     const CONNECTION: &str = "0192f0c0-3333-7000-8000-000000000003";
     /// Chrome's last words, on Linux 7.0.
@@ -106,10 +107,7 @@ mod tests {
         let closed = bma_sandbox::here().is_ok() && !bma_sandbox::sockets_one_by_one();
         assert_eq!(no_socket(&local, connection, Runner::Npx), closed);
         assert!(!no_socket(&local, connection, Runner::Docker));
-        local.file.reach = vec![crate::reach::Allowed {
-            connection,
-            what: Exception::OwnSockets,
-        }];
+        local.file.reach = vec![Allowed::new(connection, Exception::OwnSockets)];
         assert!(!no_socket(&local, connection, Runner::Npx));
     }
 }

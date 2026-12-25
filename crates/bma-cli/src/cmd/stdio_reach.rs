@@ -3,14 +3,15 @@
 //! kernel lacks what. Reading is free; an exception and an agreement are asked on the terminal like
 //! everything that widens (`cmd::confirm`), with what they cost in the question itself.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use bma_mcphost::local::{self, Approval, Local, WriteError};
-use bma_mcphost::pin::Runner;
-use bma_sandbox::{Exception, Open, Reach, Why, places};
+use bma_mcphost::local::{self, Allowed, Approval, Local, WriteError};
+use bma_mcphost::pin::{Runner, is_absolute_plain};
+use bma_sandbox::{Exception, Open, leads, places};
 use bma_types::ConnectionId;
 
 use crate::Env;
+use crate::cmd::stdio_stands::stands;
 
 /// The kinds of places no server reaches.
 const CLOSED: &str = "closed to every server here: hidden places of your home (but the folders \
@@ -25,6 +26,10 @@ const ENGINE_SOCKETS: &[&str] = &["containerd.sock", "docker.sock", "podman.sock
 pub(crate) const CONTAINERS: &str =
     "a container started that way can read everything of yours, also what is closed to the server";
 
+/// What lies on a drive of the Windows this Linux runs under.
+const WINDOWS: &str = "that is a drive of your Windows: your home there holds keys, browsers and saved \
+    sign-ins too";
+
 /// Servers that start a browser, by the name of their package: full Chrome, unless they are told
 /// where another one lies.
 const BROWSERS: &[&str] = &[
@@ -32,10 +37,6 @@ const BROWSERS: &[&str] = &[
     "@playwright/mcp",
     "chrome-devtools-mcp",
 ];
-
-fn real(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_owned())
-}
 
 fn named(path: &Path, names: &[&str]) -> bool {
     path.file_name()
@@ -45,7 +46,8 @@ fn named(path: &Path, names: &[&str]) -> bool {
 /// The server `approval` admits is a program that starts containers.
 pub(crate) fn is_engine(approval: &Approval) -> bool {
     let program = Path::new(&approval.package);
-    approval.runner == Runner::Binary && (named(program, ENGINES) || named(&real(program), ENGINES))
+    approval.runner == Runner::Binary
+        && (named(program, ENGINES) || named(&leads(program), ENGINES))
 }
 
 /// With `exception` the server of `connection` can start containers.
@@ -53,7 +55,7 @@ fn starts_containers(connection: ConnectionId, exception: &Exception, pins: &[Ap
     let engines = match exception {
         Exception::Read(_) | Exception::Write(_) => return false,
         Exception::Socket(socket) => {
-            named(socket, ENGINE_SOCKETS) || named(&real(socket), ENGINE_SOCKETS)
+            named(socket, ENGINE_SOCKETS) || named(&leads(socket), ENGINE_SOCKETS)
         }
         Exception::OwnSockets if !opens_every_socket(exception) => return false,
         Exception::OwnSockets => false,
@@ -99,28 +101,25 @@ fn opens_every_socket(exception: &Exception) -> bool {
 }
 
 /// The question before an exception is written, with what it costs: for the place as it was typed
-/// and for where its links lead. `pins` are the servers approved here.
-pub(crate) fn question(
-    org: &str,
-    connection: ConnectionId,
-    exception: &Exception,
-    pins: &[Approval],
-) -> Vec<String> {
+/// and for where its links lead, which is what is opened. `pins` are the servers approved here.
+pub(crate) fn question(org: &str, allowed: &Allowed, pins: &[Approval]) -> Vec<String> {
+    let (connection, exception) = (allowed.connection, &allowed.what);
     let mut lines = vec![format!(
         "{org}: the server of connection {connection} may {}",
         may(exception)
     )];
-    let typed = exception.path().and_then(places::holds);
-    let behind = exception
-        .path()
-        .and_then(|path| places::holds(&real(path)))
-        .filter(|holds| Some(*holds) != typed);
-    lines.extend(
-        [typed, behind]
-            .into_iter()
-            .flatten()
-            .map(|holds| format!("  {holds}")),
-    );
+    let path = exception.path();
+    let led = allowed.led.as_deref().filter(|led| Some(*led) != path);
+    lines.extend(led.map(|led| format!("  it leads to {}", led.display())));
+    let typed = path.and_then(places::holds);
+    let behind = led
+        .and_then(places::holds)
+        .filter(|says| Some(*says) != typed);
+    let windows = path
+        .filter(|path| bma_sandbox::on_windows(path))
+        .map(|_| WINDOWS);
+    let costs = [typed, behind, windows].into_iter().flatten();
+    lines.extend(costs.map(|costs| format!("  {costs}")));
     if starts_containers(connection, exception, pins) {
         lines.push(format!("  {CONTAINERS}"));
     }
@@ -128,6 +127,15 @@ pub(crate) fn question(
         lines.push(format!("  {}", Open::Sockets));
     }
     lines
+}
+
+/// Under what the scripts of a package run while it is installed, once the person allows that.
+pub(crate) fn scripts() -> &'static str {
+    if bma_sandbox::here().is_ok() {
+        "RUN, kept from your keys like the server itself"
+    } else {
+        "RUN with nothing between them and your keys, like every server here"
+    }
 }
 
 /// The question before the person agrees to what this machine leaves open; `None` when it leaves
@@ -159,54 +167,35 @@ pub(crate) fn agree(dir: &Path) -> Result<bool, WriteError> {
 /// Why no exception can be made for this place; `None` when one can.
 pub(crate) fn refused(env: &Env, exception: &Exception) -> Option<&'static str> {
     let path = exception.path()?;
+    if !path.to_str().is_some_and(is_absolute_plain) {
+        return Some("name the whole path, from / on and without `..`");
+    }
     let inside = [&env.config_dir, &env.state_dir].iter().any(|folder| {
-        let folder = real(folder);
-        real(path).starts_with(&folder) || path.starts_with(&folder)
+        let folder = leads(folder);
+        leads(path).starts_with(&folder) || path.starts_with(&folder)
     });
     inside.then_some("the helper's own files stay closed to every server")
 }
 
-/// Whether the rules hold here for a server with no exception: this system, then this person's own
-/// folders, where a link or a second name of a key can stand in the way.
-fn holds(env: &Env) -> Result<Vec<Open>, Why> {
-    bma_sandbox::here()?;
-    let helper = [&env.config_dir, &env.state_dir].map(|folder| real(folder));
-    bma_sandbox::check(&Reach {
-        home: env.home.clone().ok_or(Why::Place)?,
-        keys: vec![helper[0].clone()],
-        closed: helper.to_vec(),
-        ..Reach::default()
-    })
-}
-
-/// How this machine stands: one line, for `status` too.
-#[must_use]
-pub fn stands(settings: &Local, env: &Env) -> String {
-    standing(&holds(env), settings.agreed(), settings.unprotected())
-}
-
-fn standing(here: &Result<Vec<Open>, Why>, agreed: &[Open], unprotected: bool) -> String {
-    const AGREE: &str = "no server starts until you agree: buffmyagent stdio reach agree";
-    match here {
-        Ok(open) if open.is_empty() => "servers: kept from what is yours".to_owned(),
-        Ok(open) => {
-            let says: Vec<String> = open.iter().map(ToString::to_string).collect();
-            let agreed = open.iter().all(|each| agreed.contains(each));
-            let rest = if agreed { "you agreed to that" } else { AGREE };
-            format!(
-                "servers: partly kept from what is yours, {}. {rest}",
-                says.join(", ")
-            )
-        }
-        Err(why) if unprotected => {
-            format!("servers: NOT PROTECTED, each can read your keys: {why}. You agreed to that")
-        }
-        Err(why @ Why::Unread { link: Some(_), .. }) => {
-            format!("servers: only one that may read the place named here starts. {why}")
-        }
-        Err(why) if why.is_a_place() => format!("servers: none starts. {why}"),
-        Err(why) => format!("servers: nothing keeps them from your keys: {why}. {AGREE}"),
-    }
+/// What the person reads of an exception that opens nothing any more: its path leads elsewhere than
+/// when they were asked. Whoever may write where the path lies can have turned it.
+fn turned(allowed: &Allowed) -> Option<String> {
+    let path = allowed.what.path().filter(|_| allowed.opens().is_none())?;
+    let led = allowed.led.as_deref().unwrap_or(path);
+    let flag = match allowed.what {
+        Exception::Write(_) => " --write",
+        Exception::Socket(_) => " --socket",
+        Exception::Read(_) | Exception::OwnSockets => "",
+    };
+    Some(format!(
+        "{0} may {1}: OPENS NOTHING. It led to {2} when you were asked, and leads to {3} now. If that \
+         is what you want: buffmyagent stdio reach allow {0} {4}{flag}",
+        allowed.connection,
+        may(&allowed.what),
+        led.display(),
+        leads(path).display(),
+        path.display()
+    ))
 }
 
 /// The exceptions, one line each, with what a socket's costs here.
@@ -215,6 +204,9 @@ pub fn exceptions(settings: &Local) -> Vec<String> {
     let reach = settings.reach().iter();
     reach
         .map(|allowed| {
+            if let Some(turned) = turned(allowed) {
+                return turned;
+            }
             let price = if starts_containers(allowed.connection, &allowed.what, settings.pins()) {
                 format!("  NOT PROTECTED: {CONTAINERS}")
             } else if opens_every_socket(&allowed.what) {

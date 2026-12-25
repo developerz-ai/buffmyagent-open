@@ -40,6 +40,8 @@ pub const KEYS: &[&str] = &[".gnupg", ".password-store", ".pki", ".ssh"];
 /// Signed-in sessions, tokens and saved passwords. Closed to reading and to writing. Browser
 /// profiles hold a hundred thousand files, so these are not looked through.
 pub const SESSIONS: &[&str] = &[
+    // Every program's, for a home that lies on a drive of Windows.
+    "AppData",
     // Browsers and mail.
     ".cache/mozilla",
     ".config/BraveSoftware",
@@ -197,22 +199,30 @@ pub const TOKENS: &[&str] = &[
     "token",
 ];
 
-/// Folders under the home that may hold links to files the session starts: such a file is as
-/// little writable as the link to it.
-pub const STARTED_FROM: &[&str] = &[
-    "",
+/// Hidden folders that may hold links to files the session starts, or to a tool's settings: where
+/// such a link leads is closed like the folder it lies in.
+pub const LINKED_FROM: &[&str] = &[
+    ".bashrc.d",
     ".config",
     ".config/autostart",
     ".config/environment.d",
     ".config/fish",
     ".config/fish/conf.d",
+    ".config/fish/functions",
+    ".config/git",
+    ".config/plasma-workspace/env",
     ".config/systemd/user",
     ".config/systemd/user/default.target.wants",
-    ".local/bin",
+    ".config/zsh",
     ".local/share/applications",
     ".local/share/systemd/user",
-    "bin",
+    ".oh-my-zsh/custom",
+    ".zsh",
 ];
+
+/// Folders with the person's own programs, besides those on `PATH`: read and never written, and as
+/// little what a link in there leads to.
+pub const COMMANDS: &[&str] = &[".local/bin", "bin"];
 
 /// Where a server may write outside the home, besides its own folders. The rest of the system it
 /// may read, as far as the person may.

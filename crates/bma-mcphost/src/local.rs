@@ -9,7 +9,7 @@
 //! | `binary_dirs` | none | where a `binary` pin may sit; none refuses that runner |
 //! | `require_local_pins` | `true` | a server runs only at a pin approved here (an owner may relax it by hand) |
 //! | `registries` | none | docker registries besides Docker Hub a pin may name; any other is `X_HOST_PRIVATE_ADDRESS` cause `registry` |
-//! | `reach` | none | what the person opened for one connection's server ([`crate::reach`]) |
+//! | `reach` | none | what the person opened for one connection's server, and where it led then ([`Allowed`]) |
 //! | `agreed` | none | what this machine leaves open, and the person agreed to |
 //! | `unprotected` | `false` | servers may run where nothing keeps them from the person's keys |
 //! | `pins` | none | approved pins per connection ([`crate::approval`]): runner, package, version, integrity, args, install scripts, every variable, the lock digest |
@@ -30,11 +30,11 @@ use bma_sandbox::Open;
 use bma_types::{Code, ConnectionId};
 use serde::{Deserialize, Serialize};
 
+pub use crate::allowed::Allowed;
 pub use crate::approval::Approval;
 use crate::message::ServerSpec;
 use crate::names::{docker_registry, is_docker_hub};
 use crate::pin::{Pin, Runner};
-pub use crate::reach::Allowed;
 
 /// The file name inside the enrolment's directory.
 pub const STDIO_FILE: &str = "stdio.json";

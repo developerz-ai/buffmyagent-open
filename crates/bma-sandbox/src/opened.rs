@@ -4,7 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::links::both;
+use crate::links::way;
 use crate::places::{BROWSERS, PROGRAMS, TOKENS};
 
 /// How far below an opened folder a token is looked for: far enough for
@@ -19,6 +19,8 @@ const PACKAGES: &[&str] = &["dist-packages", "node_modules", "site-packages"];
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Opened {
     pub(crate) folder: PathBuf,
+    /// The links on the way to it: whoever replaces one decides which programs run.
+    pub(crate) links: Vec<PathBuf>,
     pub(crate) tokens: Vec<PathBuf>,
 }
 
@@ -38,7 +40,7 @@ fn tokens_in(folder: &Path) -> Option<Vec<PathBuf>> {
             let (name, path) = (entry.file_name(), entry.path());
             let named = |list: &[&str]| list.iter().any(|each| name == *each);
             if named(TOKENS) {
-                found.extend(both(&path));
+                found.extend(way(&path).places());
             } else if depth + 1 < DEEP
                 && !named(PACKAGES)
                 && entry.file_type().is_ok_and(|kind| kind.is_dir())
@@ -83,11 +85,14 @@ pub(crate) fn programs(home: &Path, closed: &[PathBuf]) -> Vec<Opened> {
         .iter()
         .map(|name| home.join(name))
         .chain(browsers(home))
-        .flat_map(|folder| both(&folder))
-        .filter(|folder| beside(folder, closed))
-        .filter_map(|folder| {
-            let tokens = tokens_in(&folder)?;
-            Some(Opened { folder, tokens })
+        .map(|folder| way(&folder))
+        .filter(|way| beside(&way.end, closed))
+        .filter_map(|way| {
+            Some(Opened {
+                tokens: tokens_in(&way.end)?,
+                folder: way.end,
+                links: way.links,
+            })
         })
         .collect()
 }

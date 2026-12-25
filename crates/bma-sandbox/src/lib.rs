@@ -13,7 +13,7 @@
 //! |---|---|
 //! | [`Reach`]: the facts of this machine and the person's exceptions | [`reach`] |
 //! | the places closed under a home, and the folders with programs opened there | [`places`], `opened` |
-//! | the rules, by path, with links and second mounts followed | `rules`, `links`, `mounts` |
+//! | the rules, by path, with links and second mounts followed | `rules`, `home`, `links`, `mounts` |
 //! | [`enter`]: puts this process, and all it starts, under them for good | `linux`, `walk`, `filter` |
 //! | [`Open`]: what each version of Landlock leaves open | [`version`] |
 //!
@@ -30,6 +30,8 @@
 
 #[cfg(target_os = "linux")]
 mod filter;
+#[cfg(target_os = "linux")]
+mod home;
 #[cfg(target_os = "linux")]
 mod links;
 #[cfg(target_os = "linux")]
@@ -48,7 +50,9 @@ mod walk;
 mod why;
 
 #[cfg(target_os = "linux")]
-pub use linux::{check, enter, enter_as, here, sockets_one_by_one};
+pub use links::leads;
+#[cfg(target_os = "linux")]
+pub use linux::{check, enter, enter_as, here, on_windows, sockets_one_by_one};
 pub use reach::{Exception, Reach};
 pub use version::Open;
 pub use why::Why;
@@ -81,6 +85,20 @@ pub fn check(_reach: &Reach) -> Result<Vec<Open>, Why> {
 #[cfg(not(target_os = "linux"))]
 pub fn here() -> Result<Vec<Open>, Why> {
     Err(Why::System)
+}
+
+/// Where `path` leads, with every link in its way followed; `path` itself while nothing is there.
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn leads(path: &std::path::Path) -> std::path::PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
+/// Whether `path` lies on a drive of the Windows this Linux runs under: this is no Linux.
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn on_windows(_path: &std::path::Path) -> bool {
+    false
 }
 
 /// Whether this system can open one Unix socket and leave the others closed: not yet.

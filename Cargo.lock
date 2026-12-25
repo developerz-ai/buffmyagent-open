@@ -1040,6 +1040,7 @@ dependencies = [
  "hyper-util",
  "p256",
  "rcgen",
+ "rustix",
  "rustls",
  "serde_json",
  "sqlx",

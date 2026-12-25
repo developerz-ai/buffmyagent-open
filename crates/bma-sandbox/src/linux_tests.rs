@@ -99,3 +99,17 @@ fn the_kernel_is_asked_and_an_older_one_is_used_for_what_it_has() {
         assert_eq!(newest(most).unwrap().0, most.min(running));
     }
 }
+
+#[test]
+fn an_allowed_socket_is_opened_where_it_lies_and_never_through_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(at.join("run")).unwrap();
+    std::fs::write(at.join("run/app.sock"), "").unwrap();
+    std::os::unix::fs::symlink("run", at.join("link")).unwrap();
+    std::os::unix::fs::symlink("run/app.sock", at.join("app.sock")).unwrap();
+    assert!(lies_at(&at.join("run/app.sock")).is_some());
+    for through in ["link/app.sock", "app.sock", "run/gone.sock"] {
+        assert!(lies_at(&at.join(through)).is_none(), "{through}");
+    }
+}

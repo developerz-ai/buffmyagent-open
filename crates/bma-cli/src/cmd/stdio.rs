@@ -81,8 +81,8 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     // Before the question: nobody is asked for what is refused anyway.
-    if let Action::Allow(_, what) = &action
-        && let Some(why) = stdio_reach::refused(env, what)
+    if let Action::Allow(allowed) = &action
+        && let Some(why) = stdio_reach::refused(env, &allowed.what)
     {
         return refused(why, Code::HelperPathRefused);
     }
@@ -103,7 +103,7 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
         Action::Registry(registry, false) => local::remove_registry(&dir, &registry),
         Action::Add(approval, _) => local::add_pin(&dir, &approval),
         Action::Remove(connection) => local::remove_pins(&dir, connection),
-        Action::Allow(connection, what) => local::allow(&dir, connection, what),
+        Action::Allow(allowed) => local::allow(&dir, allowed),
         Action::Disallow(connection, path) => local::disallow(&dir, connection, path.as_deref()),
         Action::Agree => stdio_reach::agree(&dir),
     };

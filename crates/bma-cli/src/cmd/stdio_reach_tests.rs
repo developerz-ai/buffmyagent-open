@@ -1,4 +1,7 @@
+use bma_sandbox::Why;
+
 use super::*;
+use crate::cmd::stdio_stands::standing;
 
 const CONNECTION: &str = "0192f0c0-3333-7000-8000-000000000003";
 
@@ -29,6 +32,33 @@ fn where_nothing_holds_it_says_so_every_time() {
         let line = standing(&Err(Why::Kernel), &[], unprotected);
         assert!(line.contains(says) && line.contains("your keys"), "{line}");
     }
+    // Of a machine that could hold the rules, that was never agreed to.
+    let second = Why::SecondName("/home/ana/.ssh/id".into());
+    let line = standing(&Err(second), &[], true);
+    assert!(line.contains("none starts"), "{line}");
+}
+
+/// A path the person allowed and somebody turned: it opens nothing, and `stdio reach` says so.
+#[cfg(unix)]
+#[test]
+fn an_exception_that_leads_elsewhere_by_now_says_so_and_how_to_ask_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().canonicalize().unwrap();
+    for folder in ["tool", "keys"] {
+        std::fs::create_dir(at.join(folder)).unwrap();
+    }
+    let link = at.join("cfg");
+    std::os::unix::fs::symlink("tool", &link).unwrap();
+    let allowed = Allowed::new(CONNECTION.parse().unwrap(), Exception::Write(link.clone()));
+    assert_eq!(turned(&allowed), None);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("keys", &link).unwrap();
+    let line = turned(&allowed).unwrap();
+    for says in ["OPENS NOTHING", "/tool when you were asked", "/keys now"] {
+        assert!(line.contains(says), "{line}");
+    }
+    let again = format!("stdio reach allow {CONNECTION} {} --write", link.display());
+    assert!(line.ends_with(&again), "{line}");
 }
 
 /// Someone who keeps `~/.ssh/work -> /mnt/company`, or a key with a second name, is told so where
@@ -77,7 +107,7 @@ fn what_stands_in_the_way_in_the_home_is_named_here() {
 #[test]
 fn the_question_says_what_an_exception_costs() {
     let connection = CONNECTION.parse().unwrap();
-    let ask = |what| question("acme", connection, &what, &[]).join("\n");
+    let ask = |what| question("acme", &Allowed::new(connection, what), &[]).join("\n");
     assert!(ask(Exception::Read("/home/ana/.ssh".into())).contains("your keys"));
     assert!(ask(Exception::Write("/dev/pts".into())).contains("every terminal of yours"));
     let socket = ask(Exception::Socket("/run/db.sock".into()));
@@ -109,7 +139,11 @@ fn the_question_tells_of_the_place_a_link_leads_to_as_well() {
         let link = dir.path().join(&folder[1..]);
         std::os::unix::fs::symlink(folder, &link).unwrap();
         let typed = places::holds(&link);
-        let asked = question("acme", connection, &Exception::Read(link), &[]).join("\n");
+        let led = std::fs::canonicalize(&link).unwrap();
+        let allowed = Allowed::new(connection, Exception::Read(link));
+        let asked = question("acme", &allowed, &[]).join("\n");
+        let leads = format!("it leads to {}", led.display());
+        assert!(asked.contains(&leads), "{asked}");
         assert!(asked.contains(says), "{asked}");
         assert!(typed.is_none_or(|typed| asked.contains(typed)), "{asked}");
     }
@@ -145,13 +179,8 @@ fn a_server_that_can_start_containers_is_said_to_read_everything() {
     let connection = CONNECTION.parse().unwrap();
     let pin = |runner, package: &str| Approval::new(connection, runner, package, "1", "x");
     let ask = |socket: &str, pin: Approval| {
-        question(
-            "acme",
-            connection,
-            &Exception::Socket(socket.into()),
-            &[pin],
-        )
-        .join("\n")
+        let what = Exception::Socket(socket.into());
+        question("acme", &Allowed::new(connection, what), &[pin]).join("\n")
     };
     for engine in ENGINES {
         let pin = pin(Runner::Binary, &format!("/usr/bin/{engine}"));

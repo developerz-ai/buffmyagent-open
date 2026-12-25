@@ -12,7 +12,7 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 
 use bma_capability::Capability;
-use bma_mcphost::local;
+use bma_mcphost::local::{self, Allowed};
 use bma_mcphost::reach::{ENDED_EARLY, NOT_AGREED};
 use bma_sandbox::Exception;
 use bma_types::Code;
@@ -41,6 +41,12 @@ fn left(world: &World, file: &str) -> String {
     let servers = world.mcp.servers();
     let pid = servers.last().unwrap().pid();
     std::fs::read_to_string(world.workdir_of(pid).join(file)).unwrap()
+}
+
+/// The person allows `what` to the one server, as `buffmyagent stdio reach allow` writes it.
+fn allow(world: &World, what: Exception) {
+    let allowed = Allowed::new(CONNECTION.parse().unwrap(), what);
+    assert!(local::allow(&world.scope.dirs.enrolment, allowed).unwrap());
 }
 
 async fn hello(world: &mut World, server: &Value) -> Result<(), bma_broker::Refusal> {
@@ -77,7 +83,13 @@ async fn an_exception_counts_from_the_next_call_and_so_does_its_end() {
     let connection = CONNECTION.parse().unwrap();
     world.warm(&server).await;
     assert!(!left(&world, "read").contains(KEY));
-    assert!(local::allow(&dir, connection, Exception::Read(file.clone())).unwrap());
+    assert!(
+        local::allow(
+            &dir,
+            Allowed::new(connection, Exception::Read(file.clone()))
+        )
+        .unwrap()
+    );
     world.warm(&server).await;
     assert_eq!(left(&world, "read"), KEY);
     assert!(local::disallow(&dir, connection, Some(&file)).unwrap());
@@ -109,7 +121,7 @@ async fn nothing_starts_before_the_person_agreed_to_what_stays_open() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn nothing_starts_where_the_rules_cannot_hold_until_the_person_says_unprotected() {
+async fn nothing_starts_where_a_place_stands_in_the_way_whatever_the_person_said() {
     let mut world = World::new();
     // A second name for a key of the helper's: no rule by folder can hold it.
     let key = world.scope.dirs.enrolment.join("a-key");
@@ -120,9 +132,47 @@ async fn nothing_starts_where_the_rules_cannot_hold_until_the_person_says_unprot
     assert_eq!(refused.code, Code::HelperSandboxUnavailable);
     assert_eq!(refused.cause.as_deref(), Some("second_name"));
     assert_eq!(world.mcp.probe().mcp_active, 0);
+    // They said "unprotected" of a kernel that held nothing. This one holds, so it says nothing of a
+    // key: the server would start without any rule.
     let open = bma_sandbox::here().unwrap();
     local::agree(&world.scope.dirs.enrolment, &open, true).unwrap();
-    hello(&mut world, &server).await.unwrap();
+    let refused = hello(&mut world, &server).await.unwrap_err();
+    assert_eq!(refused.cause.as_deref(), Some("second_name"));
+    assert_eq!(world.mcp.probe().mcp_active, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exception_opens_the_place_the_person_was_asked_about_and_no_other() {
+    let mut world = World::new();
+    let theirs = plant(&world, ".new-tool/session");
+    plant(&world, ".ssh/session");
+    let home = world.dir.path().join("home");
+    std::fs::create_dir_all(home.join("work")).unwrap();
+    // One way by a link, and one where nothing is yet.
+    let (link, later) = (home.join("work/cfg"), home.join("work/later"));
+    std::os::unix::fs::symlink("../.new-tool", &link).unwrap();
+    let read = |from: &PathBuf, to: &str| format!("cat '{}'/session > {to} 2>&1\n", from.display());
+    first(&world, &(read(&link, "cfg") + &read(&later, "later")));
+    let server = world.binary("normal");
+    allow(&world, Exception::Read(link.clone()));
+    allow(&world, Exception::Read(later.clone()));
+    world.warm(&server).await;
+    assert_eq!(left(&world, "cfg"), KEY);
+    // The server may write in `work`: it turns both to the keys. They count from the next call.
+    std::fs::remove_file(&link).unwrap();
+    for turned in [&link, &later] {
+        std::os::unix::fs::symlink("../.ssh", turned).unwrap();
+    }
+    world.warm(&server).await;
+    for file in ["cfg", "later"] {
+        let read = left(&world, file);
+        assert!(read.contains("Permission denied"), "{file}: {read}");
+    }
+    // Turned back, it opens what the person allowed, and nothing more.
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(theirs.parent().unwrap(), &link).unwrap();
+    world.warm(&server).await;
+    assert_eq!(left(&world, "cfg"), KEY);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -148,8 +198,7 @@ async fn a_server_that_ends_early_under_the_rules_says_that_they_may_be_why() {
     // It waits longer each time, and the person's exception ends the wait at once.
     let again = hello(&mut world, &server).await.unwrap_err();
     assert_eq!(again.code, Code::HelperBusy);
-    let dir = world.scope.dirs.enrolment.clone();
-    local::allow(&dir, CONNECTION.parse().unwrap(), Exception::Read(file)).unwrap();
+    allow(&world, Exception::Read(file));
     hello(&mut world, &server).await.unwrap();
 }
 
@@ -181,8 +230,7 @@ async fn a_binary_that_starts_containers_reaches_no_engine() {
     world.warm(&server).await;
     assert_eq!(left(&world, "asked"), "done");
     // The person's own choice, with the question that says what it costs.
-    let dir = world.scope.dirs.enrolment.clone();
-    local::allow(&dir, CONNECTION.parse().unwrap(), Exception::Socket(socket)).unwrap();
+    allow(&world, Exception::Socket(socket));
     world.warm(&server).await;
     assert_eq!(left(&world, "asked"), "reacheddone");
 }

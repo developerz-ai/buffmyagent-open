@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use bma_sandbox::{Exception, Open};
+use bma_sandbox::Open;
 use bma_types::ConnectionId;
 
 use crate::local::{Allowed, Approval, File, Read, STDIO_FILE, read};
@@ -131,25 +131,25 @@ pub fn remove_registry(dir: &Path, registry: &str) -> Result<bool, WriteError> {
     })
 }
 
-/// Opens `what` for the server of `connection`. `false` when it already was. An earlier
-/// exception for the same place is replaced.
+/// Writes an exception the person made. `false` when it is there already. An earlier one for the
+/// same path is replaced, also when only the place it leads to is another by now.
 ///
 /// # Errors
 ///
 /// [`WriteError::Invalid`] for a path that is not absolute, has a `..` in it or is no text; else
 /// [`WriteError`].
-pub fn allow(dir: &Path, connection: ConnectionId, what: Exception) -> Result<bool, WriteError> {
+pub fn allow(dir: &Path, allowed: Allowed) -> Result<bool, WriteError> {
     let plain = |path: &Path| path.to_str().is_some_and(is_absolute_plain);
-    if !what.path().is_none_or(plain) {
+    let places = [allowed.what.path(), allowed.led.as_deref()];
+    if !places.into_iter().flatten().all(plain) {
         return Err(WriteError::Invalid);
     }
     change(dir, |file| {
-        let allowed = Allowed { connection, what };
         if file.reach.contains(&allowed) {
             return false;
         }
         file.reach
-            .retain(|each| !same_place(each, connection, allowed.what.path()));
+            .retain(|each| !same_place(each, allowed.connection, allowed.what.path()));
         file.reach.push(allowed);
         true
     })

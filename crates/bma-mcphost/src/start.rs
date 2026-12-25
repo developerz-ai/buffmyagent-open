@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bma_broker::{Limits, Refusal};
 use bma_capability::{BoxFuture, Cancel, Scope};
 use bma_exec::message::WireItem;
-use bma_proc::StopMode;
+use bma_proc::{Sandbox, StopMode};
 use bma_types::{Code, ConnectionId};
 use sha2::{Digest, Sha256};
 
@@ -15,10 +15,10 @@ use crate::command::{fresh_dir, private_dir};
 use crate::host::Inner;
 use crate::local::Local;
 use crate::message::ServerSpec;
-use crate::pin::Pin;
+use crate::pin::{Pin, Runner};
 use crate::pool::Key;
 use crate::process::{Server, StartSpec};
-use crate::reach;
+use crate::reach::{self, Held, Place};
 use crate::runners::{self, docker};
 use crate::secret_env::{self, EnvInput};
 
@@ -85,6 +85,12 @@ impl Start<'_> {
             .await?;
         let lock = self.local.admit(self.connection, self.spec, self.pin)?;
         reach::agreed(self.local, self.pin.runner)?;
+        let held = &Held {
+            config: &inner.config,
+            local: self.local,
+            enrolment: &self.scope.dirs.enrolment,
+            connection: self.connection,
+        };
         let evictions = inner.pool.eviction_generation();
         let allowed = self.local.allowed_mark(self.connection);
         let fingerprint = fingerprint(self.spec, self.items, allowed);
@@ -98,6 +104,7 @@ impl Start<'_> {
                         &inner.ctx(self.local, &self.cancel, &self.tag),
                         self.pin,
                         &lock,
+                        held,
                     )
                     .await?
                 };
@@ -125,22 +132,16 @@ impl Start<'_> {
                         &env.names,
                         &slug,
                     )?;
-                    let place = reach::Place {
-                        runner: self.pin.runner,
-                        launch: &launch,
-                        install: &dir,
-                        cwd: cwd.path(),
-                        home: &home,
+                    let mut program = vec![launch.program.path().to_path_buf()];
+                    if self.pin.runner != Runner::Binary {
+                        program.push(dir);
+                    }
+                    let own = vec![cwd.path().to_path_buf(), home.clone()];
+                    let sandbox = if self.pin.runner == Runner::Docker {
+                        Sandbox::Off
+                    } else {
+                        held.sandbox(Place { program, own }).await?
                     };
-                    let enrolment = &self.scope.dirs.enrolment;
-                    let sandbox = reach::sandbox(
-                        &inner.config,
-                        self.local,
-                        enrolment,
-                        self.connection,
-                        &place,
-                    )
-                    .await?;
                     Ok::<_, Refusal>((env, launch, sandbox))
                 }
                 .await;

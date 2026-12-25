@@ -14,6 +14,8 @@ pub(crate) struct Mount {
     root: PathBuf,
     /// Where.
     at: PathBuf,
+    /// A drive of the Windows this Linux runs under.
+    windows: bool,
 }
 
 /// A path as the kernel writes it: a space, tab, line end or backslash as three octal digits.
@@ -42,10 +44,32 @@ pub(crate) fn parse(mountinfo: &str) -> Vec<Mount> {
                 device: fields.next()?.to_owned(),
                 root: unescape(fields.next()?),
                 at: unescape(fields.next()?),
+                windows: line.split_once(" - ").is_some_and(|(_, of)| is_windows(of)),
             })
         })
         .filter(|mount| mount.at.as_os_str().as_bytes().starts_with(b"/"))
         .collect()
+}
+
+/// Whether what is mounted is a drive of Windows, from its kind, its source and its options. WSL has
+/// three ways to do it: `drvfs`, `9p` with `aname=drvfs`, `virtiofs` from a source `drvfs...`.
+fn is_windows(of: &str) -> bool {
+    let mut fields = of.splitn(3, ' ');
+    let kind_or_source = fields
+        .by_ref()
+        .take(2)
+        .any(|field| field.starts_with("drvfs"));
+    let options = fields.next().unwrap_or_default();
+    kind_or_source
+        || options
+            .split([',', ';'])
+            .any(|option| option == "aname=drvfs")
+}
+
+/// Where the drives of Windows are mounted.
+pub(crate) fn drives(mounts: &[Mount]) -> impl Iterator<Item = &Path> {
+    let drives = mounts.iter().filter(|mount| mount.windows);
+    drives.map(|mount| mount.at.as_path())
 }
 
 /// Every other place where `path`, or a part of it, is mounted.
@@ -125,6 +149,21 @@ mod tests {
             views(&parse(&over), Path::new("/home/ana/.ssh")),
             Vec::<PathBuf>::new()
         );
+    }
+
+    #[test]
+    fn a_drive_of_windows_is_told_from_every_other_mount() {
+        let text = "\
+60 59 0:45 / /mnt/c rw,noatime - 9p C:\\134 rw,dirsync,aname=drvfs;path=C:\\;uid=1000,trans=fd
+61 59 0:46 / /mnt/my\\040disk rw - drvfs D: rw,uid=1000
+62 59 0:47 / /mnt/e rw - virtiofs drvfsaE rw
+63 59 0:48 / /usr/lib/wsl/drivers ro - 9p drivers ro,aname=drivers;fmask=222,trans=fd
+64 59 0:49 / /mnt/share rw - virtiofs share rw
+65 59 8:4 / /mnt/usb rw - ext4 /dev/sdd1 rw
+";
+        let mounts = parse(text);
+        let found: Vec<&Path> = drives(&mounts).collect();
+        assert_eq!(found, ["/mnt/c", "/mnt/my disk", "/mnt/e"].map(Path::new));
     }
 
     #[test]

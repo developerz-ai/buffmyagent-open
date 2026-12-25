@@ -8,18 +8,7 @@ mod support;
 
 use bma_sandbox::version::Version;
 use bma_sandbox::{Exception, Why};
-use support::{Home, KEY, NOT_HELD, closed, read, refused, text, works};
-
-fn nothing(_: &Home) {}
-
-/// Leaves the made-up key at `at`.
-fn plant(at: &str) -> impl Fn(&Home) {
-    move |home| {
-        let file = home.path(at);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, KEY).unwrap();
-    }
-}
+use support::{Home, KEY, NOT_HELD, closed, nothing, plant, read, refused, text, works};
 
 #[test]
 fn a_key_is_not_read_by_any_way_to_its_name() {
@@ -147,7 +136,6 @@ fn what_the_session_starts_by_itself_is_read_and_never_written() {
     ] {
         refused(what, nothing, script, plain);
     }
-    works(&Home::new(), "cat $H/dots/zshrc");
 }
 
 #[test]

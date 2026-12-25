@@ -58,6 +58,10 @@ hex = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 
+# As `bins/helper`, whose `main.rs` this crate builds again.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
 [dev-dependencies]
 # The executor and the shared test supports of bma-broker and bma-exec, included by path (a
 # hostile TLS server, a scripted network, sealed items, a keep-alive server, the SQL test

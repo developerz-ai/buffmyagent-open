@@ -3,13 +3,15 @@
 //!
 //! Every server that runs as a program of this machine starts under the rules, whether or not
 //! anybody asked for a sandbox. A `docker` server does not: it runs in a container that is given
-//! no folder of the person's, and the `docker` command needs the socket the rules close.
+//! no folder of the person's, and the `docker` command needs the socket the rules close. What a
+//! package runs while it is installed starts under the same rules as its server.
 //!
 //! | This machine | A server |
 //! |---|---|
 //! | holds all of it | starts |
 //! | leaves something open ([`Open`]) | starts once the person agreed to that, here |
 //! | holds nothing ([`bma_sandbox::Why`]) | starts, unprotected, once the person said so, here |
+//! | could hold it, and a place of the person's stands in the way | does not start |
 //!
 //! Else it is `X_HELPER_SANDBOX_UNAVAILABLE`, and nothing was started. `buffmyagent stdio reach`
 //! shows all of it, and is the one place to agree or to make an exception.
@@ -17,75 +19,34 @@
 use std::path::{Path, PathBuf};
 
 use bma_broker::Refusal;
-use bma_proc::{Forbidden, Sandbox, Workspaces};
-use bma_sandbox::{Exception, Open, Reach, Why};
+use bma_proc::{Forbidden, Program, Sandbox, Workspaces};
+use bma_sandbox::{Open, Reach, Why};
 use bma_types::{Code, ConnectionId};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::config::Config;
 use crate::local::Local;
 use crate::pin::Runner;
-use crate::runners::Launch;
 
 /// The cause of a refusal while the person has not agreed to what this machine leaves open.
 pub const NOT_AGREED: &str = "not_agreed";
 /// The cause of a server that ended before it answered, under the rules.
 pub const ENDED_EARLY: &str = "server_exited_under_rules";
 
-/// One exception, as `stdio.json` keeps it.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Allowed {
-    /// The one connection it is for.
-    pub connection: ConnectionId,
-    /// What it opens.
-    pub what: Exception,
-}
-
-impl Local {
-    /// What the person opened for `connection`'s server.
-    #[must_use]
-    pub fn exceptions(&self, connection: ConnectionId) -> Vec<Exception> {
-        let own = self.file.reach.iter();
-        own.filter(|allowed| allowed.connection == connection)
-            .map(|allowed| allowed.what.clone())
-            .collect()
-    }
-
-    /// Another one whenever the person changed what `connection`'s server may reach.
-    pub(crate) fn allowed_mark(&self, connection: ConnectionId) -> [u8; 32] {
-        let said = (self.exceptions(connection), self.file.unprotected);
-        Sha256::digest(serde_json::to_vec(&said).unwrap_or_default()).into()
-    }
-
-    /// Every exception.
-    #[must_use]
-    pub fn reach(&self) -> &[Allowed] {
-        &self.file.reach
-    }
-
-    /// What this machine leaves open and the person agreed to.
-    #[must_use]
-    pub fn agreed(&self) -> &[Open] {
-        &self.file.agreed
-    }
-
-    /// Servers may run where nothing keeps them from the person's keys.
-    #[must_use]
-    pub fn unprotected(&self) -> bool {
-        self.file.unprotected
-    }
-}
-
 /// The folders of one start.
-pub(crate) struct Place<'a> {
-    pub(crate) runner: Runner,
-    pub(crate) launch: &'a Launch,
-    /// The server's installed files.
-    pub(crate) install: &'a Path,
-    pub(crate) cwd: &'a Path,
-    pub(crate) home: &'a Path,
+pub(crate) struct Place {
+    /// What it runs, and nothing beside it: a `binary` lies in a folder with other programs.
+    pub(crate) program: Vec<PathBuf>,
+    /// What belongs to it alone.
+    pub(crate) own: Vec<PathBuf>,
+}
+
+/// For whom something starts, and what the person allowed there: one answer for a server and for
+/// what its package runs while it is installed.
+pub(crate) struct Held<'a> {
+    pub(crate) config: &'a Config,
+    pub(crate) local: &'a Local,
+    pub(crate) enrolment: &'a Path,
+    pub(crate) connection: ConnectionId,
 }
 
 fn unavailable(cause: &'static str) -> Refusal {
@@ -109,32 +70,6 @@ fn workspaces(enrolment: &Path) -> Result<Vec<PathBuf>, Refusal> {
         }
     }
     Ok(bound)
-}
-
-fn facts(
-    config: &Config,
-    enrolment: &Path,
-    exceptions: Vec<Exception>,
-    place: &Place<'_>,
-) -> Result<Reach, Refusal> {
-    let person = config.person.clone().ok_or_else(|| unavailable("place"))?;
-    let mut closed = person.helper;
-    closed.extend(workspaces(enrolment)?);
-    // What it runs, and nothing beside it: a `binary` lies in a folder with other programs.
-    let mut program = vec![place.launch.program.path().to_path_buf()];
-    if place.runner != Runner::Binary {
-        program.push(place.install.to_path_buf());
-    }
-    Ok(Reach {
-        home: person.home,
-        runtime: person.runtime,
-        own: vec![place.cwd.to_path_buf(), place.home.to_path_buf()],
-        program,
-        closed,
-        keys: person.keys,
-        path: config.runner_dirs.clone(),
-        exceptions,
-    })
 }
 
 /// Whether the person agreed to what this machine leaves open. Asked before a start is tried, so it
@@ -166,41 +101,74 @@ fn not_agreed(here: &Result<Vec<Open>, Why>, local: &Local) -> Option<&'static s
     }
 }
 
-/// What a server of `connection` starts under, once the person [`agreed`]. What an allowed socket
-/// costs beyond that was part of the question for that socket.
-///
-/// # Errors
-///
-/// `X_HELPER_SANDBOX_UNAVAILABLE`, with why the rules cannot hold for this server.
-pub(crate) async fn sandbox(
-    config: &Config,
-    local: &Local,
-    enrolment: &Path,
-    connection: ConnectionId,
-    place: &Place<'_>,
-) -> Result<Sandbox, Refusal> {
-    if place.runner == Runner::Docker {
+impl Held<'_> {
+    fn facts(&self, place: Place) -> Result<Reach, Refusal> {
+        let person = self.config.person.clone();
+        let person = person.ok_or_else(|| unavailable("place"))?;
+        let mut closed = person.helper;
+        closed.extend(workspaces(self.enrolment)?);
+        Ok(Reach {
+            home: person.home,
+            runtime: person.runtime,
+            own: place.own,
+            program: place.program,
+            closed,
+            keys: person.keys,
+            path: self.config.runner_dirs.clone(),
+            exceptions: self.local.exceptions(self.connection),
+        })
+    }
+
+    /// What a program of this connection starts under, once the person [`agreed`]. What an allowed
+    /// socket costs beyond that was part of the question for that socket.
+    ///
+    /// # Errors
+    ///
+    /// `X_HELPER_SANDBOX_UNAVAILABLE`, with why the rules cannot hold for it.
+    pub(crate) async fn sandbox(&self, place: Place) -> Result<Sandbox, Refusal> {
+        let reach = self.facts(place)?;
+        let asked = reach.clone();
+        let holds = tokio::task::spawn_blocking(move || bma_sandbox::check(&asked))
+            .await
+            .map_err(|_| unavailable("check"))?;
+        holds.map_or_else(
+            |why| unheld(&why, self.local),
+            |_| Ok(Sandbox::Keys(Box::new(reach))),
+        )
+    }
+
+    /// What the commands start under that run a package's code while it is installed in `folder`,
+    /// with `tool`: its build and install scripts, and those of all it depends on.
+    pub(crate) async fn scripts(&self, tool: &Program, folder: &Path) -> Result<Sandbox, Refusal> {
+        let place = Place {
+            program: vec![tool.path().to_path_buf()],
+            own: vec![folder.to_path_buf()],
+        };
+        self.sandbox(place).await
+    }
+}
+
+/// Where the rules do not hold: nothing at all, once the person said so for a machine that holds
+/// none. That says nothing of a key with a second name, or of a home that cannot be read: there the
+/// rules could hold, and only that place stands in the way.
+fn unheld(why: &Why, local: &Local) -> Result<Sandbox, Refusal> {
+    if local.unprotected() && !why.is_a_place() {
+        tracing::warn!(cause = why.cause(), "a server starts unprotected");
         return Ok(Sandbox::Off);
     }
-    let reach = facts(config, enrolment, local.exceptions(connection), place)?;
-    let asked = reach.clone();
-    let holds = tokio::task::spawn_blocking(move || bma_sandbox::check(&asked))
-        .await
-        .map_err(|_| unavailable("check"))?;
-    match holds {
-        Ok(_) => Ok(Sandbox::Keys(Box::new(reach))),
-        Err(why) if local.unprotected() => {
-            tracing::warn!(cause = why.cause(), "a server starts unprotected");
-            Ok(Sandbox::Off)
-        }
-        Err(why) => {
-            tracing::warn!(
-                cause = why.cause(),
-                "a server did not start: see `buffmyagent stdio reach`"
-            );
-            Err(unavailable(why.cause()))
-        }
-    }
+    tracing::warn!(
+        cause = why.cause(),
+        "a server did not start: see `buffmyagent stdio reach`"
+    );
+    Err(unavailable(why.cause()))
+}
+
+/// Says on this machine that the rules may be why something ended.
+pub(crate) fn hint(what: &str) {
+    tracing::warn!(
+        "{what} ended early. Closed to it: hidden places of the home, saved keys and sign-ins, the \
+         helper's own files, Unix sockets. `buffmyagent stdio reach` shows and grants an exception"
+    );
 }
 
 /// A server that ended before it answered may have missed something the rules close. The refusal
@@ -209,11 +177,7 @@ pub(crate) fn ended(refusal: Refusal, sandbox: &Sandbox) -> Refusal {
     if *sandbox == Sandbox::Off || refusal.cause.as_deref() != Some("server_exited") {
         return refusal;
     }
-    tracing::warn!(
-        "a server ended early. Closed to it: hidden places of the home, saved keys and sign-ins, \
-         the helper's own files, Unix sockets. `buffmyagent stdio reach` shows and grants an \
-         exception"
-    );
+    hint("a server");
     Refusal::from(refusal.code).with_cause(ENDED_EARLY)
 }
 
@@ -245,5 +209,22 @@ mod tests {
         ] {
             assert_eq!(not_agreed(&here, &local), cause, "{here:?}");
         }
+    }
+
+    #[test]
+    fn unprotected_was_said_of_a_machine_and_not_of_a_place_in_the_way() {
+        let mut local = Local::default();
+        local.file.unprotected = true;
+        for (why, starts) in [
+            (Why::System, true),
+            (Why::Kernel, true),
+            (Why::Filter, true),
+            (Why::Place, false),
+            (Why::SecondName("/home/ana/.ssh/id".into()), false),
+        ] {
+            assert_eq!(unheld(&why, &local).is_ok(), starts, "{why:?}");
+        }
+        local.file.unprotected = false;
+        assert!(unheld(&Why::Kernel, &local).is_err());
     }
 }

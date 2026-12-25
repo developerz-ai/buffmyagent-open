@@ -32,6 +32,17 @@ impl Exception {
             Exception::OwnSockets => None,
         }
     }
+
+    /// The same for the place `at`.
+    #[must_use]
+    pub fn at(&self, at: PathBuf) -> Self {
+        match self {
+            Exception::Read(_) => Exception::Read(at),
+            Exception::Write(_) => Exception::Write(at),
+            Exception::Socket(_) => Exception::Socket(at),
+            Exception::OwnSockets => Exception::OwnSockets,
+        }
+    }
 }
 
 /// The facts of one start. Every path is absolute.
@@ -52,7 +63,8 @@ pub struct Reach {
     pub keys: Vec<PathBuf>,
     /// The folders on the person's `PATH`: read, never written.
     pub path: Vec<PathBuf>,
-    /// What the person allowed this server.
+    /// What the person allowed this server. Each names where it lies itself: one with a link in its
+    /// way opens nothing, or whoever replaces that link would choose what it opens.
     pub exceptions: Vec<Exception>,
 }
 

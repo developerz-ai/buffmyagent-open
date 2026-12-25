@@ -4,14 +4,14 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use super::*;
 use crate::mounts::parse;
 
-struct Disk {
+pub(crate) struct Disk {
     _dir: tempfile::TempDir,
-    at: PathBuf,
-    reach: Reach,
+    pub(crate) at: PathBuf,
+    pub(crate) reach: Reach,
 }
 
 /// A home with a key, a browser, a project and dotfiles, and a helper that keeps its state there.
-fn disk() -> Disk {
+pub(crate) fn disk() -> Disk {
     let dir = tempfile::tempdir().unwrap();
     let at = dir.path().canonicalize().unwrap();
     let home = at.join("home");
@@ -51,15 +51,15 @@ fn disk() -> Disk {
 }
 
 impl Disk {
-    fn home(&self, path: &str) -> PathBuf {
+    pub(crate) fn home(&self, path: &str) -> PathBuf {
         self.reach.home.join(path)
     }
 
-    fn of(&self, path: &str) -> Access {
+    pub(crate) fn of(&self, path: &str) -> Access {
         self.under("").of(&self.home(path))
     }
 
-    fn under(&self, mountinfo: &str) -> Rules {
+    pub(crate) fn under(&self, mountinfo: &str) -> Rules {
         Rules::new(&self.reach, &parse(mountinfo)).unwrap()
     }
 }
@@ -81,7 +81,8 @@ fn hidden_places_are_closed_programs_are_read_and_work_is_open() {
         (".config/autostart/x.desktop", Access::Closed),
         (".local/bin/ls", Access::Read),
         ("bin/ls", Access::Read),
-        ("dots/zshrc", Access::Read),
+        // Where a hidden link leads: closed like the link.
+        ("dots/zshrc", Access::Closed),
         ("dots/readme", Access::Write),
         ("code/app/main.rs", Access::Write),
     ] {
@@ -102,7 +103,8 @@ fn hidden_places_are_closed_programs_are_read_and_work_is_open() {
         ("/dev/pts/0", Access::Closed),
         ("/dev/tty", Access::Closed),
     ] {
-        assert_eq!(rules.of(Path::new(path)), access, "{path}");
+        // One of the two for mail is a link to the other.
+        assert_eq!(rules.of(&crate::leads(Path::new(path))), access, "{path}");
     }
 }
 
@@ -247,7 +249,7 @@ fn a_place_behind_a_link_that_cannot_be_read_holds_up_every_server_but_one_with_
     symlink("../dots/company", disk.home(".ssh/work")).unwrap();
     set_permissions(&company, Permissions::from_mode(0o000)).unwrap();
     let refused = Rules::new(&disk.reach, &[]).map(|_| ());
-    disk.reach.exceptions = vec![Exception::Read(disk.home(".ssh/work"))];
+    disk.reach.exceptions = vec![Exception::Read(company.clone())];
     let opened = Rules::new(&disk.reach, &[]).map(|rules| rules.of(&company));
     set_permissions(&company, Permissions::from_mode(0o700)).unwrap();
     assert_eq!(

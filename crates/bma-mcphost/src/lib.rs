@@ -23,6 +23,7 @@
 //!
 //! What a server may reach is decided in [`reach`], before it starts (`105/12`).
 
+mod allowed;
 pub mod approval;
 mod browser;
 pub mod capability;

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use bma_mcphost::local::Approval;
+use bma_mcphost::local::{Allowed, Approval};
 use bma_mcphost::pin::Runner;
 use bma_mcphost::var::Var;
 use bma_sandbox::Exception;
@@ -35,7 +35,7 @@ pub enum Action {
     /// Print what servers here cannot reach, what stays open and every exception.
     Reach,
     /// Open one place for one connection's server.
-    Allow(ConnectionId, Exception),
+    Allow(Allowed),
     /// Close it again; no path: the sockets of its own.
     Disallow(ConnectionId, Option<PathBuf>),
     /// Agree to what this machine leaves open.
@@ -80,10 +80,10 @@ impl Action {
                 let path = (*path != OWN_SOCKETS).then(|| PathBuf::from(path));
                 Self::Disallow(ConnectionId::from_str(connection).ok()?, path)
             }
-            ["reach", "allow", connection, OWN_SOCKETS] => Self::Allow(
+            ["reach", "allow", connection, OWN_SOCKETS] => Self::Allow(Allowed::new(
                 ConnectionId::from_str(connection).ok()?,
                 Exception::OwnSockets,
-            ),
+            )),
             ["reach", "allow", connection, path, how @ ..] => {
                 let path = PathBuf::from(path);
                 let what = match how {
@@ -92,7 +92,7 @@ impl Action {
                     ["--socket"] => Exception::Socket(path),
                     _ => return None,
                 };
-                Self::Allow(ConnectionId::from_str(connection).ok()?, what)
+                Self::Allow(Allowed::new(ConnectionId::from_str(connection).ok()?, what))
             }
             ["pins", "remove", connection] => {
                 Self::Remove(ConnectionId::from_str(connection).ok()?)
@@ -155,7 +155,7 @@ impl Action {
                 )]
             }
             Self::Add(approval, literals) => approval_lines(org, approval, literals),
-            Self::Allow(connection, what) => stdio_reach::question(org, *connection, what, pins),
+            Self::Allow(allowed) => stdio_reach::question(org, allowed, pins),
             Self::Agree => stdio_reach::agreement(org)?,
             _ => return None,
         };
@@ -177,7 +177,7 @@ fn approval_lines(org: &str, approval: &Approval, literals: &[(String, String)])
         format!(
             "  install scripts {}",
             if approval.install_scripts {
-                "RUN"
+                stdio_reach::scripts()
             } else {
                 "off"
             }

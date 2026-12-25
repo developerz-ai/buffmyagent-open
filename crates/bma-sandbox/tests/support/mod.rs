@@ -163,3 +163,15 @@ pub fn works(home: &Home, script: &str) -> String {
 pub fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
 }
+
+/// Nothing to prepare, or nothing left to look at.
+pub fn nothing(_: &Home) {}
+
+/// Leaves the made-up key at `at`.
+pub fn plant(at: &str) -> impl Fn(&Home) {
+    move |home| {
+        let file = home.path(at);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, KEY).unwrap();
+    }
+}

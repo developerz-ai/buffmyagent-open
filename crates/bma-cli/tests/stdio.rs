@@ -204,12 +204,10 @@ async fn an_exception_is_the_persons_and_none_opens_the_helpers_own_files() {
     // Nobody is asked for what is refused anyway.
     let own = env.state_dir.join("acme");
     let asked = person(true);
-    let refused = ["reach", "allow", CONNECTION, own.to_str().unwrap()];
-    assert_eq!(run_with(&refused, &env, &asked), exit::REFUSED);
-    assert!(asked.shown.lock().unwrap().is_empty());
-    for wrong in ["not/absolute", "/home/ana/../ben"] {
-        let words = ["reach", "allow", CONNECTION, wrong];
-        assert_ne!(stdio(&env, &words).await, exit::OK, "{wrong}");
+    for refused in [own.to_str().unwrap(), "not/absolute", "/home/ana/../ben"] {
+        let words = ["reach", "allow", CONNECTION, refused];
+        assert_eq!(run_with(&words, &env, &asked), exit::REFUSED, "{refused}");
+        assert!(asked.shown.lock().unwrap().is_empty(), "{refused}");
     }
     assert_eq!(kept().len(), 1);
 
