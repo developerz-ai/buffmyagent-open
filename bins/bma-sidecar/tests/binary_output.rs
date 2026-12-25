@@ -118,6 +118,8 @@ fn spawned(port: u16, metrics: u16) -> Sidecar {
         .env("BROKER_SCRATCH_DIR", env!("CARGO_TARGET_TMPDIR"))
         .env("PORT", port.to_string())
         .env("METRICS_PORT", metrics.to_string())
+        // Where Windows has its hosts file: without it the resolver cannot start there.
+        .envs(std::env::var_os("SystemRoot").map(|root| ("SystemRoot", root)))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -232,7 +234,8 @@ fn the_binary_prints_nothing_of_what_it_was_given() {
 
 #[test]
 fn a_port_somebody_else_has_only_costs_another_start() {
-    let taken = TcpListener::bind("0.0.0.0:0").unwrap();
+    // On the address the sidecar listens on: macOS lets two have one port on different addresses.
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = taken.local_addr().unwrap().port();
     let sidecar = started(port);
     assert_ne!(sidecar.port, port);

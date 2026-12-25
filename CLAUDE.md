@@ -110,5 +110,6 @@ These hold in every crate. A change that breaks one is refused in review, whatev
 - History is public from the first push and stays public. Never commit a secret, a real hostname, a customer name or a private document. Test fixtures use `example.com` and plain words.
 - `bin/secrets` (gitleaks) runs before every push and in CI. A finding blocks the push. Do not bypass the hook.
 - Two status checks are required on `main`: `ci`, from this repository's workflow, and `public-repo-scan`, posted by the maintainers' own scan. The scan can take a few minutes to post after a push. On a pull request from a fork it stays pending until a maintainer approves that exact commit.
+- `ci` runs `bin/check` on Linux, macOS and Windows for every pull request that is no draft, and on `main`. A draft runs Linux alone: the label `all-os` adds the other two. A test that starts a process or holds a port meets both: an empty environment needs `SystemRoot` on Windows, and macOS lets two processes have one port on different addresses.
 - Pull requests merge by squash only. The scan reads the tip of a pull request, so nothing but the tip may reach `main`.
 - Text about larger customers says Contact us. Name no company.
