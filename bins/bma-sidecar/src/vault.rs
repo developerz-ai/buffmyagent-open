@@ -192,6 +192,7 @@ async fn seal(State(state): State<Arc<AppState>>, body: Body) -> Response {
         });
         let form = SealForm {
             link: link.as_ref(),
+            entered_by: input.entered_by.as_deref(),
             carry: input.carry.as_ref().map(Carry::onto),
         };
         let request = SealRequest {

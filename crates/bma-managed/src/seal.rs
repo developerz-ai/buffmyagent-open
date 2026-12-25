@@ -38,13 +38,15 @@ pub struct SealRequest<'a> {
     pub entry: &'a [u8],
 }
 
-/// What a seal from a setup page adds to a [`SealRequest`] (slice 27).
+/// What a seal may add to a [`SealRequest`]: the setup page it came from (slice 27), its person.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SealForm<'a> {
     /// The setup link the app says the entry came from, with its request, or `None`. The
     /// entry's `info` binds both, a sealed form states the request again inside, and one entry
     /// seals per link (point 11).
     pub link: Option<&'a EntryLink>,
+    /// The person the app says posts the entry, a lowercase UUID, or `None`: not compared.
+    pub entered_by: Option<&'a str>,
     /// Step 18: the entry adds one sealed field to the version before. `None`: the entry is the
     /// whole secret.
     pub carry: Option<CarryOnto<'a>>,

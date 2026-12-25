@@ -125,7 +125,10 @@ fn a_setup_link_takes_one_entry_and_binds_its_request() {
             key_id: KEY_ID,
             entry,
         };
-        let form = SealForm { link, carry: None };
+        let form = SealForm {
+            link,
+            ..SealForm::default()
+        };
         world
             .b
             .vault

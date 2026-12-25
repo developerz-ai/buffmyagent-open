@@ -35,6 +35,36 @@ async fn the_key_route_serves_a_certificate_the_offline_root_signed() {
     assert_eq!(two.b.send(bare).await.0, StatusCode::UNAUTHORIZED);
 }
 
+/// `x-cases` of the route in the contract: the application reads the same list from its copy of the contract.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_seal_request_is_answered_by_who_made_the_entry_and_who_posts_it() {
+    let contract = include_str!("../../../proto/sidecar.v1.openapi.json");
+    let contract: Value = serde_json::from_str(contract).unwrap();
+    let cases = &contract["paths"]["/v1/vault/seal"]["post"]["x-cases"];
+    assert_eq!(cases.as_array().unwrap().len(), 4);
+    let two = TwoReplicas::new();
+    for (secret, case) in (1..).zip(cases.as_array().unwrap()) {
+        let mut made = plain(VALUE, two.now());
+        made.entered_by = case["entry_entered_by"].as_str().unwrap().to_owned();
+        let mut body = two.seal_body(address(1, secret, 1), &made);
+        if let Some(person) = case.get("entered_by") {
+            body["entered_by"] = person.clone();
+        }
+        let refused = two.a.outcome("/v1/vault/seal", &body).await.err();
+        assert_eq!(json!(refused), case["code"], "{}", case["name"]);
+    }
+    // Not a person at all: a body that does not parse.
+    let mut body = two.seal_body(address(1, 9, 1), &plain(VALUE, two.now()));
+    for other in ["someone", "0192F0C0-4444-7000-8000-000000000004", ""] {
+        body["entered_by"] = json!(other);
+        let (status, answer) = two.a.post("/v1/vault/seal", &body).await;
+        assert_eq!(
+            (status, &answer["cause"]),
+            (StatusCode::BAD_REQUEST, &json!("shape"))
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn seal_then_activate_and_what_each_refuses() {
     let two = TwoReplicas::new();

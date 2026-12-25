@@ -1,8 +1,8 @@
 //! Seal, activate, use: the happy path, and every way an entry or an envelope is refused.
 #![cfg(test)]
 
-use bma_managed::testing::{KEY_ID, World, activation, address, item, plain};
-use bma_managed::{SealRequest, Sealed};
+use bma_managed::testing::{KEY_ID, USER, World, activation, address, item, plain};
+use bma_managed::{SealForm, SealRequest, Sealed};
 use bma_resolve::{ManagedKeys, VaultKind};
 use bma_types::Code;
 use bma_vault::Content;
@@ -63,6 +63,58 @@ fn an_entry_is_sealed_activated_and_opened_on_another_replica() {
     let metrics = world.b.vault.metrics();
     assert_eq!((metrics.opens, metrics.org_key_unwraps), (2, 1));
     assert_eq!(metrics.data_key_cache_hits, 1);
+}
+
+/// Every file under `dir`: the key store's objects.
+fn objects(dir: &std::path::Path) -> std::collections::BTreeSet<std::path::PathBuf> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for each in std::fs::read_dir(folder).unwrap() {
+            let path = each.unwrap().path();
+            match path.is_dir() {
+                true => folders.push(path),
+                false => drop(found.insert(path)),
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn an_entry_is_sealed_only_when_its_own_person_posts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = World::open(dir.path());
+    let at = address(1, 7, 1);
+    let entry = world.entry(at, &plain(VALUE, world.clock.now()));
+    let posted_by = |person| {
+        let request = SealRequest {
+            address: at,
+            key_id: KEY_ID,
+            entry: &entry,
+        };
+        let form = SealForm {
+            entered_by: person,
+            ..SealForm::default()
+        };
+        let sealed = world.a.vault.seal_from(&request, &form);
+        sealed.map_err(|refused| refused.code)
+    };
+    let before = objects(dir.path());
+    for other in ["0192f0c0-4444-7000-8000-000000000005", ""] {
+        assert_eq!(
+            posted_by(Some(other)).unwrap_err(),
+            Code::SecretBindingMismatch
+        );
+    }
+    assert_eq!(objects(dir.path()), before, "nothing was written");
+    // Nor is the entry spent: its person still posts it, once.
+    posted_by(Some(USER)).unwrap();
+    assert!(objects(dir.path()).len() > before.len());
+    assert_eq!(
+        posted_by(Some(USER)).unwrap_err(),
+        Code::BrokerRequestReplayed
+    );
 }
 
 #[test]

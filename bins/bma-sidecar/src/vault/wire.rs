@@ -2,6 +2,7 @@
 //! fields are base64url without padding, ids are lowercase hyphenated UUIDs, a data key id is 32
 //! hex characters and a digest 64, as the key store names them.
 
+use bma_exec::check::is_uuid;
 use bma_exec::schema::b64;
 use bma_managed::{ActivePointer, Sealed};
 use bma_types::{Code, ItemId, OrgId};
@@ -53,6 +54,14 @@ fn call_id<'de, D: Deserializer<'de>>(from: D) -> Result<String, D::Error> {
     }
 }
 
+/// `entered_by`: null or a person's id. Anything else is a body that does not parse (HTTP 400).
+fn person<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    match Option::<String>::deserialize(from)? {
+        Some(id) if !is_uuid(&id) => Err(D::Error::custom("a person is a lowercase UUID")),
+        person => Ok(person),
+    }
+}
+
 /// Which version of which secret.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -88,6 +97,9 @@ pub struct SealBody {
     /// The entry ciphertext.
     #[serde(with = "b64")]
     pub entry: Vec<u8>,
+    /// The person whose session posts the entry, or null: then its person is not compared.
+    #[serde(default, deserialize_with = "person")]
+    pub entered_by: Option<String>,
     /// The setup request the entry answers, or null (slice 27): bound by the entry.
     #[serde(default, deserialize_with = "segment")]
     pub request: Option<String>,
