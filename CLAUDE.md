@@ -79,6 +79,8 @@ A row with a link has a `CLAUDE.md` of its own: read it before the first edit in
 | `bins/*` | Binaries. `bma-sidecar` (104/12): the cloud executor behind `proto/sidecar.v1.openapi.json` (pinned by its `.sha256`), its image `Dockerfile.sidecar` (published to GHCR on a `sidecar-v*` tag by `.github/workflows/release-sidecar.yml`), `bin/sidecar-smoke` and `bin/probe-kind`; see `bins/README.md` |
 | `tests/workspace_policy.rs` | Rules over the whole workspace |
 | `tests/agent_files.rs` | Every `CLAUDE.md` has its `AGENTS.md` link beside it, no `AGENTS.md` a text of its own, and this file its size |
+| `tests/early_readers.rs` | No shell under pipefail pipes into a reader that can go first (`\| grep -q`, `\| head`) |
+| `tests/bin_stand_ins.rs` | `bin/sidecar-smoke` and `bin/probe-kind` over stand-ins for docker, curl, openssl and kind |
 | `tests/version.rs` | One version, in one place, and release tags that name it |
 | `tests/wasm_imports.rs` | The built browser core imports nothing outside its allow list (needs `bin/build-wasm`; CI sets `BMA_WASM_REQUIRED`) |
 | [`proto`](proto/CLAUDE.md) | Schemas and contracts, generated from the crates and pinned by their `.sha256` |
