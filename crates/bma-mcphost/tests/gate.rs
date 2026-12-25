@@ -66,6 +66,41 @@ async fn a_passed_gate_lets_the_call_through_once() {
     assert_eq!(seen.matches("tools/call").count(), 1);
 }
 
+/// The gate and the server read the same arguments, and those are the ones that were written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_is_sent_the_arguments_as_they_were_written() {
+    let mut world = World::new();
+    let written = concat!(
+        r#"{"a":[{"$serde_json::private::Number":"1"},"#,
+        r#"{"$serde_json::private::RawValue":"{\"c\":1}"}],"#,
+        r#""q":{"$serde_json::private::RawValue":"\"x\""}}"#
+    );
+    let mut call = call_body(CONNECTION, world.binary("normal"), "hello");
+    call["arguments"] = json!({});
+    // The whole message is read from text, as a frame of the tunnel is.
+    let text = call
+        .to_string()
+        .replace("\"arguments\":{}", &format!("\"arguments\":{written}"));
+    let call = serde_json::from_str(&text).unwrap();
+    world.send("mcp.call", call).await.unwrap();
+    let pid = world.mcp.servers()[0].pid();
+    let seen = std::fs::read_to_string(world.workdir_of(pid).join("seen.log")).unwrap();
+    let line = seen.lines().find(|line| line.contains("tools/call"));
+    let member = |text: &str, name: &str| {
+        let members = bma_broker::json_walk::members(text).unwrap();
+        let found = members.iter().find(|(key, _)| key == name).unwrap();
+        found.1.to_owned()
+    };
+    let sent = member(&member(line.unwrap(), "params"), "arguments");
+    let digest = |text: &str| {
+        bma_canon::mcp_body_sha256_of_text(text)
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(*world.gate.arguments.lock().unwrap(), [digest(&sent)]);
+    assert_eq!(sent, written);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bad_call_is_refused_before_the_gate() {
     let mut world = World::new();

@@ -173,7 +173,7 @@ pub fn wire(sealed: &SealedItem) -> Value {
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 
-fn ulid() -> String {
+pub fn ulid() -> String {
     format!(
         "01JDZ8Y4W6T3V5Q2N7K9{:06}",
         NEXT_ID.fetch_add(1, Ordering::SeqCst)

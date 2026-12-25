@@ -11,7 +11,6 @@ use std::sync::{Arc, Mutex};
 use bma_types::Code;
 use bytes::Bytes;
 use http::Method;
-use serde_json::value::RawValue;
 
 use crate::app::{App, MCP_PATH};
 use crate::cache::ToolsCache;
@@ -67,7 +66,7 @@ impl Forwarder {
             Err(code) => return Reply::Line(refused(Some(&request.id), code)),
         };
         if request.method == "tools/list"
-            && let Some(result) = self.cache.get(request.params.get()).await
+            && let Some(result) = self.cache.get(&request.params).await
         {
             return Reply::Line(rpc::result_line(&request.id, &result));
         }
@@ -173,7 +172,7 @@ impl Forwarder {
         match request.method.as_str() {
             "initialize" => {
                 let version = rpc::result_of(body)
-                    .and_then(|result| serde_json::from_str::<Initialized>(result.get()).ok())
+                    .and_then(|result| serde_json::from_str::<Initialized>(&result).ok())
                     .map(|result| result.protocol_version);
                 if let (Some(version), Ok(mut held)) = (version, self.negotiated.lock()) {
                     *held = Some(version);
@@ -181,7 +180,7 @@ impl Forwarder {
             }
             "tools/list" => {
                 if let Some(result) = rpc::result_of(body) {
-                    self.cache.put(request.params.get(), result).await;
+                    self.cache.put(&request.params, result).await;
                 }
             }
             _ => {}
@@ -201,7 +200,7 @@ struct Initialized {
 }
 
 /// A transport refusal as a JSON-RPC error naming our code.
-pub fn refused(id: Option<&RawValue>, code: Code) -> String {
+pub fn refused(id: Option<&str>, code: Code) -> String {
     rpc::error_line(
         id,
         codes::INTERNAL_ERROR,

@@ -52,6 +52,6 @@ for name in $targets; do
   mkdir -p "corpus/$name" "work/$name"
   echo "→ $name, $minutes minutes"
   cargo fuzz run --sanitizer address "$name" "work/$name" "corpus/$name" -- \
-    -max_total_time=$((minutes * 60)) -timeout=30 -rss_limit_mb=2048
+    -max_total_time=$((minutes * 60)) -timeout=30 -rss_limit_mb=2048 -dict=json.dict
 done
 echo '✓ fuzz clean'

@@ -100,6 +100,8 @@ pub struct TestGate {
     pub refuse: AtomicBool,
     pub seen: AtomicUsize,
     pub urls: Mutex<Vec<String>>,
+    /// The digest of the arguments of each call it saw.
+    pub arguments: Mutex<Vec<String>>,
     /// The sealed tags of each call it saw.
     pub tags: Mutex<Vec<Vec<String>>>,
     /// The secrets each call it saw names.
@@ -111,6 +113,8 @@ impl GateCheck for TestGate {
         self.seen.fetch_add(1, Ordering::SeqCst);
         assert_eq!(input.canonical.method, "MCP");
         self.urls.lock().unwrap().push(input.canonical.url.clone());
+        let digest = input.canonical.body_sha256.clone();
+        self.arguments.lock().unwrap().push(digest);
         self.tags.lock().unwrap().push(input.tags.to_vec());
         let named = input.canonical.secrets.clone();
         self.secrets.lock().unwrap().push(named);

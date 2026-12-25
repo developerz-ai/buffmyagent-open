@@ -23,9 +23,9 @@ fn signed_in(fake: &FakeApp, token: &str) -> Arc<Forwarder> {
 
 /// The raw text of the `id` member of an output line.
 fn raw_id(line: &str) -> String {
-    let fields: std::collections::BTreeMap<String, Box<serde_json::value::RawValue>> =
-        serde_json::from_str(line).unwrap();
-    fields["id"].get().to_owned()
+    let members = bma_broker::json_walk::members(line).unwrap();
+    let id = members.iter().find(|(key, _)| key == "id").unwrap();
+    id.1.to_owned()
 }
 
 #[tokio::test]
@@ -77,6 +77,20 @@ async fn later_requests_carry_the_negotiated_version_and_modern_ones_mirror_the_
     assert_eq!(seen[2].header("mcp-protocol-version"), Some("2026-07-28"));
     assert_eq!(seen[2].header("mcp-method"), Some("tools/call"));
     assert_eq!(seen[2].header("mcp-name"), Some("read_resource"));
+}
+
+/// A header mirrors a string of the body. What is no string there has none, and the line goes up
+/// and the answer comes back as they were written.
+#[tokio::test]
+async fn a_header_never_names_what_the_body_does_not() {
+    let fake = FakeApp::start().await;
+    let forwarder = signed_in(&fake, "agent-token-five");
+    let call = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":{"$serde_json::private::RawValue":"\"docs\""},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#;
+    run(&forwarder, call).await;
+    let seen = fake.requests("/mcp");
+    assert_eq!(seen[0].body, call.as_bytes());
+    assert_eq!(seen[0].header("mcp-method"), Some("tools/call"));
+    assert_eq!(seen[0].header("mcp-name"), None);
 }
 
 #[tokio::test]

@@ -37,6 +37,7 @@ mod forms;
 mod headers;
 mod inject;
 pub mod inject_plan;
+pub mod json_walk;
 mod limits;
 pub mod method;
 mod names;

@@ -50,10 +50,7 @@ pub fn answer(request: &Request, text: &str, code: Code) -> Reply {
         }
         _ => return Reply::Line(error(request, text, code)),
     };
-    match rpc::raw(result.to_string()) {
-        Some(result) => Reply::Line(rpc::result_line(&request.id, &result)),
-        None => Reply::Line(error(request, text, code)),
-    }
+    Reply::Line(rpc::result_line(&request.id, &result.to_string()))
 }
 
 /// The answer once the hub refused the refreshed token as well.

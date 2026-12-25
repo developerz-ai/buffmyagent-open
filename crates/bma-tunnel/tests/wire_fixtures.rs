@@ -118,6 +118,20 @@ fn frames_the_fixtures_do_not_name_are_refused_too() {
     }
 }
 
+/// The first is an input of the nightly fuzz run, and a seed of its corpus.
+#[test]
+fn a_frame_reads_back_the_same_whatever_its_keys_are_called() {
+    let found = include_str!("../../../fuzz/corpus/device_frame/devi-response-named-key");
+    let alone = r#"{"type":"response","id":"r_1","frame":{"$serde_json::private::RawValue":"1"}}"#;
+    for text in [found, alone] {
+        let frame = decode_device_frame(text).unwrap();
+        let encoded = frame.encode();
+        assert_eq!(decode_device_frame(&encoded), Some(frame));
+        let read: Value = serde_json::from_str(&encoded).unwrap();
+        assert!(read["frame"].is_object(), "{encoded}");
+    }
+}
+
 #[test]
 fn ids_are_short_and_token_safe() {
     assert!(is_id("a"));
