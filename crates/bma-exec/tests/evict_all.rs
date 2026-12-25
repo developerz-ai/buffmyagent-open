@@ -13,22 +13,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::{Broker, Profile, SecretBytes};
 use bma_exec::{AllowAll, Executor, MemoryApprovals, MemoryHandles, Parts, Status};
 use bma_resolve::Source;
-use bma_types::{Code, ItemId, OrgId};
-use bma_vault::hpke::Decapsulator;
-use bma_vault::{
-    Content, ExternalRef, ExternalSource, Injection, ItemAddress, ItemBinding, ItemPlain,
-    SecretValue, write_version,
-};
-use exec_support::{
-    Counter, FixedClock, NOW, ORG, PERSON, TestKeyring, WRITER, bytes, http_request, item_id,
-};
+use bma_types::{Code, ItemId};
+use bma_vault::{Content, ExternalRef, ExternalSource, Injection, SecretValue};
+use exec_support::{FixedClock, NOW, TestKeyring, bytes, http_request, item_id, sealed_content};
 use serde_json::{Value, json};
-use std::str::FromStr;
 use support::{broker, reply, single};
 use zeroize::Zeroizing;
 
@@ -51,40 +42,7 @@ impl Source for CountingSource {
 }
 
 fn sealed(item: ItemId, content: Content, host: &str) -> Value {
-    let plain = ItemPlain {
-        content,
-        binding: ItemBinding {
-            hosts: vec![host.into()],
-            ports: vec![443],
-            allow_private: false,
-            database: None,
-        },
-        inject: Injection::Bearer,
-        tags: vec!["prod".into()],
-        created_by: PERSON.into(),
-        created_at: 1_893_456_000,
-    };
-    let address = ItemAddress {
-        org: OrgId::from_str(ORG).unwrap(),
-        item,
-        version: 1,
-    };
-    let helper = bma_vault::hpke::KeyPair::derive(&[0x61; 32]).unwrap();
-    let version = write_version(
-        &WRITER,
-        &address,
-        &plain,
-        &[*helper.public_key()],
-        &mut Counter(item.as_u128() as u8),
-    )
-    .unwrap();
-    json!({
-        "item_id": item.to_string(), "version": 1, "vault": "private",
-        "ciphertext": URL_SAFE_NO_PAD.encode(&version.ciphertext),
-        "wrap": URL_SAFE_NO_PAD.encode(&version.wraps[0]),
-        "signer": URL_SAFE_NO_PAD.encode(version.signer),
-        "signature": URL_SAFE_NO_PAD.encode(&version.signature),
-    })
+    sealed_content(item, 1, content, &[host], Injection::Bearer)
 }
 
 /// A call whose bearer is an `op://` value fetched with the adapter item's token.
