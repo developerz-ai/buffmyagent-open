@@ -35,8 +35,7 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 /// A scratch directory under the worktree's `tmp/06/`.
 pub fn scratch() -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tmp/06");
-    // Short, so the daemon's socket path stays far under macOS's 104 bytes; the separator keeps
-    // pid 12's directory 34 apart from pid 123's directory 4.
+    // The separator keeps pid 12's directory 34 apart from pid 123's directory 4.
     let name = format!(
         "{}-{}",
         std::process::id() % 10_000,
@@ -51,6 +50,9 @@ pub fn scratch() -> PathBuf {
 /// The fake cloud and the directories of one helper.
 pub struct World {
     pub dir: PathBuf,
+    /// The daemon's socket is in the system's temporary folder: its path is short, wherever this
+    /// repository is.
+    run: tempfile::TempDir,
     pub pki: Pki,
     pub cloud: Cloud,
     pub node: Node,
@@ -65,6 +67,7 @@ impl World {
         std::fs::write(dir.join("ca.pem"), pki.pem()).unwrap();
         Self {
             dir,
+            run: tempfile::tempdir().unwrap(),
             pki,
             cloud,
             node,
@@ -80,7 +83,8 @@ impl World {
     }
 
     pub fn socket(&self) -> PathBuf {
-        self.dir.join("r/d.sock")
+        // In a folder the daemon makes itself, open to its own user only: it refuses any other.
+        self.run.path().join("r/d.sock")
     }
 
     /// Starts `buffmyagent run` on this world, dumpable so a test can read its `/proc` entries.

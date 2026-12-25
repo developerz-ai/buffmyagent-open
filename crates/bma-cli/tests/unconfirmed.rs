@@ -12,13 +12,8 @@ use bma_cli::{Env, exit, run};
 use tokio::io::AsyncBufReadExt;
 
 fn env() -> (tempfile::TempDir, Env) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp/b");
-    std::fs::create_dir_all(&root).unwrap();
-    let root = root.canonicalize().unwrap();
-    let dir = tempfile::Builder::new()
-        .prefix("ux-")
-        .tempdir_in(root)
-        .unwrap();
+    // In the system's temporary folder: a socket's path is short, wherever this repository is.
+    let dir = tempfile::tempdir().unwrap();
     for sub in ["config/enrolments/acme", "state/acme"] {
         std::fs::DirBuilder::new()
             .recursive(true)

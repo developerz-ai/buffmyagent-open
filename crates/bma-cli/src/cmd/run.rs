@@ -21,6 +21,12 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
         eprintln!("{}", usage());
         return exit::USAGE;
     }
+    // Said here, in words: the daemon's own refusals are codes, and none of them names a folder.
+    #[cfg(unix)]
+    if let Some(why) = bma_daemon::ipc::path_refusal(&env.daemon_socket) {
+        crate::cmd::printable::say(&format!("buffmyagent: the daemon could not start: {why}"));
+        return exit::REFUSED;
+    }
     let config = Config {
         layout: layout(env),
         socket: env.daemon_socket.clone(),

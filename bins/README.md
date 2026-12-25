@@ -20,7 +20,7 @@ egress. Image: [`Dockerfile.sidecar`](../Dockerfile.sidecar) (distroless, uid 65
 | `POST /v1/probe/sql` | An `ExecRequest` whose `request` is exactly `{ "dialect": "postgres" }` or `{ "dialect": "mysql" }` (any other, or none: 400, cause `request`). `{ status, code, cause, result }` |
 | `POST /v1/oauth/{exchange,refresh,forget}` | `{ status, code, cause, result }`, references only. Token sets are sealed in the managed vault. `X_HELPER_UNSUPPORTED` without a key service: no token sits in process memory between calls |
 | `POST /v1/exec/batch` | `ExecBatch` in, `BatchResult` out (slice 19): at most 20 steps for this executor, `after`, fills by JSON pointer into each step's `request`, `static` or `resolved` policy, `stop_on_error`, one deadline, `resume`. A batch refused before any step ran has `status` refused and no steps |
-| `POST /v1/cancel` | `{ org, actor }` (`user:<uuid>` or `agent:<uuid>`) or `{ org, grant }`: stops that actor's or grant's queued and running calls, nothing else. `{ cancelled }` |
+| `POST /v1/cancel` | `{ org, actor, membership? }` (`user:<uuid>`, or `agent:<uuid>` with no membership) or `{ org, grant }`: stops that actor's or grant's queued and running calls, nothing else. With `membership`, the person's calls that carry another one in `actor.membership` go on, and those that carry none stop. `{ cancelled }` |
 | `POST /v1/drain` | `{ org, connection?, item_ids? }`: closes the scope's pooled connections and sessions on this replica, busy ones on release, calls still running after 5 s stopped with `X_BROKER_DRAINING`. `{ in_use, stopped }` |
 | `POST /v1/evict` | `{ org, item_ids }`: drops those cached values and every handle of the org on this replica, and drains the pooled entries opened with those items. 204 once done |
 | `GET /v1/key` | The entry key's certificate, signed by the offline root: `{ certificate, signature }` |
@@ -109,6 +109,10 @@ instead. It signs the digest with cosign keyless (Sigstore, the workflow's GitHu
 and attaches SLSA build provenance; the run's summary prints
 `ghcr.io/developerz-ai/bma-sidecar@sha256:…`. Running the workflow by hand on a branch builds and
 smoke-tests only.
+
+A message with a field the sidecar does not know is refused whole. So when a contract gains a field,
+the sidecar that knows it goes out before an app that sends it, and is never rolled back behind it:
+an older one would refuse every call that carries the field. `actor.membership` is one of these.
 
 After the first release, once: a new GHCR package is private. Make it public at
 <https://github.com/orgs/developerz-ai/packages/container/bma-sidecar/settings>, Danger Zone,

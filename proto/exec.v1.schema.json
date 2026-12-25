@@ -34,6 +34,18 @@
           "default": null,
           "description": "The grant the call runs under, or null: `cancel { grant }` stops its work (slice 19)."
         },
+        "membership": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The person's membership of the org, as the app read it for this call, or null: a `cancel`\nfor one membership leaves the calls of another alone."
+        },
         "person": {
           "anyOf": [
             {
@@ -305,6 +317,18 @@
           ],
           "default": null,
           "description": "A grant's UUID: the calls that carried it in `actor.grant`."
+        },
+        "membership": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Uuid"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With a `user:` actor only: the membership that ended. A call that carries another one in\n`actor.membership` goes on; a call that carries none is stopped."
         },
         "org": {
           "$ref": "#/$defs/Uuid",

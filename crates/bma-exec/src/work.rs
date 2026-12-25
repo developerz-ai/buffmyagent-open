@@ -13,52 +13,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use bma_broker::Refusal;
 use bma_broker::pool::DrainScope;
 use bma_types::{Code, ConnectionId, ItemId, OrgId};
-use schemars::JsonSchema;
-use serde::Deserialize;
 use tokio::sync::{Notify, futures::Notified};
 use tokio::time::{Instant, Timeout};
 
 use crate::check;
 use crate::message::ExecRequest;
-use crate::schema::Uuid;
 
-/// `POST /v1/cancel` (and the helper's tunnel twin): stop the work of one actor or one grant in
-/// one org. Exactly one of `actor` and `grant`.
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Cancel {
-    /// The org.
-    #[schemars(with = "Uuid")]
-    pub org: OrgId,
-    /// `user:<uuid>` (also stops the agents that person's calls ran as) or `agent:<uuid>`.
-    #[serde(default)]
-    pub actor: Option<String>,
-    /// A grant's UUID: the calls that carried it in `actor.grant`.
-    #[serde(default)]
-    #[schemars(with = "Option<Uuid>")]
-    pub grant: Option<String>,
-}
+mod cancel;
 
-impl Cancel {
-    /// The shape: exactly one of `actor` and `grant`.
-    ///
-    /// # Errors
-    ///
-    /// `X_BROKER_REQUEST_INVALID`.
-    pub fn check(&self) -> Result<(), Refusal> {
-        let actor_ok = self.actor.as_deref().is_none_or(|actor| {
-            ["user:", "agent:"]
-                .iter()
-                .any(|kind| actor.strip_prefix(kind).is_some_and(crate::check::is_uuid))
-        });
-        let grant_ok = self.grant.as_deref().is_none_or(crate::check::is_uuid);
-        if self.actor.is_some() != self.grant.is_some() && actor_ok && grant_ok {
-            Ok(())
-        } else {
-            Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("cancel"))
-        }
-    }
-}
+pub use cancel::Cancel;
 
 /// Who and what one call is for.
 #[derive(Clone, Debug)]
@@ -73,6 +36,8 @@ pub struct WorkFacts {
     pub actor: String,
     /// The person behind it, if any.
     pub person: Option<String>,
+    /// That person's membership of the org, if the app named one.
+    pub membership: Option<String>,
     /// The grant it runs under, if any.
     pub grant: Option<String>,
     /// The project's UUID.
@@ -187,20 +152,7 @@ impl Works {
     /// Stops the calls `cancel` names: `X_SECRET_NOT_GRANTED`, cause `cancelled`. Answers how
     /// many.
     pub fn cancel(&self, cancel: &Cancel) -> usize {
-        self.stop_where(Code::SecretNotGranted, |_, facts| {
-            facts.org == cancel.org
-                && match (&cancel.actor, &cancel.grant) {
-                    (Some(actor), _) => {
-                        facts.actor == *actor
-                            || facts
-                                .person
-                                .as_ref()
-                                .is_some_and(|person| *actor == format!("user:{person}"))
-                    }
-                    (None, Some(grant)) => facts.grant.as_ref() == Some(grant),
-                    (None, None) => false,
-                }
-        })
+        self.stop_where(Code::SecretNotGranted, |_, facts| cancel.covers(facts))
     }
 
     /// Calls registered from here on came after a drain that starts now.
@@ -282,6 +234,7 @@ pub(crate) fn facts(request: &ExecRequest) -> WorkFacts {
             .map(|context| context.actor)
             .unwrap_or_default(),
         person: actor.person.clone(),
+        membership: actor.membership.clone(),
         grant: actor.grant.clone(),
         project: request.project.id.clone(),
         run: actor.run.clone(),

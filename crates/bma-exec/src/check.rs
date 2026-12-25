@@ -85,7 +85,8 @@ pub(crate) fn validate(exec: &Executor, request: &ExecRequest) -> Result<(), Ref
 }
 
 /// The checks of a parsed request that need no executor: the shapes serde cannot say, the
-/// expiry at `now` (Unix seconds), the bulk shape and the list proof, the grant. Shared with the
+/// expiry at `now` (Unix seconds), the bulk shape and the list proof, the actor's grant and
+/// membership. Shared with the
 /// WebAssembly core; the actor is read with the canonical request ([`context`]).
 ///
 /// # Errors
@@ -112,12 +113,9 @@ pub fn validate_shape(request: &ExecRequest, now: u64) -> Result<(), Refusal> {
         crate::bulk::check_shape(bulk)?;
     }
     crate::bulk::refuse_list_proof(request.approval.as_ref())?;
-    if request
-        .actor
-        .grant
-        .as_deref()
-        .is_some_and(|grant| !is_uuid(grant))
-    {
+    let actor = &request.actor;
+    let mut ids = [&actor.grant, &actor.membership].into_iter().flatten();
+    if ids.any(|id| !is_uuid(id)) {
         return Err(invalid("actor"));
     }
     Ok(())

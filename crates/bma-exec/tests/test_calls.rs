@@ -103,6 +103,7 @@ async fn a_cancel_and_a_drain_of_the_executor_stop_a_test_call() {
                 org,
                 actor: None,
                 grant: Some(GRANT.into()),
+                membership: None,
             };
             exec.cancel(&cancel).unwrap()
         };

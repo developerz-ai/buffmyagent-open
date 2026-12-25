@@ -101,14 +101,15 @@
         }
       },
       "Cancel": {
-        "description": "Cancel, proto/exec.v1.schema.json (bma-exec): exactly one of actor (user:<uuid> or agent:<uuid>) and grant.",
+        "description": "Cancel, proto/exec.v1.schema.json (bma-exec): exactly one of actor (user:<uuid> or agent:<uuid>) and grant. membership goes with a user: actor only.",
         "type": "object",
         "required": ["org"],
         "additionalProperties": false,
         "properties": {
           "org": { "type": "string", "format": "uuid" },
           "actor": { "type": ["string", "null"] },
-          "grant": { "type": ["string", "null"], "format": "uuid" }
+          "grant": { "type": ["string", "null"], "format": "uuid" },
+          "membership": { "type": ["string", "null"], "format": "uuid" }
         }
       },
       "Cancelled": {
@@ -330,7 +331,7 @@
     },
     "/v1/cancel": {
       "post": {
-        "summary": "Stops the queued and running calls of one actor or one grant in one org, and nothing else (slice 19). A body without exactly one of actor and grant is 400 with cause cancel.",
+        "summary": "Stops the queued and running calls of one actor or one grant in one org, and nothing else (slice 19). With membership, the person's calls that carry another membership go on. A body without exactly one of actor and grant, or with a membership of anything but a user: actor, is 400 with cause cancel.",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Cancel" } } } },
         "responses": {

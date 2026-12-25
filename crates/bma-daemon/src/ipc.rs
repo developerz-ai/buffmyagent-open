@@ -87,7 +87,7 @@ pub fn admit_peer(peer: Peer, owner: u32) -> Result<(), Code> {
 }
 
 #[cfg(unix)]
-pub use unix::{bind, serve};
+pub use unix::{MAX_SOCKET_PATH, bind, path_refusal, serve};
 
 #[cfg(unix)]
 #[path = "ipc_unix.rs"]

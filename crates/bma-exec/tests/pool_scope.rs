@@ -117,6 +117,7 @@ async fn drain_stops_a_call_in_scope_that_holds_no_pooled_entry() {
         items: vec![item_id(1)],
         actor: "user:0192f0c0-4444-7000-8000-000000000004".into(),
         person: None,
+        membership: None,
         grant: None,
         project: exec_support::PROJECT.into(),
         run: None,
@@ -253,12 +254,14 @@ async fn cancel_stops_only_that_actors_or_grants_work() {
         org,
         actor: None,
         grant: None,
+        membership: None,
     };
     assert!(exec.cancel(&malformed).is_err());
     let by_grant = Cancel {
         org,
         actor: None,
         grant: Some(GRANT.into()),
+        membership: None,
     };
     assert_eq!(exec.cancel(&by_grant).unwrap(), 1);
     let [grant_call, other_call]: [_; 2] = calls.try_into().unwrap();
@@ -274,6 +277,7 @@ async fn cancel_stops_only_that_actors_or_grants_work() {
         org,
         actor: Some(format!("user:{OTHER}")),
         grant: None,
+        membership: None,
     };
     assert_eq!(exec.cancel(&by_actor).unwrap(), 1);
     assert_eq!(other_call.await.unwrap().code, Some(Code::SecretNotGranted));

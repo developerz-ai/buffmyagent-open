@@ -14,7 +14,35 @@ use tokio::sync::watch;
 
 use super::{ControlPlane, MAX_LINE, Opening, admit_peer, opening, peer_answer};
 use crate::runs::Runs;
-use crate::state::private_dir;
+use crate::state::{DirError, check_private, private_dir};
+
+/// The longest path a Unix socket can have, in bytes: `sun_path` without its closing NUL.
+pub const MAX_SOCKET_PATH: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+
+/// Why [`bind`] will refuse `path`, for a person to read: it is too long, or its folder is not
+/// theirs alone. `None` when neither is in the way. [`bind`] decides; a code cannot say this.
+#[must_use]
+pub fn path_refusal(path: &Path) -> Option<String> {
+    let bytes = path.as_os_str().len();
+    if bytes > MAX_SOCKET_PATH {
+        return Some(format!(
+            "the path of its local socket is {bytes} bytes long, and this system allows \
+             {MAX_SOCKET_PATH}: set BMA_DAEMON_SOCKET to a shorter path"
+        ));
+    }
+    match check_private(path.parent()?) {
+        Err(DirError::Open(dir)) => {
+            let rights = std::fs::metadata(&dir).ok()?.permissions().mode() & 0o7777;
+            Some(format!(
+                "other users can change the folder of its local socket, {} (rights {rights:o}): \
+                 run `chmod 700` on it if only you use it, or set BMA_DAEMON_SOCKET to a path in \
+                 a folder that is yours alone",
+                dir.display()
+            ))
+        }
+        _ => None,
+    }
+}
 
 /// Binds the socket at `path`: its directory made or checked 0700, a stale socket file removed,
 /// the socket itself set 0600.

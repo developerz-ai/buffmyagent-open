@@ -86,6 +86,7 @@ async fn cancel_stops_a_step_still_waiting_for_a_worker() {
         org: OrgId::from_str(ORG).unwrap(),
         actor: None,
         grant: Some(GRANT.into()),
+        membership: None,
     };
     assert_eq!(
         exec.cancel(&cancel).unwrap(),

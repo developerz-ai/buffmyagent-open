@@ -47,6 +47,7 @@ rustls = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 sqlx = { workspace = true, features = ["postgres", "runtime-tokio"] }
+tempfile = { workspace = true }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 zeroize = { workspace = true }
