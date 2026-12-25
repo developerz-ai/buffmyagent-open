@@ -12,6 +12,8 @@ mod log_support;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -23,6 +25,9 @@ use serde_json::{Value, json};
 const BIN: &str = env!("CARGO_BIN_EXE_bma-sidecar");
 const SENT: &str = "canary-sent-in-a-request-0001";
 const BEARER: &str = "canary-bearer-nobody-issued-0002";
+
+/// How often it is started again on two other ports.
+const STARTS: usize = 5;
 
 const ROUTES: &[&str] = &[
     "/v1/exec",
@@ -40,26 +45,74 @@ const ROUTES: &[&str] = &[
     "/v1/nowhere",
 ];
 
-/// The sidecar as a process of its own, killed when the test ends.
+/// The sidecar as a process of its own, killed when the test ends, and all it prints.
 struct Sidecar {
     child: Child,
     port: u16,
+    printed: Arc<Mutex<Vec<u8>>>,
+    readers: Vec<JoinHandle<()>>,
 }
 
 impl Drop for Sidecar {
     fn drop(&mut self) {
         let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
+impl Sidecar {
+    fn printed(&self) -> String {
+        String::from_utf8_lossy(&self.printed.lock().unwrap()).into_owned()
+    }
+
+    /// All it printed, once it has ended and closed both pipes.
+    fn last_words(&mut self) -> String {
+        for reader in self.readers.drain(..) {
+            reader.join().unwrap();
+        }
+        self.printed()
+    }
+
+    /// True once it says that it serves. False when it ended because it could not listen: on ports
+    /// this high, another process has one of them. Any other end fails the test.
+    fn serves(&mut self) -> bool {
+        let until = Instant::now() + Duration::from_secs(30);
+        while !self.printed().contains("serving") {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                let said = self.last_words();
+                assert!(
+                    said.contains("cannot listen"),
+                    "it ended, {status}:\n{said}"
+                );
+                return false;
+            }
+            assert!(Instant::now() < until, "it says nothing of serving");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+}
+
+/// Copies all that comes out of `pipe` until the process closes it.
+fn collect(mut pipe: impl Read + Send + 'static, into: &Arc<Mutex<Vec<u8>>>) -> JoinHandle<()> {
+    let into = Arc::clone(into);
+    std::thread::spawn(move || {
+        let mut piece = [0u8; 4096];
+        while let Ok(read @ 1..) = pipe.read(&mut piece) {
+            into.lock().unwrap().extend_from_slice(&piece[..read]);
+        }
+    })
+}
+
+/// A port that was free a moment ago. The sidecar refuses port 0, so it has to be told one, and
+/// another process can take it in between: [`started`] then tries two others.
 fn free_port() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.local_addr().unwrap().port()
 }
 
-fn started() -> Sidecar {
-    let (port, metrics) = (free_port(), free_port());
-    let child = Command::new(BIN)
+fn spawned(port: u16, metrics: u16) -> Sidecar {
+    let mut child = Command::new(BIN)
         .env_clear()
         .env("BROKER_APP_TOKEN", TOKEN)
         .env("BROKER_SCRATCH_DIR", env!("CARGO_TARGET_TMPDIR"))
@@ -70,15 +123,29 @@ fn started() -> Sidecar {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut sidecar = Sidecar { child, port };
-    let until = Instant::now() + Duration::from_secs(30);
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(Instant::now() < until, "it never listened");
-        let ended = sidecar.child.try_wait().unwrap();
-        assert!(ended.is_none(), "it ended: {ended:?}");
-        std::thread::sleep(Duration::from_millis(20));
+    let printed = Arc::default();
+    let readers = vec![
+        collect(child.stdout.take().unwrap(), &printed),
+        collect(child.stderr.take().unwrap(), &printed),
+    ];
+    Sidecar {
+        child,
+        port,
+        printed,
+        readers,
     }
-    sidecar
+}
+
+/// The sidecar, serving: on `port`, or on another one when something else has that.
+fn started(mut port: u16) -> Sidecar {
+    for _ in 0..STARTS {
+        let mut sidecar = spawned(port, free_port());
+        if sidecar.serves() {
+            return sidecar;
+        }
+        port = free_port();
+    }
+    panic!("another process had one of the two ports, {STARTS} times in a row");
 }
 
 /// Posts `body` to `path?note=SENT`: the status and the body of the answer.
@@ -130,7 +197,7 @@ fn no_such_item(n: u64) -> Value {
 
 #[test]
 fn the_binary_prints_nothing_of_what_it_was_given() {
-    let mut sidecar = started();
+    let mut sidecar = started(free_port());
     let port = sidecar.port;
     let mut answers = String::new();
     let note = json!({ "v": 1, "note": SENT, "code": SENT, "sql": SENT }).to_string();
@@ -155,14 +222,20 @@ fn the_binary_prints_nothing_of_what_it_was_given() {
         answers.push_str(&said);
     }
     sidecar.child.kill().unwrap();
-    let mut printed = String::new();
-    let (out, err) = (sidecar.child.stdout.take(), sidecar.child.stderr.take());
-    out.unwrap().read_to_string(&mut printed).unwrap();
-    err.unwrap().read_to_string(&mut printed).unwrap();
-    assert!(printed.contains("serving"), "{printed}");
+    let printed = sidecar.last_words();
     let hidden = [TOKEN, BEARER, SENT].map(str::as_bytes);
     let held = held_in(printed.as_bytes(), &hidden);
     assert!(held.is_empty(), "{held:?} was printed:\n{printed}");
     let held = held_in(answers.as_bytes(), &hidden);
     assert!(held.is_empty(), "{held:?} was answered:\n{answers}");
+}
+
+#[test]
+fn a_port_somebody_else_has_only_costs_another_start() {
+    let taken = TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let sidecar = started(port);
+    assert_ne!(sidecar.port, port);
+    let (status, _) = post(sidecar.port, "/v1/exec", BEARER, "{}");
+    assert_eq!(status, 401);
 }
