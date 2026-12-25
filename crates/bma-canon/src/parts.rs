@@ -75,9 +75,9 @@ pub fn is_excluded_header(name: &str) -> bool {
     EXCLUDED_HEADERS.contains(&name) || name.starts_with("proxy-")
 }
 
-/// An RFC 9110 token character, lowercase letters only.
+/// An RFC 9110 token character.
 fn token_byte(byte: u8) -> bool {
-    byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"!#$%&'*+.^_`|~-".contains(&byte)
+    byte.is_ascii_alphanumeric() || b"!#$%&'*+.^_`|~-".contains(&byte)
 }
 
 /// The pairs that are hashed: only headers the caller set, names lowercase, values trimmed of
@@ -86,15 +86,18 @@ fn token_byte(byte: u8) -> bool {
 ///
 /// # Errors
 ///
-/// A name that is not a token once lowercased.
+/// A name that is not a token, or a value with a CR or a LF.
 pub fn canonical_headers(headers: &[(&str, &str)]) -> Result<Vec<(String, String)>, Fault> {
     let mut kept = Vec::with_capacity(headers.len());
     for (raw_name, raw_value) in headers {
-        // Unicode lowercasing, as ECMAScript's `toLowerCase`: the reference does the same.
-        let name = raw_name.to_lowercase();
-        if name.is_empty() || !name.bytes().all(token_byte) {
+        // Before lowercasing, which takes some non-ASCII letters to ASCII ones.
+        if raw_name.is_empty() || !raw_name.bytes().all(token_byte) {
             return refuse("headers", "header name is not a token");
         }
+        if raw_value.contains(['\r', '\n']) {
+            return refuse("headers", "header value contains CR or LF");
+        }
+        let name = raw_name.to_ascii_lowercase();
         if !is_excluded_header(&name) {
             let value = raw_value.trim_matches([' ', '\t']).to_owned();
             kept.push((name, value));

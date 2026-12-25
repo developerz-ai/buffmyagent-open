@@ -102,7 +102,7 @@ fn every_digest_vector_matches() {
         assert_eq!(found, text(vector, "sha256"), "{name}");
         checked += 1;
     }
-    assert_eq!(checked, 42);
+    assert_eq!(checked, 50);
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn every_reject_vector_is_refused_with_the_reference_field_and_reason() {
         assert_eq!(fault.field(), text(vector, "field"), "{name}");
         assert_eq!(fault.reason(), text(vector, "reason"), "{name}");
     }
-    assert_eq!((requests, digests), (51, 17));
+    assert_eq!((requests, digests), (51, 36));
 }
 
 #[test]

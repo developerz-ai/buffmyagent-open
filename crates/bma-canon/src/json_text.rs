@@ -11,7 +11,7 @@ use std::hash::{BuildHasher, RandomState};
 use zeroize::Zeroizing;
 
 use crate::fault::{Fault, refuse};
-use crate::jcs::{Json, MAX_DEPTH};
+use crate::jcs::{Json, MAX_DEPTH, TOO_DEEP};
 use crate::raw::{Raw, Units, first_lone_surrogate, lossy, text_of};
 
 /// Parses JSON text into a [`Json`], refusing a duplicate key, text after the value and a lone
@@ -252,18 +252,20 @@ impl Reader<'_> {
     }
 
     fn read_value(&mut self, depth: usize) -> Result<Raw, Fault> {
-        if depth > MAX_DEPTH {
-            return self.fail("nesting is deeper than 512");
-        }
         self.skip_whitespace();
         if self.take('"') {
             return self.read_string().map(Raw::String);
         }
-        if self.take('{') {
-            return self.read_object(depth);
-        }
-        if self.take('[') {
-            return self.read_array(depth);
+        let object = self.take('{');
+        if object || self.take('[') {
+            if depth >= MAX_DEPTH {
+                return self.fail(TOO_DEEP);
+            }
+            return if object {
+                self.read_object(depth)
+            } else {
+                self.read_array(depth)
+            };
         }
         for (word, value) in [
             ("true", Raw::Bool(true)),
