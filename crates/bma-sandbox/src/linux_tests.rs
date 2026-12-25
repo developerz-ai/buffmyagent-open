@@ -42,12 +42,29 @@ fn no_right_is_asked_for_that_the_version_lacks_and_none_it_has_is_left_out() {
             has(version),
             "{version:?}"
         );
-        for access in [Access::Closed, Access::Read, Access::Write] {
+        for access in [Access::Closed, Access::Read, Access::Write, Access::Own] {
             for folder in [true, false] {
                 let asked = rights(version, access, folder);
                 assert!(has(version).contains(asked), "{version:?} {access:?}");
             }
         }
+    }
+}
+
+#[test]
+fn a_socket_is_reached_only_in_the_servers_own_folders() {
+    for version in Version::ALL {
+        let socket = has(version) & AccessFs::ResolveUnix;
+        for access in [Access::Closed, Access::Read, Access::Write] {
+            assert!(
+                !rights(version, access, true).contains(AccessFs::ResolveUnix),
+                "{version:?} {access:?}"
+            );
+        }
+        assert!(
+            rights(version, Access::Own, true).contains(socket),
+            "{version:?}"
+        );
     }
 }
 

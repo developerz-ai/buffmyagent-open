@@ -9,6 +9,9 @@
 //! | `binary_dirs` | none | where a `binary` pin may sit; none refuses that runner |
 //! | `require_local_pins` | `true` | a server runs only at a pin approved here (an owner may relax it by hand) |
 //! | `registries` | none | docker registries besides Docker Hub a pin may name; any other is `X_HOST_PRIVATE_ADDRESS` cause `registry` |
+//! | `reach` | none | what the person opened for one connection's server ([`crate::reach`]) |
+//! | `agreed` | none | what this machine leaves open, and the person agreed to |
+//! | `unprotected` | `false` | servers may run where nothing keeps them from the person's keys |
 //! | `pins` | none | approved pins per connection ([`crate::approval`]): runner, package, version, integrity, args, install scripts, every variable, the lock digest |
 //!
 //! The file is sealed under the enrolment's MAC key (`bma_approval::sealed`): one any other process
@@ -23,6 +26,7 @@
 use std::path::{Path, PathBuf};
 
 use bma_broker::Refusal;
+use bma_sandbox::Open;
 use bma_types::{Code, ConnectionId};
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +34,7 @@ pub use crate::approval::Approval;
 use crate::message::ServerSpec;
 use crate::names::{docker_registry, is_docker_hub};
 use crate::pin::{Pin, Runner};
+pub use crate::reach::Allowed;
 
 /// The file name inside the enrolment's directory.
 pub const STDIO_FILE: &str = "stdio.json";
@@ -54,6 +59,12 @@ pub(crate) struct File {
     pub(crate) require_local_pins: bool,
     #[serde(default)]
     pub(crate) pins: Vec<Approval>,
+    #[serde(default)]
+    pub(crate) reach: Vec<Allowed>,
+    #[serde(default)]
+    pub(crate) agreed: Vec<Open>,
+    #[serde(default)]
+    pub(crate) unprotected: bool,
 }
 
 impl Default for File {
@@ -64,6 +75,9 @@ impl Default for File {
             registries: Vec::new(),
             require_local_pins: true,
             pins: Vec::new(),
+            reach: Vec::new(),
+            agreed: Vec::new(),
+            unprotected: false,
         }
     }
 }
@@ -117,7 +131,7 @@ pub(crate) fn read(dir: &Path) -> Result<Read, ()> {
 /// What a person allowed at this machine, read once for one message.
 #[derive(Clone, Debug, Default)]
 pub struct Local {
-    file: File,
+    pub(crate) file: File,
     tampered: bool,
 }
 
@@ -265,6 +279,6 @@ pub enum LockRule {
 }
 
 pub use crate::local_write::{
-    WriteError, add_binary_dir, add_pin, add_registry, remove_binary_dir, remove_pins,
-    remove_registry, set_runner,
+    WriteError, add_binary_dir, add_pin, add_registry, agree, allow, disallow, remove_binary_dir,
+    remove_pins, remove_registry, set_runner,
 };

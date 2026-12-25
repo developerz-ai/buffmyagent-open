@@ -13,6 +13,7 @@ use bma_cli::cmd::stdio::run_with;
 use bma_cli::{Env, exit};
 use bma_mcphost::local::{Local, STDIO_FILE};
 use bma_mcphost::pin::Runner;
+use bma_sandbox::Exception;
 use bma_types::Code;
 
 const CONNECTION: &str = "0192f0c0-3333-7000-8000-000000000003";
@@ -176,4 +177,70 @@ async fn nothing_widens_without_a_person_and_inside_a_run_nothing_is_asked() {
         exit::OK
     );
     assert_eq!(run_with(&["runners"], &env, &terminal), exit::OK);
+}
+
+#[tokio::test]
+async fn an_exception_is_the_persons_and_none_opens_the_helpers_own_files() {
+    let (dir, env) = env();
+    let enrolment = env.config_dir.join("enrolments/acme");
+    let kept = || Local::load(&enrolment).unwrap().reach().to_vec();
+    let company = dir.path().join("company");
+    let company = company.to_str().unwrap();
+    let allow = ["reach", "allow", CONNECTION, company];
+
+    let no = person(false);
+    assert_eq!(run_with(&allow, &env, &no), exit::REFUSED);
+    assert!(no.shown.lock().unwrap()[0].contains(company));
+    assert!(
+        !enrolment.join(STDIO_FILE).exists(),
+        "written without a yes"
+    );
+
+    assert_eq!(stdio(&env, &allow).await, exit::OK);
+    assert_eq!(kept().len(), 1);
+    assert_eq!(kept()[0].what, Exception::Read(company.into()));
+    assert_eq!(stdio(&env, &["reach"]).await, exit::OK);
+
+    // Nobody is asked for what is refused anyway.
+    let own = env.state_dir.join("acme");
+    let asked = person(true);
+    let refused = ["reach", "allow", CONNECTION, own.to_str().unwrap()];
+    assert_eq!(run_with(&refused, &env, &asked), exit::REFUSED);
+    assert!(asked.shown.lock().unwrap().is_empty());
+    for wrong in ["not/absolute", "/home/ana/../ben"] {
+        let words = ["reach", "allow", CONNECTION, wrong];
+        assert_ne!(stdio(&env, &words).await, exit::OK, "{wrong}");
+    }
+    assert_eq!(kept().len(), 1);
+
+    // Sockets of its own are an exception without a place.
+    let own = ["reach", "allow", CONNECTION, "--own-sockets"];
+    assert_eq!(stdio(&env, &own).await, exit::OK);
+    assert_eq!(kept()[1].what, Exception::OwnSockets);
+    let remove = ["reach", "remove", CONNECTION, "--own-sockets"];
+    assert_eq!(stdio(&env, &remove).await, exit::OK);
+    assert_eq!(kept().len(), 1);
+
+    // Taking it back narrows: no question.
+    let no = person(false);
+    let remove = ["reach", "remove", CONNECTION, company];
+    assert_eq!(run_with(&remove, &env, &no), exit::OK);
+    assert!(kept().is_empty() && no.shown.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn agreeing_is_asked_and_only_for_what_this_machine_leaves_open() {
+    let (_dir, env) = env();
+    let enrolment = env.config_dir.join("enrolments/acme");
+    let here = bma_sandbox::here();
+    let nothing_open = here.as_ref().is_ok_and(Vec::is_empty);
+    let no = person(false);
+    let status = run_with(&["reach", "agree"], &env, &no);
+    assert_eq!(status == exit::REFUSED, !nothing_open);
+    assert_eq!(no.shown.lock().unwrap().is_empty(), nothing_open);
+    assert_eq!(stdio(&env, &["reach", "agree"]).await, exit::OK);
+    let settings = Local::load(&enrolment).unwrap_or_default();
+    assert_eq!(settings.agreed(), here.as_deref().unwrap_or_default());
+    // Only where nothing holds is it an agreement to run unprotected.
+    assert_eq!(settings.unprotected(), here.is_err());
 }

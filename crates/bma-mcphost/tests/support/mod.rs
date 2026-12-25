@@ -27,7 +27,7 @@ use bma_capability::{
 };
 use bma_exec::{Executor, MemoryHandles};
 use bma_mcphost::local;
-use bma_mcphost::{Clock, Config, McpHost, PoolLimits};
+use bma_mcphost::{Clock, Config, McpHost, Person, PoolLimits};
 use bma_types::{Code, ConnectionId};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -138,6 +138,14 @@ impl World {
         );
         config.limits = limits;
         config.stop_grace = Duration::from_millis(300);
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        config.person = Some(Person {
+            home,
+            helper: vec![dir.path().join("config"), dir.path().join("state")],
+            keys: vec![dir.path().join("config")],
+            ..Person::default()
+        });
         config.clock = Arc::clone(&clock) as Arc<dyn Clock>;
         edit(&mut config);
         let weak: Weak<dyn Host> = Arc::downgrade(&(Arc::clone(&host) as Arc<dyn Host>));

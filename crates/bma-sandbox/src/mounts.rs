@@ -50,6 +50,19 @@ pub(crate) fn parse(mountinfo: &str) -> Vec<Mount> {
 
 /// Every other place where `path`, or a part of it, is mounted.
 pub(crate) fn views(mounts: &[Mount], path: &Path) -> Vec<PathBuf> {
+    let seen = seen(mounts, path).into_iter();
+    seen.map(|(view, _)| view).collect()
+}
+
+/// Every other place where the whole of `path` is mounted.
+pub(crate) fn again(mounts: &[Mount], path: &Path) -> Vec<PathBuf> {
+    let seen = seen(mounts, path).into_iter();
+    seen.filter_map(|(view, whole)| whole.then_some(view))
+        .collect()
+}
+
+/// Every other place where `path` is seen, each with whether all of it is.
+fn seen(mounts: &[Mount], path: &Path) -> Vec<(PathBuf, bool)> {
     let own = mounts
         .iter()
         .filter(|mount| path.starts_with(&mount.at))
@@ -63,10 +76,13 @@ pub(crate) fn views(mounts: &[Mount], path: &Path) -> Vec<PathBuf> {
         .iter()
         .filter(|mount| mount.device == own.device)
         .filter_map(|mount| match inside.strip_prefix(&mount.root) {
-            Ok(rest) => Some(mount.at.join(rest)),
-            Err(_) => mount.root.starts_with(&inside).then(|| mount.at.clone()),
+            Ok(rest) => Some((mount.at.join(rest), true)),
+            Err(_) => mount
+                .root
+                .starts_with(&inside)
+                .then(|| (mount.at.clone(), false)),
         })
-        .filter(|view| view != path)
+        .filter(|(view, _)| view != path)
         .collect()
 }
 
@@ -95,6 +111,11 @@ mod tests {
         );
         assert_eq!(at("/mnt/my home/.ssh")[0], Path::new("/home/ana/.ssh"));
         assert_eq!(at("/etc/ssh"), Vec::<PathBuf>::new());
+        // `/srv/code` and `/srv/work` show a part of the home.
+        assert_eq!(
+            again(&parse(TEXT), Path::new("/home/ana")),
+            [Path::new("/mnt/my home")]
+        );
     }
 
     #[test]

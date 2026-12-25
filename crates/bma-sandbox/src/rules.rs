@@ -7,8 +7,9 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use crate::links::{both, directly_in, inside};
-use crate::mounts::{Mount, views};
-use crate::places::{DEVICES, KEYS, SESSIONS, STARTED_FROM, TEMPORARY, WRITABLE};
+use crate::mounts::{Mount, again, views};
+use crate::opened::{counts, programs};
+use crate::places::{DEVICES, KEYS, MAIL, SESSIONS, STARTED_FROM, TEMPORARY, WRITABLE};
 use crate::{Exception, Reach, Why};
 
 /// What a program may do with a file or folder and all below it.
@@ -18,20 +19,26 @@ pub(crate) enum Access {
     Closed,
     /// Read, list and execute.
     Read,
-    /// All of it.
+    /// All of it, but a socket somebody listens on there.
     Write,
+    /// All of it, sockets too: a folder made for this server.
+    Own,
 }
 
 /// Which place has which access.
 #[derive(Debug)]
-pub(crate) struct Rules(BTreeMap<PathBuf, Access>);
+pub(crate) struct Rules {
+    places: BTreeMap<PathBuf, Access>,
+    /// The home, at every place where the whole of it is mounted.
+    homes: Vec<PathBuf>,
+}
 
 /// What stays closed whatever the person allowed: the helper's own folders, the other workspaces,
 /// where links among the helper's keys lead, and every other place these are mounted at.
 fn never(reach: &Reach, mounts: &[Mount]) -> Result<Vec<PathBuf>, Why> {
     let mut never: Vec<PathBuf> = reach.closed.iter().flat_map(|path| both(path)).collect();
     for folder in &reach.keys {
-        never.extend(inside(folder)?);
+        never.extend(inside(folder, &[])?);
     }
     let elsewhere: Vec<PathBuf> = never.iter().flat_map(|path| views(mounts, path)).collect();
     never.extend(elsewhere);
@@ -58,22 +65,28 @@ impl Rules {
         if home.parent().is_none() || !home.is_dir() {
             return Err(Why::Place);
         }
-        let mut rules = Self(BTreeMap::from([("/".into(), Access::Read)]));
+        let mut homes = again(mounts, &home);
+        homes.push(home.clone());
+        let mut rules = Self {
+            places: BTreeMap::from([("/".into(), Access::Read)]),
+            homes,
+        };
         rules.system();
         rules.home(&home);
-        rules.keys(&home, reach)?;
         let never = never(reach, mounts)?;
-        rules.path(reach, &home, &never);
+        let mut closed = rules.names(&home, reach)?;
+        closed.extend(never.iter().cloned());
+        rules.programs(&home, reach, &closed);
         rules.exceptions(reach, &never);
         for path in never {
-            rules.0.insert(path, Access::Closed);
+            rules.places.insert(path, Access::Closed);
         }
         rules.mirror(mounts);
         for path in &reach.program {
             rules.set(path, Access::Read);
         }
         for path in &reach.own {
-            rules.set(path, Access::Write);
+            rules.set(path, Access::Own);
         }
         Ok(rules)
     }
@@ -82,61 +95,86 @@ impl Rules {
         for path in WRITABLE {
             self.set(Path::new(path), Access::Write);
         }
-        for path in TEMPORARY {
+        for path in TEMPORARY.iter().chain(MAIL) {
             self.set(Path::new(path), Access::Closed);
         }
-        self.0.insert("/dev".into(), Access::Closed);
+        self.places.insert("/dev".into(), Access::Closed);
         for path in DEVICES {
-            self.0.insert(path.into(), Access::Write);
+            self.places.insert(path.into(), Access::Write);
         }
     }
 
-    /// The home: what is hidden may be read, for the programs installed there, and not written,
-    /// since the session starts from it. Everything else is the person's work.
+    /// The home: every hidden place is closed, everything else is the person's work. What the
+    /// session starts from lies in hidden places; where a link there leads to a visible file, that
+    /// file may be read and not written.
     fn home(&mut self, home: &Path) {
-        self.0.insert(home.to_owned(), Access::Write);
+        self.places.insert(home.to_owned(), Access::Write);
         for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
             if hidden(&entry.file_name()) {
-                self.0.insert(entry.path(), Access::Read);
+                self.places.insert(entry.path(), Access::Closed);
             }
         }
         for folder in STARTED_FROM {
             for (name, lead) in directly_in(&home.join(folder)) {
                 // A visible link in the home itself is the person's work, like a visible folder.
                 if !folder.is_empty() || hidden(&name) {
-                    self.0.entry(lead).or_insert(Access::Read);
+                    self.hold(lead);
                 }
             }
         }
-        self.set(&home.join("bin"), Access::Read);
+        for path in both(&home.join("bin")) {
+            self.hold(path);
+        }
     }
 
-    /// Closes the person's keys and sessions.
-    fn keys(&mut self, home: &Path, reach: &Reach) -> Result<(), Why> {
+    /// Takes the right to write from a place that has it. Opens nothing.
+    fn hold(&mut self, path: PathBuf) {
+        if self.of(&path) == Access::Write {
+            self.places.insert(path, Access::Read);
+        }
+    }
+
+    /// Closes the person's keys and sessions by their names, and answers where they lie.
+    fn names(&mut self, home: &Path, reach: &Reach) -> Result<Vec<PathBuf>, Why> {
+        let mut named = Vec::new();
+        let opened: Vec<PathBuf> = reach
+            .exceptions
+            .iter()
+            .filter_map(|each| match each {
+                Exception::Read(path) | Exception::Write(path) => Some(both(path)),
+                Exception::Socket(_) | Exception::OwnSockets => None,
+            })
+            .flatten()
+            .collect();
         for name in KEYS {
             for path in both(&home.join(name)) {
-                for lead in inside(&path)? {
-                    self.0.insert(lead, Access::Closed);
-                }
-                self.0.insert(path, Access::Closed);
+                named.extend(inside(&path, &opened)?);
+                named.push(path);
             }
         }
-        for name in SESSIONS {
-            self.set(&home.join(name), Access::Closed);
+        let sessions = SESSIONS.iter().map(|name| home.join(name));
+        for path in sessions.chain(reach.runtime.clone()) {
+            named.extend(both(&path));
         }
-        if let Some(runtime) = &reach.runtime {
-            self.set(runtime, Access::Closed);
+        for path in &named {
+            self.places.insert(path.clone(), Access::Closed);
         }
-        Ok(())
+        Ok(named)
     }
 
-    /// Keeps the folders on `PATH` from being written. A program can have changed `PATH`, so a
-    /// folder on it never opens a closed place, and the home itself does not count.
-    fn path(&mut self, reach: &Reach, home: &Path, never: &[PathBuf]) {
-        for path in reach.path.iter().flat_map(|folder| both(folder)) {
-            let closed = self.of(&path) == Access::Closed || within(&path, never);
-            if !closed && path != home {
-                self.0.insert(path, Access::Read);
+    /// Opens the hidden folders with programs in them, for reading, and holds those on `PATH`.
+    fn programs(&mut self, home: &Path, reach: &Reach, closed: &[PathBuf]) {
+        for opened in programs(home, closed) {
+            self.places.insert(opened.folder, Access::Read);
+            for token in opened.tokens {
+                self.places.insert(token, Access::Closed);
+            }
+        }
+        for folder in reach.path.iter().flat_map(|folder| both(folder)) {
+            if self.of(&folder) == Access::Closed && counts(&folder, home, closed) {
+                self.places.insert(folder, Access::Read);
+            } else if !home.starts_with(&folder) {
+                self.hold(folder);
             }
         }
     }
@@ -147,11 +185,11 @@ impl Rules {
             let (path, access) = match exception {
                 Exception::Read(path) => (path, Access::Read),
                 Exception::Write(path) => (path, Access::Write),
-                Exception::Socket(_) => continue,
+                Exception::Socket(_) | Exception::OwnSockets => continue,
             };
             for path in both(path) {
                 if !within(&path, never) {
-                    self.0.insert(path, access);
+                    self.places.insert(path, access);
                 }
             }
         }
@@ -159,34 +197,45 @@ impl Rules {
 
     fn set(&mut self, path: &Path, access: Access) {
         for path in both(path) {
-            self.0.insert(path, access);
+            self.places.insert(path, access);
         }
     }
 
     /// Holds what is not writable at every other place where the same files are mounted.
     fn mirror(&mut self, mounts: &[Mount]) {
         let held: Vec<(PathBuf, Access)> = self
-            .0
+            .places
             .iter()
-            .filter(|(path, access)| **access != Access::Write && path.parent().is_some())
+            .filter(|(path, access)| **access < Access::Write && path.parent().is_some())
             .flat_map(|(path, access)| views(mounts, path).into_iter().map(|view| (view, *access)))
             .collect();
         for (view, access) in held {
-            let here = self.0.entry(view).or_insert(access);
+            let here = self.places.entry(view).or_insert(access);
             *here = (*here).min(access);
         }
     }
 
-    /// The access of `path`.
+    /// `path` lies directly in the home and is hidden.
+    fn hidden_at_home(&self, path: &Path) -> bool {
+        path.file_name().is_some_and(hidden)
+            && path
+                .parent()
+                .is_some_and(|above| self.homes.iter().any(|home| home == above))
+    }
+
+    /// The access of `path`. A hidden place of the home is closed by its name, so one that was
+    /// made after the rules is closed too.
     pub(crate) fn of(&self, path: &Path) -> Access {
         path.ancestors()
-            .find_map(|at| self.0.get(at))
-            .copied()
+            .find_map(|at| {
+                let own = self.places.get(at).copied();
+                own.or_else(|| self.hidden_at_home(at).then_some(Access::Closed))
+            })
             .unwrap_or(Access::Closed)
     }
 
     fn below<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = (&'a PathBuf, Access)> {
-        self.0
+        self.places
             .range::<Path, _>((Bound::Excluded(path), Bound::Unbounded))
             .take_while(move |(at, _)| at.starts_with(path))
             .map(|(at, access)| (at, *access))

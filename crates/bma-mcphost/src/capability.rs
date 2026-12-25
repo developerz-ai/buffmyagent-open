@@ -131,7 +131,9 @@ impl McpHost {
         let call = (server.rpc).call("tools/call", params.as_str(), left, ctx.cancel.clone());
         let reply = server.while_running(call).await;
         server.in_flight.fetch_sub(1, Ordering::SeqCst);
+        let runner = pin.runner;
         inner.release(body.connection, pin, &server).await;
+        let no_socket = || crate::browser::no_socket(&local, body.connection, runner);
         let sink = Sink {
             handles: exec.parts().handles.as_ref(),
             owner: HandleOwner {
@@ -142,7 +144,7 @@ impl McpHost {
             now: exec.now(),
             inline_bytes: limits.inline_bytes,
         };
-        tools::call_result(reply?, &sink)
+        tools::call_result(crate::browser::explained(reply?, no_socket), &sink)
     }
 
     async fn stop_message(&self, body: Json) -> Result<Json, Refusal> {

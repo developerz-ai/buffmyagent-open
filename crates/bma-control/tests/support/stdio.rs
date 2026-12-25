@@ -41,6 +41,11 @@ pub fn configure() {
         "/usr/bin:/bin".into(),
     );
     config.stop_grace = Duration::from_millis(200);
+    // One home for every world of the test binary: the folders of a world are its own.
+    config.person = Some(bma_mcphost::Person {
+        home: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+        ..Default::default()
+    });
     bma_mcphost::configure(config);
 }
 
@@ -66,6 +71,8 @@ pub async fn servers(ctx: &std::sync::Arc<EnrolmentCtx>, dir: &Path, n: usize) -
     let enrolment = &ctx.dirs.enrolment;
     local::set_runner(enrolment, Runner::Binary, true).unwrap();
     local::add_binary_dir(enrolment, &bin).unwrap();
+    let open = [bma_sandbox::Open::Signals];
+    local::agree(enrolment, &open, !cfg!(target_os = "linux")).unwrap();
     let package = script.to_str().unwrap();
     let resolved = ask(
         ctx,

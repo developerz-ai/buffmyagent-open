@@ -1,0 +1,179 @@
+use super::*;
+
+const CONNECTION: &str = "0192f0c0-3333-7000-8000-000000000003";
+
+#[test]
+fn it_says_partly_and_what_is_missing_and_asks_only_until_the_person_agreed() {
+    let partly = Ok(vec![Open::Signals]);
+    let asks = standing(&partly, &[], false);
+    assert!(
+        asks.contains("partly") && asks.contains("reach agree"),
+        "{asks}"
+    );
+    assert!(asks.contains(&Open::Signals.to_string()), "{asks}");
+    let agreed = standing(&partly, &[Open::Signals], false);
+    assert!(
+        agreed.contains("partly") && !agreed.contains("reach agree"),
+        "{agreed}"
+    );
+    let held = standing(&Ok(Vec::new()), &[], false);
+    assert!(
+        !held.contains("partly") && !held.contains("agree"),
+        "{held}"
+    );
+}
+
+#[test]
+fn where_nothing_holds_it_says_so_every_time() {
+    for (unprotected, says) in [(false, "reach agree"), (true, "NOT PROTECTED")] {
+        let line = standing(&Err(Why::Kernel), &[], unprotected);
+        assert!(line.contains(says) && line.contains("your keys"), "{line}");
+    }
+}
+
+/// Someone who keeps `~/.ssh/work -> /mnt/company`, or a key with a second name, is told so where
+/// the helper's log sends them, and not to agree to something.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_stands_in_the_way_in_the_home_is_named_here() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().canonicalize().unwrap();
+    let env = Env {
+        origin: "https://app.example.com".into(),
+        config_dir: at.join("config"),
+        state_dir: at.join("state"),
+        daemon_socket: at.join("no-daemon.sock"),
+        home: Some(at.join("home")),
+        in_run: false,
+    };
+    for folder in ["config", "state", "home/.ssh"] {
+        std::fs::create_dir_all(at.join(folder)).unwrap();
+    }
+    let key = at.join("home/.ssh/id");
+    std::fs::write(&key, "x").unwrap();
+    let says = || stands(&Local::default(), &env);
+    assert!(says().contains("kept from what is yours"), "{}", says());
+    std::fs::hard_link(&key, at.join("home/copy")).unwrap();
+    let line = says();
+    assert!(
+        line.contains("none starts") && line.contains(key.to_str().unwrap()),
+        "{line}"
+    );
+    assert!(!line.contains("agree"), "{line}");
+    // A place behind a link holds up all but the server it is opened to.
+    let linked = Why::Unread {
+        folder: "/mnt/company".into(),
+        link: Some("/home/ana/.ssh/work".into()),
+        full: true,
+    };
+    let line = standing(&Err(linked), &[], false);
+    assert!(line.contains("only one that may read"), "{line}");
+    assert!(
+        line.ends_with("stdio reach allow <connection> /mnt/company"),
+        "{line}"
+    );
+}
+
+#[test]
+fn the_question_says_what_an_exception_costs() {
+    let connection = CONNECTION.parse().unwrap();
+    let ask = |what| question("acme", connection, &what, &[]).join("\n");
+    assert!(ask(Exception::Read("/home/ana/.ssh".into())).contains("your keys"));
+    assert!(ask(Exception::Write("/dev/pts".into())).contains("every terminal of yours"));
+    let socket = ask(Exception::Socket("/run/db.sock".into()));
+    let own = ask(Exception::OwnSockets);
+    assert!(own.contains("may make sockets of its own"), "{own}");
+    for asked in [socket, own] {
+        assert_eq!(
+            asked.contains(&Open::Sockets.to_string()),
+            !bma_sandbox::sockets_one_by_one()
+        );
+    }
+    assert_eq!(
+        ask(Exception::Read("/home/ana/code".into()))
+            .lines()
+            .count(),
+        1
+    );
+    // A hidden place nobody named.
+    assert!(ask(Exception::Read("/home/ana/.new-tool/x".into())).contains("saved sign-ins"));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_question_tells_of_the_place_a_link_leads_to_as_well() {
+    let dir = tempfile::Builder::new().prefix("home").tempdir().unwrap();
+    let connection = CONNECTION.parse().unwrap();
+    for (folder, says) in [(".new-tool", "a hidden place"), (".ssh", "your keys")] {
+        std::fs::create_dir(dir.path().join(folder)).unwrap();
+        let link = dir.path().join(&folder[1..]);
+        std::os::unix::fs::symlink(folder, &link).unwrap();
+        let typed = places::holds(&link);
+        let asked = question("acme", connection, &Exception::Read(link), &[]).join("\n");
+        assert!(asked.contains(says), "{asked}");
+        assert!(typed.is_none_or(|typed| asked.contains(typed)), "{asked}");
+    }
+}
+
+/// Full Chrome makes a socket for its profile. The person reads that before they approve the server
+/// and in `stdio reach`, with the way that needs no exception first.
+#[test]
+fn a_server_that_starts_a_browser_says_which_one_starts_here() {
+    let connection: ConnectionId = CONNECTION.parse().unwrap();
+    let pin = |package: &str| Approval::new(connection, Runner::Npx, package, "1", "x");
+    let every = bma_sandbox::here().is_ok() && !bma_sandbox::sockets_one_by_one();
+    for package in BROWSERS {
+        assert_eq!(browser(&pin(package)).is_some(), every, "{package}");
+    }
+    assert_eq!(browser(&pin("example-server")), None);
+    let line = starts_a_browser(connection);
+    let shell = line.find("chrome-headless-shell").unwrap();
+    let command = format!("stdio reach allow {CONNECTION} --own-sockets");
+    assert!(shell < line.find(&command).unwrap(), "{line}");
+    // The browser's own guard goes with that, whoever starts it: the person reads what it means.
+    for says in [
+        "--no-sandbox, with this helper or without",
+        "do what this server can",
+    ] {
+        assert!(line.contains(says), "{line}");
+    }
+    assert!(line.ends_with(&Open::Sockets.to_string()), "{line}");
+}
+
+#[test]
+fn a_server_that_can_start_containers_is_said_to_read_everything() {
+    let connection = CONNECTION.parse().unwrap();
+    let pin = |runner, package: &str| Approval::new(connection, runner, package, "1", "x");
+    let ask = |socket: &str, pin: Approval| {
+        question(
+            "acme",
+            connection,
+            &Exception::Socket(socket.into()),
+            &[pin],
+        )
+        .join("\n")
+    };
+    for engine in ENGINES {
+        let pin = pin(Runner::Binary, &format!("/usr/bin/{engine}"));
+        assert!(is_engine(&pin), "{engine}");
+        assert!(ask("/run/any.sock", pin).contains(CONTAINERS), "{engine}");
+    }
+    for socket in ENGINE_SOCKETS {
+        let other = pin(Runner::Binary, "/opt/server");
+        assert!(ask(&format!("/run/{socket}"), other).contains(CONTAINERS));
+    }
+    let other = pin(Runner::Binary, "/opt/server");
+    assert!(!ask("/run/db.sock", other).contains(CONTAINERS));
+    // Nor for one of another connection.
+    let theirs = "0192f0c0-3333-7000-8000-000000000004".parse().unwrap();
+    let theirs = Approval::new(theirs, Runner::Binary, "/usr/bin/docker", "1", "x");
+    assert!(!ask("/run/db.sock", theirs).contains(CONTAINERS));
+}
+
+#[test]
+fn a_server_in_a_container_is_told_with_what_holds_it_and_what_does_not() {
+    let line = in_container(CONNECTION.parse().unwrap());
+    for says in ["Docker keeps it", "no folder", "It reaches the network"] {
+        assert!(line.contains(says), "{line}");
+    }
+}

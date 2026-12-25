@@ -11,10 +11,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use bma_sandbox::{Exception, Open};
 use bma_types::ConnectionId;
 
-use crate::local::{Approval, File, Read, STDIO_FILE, read};
-use crate::pin::Runner;
+use crate::local::{Allowed, Approval, File, Read, STDIO_FILE, read};
+use crate::pin::{Runner, is_absolute_plain};
 
 /// Why `stdio.json` was not written.
 #[derive(Debug, thiserror::Error)]
@@ -127,6 +128,70 @@ pub fn remove_registry(dir: &Path, registry: &str) -> Result<bool, WriteError> {
         let before = file.registries.len();
         file.registries.retain(|listed| listed != registry);
         file.registries.len() != before
+    })
+}
+
+/// Opens `what` for the server of `connection`. `false` when it already was. An earlier
+/// exception for the same place is replaced.
+///
+/// # Errors
+///
+/// [`WriteError::Invalid`] for a path that is not absolute, has a `..` in it or is no text; else
+/// [`WriteError`].
+pub fn allow(dir: &Path, connection: ConnectionId, what: Exception) -> Result<bool, WriteError> {
+    let plain = |path: &Path| path.to_str().is_some_and(is_absolute_plain);
+    if !what.path().is_none_or(plain) {
+        return Err(WriteError::Invalid);
+    }
+    change(dir, |file| {
+        let allowed = Allowed { connection, what };
+        if file.reach.contains(&allowed) {
+            return false;
+        }
+        file.reach
+            .retain(|each| !same_place(each, connection, allowed.what.path()));
+        file.reach.push(allowed);
+        true
+    })
+}
+
+fn same_place(allowed: &Allowed, connection: ConnectionId, path: Option<&Path>) -> bool {
+    allowed.connection == connection && allowed.what.path() == path
+}
+
+/// Closes `path` for the server of `connection` again, or with none takes back that it may make
+/// sockets of its own. `false` when that was not allowed.
+///
+/// # Errors
+///
+/// [`WriteError`].
+pub fn disallow(
+    dir: &Path,
+    connection: ConnectionId,
+    path: Option<&Path>,
+) -> Result<bool, WriteError> {
+    change(dir, |file| {
+        let before = file.reach.len();
+        file.reach
+            .retain(|each| !same_place(each, connection, path));
+        file.reach.len() != before
+    })
+}
+
+/// Records what the person agreed to on this machine: that `open` stays open, or, with
+/// `unprotected`, that servers run although nothing holds. `false` when they already had.
+///
+/// # Errors
+///
+/// [`WriteError`].
+pub fn agree(dir: &Path, open: &[Open], unprotected: bool) -> Result<bool, WriteError> {
+    change(dir, |file| {
+        if file.agreed == open && file.unprotected == unprotected {
+            return false;
+        }
+        file.agreed = open.to_vec();
+        file.unprotected = unprotected;
+        true
     })
 }
 

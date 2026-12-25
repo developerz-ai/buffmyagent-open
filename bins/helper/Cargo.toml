@@ -31,6 +31,10 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
+# `/run/user/<uid>`: the folder for the person's sockets, closed to a local server (`getuid`).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+
 [dev-dependencies]
 bma-approval = { workspace = true }
 bma-canon = { workspace = true }

@@ -2,7 +2,7 @@
 //! argument of the trampoline ([`Reach::to_arg`]); no message of the tunnel becomes one.
 
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,20 @@ pub enum Exception {
     Write(PathBuf),
     /// To speak to this Unix socket.
     Socket(PathBuf),
+    /// To make sockets of its own, as full Chrome does. Where single sockets can be closed, its own
+    /// folders are open for that anyway and this adds nothing; elsewhere it opens every socket.
+    OwnSockets,
+}
+
+impl Exception {
+    /// The place it opens; [`Exception::OwnSockets`] names none.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Exception::Read(path) | Exception::Write(path) | Exception::Socket(path) => Some(path),
+            Exception::OwnSockets => None,
+        }
+    }
 }
 
 /// The facts of one start. Every path is absolute.
@@ -95,9 +109,6 @@ impl Reach {
     }
 
     fn absolute(&self) -> bool {
-        let excepted = self.exceptions.iter().map(|each| match each {
-            Exception::Read(path) | Exception::Write(path) | Exception::Socket(path) => path,
-        });
         std::iter::once(&self.home)
             .chain(&self.runtime)
             .chain(&self.own)
@@ -105,16 +116,25 @@ impl Reach {
             .chain(&self.closed)
             .chain(&self.keys)
             .chain(&self.path)
-            .chain(excepted)
-            .all(|path| path.is_absolute())
+            .map(PathBuf::as_path)
+            .chain(self.exceptions.iter().filter_map(Exception::path))
+            .all(Path::is_absolute)
     }
 
     /// The sockets the person allowed.
     pub fn sockets(&self) -> impl Iterator<Item = &PathBuf> {
         self.exceptions.iter().filter_map(|each| match each {
             Exception::Socket(path) => Some(path),
-            Exception::Read(_) | Exception::Write(_) => None,
+            Exception::Read(_) | Exception::Write(_) | Exception::OwnSockets => None,
         })
+    }
+
+    /// Whether the person allowed it any socket.
+    #[must_use]
+    pub fn a_socket(&self) -> bool {
+        self.exceptions
+            .iter()
+            .any(|each| matches!(each, Exception::Socket(_) | Exception::OwnSockets))
     }
 }
 

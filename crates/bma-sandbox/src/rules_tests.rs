@@ -1,5 +1,5 @@
-use std::fs::{create_dir_all, write};
-use std::os::unix::fs::symlink;
+use std::fs::{Permissions, create_dir_all, set_permissions, write};
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 use super::*;
 use crate::mounts::parse;
@@ -65,7 +65,7 @@ impl Disk {
 }
 
 #[test]
-fn keys_are_closed_work_is_open_and_what_the_session_starts_is_read_only() {
+fn hidden_places_are_closed_programs_are_read_and_work_is_open() {
     let disk = disk();
     for (path, access) in [
         (".ssh/id", Access::Closed),
@@ -74,10 +74,11 @@ fn keys_are_closed_work_is_open_and_what_the_session_starts_is_read_only() {
         (".config/google-chrome/Default/Cookies", Access::Closed),
         (".helper/keys/bin", Access::Closed),
         (".helper/work/two", Access::Closed),
-        (".helper/work/one/tmp", Access::Write),
+        (".helper/work/one/tmp", Access::Own),
         (".helper/installs/x/bin/server", Access::Read),
-        (".bashrc", Access::Read),
-        (".config/autostart/x.desktop", Access::Read),
+        (".bashrc", Access::Closed),
+        (".a-tool-nobody-named/token", Access::Closed),
+        (".config/autostart/x.desktop", Access::Closed),
         (".local/bin/ls", Access::Read),
         ("bin/ls", Access::Read),
         ("dots/zshrc", Access::Read),
@@ -92,6 +93,8 @@ fn keys_are_closed_work_is_open_and_what_the_session_starts_is_read_only() {
         ("/etc/passwd", Access::Read),
         ("/tmp/x", Access::Closed),
         ("/var/tmp/x", Access::Closed),
+        ("/var/mail/ana", Access::Closed),
+        ("/var/spool/mail/ana", Access::Closed),
         ("/srv/x", Access::Write),
         ("/dev/null", Access::Write),
         ("/dev/sda", Access::Closed),
@@ -133,12 +136,16 @@ fn an_exception_opens_what_it_names_and_never_what_is_the_helpers() {
 }
 
 #[test]
-fn a_folder_on_the_path_is_not_written_and_opens_nothing() {
+fn a_folder_on_the_path_is_read_and_opens_no_closed_place() {
     let mut disk = disk();
     create_dir_all(disk.home(".ssh/bin")).unwrap();
     create_dir_all(disk.home("code/tools")).unwrap();
+    create_dir_all(disk.home(".tool/bin")).unwrap();
+    write(disk.home(".tool/bin/run"), "x").unwrap();
+    set_permissions(disk.home(".tool/bin/run"), Permissions::from_mode(0o755)).unwrap();
     disk.reach.path = [
         "code/tools",
+        ".tool/bin",
         "",
         ".ssh/bin",
         ".helper/keys",
@@ -147,6 +154,8 @@ fn a_folder_on_the_path_is_not_written_and_opens_nothing() {
     .map(|folder| disk.home(folder))
     .to_vec();
     assert_eq!(disk.of("code/tools/run"), Access::Read);
+    assert_eq!(disk.of(".tool/bin/run"), Access::Read);
+    assert_eq!(disk.of(".tool/settings"), Access::Closed);
     assert_eq!(disk.of("code/app/main.rs"), Access::Write);
     for closed in [".ssh/bin/x", ".helper/keys/bin", ".config/google-chrome/x"] {
         assert_eq!(disk.of(closed), Access::Closed, "{closed}");
@@ -166,8 +175,22 @@ fn a_second_mount_is_held_like_the_first() {
     let rules = disk.under(&mounts);
     assert_eq!(rules.of(&again.join(".ssh/id")), Access::Closed);
     assert_eq!(rules.of(&again.join(".helper/keys/bin")), Access::Closed);
-    assert_eq!(rules.of(&again.join(".bashrc")), Access::Read);
+    assert_eq!(rules.of(&again.join(".bashrc")), Access::Closed);
+    assert_eq!(rules.of(&again.join(".local/bin/ls")), Access::Read);
     assert_eq!(rules.of(&again.join("code/app")), Access::Write);
+    assert_eq!(rules.of(&again.join(".made-later/x")), Access::Closed);
+}
+
+#[test]
+fn a_project_mounted_elsewhere_keeps_its_hidden_folders() {
+    let disk = disk();
+    let mounts = format!(
+        "1 0 8:1 / / rw\n2 1 8:3 / {} rw\n3 1 8:3 /home/code /srv/code rw\n",
+        disk.at.display()
+    );
+    let rules = disk.under(&mounts);
+    assert_eq!(rules.of(Path::new("/srv/code/.git/config")), Access::Write);
+    assert_eq!(rules.of(&disk.home("code/.git/config")), Access::Write);
 }
 
 #[test]
@@ -192,11 +215,59 @@ fn a_key_with_a_second_name_cannot_be_held() {
 }
 
 #[test]
+fn a_key_folder_of_the_helpers_may_be_a_link() {
+    let mut disk = disk();
+    create_dir_all(disk.home("usb/keys")).unwrap();
+    for file in ["usb/keys/box", "dots/device"] {
+        write(disk.home(file), "x").unwrap();
+    }
+    symlink("../usb/keys", disk.home(".helper/linked")).unwrap();
+    symlink("../../dots/device", disk.home("usb/keys/device")).unwrap();
+    disk.reach.keys.push(disk.home(".helper/linked"));
+    // Nor does an exception open it: it is the helper's, wherever it lies.
+    disk.reach.exceptions = ["usb", "usb/keys", "dots/device"]
+        .map(|place| Exception::Read(disk.home(place)))
+        .to_vec();
+    for closed in ["usb/keys/box", "usb/keys/made-later", "dots/device"] {
+        assert_eq!(disk.of(closed), Access::Closed, "{closed}");
+    }
+    assert_eq!(disk.of("dots/readme"), Access::Write);
+    std::fs::hard_link(disk.home("usb/keys/box"), disk.home("code/copy")).unwrap();
+    assert_eq!(
+        Rules::new(&disk.reach, &[]).map(|_| ()),
+        Err(Why::SecondName(disk.home("usb/keys/box")))
+    );
+}
+
+#[test]
+fn a_place_behind_a_link_that_cannot_be_read_holds_up_every_server_but_one_with_an_exception() {
+    let mut disk = disk();
+    let company = disk.home("dots/company");
+    create_dir_all(&company).unwrap();
+    symlink("../dots/company", disk.home(".ssh/work")).unwrap();
+    set_permissions(&company, Permissions::from_mode(0o000)).unwrap();
+    let refused = Rules::new(&disk.reach, &[]).map(|_| ());
+    disk.reach.exceptions = vec![Exception::Read(disk.home(".ssh/work"))];
+    let opened = Rules::new(&disk.reach, &[]).map(|rules| rules.of(&company));
+    set_permissions(&company, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        refused,
+        Err(Why::Unread {
+            folder: company,
+            link: Some(disk.home(".ssh/work")),
+            full: false
+        })
+    );
+    assert_eq!(opened, Ok(Access::Read));
+}
+
+#[test]
 fn a_place_with_another_rule_below_it_is_split_there() {
     let disk = disk();
     let rules = disk.under("");
     assert!(rules.splits(Path::new("/")));
-    assert!(rules.splits(&disk.home(".config")));
+    assert!(rules.splits(&disk.home(".local")));
+    assert!(!rules.splits(&disk.home(".config")));
     assert!(!rules.splits(&disk.home("code")));
     assert!(!rules.splits(&disk.home(".ssh")));
     assert!(rules.splits(&disk.home(".helper")));

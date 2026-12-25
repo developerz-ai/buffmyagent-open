@@ -68,10 +68,27 @@ fn closing(version: Version, socket: bool) -> Closing {
 /// Why they cannot hold.
 pub fn check(reach: &Reach) -> Result<Vec<Open>, Why> {
     let (version, _) = newest(Version::Nine)?;
-    let socket = reach.sockets().next().is_some();
+    let socket = reach.a_socket();
     programs(closing(version, socket))?;
     Rules::new(reach, &mounts()?)?;
     Ok(version.open(socket))
+}
+
+/// What this machine leaves open for a server that has no exception.
+///
+/// # Errors
+///
+/// Why nothing holds here.
+pub fn here() -> Result<Vec<Open>, Why> {
+    let (version, _) = newest(Version::Nine)?;
+    programs(closing(version, false))?;
+    Ok(version.open(false))
+}
+
+/// Whether this kernel can open one Unix socket and leave the others closed.
+#[must_use]
+pub fn sockets_one_by_one() -> bool {
+    newest(Version::Nine).is_ok_and(|(version, _)| version >= Version::Nine)
 }
 
 /// The rights of one grant, among those `version` has.
@@ -80,8 +97,9 @@ fn rights(version: Version, access: Access, folder: bool) -> BitFlags<AccessFs> 
     let all = match access {
         Access::Closed => BitFlags::EMPTY,
         Access::Read => AccessFs::from_read(abi),
-        // A socket is opened by its own exception alone.
+        // A socket is opened by its own exception alone, but for those in the server's own folders.
         Access::Write => AccessFs::from_all(abi) & !BitFlags::from(AccessFs::ResolveUnix),
+        Access::Own => AccessFs::from_all(abi),
     };
     if folder {
         all
@@ -130,7 +148,7 @@ pub fn enter_as(reach: &Reach, most: Version) -> Result<Vec<Open>, Why> {
     if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs {
         return Err(Why::Kernel);
     }
-    let socket = reach.sockets().next().is_some();
+    let socket = reach.a_socket();
     for program in programs(closing(version, socket))? {
         seccompiler::apply_filter(&program).map_err(|_| Why::Filter)?;
     }

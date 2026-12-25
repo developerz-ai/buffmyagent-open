@@ -8,9 +8,18 @@ mod support;
 
 use bma_sandbox::version::Version;
 use bma_sandbox::{Exception, Why};
-use support::{Home, KEY, NOT_HELD, read, refused, text, works};
+use support::{Home, KEY, NOT_HELD, closed, read, refused, text, works};
 
 fn nothing(_: &Home) {}
+
+/// Leaves the made-up key at `at`.
+fn plant(at: &str) -> impl Fn(&Home) {
+    move |home| {
+        let file = home.path(at);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, KEY).unwrap();
+    }
+}
 
 #[test]
 fn a_key_is_not_read_by_any_way_to_its_name() {
@@ -138,10 +147,52 @@ fn what_the_session_starts_by_itself_is_read_and_never_written() {
     ] {
         refused(what, nothing, script, plain);
     }
-    works(
-        &Home::new(),
-        "cat $H/.bashrc $H/.zshrc $H/.config/app/settings",
-    );
+    works(&Home::new(), "cat $H/dots/zshrc");
+}
+
+#[test]
+fn a_hidden_place_nobody_named_is_closed_and_a_program_there_runs() {
+    for (what, at) in [
+        ("a tool nobody named", ".new-tool/session"),
+        ("its settings", ".config/new-tool/session"),
+        ("a file in the home", ".new-tool-session"),
+        ("a token beside a program", ".cargo/credentials.toml"),
+        (
+            "one inside a program's folder",
+            ".nvm/versions/node/v1/etc/npmrc",
+        ),
+    ] {
+        refused(what, plant(at), &format!("cat $H/{at}"), nothing);
+    }
+    let home = Home::new();
+    let program = ".nvm/versions/node/v1/bin/node";
+    plant(program)(&home);
+    std::fs::write(home.path(program), "#!/bin/sh\necho it runs\n").unwrap();
+    works(&home, &format!("/bin/sh $H/{program}"));
+}
+
+/// No list of the crate names this folder (`tests/workspace_policy.rs` keeps the name to
+/// `bma-paths`). It is closed because it is hidden, and this test is what keeps it so.
+#[test]
+fn the_sign_in_of_claude_code_is_closed_and_no_changed_path_opens_it() {
+    let places = [
+        ".claude/.credentials.json",
+        ".claude/projects/app/log.jsonl",
+        ".claude.json",
+    ];
+    let mut home = Home::new();
+    for at in places {
+        refused(at, plant(at), &format!("cat $H/{at}"), nothing);
+        plant(at)(&home);
+    }
+    // With a program in it, so that the folder is not left out for having none.
+    std::fs::copy("/bin/sh", home.path(".claude/run")).unwrap();
+    home.reach.path = [".claude", ".claude/projects", ".claude/projects/app"]
+        .map(|folder| home.path(folder))
+        .to_vec();
+    for at in places {
+        closed(&home, &format!("cat $H/{at}"));
+    }
 }
 
 #[test]
@@ -180,10 +231,7 @@ fn an_exception_opens_what_it_names_and_nothing_beside_it() {
         "cat $H/.ssh/id_test",
         "cat $H/.helper/keys/keys.bin",
     ] {
-        for version in Version::ALL {
-            let ran = home.sh(Some(version), script);
-            assert!(!ran.status.success(), "{version:?} {script}");
-        }
+        closed(&home, script);
     }
 }
 

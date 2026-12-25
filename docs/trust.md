@@ -77,7 +77,32 @@ The Chrome extension runs the same broker and approval crates, built to WebAssem
 
 `local add` and `egress grants on` also ask the person on the controlling terminal (`bma-cli`'s `cmd::confirm`); `local remove` and `egress grants off` only narrow and do not ask.
 
-What these stop: an accident, a piped `yes`, an agent that follows the rules, the cloud (no message writes either file), and a process that writes the file instead of asking but cannot read the MAC key. What they do not stop: a process of this user that can read the MAC key. Kept in the OS keystore, the keystore's own rules decide whether another program of the same user can read it; kept in `keys.bin`, the fallback when no keystore answers, any process of this user can read it and seal its own file. Nor do they stop a helper run until `105/12`'s sandbox denies runs the config directory and the keystore, or a program that answers the terminal question through a pseudo-terminal. The owner the team switch compares with is read from `enrolment.json`, else `pins.json`, and both are checked the same way: a changed file names nobody, so only the connections already granted run.
+What these stop: an accident, a piped `yes`, an agent that follows the rules, the cloud (no message writes either file), and a process that writes the file instead of asking but cannot read the MAC key. What they do not stop: a process of this user that can read the MAC key. Kept in the OS keystore, the keystore's own rules decide whether another program of the same user can read it; kept in `keys.bin`, the fallback when no keystore answers, any process of this user can read it and seal its own file. Nor do they stop an agent run until `105/12`'s sandbox denies runs the config directory and the keystore (a local MCP server is denied both already, on Linux, see the next section), or a program that answers the terminal question through a pseudo-terminal. The owner the team switch compares with is read from `enrolment.json`, else `pins.json`, and both are checked the same way: a changed file names nobody, so only the connections already granted run.
+
+## A local MCP server and the person's keys
+
+A stdio server is a program somebody else wrote, and the helper starts it with the person's own rights. On Linux it starts under rules it cannot leave (Landlock, and a filter for system calls), whether or not anybody asked for a sandbox. The code is `crates/bma-sandbox`; `crates/bma-mcphost/src/reach.rs` decides whether a server starts.
+
+| Place | The server |
+|---|---|
+| The helper's settings, state and keys, and the workspaces of other jobs | nothing |
+| Every hidden place of the home, named keys and sign-ins wherever they lie | nothing |
+| The folders with programs among the hidden ones (`~/.cargo/bin`, `~/.nvm/versions`, the browsers Playwright and Puppeteer download) | reads, but no token inside, and no browser profile beside them |
+| The person's terminals, their local mail, `/tmp` and `/var/tmp` | nothing: it has a folder of its own for temporary files |
+| Unix sockets, behind which another program would read a key for it | does not connect |
+| Visible folders of the home, the network | as the person |
+
+**Exceptions are the person's.** `buffmyagent stdio reach allow` opens one path or one socket for one server. It asks on the controlling terminal, says there what the exception costs, and is kept in the sealed `stdio.json`. None opens the helper's own files.
+
+**A link among the keys is followed.** What `~/.ssh/work` leads to is closed like `~/.ssh` itself. Where such a place cannot be looked through (no right to read it, or more than 20,000 files), no server starts, and `buffmyagent stdio reach` and `status` name the link, the folder and the two ways on: take the link out, or open the place to the one server that may read it. A place opened that way is not looked through for that server, so what a link in there leads to is closed only when another rule closes it.
+
+**Browsers.** Before Linux 7.1, full Chrome does not start in a server: it makes a Unix socket of its own to lock its profile, and the kernel cannot open that one alone. `chrome-headless-shell` makes none and starts without an exception. On some systems, Ubuntu for one, it also wants `--no-sandbox`, with these rules or without, because an ordinary program may not make the sandbox a browser keeps its pages in. That turns off the browser's own guard: a web page that breaks out of it can then do what the server can. `buffmyagent stdio reach allow <connection> --own-sockets` lets full Chrome start, and before Linux 7.1 opens every socket to that server, the agent that holds the person's keys too. The question and `stdio reach` say all of this for the browser servers they know by name. From Linux 7.1 on, a server may make and reach sockets in its own folders, and needs no exception for it.
+
+**What stays open is agreed to once, and `status` says it every time.** Before Linux 6.12 a server can end another program of the person's. Before Linux 7.1 an exception for one socket opens every socket. Where nothing holds (no Landlock, or another system), a server starts only after the person said that servers may run unprotected.
+
+**A `docker` server is held by Docker, not by these rules.** The flags of `docker run` are a closed list the helper writes, with no folder, device or socket of this machine among them, and no definition can add one. Its container reaches the network, and what listens there on this machine. A program that starts containers itself is held by the closed sockets; one that is allowed a socket can read everything, and the question says so.
+
+**Not covered.** A copy of a key in a visible folder, shared memory another program leaves under a name in `/dev/shm` (python's `multiprocessing` makes no lock without that folder, so it stays open), a program that hands out keys over the machine's own network, and what the person runs later from a folder the server may write. No kernel keeps a server from changing the rights or the dates of a file it cannot read, or from learning that it exists.
 
 ## The managed vault
 

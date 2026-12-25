@@ -33,6 +33,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::ChildStdin;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::fault::unwritten;
 use crate::ring::Ring;
 
 pub use crate::fault::Fault;
@@ -47,7 +48,8 @@ pub const REFUSALS_MAX: usize = 64;
 
 /// A server's answer: its `result`, or its JSON-RPC `error` object. Both are untrusted data.
 pub type Reply = Result<Value, Value>;
-type Waiter = oneshot::Sender<Result<Reply, Fault>>;
+pub(crate) type Outcome = Result<Reply, Fault>;
+type Waiter = oneshot::Sender<Outcome>;
 
 /// One server's JSON-RPC session.
 pub struct Rpc {
@@ -178,8 +180,10 @@ impl Rpc {
         );
         let written = AtomicBool::new(false);
         let exchange = async {
-            self.write_marked(line, Some(&written)).await?;
-            rx.await.unwrap_or(Err(Fault::Exited))
+            match self.write_marked(line, Some(&written)).await {
+                Ok(()) => rx.await.unwrap_or(Err(Fault::Exited)),
+                Err(_) => Err(unwritten(rx).await),
+            }
         };
         let outcome = tokio::select! {
             outcome = tokio::time::timeout(timeout, exchange) => outcome.unwrap_or(Err(Fault::Timeout)),

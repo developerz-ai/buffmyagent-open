@@ -20,6 +20,7 @@ use crate::cmd::confirm::{Confirm, Terminal};
 use crate::cmd::local::enrolment_dir;
 use crate::cmd::printable::say;
 use crate::cmd::stdio_args::Action;
+use crate::cmd::stdio_reach;
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -32,6 +33,11 @@ inventory::submit! {
             "buffmyagent stdio pins                                        print the pins approved here",
             "buffmyagent stdio pins add <connection> <runner> <package> <version> <integrity> [--lock <digest>] [--arg <a>]... [--env <NAME>|<NAME>@<item>|<NAME>=<value>]... [--install-scripts]",
             "buffmyagent stdio pins remove <connection>                    forget every pin approved for a connection",
+            "buffmyagent stdio reach                                       what no server here can reach, what stays open, and the exceptions you made",
+            "buffmyagent stdio reach allow <connection> <path> [--write|--socket]   let one server read a place, write it too, or speak to a socket",
+            "buffmyagent stdio reach allow <connection> --own-sockets      let one server make sockets of its own, as full Chrome does",
+            "buffmyagent stdio reach remove <connection> <path>|--own-sockets   close it again",
+            "buffmyagent stdio reach agree                                 agree to what this machine leaves open",
         ],
         run: |args, env| Box::pin(run(args, env)),
     }
@@ -46,7 +52,7 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
 
 /// Installs the MAC key of the enrolment `org` names, from the keystore. Without it,
 /// nothing is written and the file reads as everything off.
-async fn install_key(env: &Env, org: Option<&str>) {
+pub(crate) async fn install_key(env: &Env, org: Option<&str>) {
     let Ok(slug) = pick_org(env, org) else { return };
     let Ok(store) = keystore(env).await else {
         return;
@@ -74,14 +80,21 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if let Some(what) = action.widens(&slug)
+    // Before the question: nobody is asked for what is refused anyway.
+    if let Action::Allow(_, what) = &action
+        && let Some(why) = stdio_reach::refused(env, what)
+    {
+        return refused(why, Code::HelperPathRefused);
+    }
+    let approved = Local::load(&dir).unwrap_or_default();
+    if let Some(what) = action.widens(&slug, approved.pins())
         && let Err(code) = confirm.confirm(&what)
     {
         return refused("nothing was written", code);
     }
     let written = match action {
-        Action::Runners | Action::Dirs | Action::Registries | Action::Pins => {
-            return print(&dir, &action);
+        Action::Runners | Action::Dirs | Action::Registries | Action::Pins | Action::Reach => {
+            return print(env, &dir, &action);
         }
         Action::Runner(runner, on) => local::set_runner(&dir, runner, on),
         Action::Dir(path, true) => local::add_binary_dir(&dir, Path::new(&path)),
@@ -90,6 +103,9 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
         Action::Registry(registry, false) => local::remove_registry(&dir, &registry),
         Action::Add(approval, _) => local::add_pin(&dir, &approval),
         Action::Remove(connection) => local::remove_pins(&dir, connection),
+        Action::Allow(connection, what) => local::allow(&dir, connection, what),
+        Action::Disallow(connection, path) => local::disallow(&dir, connection, path.as_deref()),
+        Action::Agree => stdio_reach::agree(&dir),
     };
     match written {
         Ok(true) => out("done"),
@@ -99,7 +115,7 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
     exit::OK
 }
 
-fn print(dir: &Path, what: &Action) -> i32 {
+fn print(env: &Env, dir: &Path, what: &Action) -> i32 {
     let settings = Local::load(dir)
         .ok()
         .filter(|settings| !settings.tampered());
@@ -121,6 +137,11 @@ fn print(dir: &Path, what: &Action) -> i32 {
         Action::Dirs => {
             for path in settings.binary_dirs() {
                 out(&path.display().to_string());
+            }
+        }
+        Action::Reach => {
+            for line in stdio_reach::lines(&settings, env) {
+                out(&line);
             }
         }
         Action::Registries => {
