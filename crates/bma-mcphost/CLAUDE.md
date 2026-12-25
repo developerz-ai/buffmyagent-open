@@ -6,5 +6,5 @@ Stdio MCP servers on the helper: pins, the lock, the pool, what may run. The rul
 - `mcp.resolve`, `mcp.list`, `mcp.call`, `mcp.stop`.
 - Machine facts from the binary (`configure`).
 - What may run is the enrolment's `stdio.json` (`local`: runners off by default, `binary` directories (each directory down to the file checked by `probe::trusted`), docker registries besides Docker Hub, pins approved at the machine with every variable (`var`) and the digest of the full lock (`lock`: an npm entry with no integrity or not an https tarball from the package's own registry, a uv entry without hashes or from another index, refused), `require_local_pins`), sealed under the enrolment's MAC key (`bma_approval::file_keys`: unsealed or changed reads as everything off), read on every message, written only by `buffmyagent stdio` under a lock.
-- No build backend, npm script or git runs during a resolve.
+- No build backend, npm script or git runs during a resolve. For `uvx` it answers a wheel that fits this machine, or `no_wheel`.
 - Runner commands end on a cancel and are counted, by project and run, by a kill of their scope.

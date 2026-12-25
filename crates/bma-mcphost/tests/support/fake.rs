@@ -122,12 +122,17 @@ case "$1" in
 esac
 "#;
 
-/// `uv`: `pip compile` writes a lock listing `@HASH@` and one more hash for the package; `venv`
+/// `uv`: `pip compile` writes a lock listing `@HASH@`, its wheel, and one more hash for the package,
+/// or that wheel alone as `pylock.toml`; `venv`
 /// makes `venv/bin/example-server` the fake server; `pip install` logs and succeeds.
 pub const UV: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> '@LOG@'
 case "$1 $2" in
   "pip compile")
+    case "$*" in *"--format pylock.toml"*)
+      printf '[[packages]]\nname = "example-server"\nversion = "1.0.0"\nwheels = [{ url = "https://files.pythonhosted.org/example_server-1.0.0-py3-none-any.whl", hashes = { sha256 = "%s" } }]\n' '@HASH@' > pylock.toml
+      exit ;;
+    esac
     printf 'example-server==1.0.0 \\\n    --hash=sha256:@HASH@ \\\n    --hash=sha256:@OTHER@\nhelper-lib==2.0.0 \\\n    --hash=sha256:@OTHER@\n' > requirements.txt ;;
   "venv venv")
     mkdir -p venv/bin && cp '@SERVER@' venv/bin/example-server && chmod 755 venv/bin/example-server

@@ -8,16 +8,23 @@
 
 mod support;
 
+use std::path::PathBuf;
+
 use bma_types::{Code, ConnectionId};
 use bma_vault::Injection;
 use serde_json::json;
 use support::*;
 
-fn uv_world() -> (World, std::path::PathBuf, std::path::PathBuf, String) {
+fn uv_world() -> (World, PathBuf, PathBuf, String) {
+    uv_world_with("ab", "cd")
+}
+
+/// The package has a wheel with this hash, and a source archive with the other.
+fn uv_world_with(wheel: &str, source: &str) -> (World, PathBuf, PathBuf, String) {
     let world = World::new();
     let log = world.dir.path().join("uv.log");
     let lock_copy = world.dir.path().join("lock-copy.txt");
-    let (hash, other) = ("ab".repeat(32), "cd".repeat(32));
+    let (hash, other) = (wheel.repeat(32), source.repeat(32));
     let uv = support::fake::UV
         .replace("@LOG@", log.to_str().unwrap())
         .replace("@SERVER@", world.server.to_str().unwrap())
@@ -64,6 +71,38 @@ async fn uv_installs_with_required_hashes_narrowed_to_the_pin_and_no_builds() {
         2,
         "the package's other file is gone; its dependency stays: {lock}"
     );
+}
+
+/// A pin of the source archive could not be installed without its build, whichever hash is first.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_uv_resolves_to_is_a_wheel_and_never_the_source_archive() {
+    for (wheel, source) in [("ab", "cd"), ("cd", "ab")] {
+        let (mut world, _, _, integrity) = uv_world_with(wheel, source);
+        let body = resolve_body("uvx", "example-server==1.0.0", None);
+        let resolved = world.send("mcp.resolve", body).await.unwrap();
+        assert_eq!(resolved["integrity"], integrity.as_str());
+        assert_eq!(resolved["integrities"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_without_a_wheel_for_this_machine_says_so() {
+    let no_wheels = "Because example-server==1.0.0 has no usable wheels and you require it";
+    let other_system = "Because example-server==1.0.0 has no wheels with a matching platform tag";
+    let no_version = "Because there is no version of example-server==1.0.0";
+    for (says, cause) in [
+        (no_wheels, "no_wheel"),
+        (other_system, "no_wheel"),
+        (no_version, "uv_compile"),
+    ] {
+        let (mut world, _, _, _) = uv_world();
+        let uv = format!("#!/bin/sh\necho 'error: {says}' >&2\nexit 1\n");
+        support::fake::script(&world.fakebin.join("uv"), &uv);
+        let body = resolve_body("uvx", "example-server==1.0.0", None);
+        let refused = world.send("mcp.resolve", body).await.unwrap_err();
+        assert_eq!(refused.code, Code::HelperUnsupported);
+        assert_eq!(refused.cause.as_deref(), Some(cause), "{says}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

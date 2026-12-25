@@ -3,8 +3,10 @@
 //!
 //! - resolve: `uv pip compile --generate-hashes --no-build` of `name==version`; the hashes `uv`
 //!   lists for that version are the integrities a pin may name (one per published file), and the
-//!   digest of the whole compiled lock ([`crate::lock`]) is answered. Nothing is built: building
-//!   an sdist to read its metadata runs its build backend, package code.
+//!   digest of the whole compiled lock ([`crate::lock`]) is answered. The one to pin is that of a
+//!   wheel that fits this machine, which `uv` names in its other format (`pylock.toml`): of any
+//!   other file nothing can be installed without a build. Nothing is built here: building an sdist
+//!   to read its metadata runs its build backend, package code.
 //! - install: the same compile (`--no-build` unless the pin allows install scripts), whose digest
 //!   must be the one approved at the machine, the top package's hashes narrowed to the pinned
 //!   one (any other file of that version is then refused), `uv venv`, then `uv pip install
@@ -20,6 +22,7 @@ use bma_broker::Refusal;
 use bma_proc::probe;
 
 use super::npx::COMMAND_TIMEOUT;
+use super::uv_lock::{hashes_of, narrowed, wheels_of};
 use super::{
     Ctx, Launch, Resolved, check_lock, discard, failed, finish, os_args, prepare_dir, read_capped,
 };
@@ -30,75 +33,20 @@ use crate::secret_env::base;
 
 const LOCK_MAX: u64 = 16 * 1024 * 1024;
 
-fn normalize(name: &str) -> String {
-    name.to_ascii_lowercase().replace(['_', '.'], "-")
-}
+/// The cause when the version, or one it needs, has no wheel that fits this machine. Installing it
+/// means to run its build: the person has to allow install scripts for that.
+pub const NO_WHEEL: &str = "no_wheel";
 
-/// True when a lock line's head (`name==version`) is `name` at `version`, names compared
-/// normalized (PEP 503).
-fn is_entry(head: &str, name: &str, version: &str) -> bool {
-    head.split_once("==")
-        .is_some_and(|(n, v)| normalize(n) == normalize(name) && v == version)
-}
+/// How `uv` says that. It chooses the cause and nothing else: in other words it is a failed compile.
+const SAYS_NO_WHEEL: &[&str] = &["has no usable wheels", "has no wheels with a matching"];
 
-/// The `sha256:<hex>` hashes `lock` lists for `name==version`.
-#[must_use]
-pub fn hashes_of(lock: &str, name: &str, version: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut inside = false;
-    for line in lock.lines() {
-        let trimmed = line.trim().trim_end_matches('\\').trim();
-        if !line.starts_with([' ', '\t']) {
-            inside = is_entry(
-                trimmed.split_whitespace().next().unwrap_or(""),
-                name,
-                version,
-            );
-        }
-        if inside {
-            for word in trimmed.split_whitespace() {
-                if let Some(hex) = word.strip_prefix("--hash=sha256:") {
-                    let ok = hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit());
-                    if ok {
-                        found.push(format!("sha256:{}", hex.to_ascii_lowercase()));
-                    }
-                }
-            }
-        }
-    }
-    found
-}
-
-/// `lock` with the hashes of `name==version` cut to `keep`.
-#[must_use]
-pub fn narrowed(lock: &str, name: &str, version: &str, keep: &str) -> String {
-    let keep = format!("--hash={keep}");
-    let mut out = String::new();
-    let mut inside = false;
-    for line in lock.lines() {
-        if !line.starts_with([' ', '\t']) {
-            let head = line.split_whitespace().next().unwrap_or("");
-            inside = is_entry(head, name, version);
-            if inside {
-                out.push_str(&format!("{head} {keep}\n"));
-                continue;
-            }
-        }
-        if inside {
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-    out
-}
-
-async fn compile(
+/// Has `uv` write what `name==version` needs into `file`, with these flags beside the usual ones.
+async fn compile_to(
     ctx: &Ctx<'_>,
     work: &bma_proc::WorkDir,
-    name: &str,
-    version: &str,
-    build: bool,
+    (name, version): (&str, &str),
+    file: &str,
+    flags: &[&str],
 ) -> Result<String, Refusal> {
     let dir = work.path();
     std::fs::write(dir.join("requirements.in"), format!("{name}=={version}\n"))
@@ -107,16 +55,13 @@ async fn compile(
         "pip",
         "compile",
         "requirements.in",
-        "--generate-hashes",
         "--no-header",
         "--quiet",
         "--no-config",
         "--output-file",
-        "requirements.txt",
+        file,
     ]);
-    if !build {
-        args.push("--no-build".into());
-    }
+    args.extend(os_args(flags));
     let ran = run(
         &ctx.how(),
         ctx.tool("uv")?,
@@ -127,18 +72,33 @@ async fn compile(
     )
     .await?;
     if !ran.ok() {
-        return Err(failed("uv_compile"));
+        let said = String::from_utf8_lossy(&ran.stderr);
+        let no_wheel = SAYS_NO_WHEEL.iter().any(|words| said.contains(words));
+        return Err(failed(if no_wheel { NO_WHEEL } else { "uv_compile" }));
     }
-    String::from_utf8(read_capped(&dir.join("requirements.txt"), LOCK_MAX)?)
-        .map_err(|_| failed("uv_compile"))
+    String::from_utf8(read_capped(&dir.join(file), LOCK_MAX)?).map_err(|_| failed("uv_compile"))
 }
 
-/// Compiles `name==version` and answers its hashes.
+/// The hashes of `name==version` and of all it needs. `build`: a package may be built for that.
+async fn compile(
+    ctx: &Ctx<'_>,
+    work: &bma_proc::WorkDir,
+    name: &str,
+    version: &str,
+    build: bool,
+) -> Result<String, Refusal> {
+    let flags = ["--generate-hashes", "--no-build"];
+    let flags = if build { &flags[..1] } else { &flags[..] };
+    compile_to(ctx, work, (name, version), "requirements.txt", flags).await
+}
+
+/// Compiles `name==version` and answers its hashes, a wheel that fits this machine as the one to pin.
 ///
 /// # Errors
 ///
-/// `X_HELPER_MCP_UNPINNED` for a range or a name that is not plain, or a version with no hash;
-/// `X_HELPER_UNSUPPORTED` when `uv` is missing or fails.
+/// `X_HELPER_MCP_UNPINNED` for a range or a name that is not plain;
+/// `X_HELPER_UNSUPPORTED` when `uv` is missing or fails, with cause [`NO_WHEEL`] when only a build
+/// could install it, and `uv_wheel` when `uv` names no wheel it lists a hash for.
 pub async fn resolve(ctx: &Ctx<'_>, package: &str, version: &str) -> Result<Resolved, Refusal> {
     let (name, version) = package_version(Runner::Uvx, package, version)?;
     let work = fresh_dir(ctx.scratch, "resolve")?;
@@ -147,10 +107,11 @@ pub async fn resolve(ctx: &Ctx<'_>, package: &str, version: &str) -> Result<Reso
         let mut integrities = hashes_of(&lock, &name, &version);
         integrities.sort();
         integrities.dedup();
-        let first = integrities
-            .first()
-            .cloned()
-            .ok_or_else(|| unpinned("integrity"))?;
+        let flags = ["--no-build", "--no-deps", "--format", "pylock.toml"];
+        let fits = compile_to(ctx, &work, (&name, &version), "pylock.toml", &flags).await?;
+        let mut fits = wheels_of(&fits, &name, &version).into_iter();
+        let wheel = fits.find(|wheel| integrities.contains(wheel));
+        let integrity = wheel.ok_or_else(|| failed("uv_wheel"))?;
         ctx.ledger
             .observe(Runner::Uvx, &name, &version, &integrities)?;
         Ok(Resolved {
@@ -158,7 +119,7 @@ pub async fn resolve(ctx: &Ctx<'_>, package: &str, version: &str) -> Result<Reso
             bins: vec![name.clone()],
             name,
             version,
-            integrity: first,
+            integrity,
             integrities,
         })
     }
