@@ -718,8 +718,78 @@
       "cause": "sql needs a secret",
       "name": "sql.no-secret.helper",
       "refused": "X_SECRET_NOT_FOUND"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "form.key.test.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "form.key.call.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "form.key.close.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "form.login.test.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "form.login.call.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "form.login.close.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "form.login-raised.test.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "form.login-raised.call.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "form.login-raised.close.cloud"
+    },
+    {
+      "actor": "user:0192f0c0-4444-7000-8000-000000000001",
+      "looked_up": [
+        "api.example.com"
+      ],
+      "name": "vault.test.cloud"
     }
   ],
-  "requests_sha256": "c85f55000bc546bb2e5d2eed98f4d7eb238665c338988156449ea724ed584e6a",
+  "requests_sha256": "eb4ad9f9a7279eab3d6adf82686994e17b4fa269b3d20f7c1416adb039c2b884",
   "schema": 1
 }

@@ -51,6 +51,7 @@ The file is generated elsewhere and copied here unchanged. `canonical-request.sh
 | `bin/vectors <checkout>` copies `exec-requests.json` and pins it | The application builds the requests, nobody writes them here |
 | `cargo test -p bma-exec --test app_requests -- --ignored` writes the answers, then `bin/vectors --pin-exec-answers` | A check that becomes stricter shows in the diff as a request it refuses |
 | An answer has `looked_up` (the request passed every check) or `refused` with its `cause` | The application's own test decides which refusals it expects |
+| An entry whose secret holds a credential form names it in `form`: the fields, the sealed ones, the rules | The test seals that form, so the vault's own checks of an entry run on the application's rules. Plain values beside a single token are refused |
 | A new file on one side stays red on the other until it was copied | `requests_sha256` names the file that was answered |
 
 ## Credential form fixtures
