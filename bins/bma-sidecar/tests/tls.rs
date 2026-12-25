@@ -217,7 +217,9 @@ async fn only_a_client_certificate_of_the_authority_is_let_in_and_the_bearer_is_
     let bearer = format!("authorization: Bearer {TOKEN}\r\n");
     let mut stream = dial(running.addr, &app).await.unwrap();
     let read = ask(&mut stream, &exec(&bearer)).await.unwrap();
-    assert!(read.starts_with("HTTP/1.1 400"), "{read}");
+    // Read by the contract, which answers a request of no version it knows.
+    assert!(read.starts_with(LET_IN), "{read}");
+    assert!(read.contains("X_HELPER_UNSUPPORTED"), "{read}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
