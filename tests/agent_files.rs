@@ -5,6 +5,9 @@
 //! Git for Windows without `core.symlinks` checks a link out as a file that holds the name of its
 //! target. There such a file is the link; on Linux and macOS, which judge the same commit, it is a
 //! text somebody wrote.
+//!
+//! The one at the root is loaded into every session of every agent, and some read no more than its
+//! first 16,000 characters. So it stays under that, and the detail of a crate is beside the crate.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 const BRAIN: &str = "CLAUDE.md";
 const LINK: &str = "AGENTS.md";
+/// The root page has fewer characters than this.
+const ROOT_LIMIT: usize = 16_000;
 
 /// An agent file: its path from the root, and what it links to, `None` when it has a text.
 type AgentFile = (PathBuf, Option<String>);
@@ -117,4 +122,15 @@ fn every_claude_md_has_its_agents_md_link() {
     // The read is not empty: it found the contract at the root.
     assert!(files.iter().any(|(path, _)| path == Path::new(BRAIN)));
     assert_eq!(unlinked(&files), Vec::<String>::new());
+}
+
+#[test]
+fn the_root_page_is_short_enough_to_be_read_whole() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(BRAIN);
+    let length = fs::read_to_string(path).unwrap().chars().count();
+    assert!(
+        length < ROOT_LIMIT,
+        "{BRAIN} has {length} characters, {ROOT_LIMIT} is too many: move the detail of a crate \
+         into the {BRAIN} beside that crate"
+    );
 }
