@@ -52,6 +52,7 @@ async fn a_step_cancelled_before_it_starts_never_reaches_the_server() {
         org: OrgId::from_str(ORG).unwrap(),
         actor: None,
         grant: Some(REVOKED.into()),
+        membership: None,
     };
     // A ready worker and a fired stop at once: the stop must win every time. `a`'s answer is
     // held until the stop has fired, so `b` cannot start first on a slow runner.

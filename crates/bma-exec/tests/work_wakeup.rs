@@ -20,6 +20,7 @@ async fn a_call_leaving_before_the_wait_is_polled_still_wakes_it() {
         items: Vec::new(),
         actor: "user:0192f0c0-4444-7000-8000-000000000004".into(),
         person: None,
+        membership: None,
         grant: None,
         project: "p".into(),
         run: None,

@@ -141,6 +141,11 @@ pub struct Actor {
     #[serde(default)]
     #[schemars(with = "Option<Uuid>")]
     pub grant: Option<String>,
+    /// The person's membership of the org, as the app read it for this call, or null: a `cancel`
+    /// for one membership leaves the calls of another alone.
+    #[serde(default)]
+    #[schemars(with = "Option<Uuid>")]
+    pub membership: Option<String>,
 }
 
 /// The connection row. Its hosts and scope can only narrow what the sealed binding admits.

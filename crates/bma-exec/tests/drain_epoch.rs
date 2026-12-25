@@ -100,6 +100,7 @@ async fn a_drain_stops_only_calls_started_before_it() {
         org: OrgId::from_str(ORG).unwrap(),
         actor: None,
         grant: Some(LATER.into()),
+        membership: None,
     };
     assert_eq!(exec.cancel(&cancel).unwrap(), 1);
     assert_eq!(after.await.unwrap().code, Some(Code::SecretNotGranted));
