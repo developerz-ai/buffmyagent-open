@@ -157,9 +157,11 @@ fn a_folder_on_the_path_is_not_written_and_opens_nothing() {
 fn a_second_mount_is_held_like_the_first() {
     let disk = disk();
     let again = Path::new("/mnt/again");
+    // On a disk of its own: the test's folder lies in `/tmp`, and a part of a closed place is
+    // closed at its second mount too.
     let mounts = format!(
-        "1 0 8:1 / / rw\n2 1 8:1 {} /mnt/again rw\n",
-        disk.reach.home.display()
+        "1 0 8:1 / / rw\n2 1 8:3 / {} rw\n3 1 8:3 /home /mnt/again rw\n",
+        disk.at.display()
     );
     let rules = disk.under(&mounts);
     assert_eq!(rules.of(&again.join(".ssh/id")), Access::Closed);
