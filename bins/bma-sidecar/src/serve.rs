@@ -8,6 +8,9 @@
 //! its end (busy, over a limit, unauthorized) would otherwise be lost, because closing a socket
 //! with unread bytes resets it and the client's system may drop the answer it had not read yet.
 //!
+//! With a certificate the contract's port speaks TLS ([`crate::tls`]): the handshake runs in the
+//! connection's own task and within [`HANDSHAKE_TIMEOUT`], so a slow client holds up nobody.
+//!
 //! An accept loop of its own over hyper's HTTP/1.1 server, not `axum::serve`: that one spawns
 //! connections where a deadline cannot reach them, and a cut call must end at the deadline.
 
@@ -20,18 +23,22 @@ use axum::Router;
 use hyper::server::conn::http1;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::service::TowerToHyperService;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use crate::http::{AppState, metrics_router, router};
+use crate::tls::Tls;
 
 /// How long calls in flight may run after the stop signal.
 pub const DRAIN: Duration = Duration::from_secs(25);
 
 /// The pause after a failed accept.
 pub const ACCEPT_BACKOFF: Duration = Duration::from_millis(50);
+
+/// How long a client may take for the TLS handshake.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How long a client may take to send a request head.
 pub const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -51,12 +58,13 @@ pub enum Stopped {
     Cut,
 }
 
-/// Serves the contract on `listener` and `/metrics` on `metrics` until `stop` resolves, then
-/// drains for at most `drain`. A failed accept (out of descriptors, a reset) is logged and the
+/// Serves the contract on `listener`, over `tls` when there is one, and `/metrics` on `metrics`
+/// until `stop` resolves, then drains for at most `drain`. A failed accept (out of descriptors, a reset) is logged and the
 /// loop goes on after [`ACCEPT_BACKOFF`].
 pub async fn serve(
     state: Arc<AppState>,
     listener: TcpListener,
+    tls: Option<Arc<Tls>>,
     metrics: TcpListener,
     stop: impl Future<Output = ()>,
     drain: Duration,
@@ -68,11 +76,26 @@ pub async fn serve(
     loop {
         let next = tokio::select! {
             () = &mut stop => break,
-            next = listener.accept() => next.map(|(tcp, _)| (tcp, &app)),
-            next = metrics.accept() => next.map(|(tcp, _)| (tcp, &side)),
+            next = listener.accept() => next.map(|(tcp, _)| (tcp, &app, tls.as_deref())),
+            next = metrics.accept() => next.map(|(tcp, _)| (tcp, &side, None)),
         };
         match next {
-            Ok((tcp, router)) => connect(&mut connections, tcp, router, &heard),
+            Ok((tcp, router, None)) => {
+                track(
+                    &mut connections,
+                    connect(tcp, router.clone(), heard.clone()),
+                );
+            }
+            Ok((tcp, router, Some(tls))) => {
+                let (acceptor, router, heard) = (tls.acceptor(), router.clone(), heard.clone());
+                track(&mut connections, async move {
+                    match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
+                        Ok(Ok(stream)) => connect(stream, router, heard).await,
+                        Ok(Err(error)) => tracing::info!(%error, "tls refused"),
+                        Err(_) => tracing::info!("tls handshake timed out"),
+                    }
+                });
+            }
             Err(error) => {
                 tracing::warn!(kind = ?error.kind(), "accept failed");
                 tokio::time::sleep(ACCEPT_BACKOFF).await;
@@ -93,51 +116,46 @@ pub async fn serve(
 }
 
 /// Serves one connection until it closes, or closes it gracefully once `heard` says stop.
-fn connect(
-    connections: &mut JoinSet<()>,
-    mut tcp: TcpStream,
-    router: &Router,
-    heard: &watch::Receiver<bool>,
-) {
-    let service = TowerToHyperService::new(router.clone());
-    let heard = heard.clone();
-    track(connections, async move {
-        {
-            let mut builder = http1::Builder::new();
-            builder
-                .timer(TokioTimer::new())
-                .header_read_timeout(HEADER_TIMEOUT);
-            // Borrowed: the socket is still ours when the connection ends, to close it lingering.
-            let mut connection = pin!(builder.serve_connection(TokioIo::new(&mut tcp), service));
-            let mut stopping = pin!(stopped(heard));
-            let mut closing = false;
-            loop {
-                tokio::select! {
-                    _ = connection.as_mut() => break,
-                    () = &mut stopping, if !closing => {
-                        closing = true;
-                        connection.as_mut().graceful_shutdown();
-                    }
+async fn connect<S>(mut stream: S, router: Router, heard: watch::Receiver<bool>)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let service = TowerToHyperService::new(router);
+    {
+        let mut builder = http1::Builder::new();
+        builder
+            .timer(TokioTimer::new())
+            .header_read_timeout(HEADER_TIMEOUT);
+        // Borrowed: the socket is still ours when the connection ends, to close it lingering.
+        let mut connection = pin!(builder.serve_connection(TokioIo::new(&mut stream), service));
+        let mut stopping = pin!(stopped(heard));
+        let mut closing = false;
+        loop {
+            tokio::select! {
+                _ = connection.as_mut() => break,
+                () = &mut stopping, if !closing => {
+                    closing = true;
+                    connection.as_mut().graceful_shutdown();
                 }
             }
         }
-        linger(&mut tcp).await;
-    });
+    }
+    linger(&mut stream).await;
 }
 
 /// Closes lingering: ends our side (the client reads the answer, then the end), then reads and
 /// discards what the client still sends, at most [`LINGER_BYTES`] and [`LINGER`], and only then
 /// lets the socket close. Nothing read here is kept or looked at.
-async fn linger(tcp: &mut TcpStream) {
+async fn linger<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) {
     // hyper already ended our side when the connection finished; a second end can be refused
     // on some systems, and the discard below runs either way (a gone peer reads as the end).
-    let _ = tcp.shutdown().await;
+    let _ = stream.shutdown().await;
     let discard = async {
         let mut left = LINGER_BYTES;
         let mut chunk = [0u8; 4096];
         while left > 0 {
             let room = left.min(chunk.len());
-            match tcp.read(&mut chunk[..room]).await {
+            match stream.read(&mut chunk[..room]).await {
                 Ok(0) | Err(_) => break,
                 Ok(read) => left = left.saturating_sub(read),
             }
@@ -182,6 +200,8 @@ pub async fn signal() {
 
 #[cfg(test)]
 mod tests {
+    use tokio::net::TcpStream;
+
     use super::*;
 
     #[tokio::test(flavor = "current_thread")]

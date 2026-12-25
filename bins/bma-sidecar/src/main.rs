@@ -6,7 +6,7 @@
 //! Exit codes: 0 done, 1 the probe failed, 2 refused to start.
 
 use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -17,8 +17,8 @@ use bma_keysvc::fake::FakeKeyService;
 use bma_keysvc::gcp::{BrokerHttp, GcpKeyService};
 use bma_keysvc::{KeyService, system_clock};
 use bma_sidecar::vault::sweep;
-use bma_sidecar::{AppState, Config, KeyServiceConfig, ProbeConfig};
-use bma_sidecar::{harden, probe, serve, wiring};
+use bma_sidecar::{AppState, Config, KeyServiceConfig, ProbeConfig, Tls};
+use bma_sidecar::{harden, probe, serve, tls, wiring};
 use bma_vault::{OsRandom, Random};
 use tokio::net::TcpListener;
 
@@ -71,6 +71,13 @@ fn main() -> ExitCode {
 async fn broker(vars: &mut BTreeMap<String, String>) -> ExitCode {
     let config = match Config::from_vars(vars) {
         Ok(config) => config,
+        Err(error) => {
+            tracing::error!("refusing to start: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let contract_tls = match config.tls.clone().map(Tls::open).transpose() {
+        Ok(tls) => tls.map(Arc::new),
         Err(error) => {
             tracing::error!("refusing to start: {error}");
             return ExitCode::from(2);
@@ -130,10 +137,10 @@ async fn broker(vars: &mut BTreeMap<String, String>) -> ExitCode {
     // Once a minute, for as long as the replica serves: keys past their time leave memory, and
     // the replica whose turn it is sweeps what no pointer names.
     let sweeper = vault.map(|vault| tokio::spawn(sweep::every_minute(vault, Box::new(OsRandom))));
-    let any = |port| SocketAddr::from((Ipv4Addr::UNSPECIFIED, port));
+    let any = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
     let (listener, metrics) = match (
-        TcpListener::bind(any(config.port)).await,
-        TcpListener::bind(any(config.metrics_port)).await,
+        TcpListener::bind(SocketAddr::new(config.listen, config.port)).await,
+        TcpListener::bind(SocketAddr::new(any, config.metrics_port)).await,
     ) {
         (Ok(listener), Ok(metrics)) => (listener, metrics),
         _ => {
@@ -145,17 +152,24 @@ async fn broker(vars: &mut BTreeMap<String, String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    tracing::info!(port = config.port, metrics_port = config.metrics_port, replica = %replica, "serving");
+    if contract_tls.is_none() {
+        tracing::warn!("no certificate: plain HTTP, for this machine only");
+    }
+    tracing::info!(listen = %config.listen, port = config.port, tls = contract_tls.is_some(), metrics_port = config.metrics_port, replica = %replica, "serving");
+    let renewal = contract_tls
+        .clone()
+        .map(|held| tokio::spawn(held.watch(tls::RENEW_EVERY)));
     let stopped = serve::serve(
         state.clone(),
         listener,
+        contract_tls,
         metrics,
         serve::signal(),
         serve::DRAIN,
     )
     .await;
-    if let Some(sweeper) = sweeper {
-        sweeper.abort();
+    for task in [sweeper, renewal].into_iter().flatten() {
+        task.abort();
     }
     // The last reference: the executor and its value cache are dropped, and zeroized, here.
     drop(state);

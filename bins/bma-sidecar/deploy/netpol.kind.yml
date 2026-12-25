@@ -54,7 +54,9 @@ spec:
       ports:
         - { protocol: TCP }
 ---
-# The stand-in app service: the sidecar image itself, serving /healthz on 8443.
+# The stand-in app service: the sidecar image itself. It has no certificate, so its contract port
+# is for its own pod alone, and the service's 8443 leads to its metrics port, which also has
+# /healthz. The probe only asks whether 8443 connects.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -86,9 +88,9 @@ spec:
             - name: BROKER_APP_TOKEN
               valueFrom: { secretKeyRef: { name: app-token, key: token } }
           ports:
-            - { containerPort: 8443 }
+            - { containerPort: 9090 }
           readinessProbe:
-            httpGet: { path: /healthz, port: 8443 }
+            httpGet: { path: /healthz, port: 9090 }
           securityContext:
             readOnlyRootFilesystem: true
             allowPrivilegeEscalation: false
@@ -106,4 +108,4 @@ metadata:
 spec:
   selector: { app: app }
   ports:
-    - { port: 8443, targetPort: 8443 }
+    - { port: 8443, targetPort: 9090 }

@@ -4,6 +4,7 @@
 //! | Module | Holds |
 //! |---|---|
 //! | [`config`] | The environment, parsed once: role, ports, tokens, deny ranges, probe targets |
+//! | [`tls`] | The contract's certificate, its clients' authority, their renewal, where it listens |
 //! | [`tokens`] | The app's bearer tokens, compared in constant time |
 //! | [`http`], [`state`] | The router, the auth and drain layer, the body limit, the error body; what handlers share |
 //! | [`routes`], [`outcome`] | One handler per contract route |
@@ -45,6 +46,7 @@ pub mod state;
 pub mod steps;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod tls;
 pub mod tokens;
 pub mod vault;
 pub mod wiring;
@@ -54,4 +56,5 @@ pub use http::{AppState, ROUTES, metrics_router, router};
 pub use key_config::{KeyServiceConfig, VaultConfig};
 pub use keys::{ManagedKeyring, NoKeyService, SystemClock};
 pub use limits::Limits;
+pub use tls::{Tls, TlsError, TlsFiles};
 pub use tokens::AppTokens;
