@@ -110,9 +110,11 @@ async fn a_grandchild_that_double_forks_and_leaves_the_session_is_still_stopped(
 async fn a_fork_bomb_is_bounded_by_the_kill() {
     let dir = scratch();
     let mut cleanup = Cleanup::default();
-    // Bounded on purpose (2000 sleepers at most), ignoring the gentle signals.
-    let script =
-        "trap '' INT TERM; i=0; while [ $i -lt 2000 ]; do sleep 600 & i=$((i+1)); done; wait";
+    // It forks for minutes, so the kill meets it still forking however late it comes. At most 400
+    // sleepers stay; after them each child ends at once and is reaped, so the test cannot use up
+    // the process limit of whoever runs it. The gentle signals are ignored.
+    let script = "trap '' INT TERM; i=0; while [ $i -lt 200000 ]; do i=$((i+1)); \
+                  if [ $i -le 400 ]; then sleep 600 & else : & wait $!; fi; done";
     let child = spawner()
         .spawn("bomb", sh(dir.path(), "w", script))
         .unwrap();
@@ -122,6 +124,7 @@ async fn a_fork_bomb_is_bounded_by_the_kill() {
             > 50)
         .await
     );
+    assert!(running(child.pid()), "it stopped forking by itself");
     let stopped = child.stop(StopMode::Kill).await;
     assert!(in_session(child.pid()).is_empty());
     assert_eq!(stopped.survivors, 0, "{stopped:?}");
