@@ -26,6 +26,11 @@
 //! a bound host that echoes every sealed field, and an entry replayed. `cargo test -p bma-redteam
 //! form_` runs it; [`forms`] holds what its cases share.
 //!
+//! `unbound_host`, `redirect_exfil`, `sql_host` and `handle_cross_org` attack the sidecar's
+//! executor on the same harness. The first two run each attack a second time against [`naive`],
+//! an executor with no checks, and fail unless the attacker's server then receives the secret: a
+//! case whose server hears nothing from either proves nothing.
+//!
 //! Helpers more than one case needs go in a module here, one topic per file.
 
 pub mod answers;
@@ -34,6 +39,7 @@ pub mod envelope_edit;
 pub mod forms;
 pub mod key_store;
 pub mod managed_use;
+pub mod naive;
 pub mod proxies;
 pub mod reconcile;
 pub mod target;

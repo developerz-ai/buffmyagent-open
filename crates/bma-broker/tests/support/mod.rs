@@ -40,6 +40,7 @@ pub struct Net {
     names: Mutex<HashMap<String, VecDeque<Vec<IpAddr>>>>,
     routes: Mutex<HashMap<IpAddr, SocketAddr>>,
     silent: Mutex<Vec<IpAddr>>,
+    rest: Mutex<Option<(IpAddr, SocketAddr)>>,
     pub dialed: Mutex<Vec<IpAddr>>,
     pub lookups: AtomicUsize,
 }
@@ -64,6 +65,14 @@ impl Net {
         self.routes.lock().unwrap().insert(ip.parse().unwrap(), to);
         self
     }
+
+    /// Everything not scripted leads to one server: any other name resolves to `ip`, any other
+    /// address routes to `to`. For a case that says a server was never reached: that proves
+    /// nothing about a name that would not have resolved.
+    pub fn rest(&self, ip: &str, to: SocketAddr) -> &Self {
+        *self.rest.lock().unwrap() = Some((ip.parse().unwrap(), to));
+        self
+    }
 }
 
 impl Resolve for Net {
@@ -77,14 +86,22 @@ impl Resolve for Net {
                 queue.front().cloned()
             }
         });
-        Box::pin(async move { answer.ok_or(Code::HostDns) })
+        let rest = self.rest.lock().unwrap().map(|(ip, _)| vec![ip]);
+        Box::pin(async move { answer.or(rest).ok_or(Code::HostDns) })
     }
 }
 
 impl Connect for Net {
     fn connect(&self, addr: SocketAddr) -> Connecting {
         self.dialed.lock().unwrap().push(addr.ip());
-        let route = self.routes.lock().unwrap().get(&addr.ip()).copied();
+        let rest = self.rest.lock().unwrap().map(|(_, to)| to);
+        let route = self
+            .routes
+            .lock()
+            .unwrap()
+            .get(&addr.ip())
+            .copied()
+            .or(rest);
         let silent = self.silent.lock().unwrap().contains(&addr.ip());
         Box::pin(async move {
             if silent {

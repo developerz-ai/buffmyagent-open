@@ -165,6 +165,8 @@ pub struct Session<'a> {
 
 #[cfg(test)]
 mod tests {
+    use bma_broker::{HostPattern, Injection, SecretBytes};
+
     use super::*;
 
     fn target(local_allowed: bool) -> Target {
@@ -177,6 +179,79 @@ mod tests {
             local_allowed,
             private: true,
         }
+    }
+
+    /// The place alone, with no resolver before it. `tests/sql_host.rs` tries the same rows on a
+    /// whole executor, and looks at what the servers receive.
+    #[test]
+    fn a_place_is_the_sealed_one_whatever_the_resolver_let_through() {
+        let resolved = Resolved {
+            secret: SecretBytes::new(Vec::new()),
+            binding: Binding::new(
+                vec![HostPattern::parse("db.example.com").unwrap()],
+                vec![5432],
+                false,
+            ),
+            database: Some("app".into()),
+            inject: Injection::SqlPassword,
+            tags: Vec::new(),
+            hosts: vec!["db.example.com".into()],
+            ports: vec![5432],
+            item_id: "4f5a6b7c-8d9e-4f0a-9b2c-3d4e5f6a7b8c".parse().unwrap(),
+            version: 1,
+            signed_gates: None,
+            extension_keys_sha256: Vec::new(),
+            answered_by: 0,
+            form: None,
+            adapter: None,
+            sign_in: None,
+        };
+        let placed = |host: &str, port: u16| {
+            place(&row(host, port), &resolved)
+                .map(|place| place.canonical_url(Dialect::Postgres))
+                .map_err(|refusal| refusal.code)
+        };
+        assert_eq!(
+            placed("db.example.com", 5432),
+            Ok("postgres://db.example.com:5432/app".into())
+        );
+        for (host, port) in [
+            ("db.attacker.example.net", 5432),
+            ("db.example.com", 5433),
+            ("db.example.com.attacker.example.net", 5432),
+            ("127.0.0.1", 5432),
+        ] {
+            assert_eq!(placed(host, port), Err(Code::HostNotBound), "{host}:{port}");
+        }
+        // A host that is not only a host never becomes another one.
+        for host in [
+            "db.example.com@db.attacker.example.net",
+            "db.example.com/",
+            "",
+        ] {
+            assert!(placed(host, 5432).is_err(), "{host}");
+        }
+    }
+
+    fn row(host: &str, port: u16) -> ExecRequest {
+        let row = serde_json::json!({
+            "v": 1,
+            "id": "01JDZ8Y4W6T3V5Q2N7K9000001",
+            "org": "0192f0c0-1111-7000-8000-000000000001",
+            "project": { "id": "0192f0c0-2222-7000-8000-000000000002", "ref": "acme/app" },
+            "actor": {
+                "person": null, "agent": "3e4f5a6b-7c8d-4e9f-8a1b-2c3d4e5f6a7b", "client": null,
+                "run": null, "token_kind": "agent"
+            },
+            "connection": {
+                "id": "0192f0c0-3333-7000-8000-000000000003", "kind": "sql", "hosts": [host],
+                "ports": [port]
+            },
+            "request": { "dialect": "postgres", "sql": "SELECT 1" },
+            "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
+            "exp": 1
+        });
+        crate::parse(&serde_json::to_vec(&row).unwrap()).unwrap()
     }
 
     #[test]
