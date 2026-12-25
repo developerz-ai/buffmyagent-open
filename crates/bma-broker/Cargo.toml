@@ -1,6 +1,6 @@
 [package]
 name = "bma-broker"
-version = "0.1.0"
+version.workspace = true
 description = "The credential broker core: host binding, the one HTTP client, secret memory, redaction and limits"
 edition.workspace = true
 rust-version.workspace = true

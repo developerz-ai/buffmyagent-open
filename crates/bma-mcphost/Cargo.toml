@@ -1,6 +1,6 @@
 [package]
 name = "bma-mcphost"
-version = "0.1.0"
+version.workspace = true
 description = "Stdio MCP server hosting on the helper (105/09)"
 edition.workspace = true
 rust-version.workspace = true

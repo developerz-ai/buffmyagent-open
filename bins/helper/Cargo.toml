@@ -1,6 +1,6 @@
 [package]
 name = "bma-helper"
-version = "0.1.0"
+version.workspace = true
 description = "The desktop helper, command `buffmyagent`"
 edition.workspace = true
 rust-version.workspace = true

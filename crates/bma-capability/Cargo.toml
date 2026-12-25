@@ -1,6 +1,6 @@
 [package]
 name = "bma-capability"
-version = "0.1.0"
+version.workspace = true
 description = "The helper capability trait and the registry the daemon dispatches through"
 edition.workspace = true
 rust-version.workspace = true

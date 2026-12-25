@@ -1,6 +1,6 @@
 [package]
 name = "bma-redteam"
-version = "0.1.0"
+version.workspace = true
 description = "Hostile servers, proxies and cases the executor and the real helper binary must survive, and a hostile control plane against two sidecar replicas over one key store"
 edition.workspace = true
 rust-version.workspace = true

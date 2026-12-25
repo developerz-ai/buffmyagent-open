@@ -1,6 +1,6 @@
 [package]
 name = "bma-sandbox"
-version = "0.1.0"
+version.workspace = true
 description = "Per-OS sandboxes for what the helper starts (105/12)"
 edition.workspace = true
 rust-version.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "bma-resolve"
-version = "0.1.0"
+version.workspace = true
 description = "Turns a secret reference into its value and its sealed binding, at call time, on the executor"
 edition.workspace = true
 rust-version.workspace = true

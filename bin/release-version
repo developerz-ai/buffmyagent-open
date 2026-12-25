@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# bin/release-version: the one version of this repository, which every crate takes from
+# [workspace.package] in Cargo.toml and a helper tells the app.
+#
+#   bin/release-version          # print it
+#   bin/release-version <tag>    # and refuse a release tag that names another one
+#
+# A release tag is v<version> (the source and the helper) or sidecar-v<version> (the image).
+#
+# Exit codes: 0 printed, or the tag names it; 1 the tag names another; 2 usage.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if [ "$#" -gt 1 ]; then
+  echo 'usage: bin/release-version [<tag>]' >&2
+  exit 2
+fi
+
+version="$(sed -n '/^\[workspace\.package\]$/,/^$/s/^version = "\([^"]*\)"$/\1/p' Cargo.toml)"
+if [ -z "$version" ]; then
+  echo 'bin/release-version: Cargo.toml names no version in [workspace.package]' >&2
+  exit 1
+fi
+
+if [ "$#" -eq 1 ] && [ "$1" != "v$version" ] && [ "$1" != "sidecar-v$version" ]; then
+  echo "bin/release-version: the tag $1 does not name $version, the version in Cargo.toml" >&2
+  exit 1
+fi
+echo "$version"

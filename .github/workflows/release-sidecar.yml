@@ -47,8 +47,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      # On a tag: the version is the tag without its prefix, X.Y.Z, and the tagged commit is on
-      # main, so only reviewed code is ever published. Elsewhere: no version, nothing published.
+      # On a tag: the version is the tag without its prefix, X.Y.Z, the one the crates are built
+      # with, and the tagged commit is on main, so only reviewed code is ever published. Elsewhere:
+      # no version, nothing published.
       - id: version
         env:
           REF: ${{ github.ref }}
@@ -63,6 +64,7 @@ jobs:
             echo "::error::tag $REF_NAME is not sidecar-vX.Y.Z"
             exit 1
           fi
+          bin/release-version "$REF_NAME"
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::tag $REF_NAME points at $GITHUB_SHA, which is not on main"
             exit 1

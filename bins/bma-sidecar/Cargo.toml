@@ -1,6 +1,6 @@
 [package]
 name = "bma-sidecar"
-version = "0.1.0"
+version.workspace = true
 description = "The cloud sidecar: the executor behind an HTTP contract, for managed-vault and secretless calls"
 edition.workspace = true
 rust-version.workspace = true

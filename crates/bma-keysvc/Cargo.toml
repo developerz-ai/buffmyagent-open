@@ -1,6 +1,6 @@
 [package]
 name = "bma-keysvc"
-version = "0.1.0"
+version.workspace = true
 description = "The key service seam of the managed vault: root key wrap and unwrap, the key store bucket, a file-backed fake and the Google Cloud adapter"
 edition.workspace = true
 rust-version.workspace = true

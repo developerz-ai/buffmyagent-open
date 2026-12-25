@@ -1,6 +1,6 @@
 [package]
 name = "bma-daemon"
-version = "0.1.0"
+version.workspace = true
 description = "The helper daemon: one enrolment per org, its tunnel, dispatch, exec, keys and local socket"
 edition.workspace = true
 rust-version.workspace = true

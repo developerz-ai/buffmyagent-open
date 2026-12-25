@@ -1,6 +1,6 @@
 [package]
 name = "bma-proc"
-version = "0.1.0"
+version.workspace = true
 description = "Process supervision, run trees, slots and workspaces (105/11)"
 edition.workspace = true
 rust-version.workspace = true

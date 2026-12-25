@@ -1,6 +1,6 @@
 [package]
 name = "bma-vault"
-version = "0.1.0"
+version.workspace = true
 description = "The private vault format: sealed items, key wraps, envelopes and recipient attestations"
 edition.workspace = true
 rust-version.workspace = true
