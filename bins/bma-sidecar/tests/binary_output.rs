@@ -135,8 +135,9 @@ fn the_binary_prints_nothing_of_what_it_was_given() {
     let mut answers = String::new();
     let note = json!({ "v": 1, "note": SENT, "code": SENT, "sql": SENT }).to_string();
     for route in ROUTES {
-        let (status, _) = post(port, route, BEARER, &note);
+        let (status, said) = post(port, route, BEARER, &note);
         assert!(matches!(status, 401 | 404), "{route} answered {status}");
+        answers.push_str(&said);
         for body in [note.as_str(), &format!("{{\"note\": \"{SENT}"), SENT] {
             let (status, said) = post(port, route, TOKEN, body);
             // The OAuth routes answer 200 with the refusal in the body.
