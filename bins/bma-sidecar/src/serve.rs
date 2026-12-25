@@ -9,7 +9,8 @@
 //! with unread bytes resets it and the client's system may drop the answer it had not read yet.
 //!
 //! With a certificate the contract's port speaks TLS ([`crate::tls`]): the handshake runs in the
-//! connection's own task and within [`HANDSHAKE_TIMEOUT`], so a slow client holds up nobody.
+//! connection's own task and within [`HANDSHAKE_TIMEOUT`], so a slow client holds up nobody, and
+//! a stop ends it at once.
 //!
 //! An accept loop of its own over hyper's HTTP/1.1 server, not `axum::serve`: that one spawns
 //! connections where a deadline cannot reach them, and a cut call must end at the deadline.
@@ -89,7 +90,12 @@ pub async fn serve(
             Ok((tcp, router, Some(tls))) => {
                 let (acceptor, router, heard) = (tls.acceptor(), router.clone(), heard.clone());
                 track(&mut connections, async move {
-                    match tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await {
+                    let shaken = tokio::select! {
+                        shaken = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)) => shaken,
+                        // No call runs on it yet: a stop does not wait for it.
+                        () = stopped(heard.clone()) => return,
+                    };
+                    match shaken {
                         Ok(Ok(stream)) => connect(stream, router, heard).await,
                         Ok(Err(error)) => tracing::info!(%error, "tls refused"),
                         Err(_) => tracing::info!("tls handshake timed out"),

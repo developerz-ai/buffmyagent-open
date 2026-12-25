@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bma_sidecar::serve::{Stopped, serve};
+use bma_sidecar::serve::{HANDSHAKE_TIMEOUT, Stopped, serve};
 use bma_sidecar::tls::listen_from_vars;
 use bma_sidecar::{ConfigError, Tls, TlsError, TlsFiles};
 use common::{TOKEN, lone};
@@ -21,7 +21,8 @@ use rcgen::{
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use rustls::{ClientConfig, RootCertStore};
+use rustls::version::{TLS12, TLS13};
+use rustls::{ClientConfig, RootCertStore, SupportedProtocolVersion};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -66,11 +67,20 @@ impl Authority {
 
     /// A client that trusts this authority and shows `identity`, or nothing.
     fn connector(&self, identity: Option<&Identity>) -> TlsConnector {
+        self.connector_of(identity, rustls::DEFAULT_VERSIONS)
+    }
+
+    /// The same, speaking `versions` of TLS only.
+    fn connector_of(
+        &self,
+        identity: Option<&Identity>,
+        versions: &[&'static SupportedProtocolVersion],
+    ) -> TlsConnector {
         let mut roots = RootCertStore::empty();
         roots.add(self.0.der().clone()).unwrap();
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let config = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(versions)
             .unwrap()
             .with_root_certificates(roots);
         let config = match identity {
@@ -277,17 +287,44 @@ async fn a_running_sidecar_finds_the_renewed_certificate_by_itself() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn only_tls_1_3_is_spoken_whatever_certificate_the_client_has() {
+    let ours = Authority::new();
+    let tls = Arc::new(Files::new(&ours.server(), &ours).open().unwrap());
+    let running = start(&tls).await;
+    let app = ours.client();
+    let old = ours.connector_of(Some(&app), &[&TLS12]);
+    assert_eq!(health(running.addr, &old).await, None);
+    let new = ours.connector_of(Some(&app), &[&TLS13]);
+    assert_eq!(health(running.addr, &new).await.as_deref(), Some(LET_IN));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_that_never_speaks_is_cut_at_the_time_for_a_handshake() {
+    let ours = Authority::new();
+    let tls = Arc::new(Files::new(&ours.server(), &ours).open().unwrap());
+    let running = start(&tls).await;
+    let since = std::time::Instant::now();
+    let mut silent = TcpStream::connect(running.addr).await.unwrap();
+    let end = tokio::time::timeout(HANDSHAKE_TIMEOUT * 2, silent.read(&mut [0u8; 1])).await;
+    assert_eq!(end.expect("cut").unwrap(), 0);
+    let took = since.elapsed();
+    assert!(took >= HANDSHAKE_TIMEOUT, "cut early: {took:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_client_that_never_speaks_holds_up_nobody_and_a_stop_ends_the_open_connections() {
     let ours = Authority::new();
     let tls = Arc::new(Files::new(&ours.server(), &ours).open().unwrap());
     let running = start(&tls).await;
-    let silent = TcpStream::connect(running.addr).await.unwrap();
+    let mut silent = TcpStream::connect(running.addr).await.unwrap();
     let app = ours.connector(Some(&ours.client()));
     let mut open = dial(running.addr, &app).await.unwrap();
     assert!(ask(&mut open, HEALTH).await.unwrap().starts_with(LET_IN));
-    drop(silent);
     running.stop.send(()).unwrap();
-    assert_eq!(running.ended.await.unwrap(), Stopped::Drained);
+    // Well before its handshake's own time is up: no call runs on it.
+    let ended = tokio::time::timeout(HANDSHAKE_TIMEOUT / 2, running.ended).await;
+    assert_eq!(ended.expect("the stop waited").unwrap(), Stopped::Drained);
+    assert_eq!(silent.read(&mut [0u8; 1]).await.unwrap(), 0);
     let mut rest = Vec::new();
     assert_eq!(
         open.read_to_end(&mut rest).await.unwrap(),
