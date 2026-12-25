@@ -17,6 +17,9 @@ pub(crate) struct Lexed {
     pub keyword: String,
     /// The tokens alone make it `admin`.
     pub admin: bool,
+    /// `CREATE OR REPLACE` or `OR ALTER`: what was there under the name is lost. Read here and
+    /// not off the tree, where the parser drops the words for some objects.
+    pub replaces: bool,
     /// A MySQL-dialect comment the server may run (`/*M!...*/`): the statement is `unknown`.
     pub executable: bool,
 }
@@ -58,6 +61,7 @@ const ADMIN_OBJECTS: &[&str] = &[
     "TABLESPACE",
     "EVENT",
     "DEFINER",
+    "POLICY",
 ];
 /// Words after `SET` that make it `admin`.
 const ADMIN_SET: &[&str] = &["ROLE", "AUTHORIZATION", "GLOBAL", "PERSIST", "PERSIST_ONLY"];
@@ -116,6 +120,7 @@ pub(crate) fn lex(dialect: &dyn SqlDialect, sql: &str) -> Option<Lexed> {
         statements,
         keyword: keyword(&first),
         admin: is_admin(&first, &words),
+        replaces: replaces(&words),
         executable,
     })
 }
@@ -136,6 +141,22 @@ fn keyword(first: &[String]) -> String {
     }
 }
 
+fn replaces(words: &[String]) -> bool {
+    words.windows(3).any(|three| {
+        three[0] == "CREATE" && three[1] == "OR" && matches!(three[2].as_str(), "REPLACE" | "ALTER")
+    })
+}
+
+/// Row security turned off, or no longer forced on the table's owner: rows are seen that were not.
+fn opens_rows(words: &[String]) -> bool {
+    words
+        .windows(4)
+        .any(|four| four == ["DISABLE", "ROW", "LEVEL", "SECURITY"])
+        || words
+            .windows(5)
+            .any(|five| five == ["NO", "FORCE", "ROW", "LEVEL", "SECURITY"])
+}
+
 fn is_admin(first: &[String], words: &[String]) -> bool {
     let Some(head) = first.first().map(String::as_str) else {
         return false;
@@ -154,6 +175,7 @@ fn is_admin(first: &[String], words: &[String]) -> bool {
     ADMIN_FIRST.contains(&head)
         || (head == "SET" && rest(ADMIN_SET))
         || (matches!(head, "CREATE" | "ALTER" | "DROP") && object())
+        || (head == "ALTER" && opens_rows(words))
         || into_file
         || copy_program
 }
