@@ -63,6 +63,7 @@ impl Status {
             | SqlMultiStatement
             | SqlReadOnly
             | SqlDialect
+            | SqlLoginRefused
             | BrokerRequestInvalid
             | BrokerRequestExpired
             | BrokerRequestReplayed

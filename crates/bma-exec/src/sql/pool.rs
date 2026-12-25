@@ -101,9 +101,13 @@ async fn open(dialect: Dialect, session: &Session<'_>) -> Result<SqlConn, Refusa
     })
 }
 
-/// A failed open that counts against the breaker: the server could not be reached.
+/// A failed open that counts against the breaker: the server could not be reached, or it refused
+/// the login. One that is tried without end gets the account locked.
 fn connect_failure(code: Code) -> bool {
-    matches!(code, Code::SqlConnect | Code::SqlTimeout | Code::HostTls)
+    matches!(
+        code,
+        Code::SqlConnect | Code::SqlLoginRefused | Code::SqlTimeout | Code::HostTls
+    )
 }
 
 /// Runs `statement` on a pooled session of `session`'s key: the breaker, then an idle session
