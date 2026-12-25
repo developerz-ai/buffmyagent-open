@@ -239,11 +239,13 @@ pub(crate) fn mentions(haystack: &[u8], needle: &str) -> bool {
             .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(unix)]
+#[cfg(test)]
 #[path = "subprocess_tests.rs"]
 mod tests;
 
-#[cfg(all(test, not(unix)))]
+#[cfg(not(unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
