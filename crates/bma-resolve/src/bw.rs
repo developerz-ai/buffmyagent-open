@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 use crate::cache::Clock;
 use crate::input::Source;
 use crate::reference::{BwField, Reference};
-use crate::subprocess::{Call, Cli, STDOUT_CAP, mentions};
+use crate::subprocess::{Call, Cli, STDOUT_CAP, after};
 
 /// The variable `bws` reads an access token from.
 pub const TOKEN_VARIABLE: &str = "BWS_ACCESS_TOKEN";
@@ -112,13 +112,27 @@ struct Got {
     note: Zeroizing<String>,
 }
 
-/// What `bws` says when the project or secret does not exist (or is not shared with the machine
-/// account). Anything else is unavailable, so a fallback may be tried.
+/// How `bws` 1.x begins its first error when a server answered 404. The server's answer follows.
+const ANSWERED_404: &str = "\n   0: Received error message from server: [404 Not Found] ";
+
+/// Bitwarden's own error answer. A sign-in at a wrong address gets a 404 too, and another page.
+#[derive(Deserialize)]
+struct Refusal {
+    object: String,
+}
+
+/// `X_SECRET_NOT_FOUND` when Bitwarden answered that the project or secret does not exist (or is
+/// not shared with the machine account). Anything else is unavailable, so a fallback may be tried.
 fn classify(stderr: &[u8]) -> Code {
-    if ["404", "not found"].iter().any(|n| mentions(stderr, n)) {
-        Code::SecretNotFound
-    } else {
-        Code::SecretSourceUnavailable
+    let refusal = after(stderr, ANSWERED_404).and_then(|answer| {
+        serde_json::Deserializer::from_slice(answer)
+            .into_iter::<Refusal>()
+            .next()?
+            .ok()
+    });
+    match refusal {
+        Some(refusal) if refusal.object == "error" => Code::SecretNotFound,
+        _ => Code::SecretSourceUnavailable,
     }
 }
 

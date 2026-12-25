@@ -30,7 +30,7 @@ use zeroize::Zeroizing;
 
 use crate::input::Source;
 use crate::reference::Reference;
-use crate::subprocess::{Call, Cli, STDOUT_CAP, mentions};
+use crate::subprocess::{Call, Cli, STDOUT_CAP, after};
 
 /// The variable `op` reads a service account token from.
 pub const TOKEN_VARIABLE: &str = "OP_SERVICE_ACCOUNT_TOKEN";
@@ -103,21 +103,29 @@ fn op_reference(path: &str) -> Result<String, Code> {
     }
 }
 
-/// What `op` says when the vault, item or field does not exist. Anything else (auth, rate limit,
-/// network, an unknown message) is unavailable, so a fallback may be tried.
-fn classify(stderr: &[u8]) -> Code {
+/// `X_SECRET_NOT_FOUND` when `op` says that the vault, item or field of `reference` does not exist:
+/// `could not read secret '<reference>': <cause>`, judged by how the cause begins. It repeats the
+/// names, which may read like any refusal, so each is matched where `op` puts it. Anything else
+/// (auth, rate limit, network, an unknown message) is unavailable, so a fallback may be tried.
+fn classify(stderr: &[u8], reference: &str) -> Code {
+    let mut parts = reference.split('/').skip(2);
+    let (vault, item) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     let missing = [
-        "isn't a vault",
-        "isn't an item",
-        "isn't a field",
-        "no item found",
-        "could not find",
-        "not found",
+        format!("\"{vault}\" isn't a vault"),
+        format!("\"{item}\" isn't an item"),
+        format!("item '{vault}/{item}' does not have a field"),
+        "could not find item ".to_owned(),
+        "could not find field ".to_owned(),
     ];
-    if missing.iter().any(|needle| mentions(stderr, needle)) {
-        Code::SecretNotFound
-    } else {
-        Code::SecretSourceUnavailable
+    let said = after(stderr, &format!("could not read secret '{reference}': ")).map(|cause| {
+        let getting = format!("could not get item {vault}/{item}: ");
+        cause.strip_prefix(getting.as_bytes()).unwrap_or(cause)
+    });
+    match said {
+        Some(cause) if missing.iter().any(|m| cause.starts_with(m.as_bytes())) => {
+            Code::SecretNotFound
+        }
+        _ => Code::SecretSourceUnavailable,
     }
 }
 
@@ -175,14 +183,14 @@ impl Source for OpSource {
             return Err(Code::SecretBindingMismatch);
         }
         let mut call = Call::new(
-            vec!["read".into(), "--no-newline".into(), reference.into()],
+            vec!["read".into(), "--no-newline".into(), (&reference).into()],
             STDOUT_CAP,
             deadline,
         );
         call.token = Some((TOKEN_VARIABLE, token));
         let mut out = self.cli.run(&call)?;
         if !out.success {
-            return Err(classify(&out.stderr));
+            return Err(classify(&out.stderr, &reference));
         }
         Ok(SecretBytes::new(std::mem::take(&mut *out.stdout)))
     }

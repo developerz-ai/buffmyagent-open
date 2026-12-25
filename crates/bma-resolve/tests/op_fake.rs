@@ -103,7 +103,7 @@ fn exit_states_map_to_codes() {
     let dir = Dir::new("op-exit");
     let missing = fake_op(
         &dir,
-        "echo \"[ERROR] could not read secret: isn't an item in the vault\" >&2\nexit 1",
+        "echo \"[ERROR] could not read secret 'op://agents/example/credential': \\\"example\\\" isn't an item in the \\\"agents\\\" vault\" >&2\nexit 1",
     );
     assert_eq!(
         missing

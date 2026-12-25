@@ -30,10 +30,11 @@ const BW_TOKEN: &str = "0.canary-vendor-access-token-0001";
 const READ: &str = "canary-value-the-tool-had-read-0002";
 const BW_PROJECT: &str = "0192f0c0-aaaa-7000-8000-000000000001";
 
-/// Prints its arguments, its environment and a value, both ways, then ends as `end` says.
+/// Prints its arguments, its token and a value, both ways, then ends as `end` says. Of its
+/// environment the token alone: the rest is paths, which are new in every run.
 fn telling(end: &str) -> String {
     format!(
-        "touch \"$D/ran\"\nfor out in 1 2; do\n  {{ echo \"$@\"; /usr/bin/env; echo '{READ}'; }} >&$out\ndone\n{end}"
+        "touch \"$D/ran\"\nfor out in 1 2; do\n  {{ echo \"$@\"; echo \"$OP_SERVICE_ACCOUNT_TOKEN$BWS_ACCESS_TOKEN\"; echo '{READ}'; }} >&$out\ndone\n{end}"
     )
 }
 

@@ -230,13 +230,14 @@ impl Cli {
     }
 }
 
-/// True when `haystack` holds `needle`, ignoring ASCII case. For stderr classifiers.
-pub(crate) fn mentions(haystack: &[u8], needle: &str) -> bool {
-    let needle = needle.as_bytes();
-    !needle.is_empty()
-        && haystack
-            .windows(needle.len())
-            .any(|window| window.eq_ignore_ascii_case(needle))
+/// What follows the first `mark` in `said`. For stderr classifiers, which judge a statement at the
+/// place the CLI makes it, never a word anywhere in the output.
+pub(crate) fn after<'a>(said: &'a [u8], mark: &str) -> Option<&'a [u8]> {
+    let mark = mark.as_bytes();
+    let at = said
+        .windows(mark.len().max(1))
+        .position(|window| window == mark)?;
+    said.get(at + mark.len()..)
 }
 
 #[cfg(unix)]
