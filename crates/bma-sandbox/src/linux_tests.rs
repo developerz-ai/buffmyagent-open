@@ -1,0 +1,84 @@
+use super::*;
+
+/// What each version of Landlock added, as the kernel's documentation lists it: written out here,
+/// so that the rights asked for are compared with something else than themselves.
+fn added(version: Version) -> BitFlags<AccessFs> {
+    match version {
+        Version::One => {
+            AccessFs::Execute
+                | AccessFs::WriteFile
+                | AccessFs::ReadFile
+                | AccessFs::ReadDir
+                | AccessFs::RemoveDir
+                | AccessFs::RemoveFile
+                | AccessFs::MakeChar
+                | AccessFs::MakeDir
+                | AccessFs::MakeReg
+                | AccessFs::MakeSock
+                | AccessFs::MakeFifo
+                | AccessFs::MakeBlock
+                | AccessFs::MakeSym
+        }
+        Version::Two => AccessFs::Refer.into(),
+        Version::Three => AccessFs::Truncate.into(),
+        Version::Five => AccessFs::IoctlDev.into(),
+        Version::Six => BitFlags::EMPTY,
+        Version::Nine => AccessFs::ResolveUnix.into(),
+    }
+}
+
+fn has(version: Version) -> BitFlags<AccessFs> {
+    Version::ALL
+        .into_iter()
+        .filter(|each| *each <= version)
+        .fold(BitFlags::EMPTY, |all, each| all | added(each))
+}
+
+#[test]
+fn no_right_is_asked_for_that_the_version_lacks_and_none_it_has_is_left_out() {
+    for version in Version::ALL {
+        assert_eq!(
+            AccessFs::from_all(abi(version)),
+            has(version),
+            "{version:?}"
+        );
+        for access in [Access::Closed, Access::Read, Access::Write] {
+            for folder in [true, false] {
+                let asked = rights(version, access, folder);
+                assert!(has(version).contains(asked), "{version:?} {access:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_a_version_lacks_is_closed_another_way_or_named() {
+    for version in Version::ALL {
+        for socket in [true, false] {
+            let lacks = has(Version::Nine) & !has(version);
+            let (closing, open) = (closing(version, socket), version.open(socket));
+            assert_eq!(
+                lacks.contains(AccessFs::Truncate),
+                closing.emptying,
+                "{version:?}"
+            );
+            // Sockets by path, and before 6 those with a name of their own.
+            assert_eq!(
+                lacks.contains(AccessFs::ResolveUnix),
+                closing.sockets || open.contains(&Open::Sockets),
+                "{version:?}"
+            );
+            assert!(!(closing.sockets && open.contains(&Open::Sockets)));
+            assert_eq!(version < Version::Six, open.contains(&Open::Signals));
+            assert!(!open.contains(&Open::Sockets) || socket);
+        }
+    }
+}
+
+#[test]
+fn the_kernel_is_asked_and_an_older_one_is_used_for_what_it_has() {
+    let (running, _) = newest(Version::Nine).unwrap();
+    for most in Version::ALL {
+        assert_eq!(newest(most).unwrap().0, most.min(running));
+    }
+}

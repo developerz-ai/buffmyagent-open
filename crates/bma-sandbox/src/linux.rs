@@ -1,0 +1,142 @@
+//! [`enter`]: the rules on Linux, for this process and all it starts, for good. The kernel is
+//! asked which Landlock it has, never its release: a distribution may bring a newer one to an
+//! older kernel, or switch it off. [`crate::version`] says what each version leaves open.
+//!
+//! Landlock also keeps a process from reading another's memory, environment, open files and view
+//! of the disk (`/proc/<pid>/mem`, `environ`, `fd`, `root`), and from changing what is mounted.
+
+use landlock::{
+    ABI, Access as _, AccessFs, BitFlags, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset,
+    RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, RulesetStatus, Scope,
+};
+
+use crate::filter::{Closing, programs};
+use crate::mounts::{Mount, parse};
+use crate::rules::{Access, Rules};
+use crate::version::{Open, Version};
+use crate::walk::walk;
+use crate::{Reach, Why};
+
+fn abi(version: Version) -> ABI {
+    match version {
+        Version::One => ABI::V1,
+        Version::Two => ABI::V2,
+        Version::Three => ABI::V3,
+        Version::Five => ABI::V5,
+        Version::Six => ABI::V6,
+        Version::Nine => ABI::V9,
+    }
+}
+
+/// A set of every right `version` has; an error when this kernel's Landlock is older.
+fn ruleset(version: Version) -> Result<RulesetCreated, RulesetError> {
+    let mut set = Ruleset::default()
+        .set_compatibility(CompatLevel::HardRequirement)
+        .handle_access(AccessFs::from_all(abi(version)))?;
+    if version >= Version::Six {
+        set = set.scope(Scope::AbstractUnixSocket | Scope::Signal)?;
+    }
+    set.create()
+}
+
+/// The newest version this kernel has, up to `most`.
+fn newest(most: Version) -> Result<(Version, RulesetCreated), Why> {
+    Version::ALL
+        .into_iter()
+        .filter(|version| *version <= most)
+        .find_map(|version| Some((version, ruleset(version).ok()?)))
+        .ok_or(Why::Kernel)
+}
+
+fn mounts() -> Result<Vec<Mount>, Why> {
+    let text = std::fs::read_to_string("/proc/self/mountinfo").map_err(|_| Why::Kernel)?;
+    Ok(parse(&text))
+}
+
+fn closing(version: Version, socket: bool) -> Closing {
+    Closing {
+        sockets: version < Version::Nine && !socket,
+        emptying: version < Version::Three,
+    }
+}
+
+/// Looks whether the rules of `reach` can hold here, and what they would leave open. Nothing is
+/// changed.
+///
+/// # Errors
+///
+/// Why they cannot hold.
+pub fn check(reach: &Reach) -> Result<Vec<Open>, Why> {
+    let (version, _) = newest(Version::Nine)?;
+    let socket = reach.sockets().next().is_some();
+    programs(closing(version, socket))?;
+    Rules::new(reach, &mounts()?)?;
+    Ok(version.open(socket))
+}
+
+/// The rights of one grant, among those `version` has.
+fn rights(version: Version, access: Access, folder: bool) -> BitFlags<AccessFs> {
+    let abi = abi(version);
+    let all = match access {
+        Access::Closed => BitFlags::EMPTY,
+        Access::Read => AccessFs::from_read(abi),
+        // A socket is opened by its own exception alone.
+        Access::Write => AccessFs::from_all(abi) & !BitFlags::from(AccessFs::ResolveUnix),
+    };
+    if folder {
+        all
+    } else {
+        all & AccessFs::from_file(abi)
+    }
+}
+
+/// Puts this process, and everything it starts, under the rules of `reach`. There is no way back.
+/// Called while the process has one thread. Answers what stays open.
+///
+/// # Errors
+///
+/// Why they cannot hold. The process may be under a part of them then: end it, start nothing.
+pub fn enter(reach: &Reach) -> Result<Vec<Open>, Why> {
+    enter_as(reach, Version::Nine)
+}
+
+/// As [`enter`], with nothing a newer Landlock than `most` has: how an older kernel holds, tried
+/// on a newer one.
+///
+/// # Errors
+///
+/// As [`enter`].
+pub fn enter_as(reach: &Reach, most: Version) -> Result<Vec<Open>, Why> {
+    let (version, mut set) = newest(most)?;
+    let rules = Rules::new(reach, &mounts()?)?;
+    walk(&rules, &mut |_, grant| {
+        let rights = rights(version, grant.access, grant.folder);
+        (&mut set)
+            .add_rule(PathBeneath::new(grant.fd, rights))
+            .map(|_| ())
+            .map_err(|_| Why::Kernel)
+    })?;
+    if version >= Version::Nine {
+        for socket in reach.sockets() {
+            // One that is not there yet stays closed until the next start.
+            if let Ok(fd) = PathFd::new(socket) {
+                (&mut set)
+                    .add_rule(PathBeneath::new(fd, AccessFs::ResolveUnix))
+                    .map_err(|_| Why::Kernel)?;
+            }
+        }
+    }
+    let status = set.restrict_self().map_err(|_| Why::Kernel)?;
+    if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs {
+        return Err(Why::Kernel);
+    }
+    let socket = reach.sockets().next().is_some();
+    for program in programs(closing(version, socket))? {
+        seccompiler::apply_filter(&program).map_err(|_| Why::Filter)?;
+    }
+    Ok(version.open(socket))
+}
+
+#[cfg(test)]
+#[path = "linux_tests.rs"]
+mod tests;

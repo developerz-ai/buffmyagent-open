@@ -3,7 +3,7 @@
 //! there is no `pre_exec` hook: the setup is done here, in a process of its own.
 //!
 //! ```text
-//! <helper> __bma-run-trampoline --cwd <dir> --sandbox off -- <program> [args...]
+//! <helper> __bma-run-trampoline --cwd <dir> --sandbox <off or a reach> -- <program> [args...]
 //! ```
 //!
 //! 1. `setsid()`: the run leads a new session (the run-handle gate of slice 08 requires it).
@@ -13,7 +13,8 @@
 //!    descendant of this run's trampoline and of no other.
 //! 3. `chdir(<dir>)`, then `getcwd()` must equal `<dir>`: a directory swapped for a link
 //!    between the daemon's check and here is refused.
-//! 4. The sandbox hook (`105/12` applies its mode here; `off` does nothing).
+//! 4. The rules of the run's [`Sandbox`], for this process and all it starts ([`bma_sandbox`]). Where
+//!    they cannot hold, nothing is started: [`NOT_HELD`].
 //! 5. Spawn the program as its child, with the environment and the standard streams it was
 //!    given. On Linux the program leads its own process group, so its `kill 0` never reaches
 //!    the trampoline. The trampoline then names itself `bmaP<pid>` and swaps its own standard
@@ -27,58 +28,72 @@
 //! `std` cannot set any without `unsafe`): it signals the other members, and the trampoline
 //! exits by itself once they are gone; only a last `SIGKILL` reaches it, after the others.
 //!
-//! Returns the exit status: [`REFUSED`] for a refused step, [`EXEC_FAILED`] when the program
-//! could not be started, else the program's. Nothing it was given is printed.
+//! Returns the exit status: [`REFUSED`] for a refused step, [`NOT_HELD`] when its rules cannot hold
+//! here, [`EXEC_FAILED`] when the program could not be started, else the program's. Nothing it was
+//! given is printed.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
+
+use bma_sandbox::{Reach, Why};
 
 /// The hidden command the helper binary routes to [`run`].
 pub const COMMAND: &str = "__bma-run-trampoline";
 /// Exit status: a step before `exec` was refused (session, directory, sandbox, arguments).
 pub const REFUSED: i32 = 121;
+/// Exit status: the rules the run was to start under cannot hold here. The program was not started.
+pub const NOT_HELD: i32 = 122;
 /// Exit status: the program could not be started.
 pub const EXEC_FAILED: i32 = 127;
 
-/// The sandbox a run starts under. `105/12` adds its modes and applies them at the hook in
-/// [`run`], after `chdir` and before `exec`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What a run starts under, applied after `chdir` and before the program is started.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Sandbox {
-    /// No sandbox.
+    /// Nothing: a program this machine's person or the helper chose, not a stranger's.
     #[default]
     Off,
+    /// The person's keys are out of reach, everything else stays as it is.
+    Keys(Reach),
 }
 
 impl Sandbox {
-    pub(crate) fn as_arg(self) -> &'static str {
+    fn to_arg(&self) -> Result<OsString, Why> {
         match self {
-            Sandbox::Off => "off",
+            Sandbox::Off => Ok("off".into()),
+            Sandbox::Keys(reach) => reach.to_arg().map(OsString::from),
         }
     }
 
     fn parse(arg: &OsStr) -> Option<Self> {
-        (arg == "off").then_some(Sandbox::Off)
+        if arg == "off" {
+            return Some(Sandbox::Off);
+        }
+        Reach::from_arg(arg).map(Sandbox::Keys)
     }
 }
 
 /// The trampoline's argument list for one run, after the executable itself.
+///
+/// # Errors
+///
+/// [`Why::Place`] for rules with a path that is no text.
 pub(crate) fn args(
     cwd: &Path,
-    sandbox: Sandbox,
+    sandbox: &Sandbox,
     program: &Path,
     rest: &[OsString],
-) -> Vec<OsString> {
+) -> Result<Vec<OsString>, Why> {
     let mut out: Vec<OsString> = vec![
         COMMAND.into(),
         "--cwd".into(),
         cwd.into(),
         "--sandbox".into(),
-        sandbox.as_arg().into(),
+        sandbox.to_arg()?,
         "--".into(),
         program.into(),
     ];
     out.extend(rest.iter().cloned());
-    out
+    Ok(out)
 }
 
 /// Runs the trampoline over `args` (everything after the executable's own name): returns once
@@ -86,7 +101,7 @@ pub(crate) fn args(
 #[must_use]
 pub fn run(args: &[OsString]) -> i32 {
     match parse(args) {
-        Some((cwd, sandbox, program, rest)) => start(cwd, sandbox, program, rest),
+        Some((cwd, sandbox, program, rest)) => start(cwd, &sandbox, program, rest),
         None => refuse("the arguments are not a trampoline's"),
     }
 }
@@ -125,7 +140,7 @@ fn refuse(why: &str) -> i32 {
 }
 
 #[cfg(unix)]
-fn start(cwd: &Path, sandbox: Sandbox, program: &Path, rest: &[OsString]) -> i32 {
+fn start(cwd: &Path, sandbox: &Sandbox, program: &Path, rest: &[OsString]) -> i32 {
     use std::os::unix::ffi::OsStrExt;
 
     if rustix::process::setsid().is_err() {
@@ -150,9 +165,15 @@ fn start(cwd: &Path, sandbox: Sandbox, program: &Path, rest: &[OsString]) -> i32
         Ok(now) if now.as_bytes() == cwd.as_os_str().as_bytes() => {}
         _ => return refuse("the working directory changed after it was checked"),
     }
-    match sandbox {
-        // 105/12: apply the sandbox mode here.
-        Sandbox::Off => {}
+    if let Sandbox::Keys(reach) = sandbox
+        && let Err(why) = bma_sandbox::enter(reach)
+    {
+        eprintln!(
+            "buffmyagent: the run was not started: its rules cannot hold here, {} ({})",
+            why.cause(),
+            why.code()
+        );
+        return NOT_HELD;
     }
     let mut command = std::process::Command::new(program);
     command.args(rest);
@@ -179,7 +200,7 @@ fn start(cwd: &Path, sandbox: Sandbox, program: &Path, rest: &[OsString]) -> i32
 }
 
 #[cfg(not(unix))]
-fn start(_cwd: &Path, _sandbox: Sandbox, _program: &Path, _rest: &[OsString]) -> i32 {
+fn start(_cwd: &Path, _sandbox: &Sandbox, _program: &Path, _rest: &[OsString]) -> i32 {
     eprintln!("buffmyagent: runs are not supported on this system yet (X_HELPER_UNSUPPORTED)");
     REFUSED
 }
@@ -223,10 +244,11 @@ mod tests {
     fn args_round_trip() {
         let built = args(
             Path::new(W),
-            Sandbox::Off,
+            &Sandbox::Off,
             Path::new(SH),
             &os(&["-c", "true"]),
-        );
+        )
+        .unwrap();
         let (cwd, sandbox, program, rest) = parse(&built).unwrap();
         assert_eq!(
             (cwd, sandbox, program),

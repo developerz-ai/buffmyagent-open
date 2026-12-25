@@ -968,6 +968,7 @@ const ENV_READERS: &[&str] = &[
     "crates/bma-control/src/bin/bma-control-trampoline.rs",
     "crates/bma-mcphost/src/bin/bma-mcphost-trampoline.rs",
     "crates/bma-proc/src/bin/bma-proc-trampoline.rs",
+    "crates/bma-sandbox/src/bin/bma-sandbox-try.rs",
 ];
 /// True when `code` (test items removed) names `std::env` but its constants: a path, a `use`
 /// (an alias included) or a `std::{..., env, ...}` group.
