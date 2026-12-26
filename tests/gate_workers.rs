@@ -1,10 +1,10 @@
 //! The gate sizes cargo and nextest workers from a memory cap, not from CPU count alone. Sourcing
 //! `bin/lib.sh` makes the plan reproducible without running cargo: with `BMA_GATE_CPUS` fixed,
-//! only the cap changes. The last test reads `bin/check` so the plan cannot be dropped or moved
-//! behind a stage.
+//! only the cap changes. Stand-in tools exercise the real gate without compiling the workspace.
 #![cfg(unix)]
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -12,13 +12,15 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Bash, with the gate's own library sourced. No other part of the gate runs: `set -euo pipefail`
-/// is not needed for a plan that only reads numbers and prints them.
+/// Bash, with inherited plans removed so only this invocation can export the worker counts.
 fn bash(script: &str, memory_mib: Option<u32>, cpus: u32) -> Output {
     let mut command = Command::new("bash");
     command
         .current_dir(root())
-        .args(["-c", script])
+        .args(["-euo", "pipefail", "-c", script])
+        .env_remove("CARGO_BUILD_JOBS")
+        .env_remove("NEXTEST_TEST_THREADS")
+        .env_remove("BMA_GATE_RESOLVED_MIB")
         .env("BMA_GATE_CPUS", cpus.to_string());
     match memory_mib {
         Some(mib) => {
@@ -100,7 +102,7 @@ fn a_cap_with_room_for_many_workers_still_clamps_to_the_cpu_count() {
 
 #[test]
 fn the_printer_exports_the_counts_the_calls_use() {
-    let script = "source bin/lib.sh; gate_plan_report; printf '%s %s\\n' \"$CARGO_BUILD_JOBS\" \"$NEXTEST_TEST_THREADS\"";
+    let script = r#"source bin/lib.sh; gate_plan_report; bash -eu -c 'printf "%s %s\n" "$CARGO_BUILD_JOBS" "$NEXTEST_TEST_THREADS"'"#;
     let out = bash(script, Some(2048), 12);
     assert!(
         out.status.success(),
@@ -133,6 +135,53 @@ fn the_budget_line_names_the_budget_that_was_chosen() {
 
 #[test]
 fn the_plan_is_printed_before_the_gate_starts_its_stages() {
+    let fixture = Fixture::new("gate");
+    for file in ["check", "lib.sh", "test"] {
+        fs::copy(
+            root().join("bin").join(file),
+            fixture.0.join("bin").join(file),
+        )
+        .unwrap();
+    }
+    // use_pinned_tools prepends HOME/.cargo/bin, so place tools there, not just on PATH.
+    for tool in ["cargo", "cargo-deny", "cargo-nextest", "bun"] {
+        fixture.executable(
+            &format!(".cargo/bin/{tool}"),
+            r#"case "$*" in
+  'clippy --workspace '*) printf 'child workers: %s %s\n' "$CARGO_BUILD_JOBS" "$NEXTEST_TEST_THREADS"; exit 23 ;;
+  'nextest run '*) printf 'test workers: %s %s\n' "$CARGO_BUILD_JOBS" "$NEXTEST_TEST_THREADS" ;;
+esac"#,
+        );
+    }
+    let run = |file| {
+        Command::new("bash")
+            .arg(fixture.0.join("bin").join(file))
+            .env("HOME", &fixture.0)
+            .env("GITHUB_ACTIONS", "true")
+            .env("BMA_GATE_MEMORY_MIB", "2560")
+            .env("BMA_GATE_CPUS", "16")
+            .env_remove("CARGO_BUILD_JOBS")
+            .env_remove("NEXTEST_TEST_THREADS")
+            .output()
+            .unwrap()
+    };
+    let out = run("check");
+    assert_eq!(out.status.code(), Some(23), "{out:?}");
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        said.starts_with(
+            "gate memory budget: 2560 MiB\ngate build jobs: 2\ngate test threads: 2\n→ format\n"
+        ),
+        "{said}"
+    );
+    assert!(said.contains("child workers: 2 2\n"), "{said}");
+    let out = run("test");
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "test workers: 2 2\n"
+    );
+
     let check = fs::read_to_string(root().join("bin/check")).unwrap();
     let first_stage = check
         .find("echo '→ ")
@@ -207,4 +256,108 @@ fn the_planner_has_no_early_reader_pipes() {
             "an early reader in the planner: {line}"
         );
     }
+}
+
+/// An isolated proc/mount tree, also used to hold stand-in executables.
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("bma gate {name} {}", std::process::id()));
+        fs::create_dir_all(dir.join("bin")).unwrap();
+        Self(dir)
+    }
+
+    fn write(&self, path: &str, content: &str) {
+        let path = self.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    fn executable(&self, path: &str, content: &str) {
+        self.write(
+            path,
+            &format!("#!/usr/bin/env bash\nset -euo pipefail\n{content}\n"),
+        );
+        fs::set_permissions(self.0.join(path), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn plan(&self, memory: &str, cpus: &str) -> (u32, u32, u32) {
+        let out = Command::new("bash")
+            .current_dir(root())
+            .args([
+                "-euo",
+                "pipefail",
+                "-c",
+                "source bin/lib.sh; gate_plan_report \"$FIXTURE\"",
+            ])
+            .env("FIXTURE", &self.0)
+            .env("BMA_GATE_MEMORY_MIB", memory)
+            .env("BMA_GATE_CPUS", cpus)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        numbers(&String::from_utf8(out.stdout).unwrap())
+    }
+
+    fn mount(&self, kind: &str, mount_root: &str) {
+        let mount = self
+            .0
+            .join("mount")
+            .display()
+            .to_string()
+            .replace(' ', "\\040");
+        self.write(
+            "mountinfo",
+            &format!("31 20 0:28 {mount_root} {mount} rw,nosuid - {kind} cgroup rw,memory\n"),
+        );
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn nested_v2_caps_and_decimal_overrides_resolve_exactly() {
+    let fixture = Fixture::new("v2");
+    fixture.write("cgroup", "0::/tenant/gate\n");
+    fixture.mount("cgroup2", "/");
+    fixture.write("mount/memory.max", "max\n");
+    fixture.write("mount/tenant/memory.max", "max\n");
+    fixture.write("mount/tenant/gate/memory.max", "2684354560\n");
+    assert_eq!(fixture.plan("", "16"), (2560, 2, 2));
+    fixture.write("mount/tenant/gate/memory.max", "max\n");
+    fixture.write("mount/tenant/memory.max", "2684354560\n");
+    assert_eq!(fixture.plan("0", "16"), (2560, 2, 2));
+    fixture.write("mount/tenant/gate/memory.max", "4294967296\n");
+    for invalid in ["bad", "-1", "000", "99999999999999999999999999"] {
+        assert_eq!(fixture.plan(invalid, "16"), (2560, 2, 2), "{invalid}");
+    }
+    assert_eq!(fixture.plan("02568", "016"), (2568, 2, 2));
+    // A bind-mounted subtree has a non-root mountinfo root.
+    fixture.mount("cgroup2", "/tenant");
+    fixture.write("mount/memory.max", "2684354560\n");
+    fixture.write("mount/gate/memory.max", "max\n");
+    assert_eq!(fixture.plan("", "16"), (2560, 2, 2));
+    fixture.write("mount/memory.max", "max\n");
+    assert_eq!(fixture.plan("", "16"), (10240, 16, 16));
+}
+
+#[test]
+fn nested_v1_caps_resolve_combined_controllers_and_mount_roots() {
+    let fixture = Fixture::new("v1");
+    fixture.write(
+        "cgroup",
+        "4:cpu,cpuacct:/other\n5:cpu,memory:/tenant/gate\n",
+    );
+    fixture.mount("cgroup", "/tenant");
+    fixture.write("mount/memory.limit_in_bytes", "2684354560\n");
+    fixture.write("mount/gate/memory.limit_in_bytes", "9223372036854771712\n");
+    assert_eq!(fixture.plan("", "16"), (2560, 2, 2));
+    fixture.write("mount/memory.limit_in_bytes", "9223372036854775807\n");
+    fixture.write("mount/gate/memory.limit_in_bytes", "2147483648\n");
+    assert_eq!(fixture.plan("", "16"), (2048, 1, 1));
 }

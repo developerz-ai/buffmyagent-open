@@ -44,52 +44,100 @@ GATE_MEMORY_FALLBACK_MIB=10240
 GATE_MEMORY_RESERVE_MIB=1536
 GATE_WORKER_MIB=512
 
-# Bytes to whole MiB, rounded down. An absent or non-numeric cap is no cap.
-gate_mib_of_bytes() {
-  local bytes="$1"
-  case "$bytes" in
-    '' | *[!0-9]*) printf '%s\n' 0 ;;
-    *) printf '%s\n' "$((bytes / 1048576))" ;;
-  esac
+# Decimal input only, bounded before Bash arithmetic to avoid octal and integer overflow.
+gate_decimal() {
+  local value="$1"
+  case "$value" in '' | *[!0-9]*) printf '%s\n' 0; return ;; esac
+  while [ "${value#0}" != "$value" ]; do value="${value#0}"; done
+  if [ -z "$value" ] || [ "${#value}" -gt 18 ]; then
+    printf '%s\n' 0
+  else
+    printf '%s\n' "$value"
+  fi
 }
 
-# The effective memory cap of this Linux process. cgroup v2 names it in memory.max; cgroup v1
-# keeps it in memory.limit_in_bytes at the mount named by /proc/self/cgroup. 'max', an unlimited
-# v1 cap and any other system mean no finite cap here.
+# Bytes to whole MiB, rounded down, but a positive sub-MiB cap must not become unlimited.
+gate_mib_of_bytes() {
+  local bytes mib
+  bytes="$(gate_decimal "$1")"
+  mib=$((bytes / 1048576))
+  if [ "$bytes" -gt 0 ] && [ "$mib" -eq 0 ]; then mib=1; fi
+  printf '%s\n' "$mib"
+}
+
+# Resolve membership against mountinfo, including bind-mounted subtree roots and escaped paths.
+# Inspect every visible ancestor: an unlimited leaf or mount root does not waive a parent limit.
+# The optional proc directory is a fixture seam, not an environment override of kernel detection.
 gate_cap_mib() {
-  local limit path
-  if [ -r /sys/fs/cgroup/memory.max ]; then
-    limit="$(< /sys/fs/cgroup/memory.max)"
-    [ "$limit" = max ] && { printf '%s\n' 0; return; }
-    gate_mib_of_bytes "$limit"
-    return
+  local proc="${1:-/proc/self}" id controllers member line i kind mount_root mount path file cap
+  local v1= v2= minimum=0
+  local fields=()
+  if [ ! -r "$proc/cgroup" ] || [ ! -r "$proc/mountinfo" ]; then
+    printf '%s\n' 0; return
   fi
-  if [ -r /proc/self/cgroup ]; then
-    while IFS= read -r path; do
-      case "$path" in
-        *:memory:*) path="/sys/fs/cgroup/memory${path##*:memory:}" ;;
-        *:memory) path="/sys/fs/cgroup/memory" ;;
-        *) continue ;;
+  while IFS=: read -r id controllers member; do
+    if [ "$id" = 0 ] && [ -z "$controllers" ]; then v2="$member"; fi
+    case ",$controllers," in *,memory,*) v1="$member" ;; esac
+  done < "$proc/cgroup"
+  while IFS= read -r line; do
+    read -r -a fields <<< "$line"
+    for ((i=6; i < ${#fields[@]}; i++)); do
+      [ "${fields[i]}" = - ] || continue
+      kind="${fields[i+1]:-}"
+      case "$kind" in
+        cgroup2) member="$v2"; file=memory.max ;;
+        cgroup)
+          case ",${fields[i+3]:-}," in *,memory,*) ;; *) break ;; esac
+          member="$v1"; file=memory.limit_in_bytes ;;
+        *) break ;;
       esac
-      if [ -r "$path/memory.limit_in_bytes" ]; then
-        limit="$(< "$path/memory.limit_in_bytes")"
-        case "$limit" in
-          '' | *[!0-9]*) printf '%s\n' 0 ;;
-          9223372036854771712 | 9223372036854775807) printf '%s\n' 0 ;;
-          *) gate_mib_of_bytes "$limit" ;;
-        esac
-        return
+      [ -n "$member" ] || break
+      mount_root="$(gate_mount_path "${fields[3]}")"
+      mount="$(gate_mount_path "${fields[4]}")"
+      mount="${mount%/}"
+      if [ "$mount_root" = / ]; then
+        path="$mount$member"
+      elif [ "$member" = "$mount_root" ]; then
+        path="$mount"
+      elif [[ "$member" == "$mount_root/"* ]]; then
+        path="$mount${member#"$mount_root"}"
+      else
+        break
       fi
-    done < /proc/self/cgroup
-  fi
-  printf '%s\n' 0
+      path="${path%/}"
+      while :; do
+        if [ -r "$path/$file" ]; then
+          cap="$(gate_mib_of_bytes "$(< "$path/$file")")"
+          if [ "$cap" -gt 0 ] && { [ "$minimum" -eq 0 ] || [ "$cap" -lt "$minimum" ]; }; then
+            minimum="$cap"
+          fi
+        fi
+        [ "$path" != "$mount" ] || break
+        path="${path%/*}"
+      done
+      break
+    done
+  done < "$proc/mountinfo"
+  printf '%s\n' "$minimum"
+}
+
+# mountinfo uses exactly three octal digits, while Bash printf %b can consume a fourth.
+# Decode the kernel's four escapes explicitly, with backslash last to avoid double decoding.
+gate_mount_path() {
+  local path="$1"
+  path="${path//\\040/ }"
+  path="${path//\\011/$'\t'}"
+  path="${path//\\012/$'\n'}"
+  path="${path//\\134/\\}"
+  printf '%s\n' "$path"
 }
 
 # Number of usable CPUs, from the affinity the scheduler gives this process where available.
 gate_cpus() {
   local cpus
-  if [ -n "${BMA_GATE_CPUS:-}" ]; then
-    printf '%s\n' "${BMA_GATE_CPUS}"
+  cpus="$(gate_decimal "${BMA_GATE_CPUS:-}")"
+  if [ "$cpus" -gt 0 ]; then
+    printf '%s\n' "$cpus"
     return
   fi
   if command -v nproc >/dev/null 2>&1; then
@@ -107,8 +155,8 @@ gate_cpus() {
 # measured cap and the real CPU count; a test pins the deterministic override path.
 gate_plan() {
   local budget cpus usable build_jobs test_threads
-  budget="${BMA_GATE_MEMORY_MIB:-0}"
-  [ "$budget" != 0 ] || budget="$(gate_cap_mib)"
+  budget="$(gate_decimal "${BMA_GATE_MEMORY_MIB:-}")"
+  [ "$budget" != 0 ] || budget="$(gate_cap_mib "${1:-/proc/self}")"
   case "$budget" in '' | *[!0-9]* | 0) budget="$GATE_MEMORY_FALLBACK_MIB" ;; esac
   cpus="$(gate_cpus)"
   case "$cpus" in '' | *[!0-9]* | 0) cpus=1 ;; esac
@@ -131,7 +179,7 @@ gate_plan() {
 
 # The gate prints its plan before its first stage, so a memory-related failure has the numbers.
 gate_plan_report() {
-  gate_plan
+  gate_plan "${1:-/proc/self}"
   printf 'gate memory budget: %s MiB\n' "$BMA_GATE_RESOLVED_MIB"
   printf 'gate build jobs: %s\n' "$CARGO_BUILD_JOBS"
   printf 'gate test threads: %s\n' "$NEXTEST_TEST_THREADS"

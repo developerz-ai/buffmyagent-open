@@ -14,15 +14,19 @@ before its first `→ format` line, and `bin/test` calls `gate_plan` when run on
 The cap is read in this order:
 
 1. `BMA_GATE_MEMORY_MIB`, when set to a positive integer, wins. It is the override to use for a
-   reproducible plan.
-2. Linux cgroup v2, at `/sys/fs/cgroup/memory.max` (`max` means no finite cap).
-3. Linux cgroup v1, at the `memory.limit_in_bytes` file of the memory controller named in
-   `/proc/self/cgroup`. The sentinel values for an unlimited cap are treated as no cap.
-4. Every other system uses the documented finite fallback of `GATE_MEMORY_FALLBACK_MIB=10240`
+   reproducible plan. An unset, invalid or zero override continues to detection. Numeric inputs
+   use decimal, including values with leading zeros.
+2. Linux resolves the process's group from `/proc/self/cgroup` against `/proc/self/mountinfo`,
+   including the mount's root and mount point. It reads cgroup v2 `memory.max`, or cgroup v1
+   `memory.limit_in_bytes` on the memory controller, at that group and each visible ancestor
+   through the mount root. The smallest finite limit wins; v2 `max` and v1 unlimited sentinels
+   contribute no finite limit. Limits above a cgroup namespace's visible mount root cannot be
+   observed from inside it.
+3. Without a usable finite cap, every system uses `GATE_MEMORY_FALLBACK_MIB=10240`
    (10 GiB). It is finite on purpose: an unbounded plan is what exhausted the box.
 
-A non-numeric or zero cap also falls back to 10240 MiB. The cap minus a 1536 MiB reserve for the
-compiler and the programs the tests start is divided by 512 MiB per worker. That many workers is
+The cap minus a 1536 MiB reserve for the compiler and the programs the tests start is divided by
+512 MiB per worker. That many workers is
 capped again by the CPU count (`BMA_GATE_CPUS` overrides `nproc` and `sysctl`, so the plan can be
 compared with CPUs held fixed), with at least one worker. The counts go to `CARGO_BUILD_JOBS` and
 `NEXTEST_TEST_THREADS`. Nextest's `--build-jobs` has no environment variable, so cargo's
@@ -46,19 +50,53 @@ Measure the whole gate, not a single crate: `bin/check` includes format, clippy,
 `cargo deny --workspace check`, `bun install`, `bin/test` and `bin/vectors --check`. The plan is
 printed first, so the log says which budget and worker counts the run chose.
 
-A run-tree total alone does not say which processes overlapped at the peak. Capture the peak, the
-elapsed time and a one-second process sample in the same run. On Linux the peak is cgroup v2
-`memory.peak` at `/sys/fs/cgroup/memory.peak`, or cgroup v1 `memory.max_usage_in_bytes` at the
-controller path from `/proc/self/cgroup`. The sample with the largest sum of resident bytes names
-the processes at the peak; the last `→ stage` line in the log before its timestamp names the stage.
+A run-tree total alone does not say which processes overlapped at the peak. On Linux cgroup v2,
+create a fresh group for each run and read that exact group's `memory.peak`. The group must contain
+only the gate runner and its descendants. A shared mount-root peak is not a per-run measurement.
 
-```sh
-run_gate() {
+Prerequisites: bash, GNU `ps`, `/usr/bin/time`, and a writable cgroup v2 delegation with the memory
+controller enabled in the parent's `cgroup.subtree_control`. Set `BMA_GATE_CGROUP_PARENT` to that
+delegated parent. Have the service manager or administrator provision it, with no processes in
+the parent itself (the cgroup v2 no-internal-process rule). The calling shell stays in an existing
+sibling group within that delegation. The user needs permission to create and remove child groups,
+write their `cgroup.procs` and `cgroup.kill`, and migrate the runner across the common ancestor.
+The kernel must expose `memory.peak` and `cgroup.kill` in new groups. Do not use an unrelated
+system group or modify its controller settings to make this recipe work.
+
+Run from the repository root. The subshell wrapper keeps traps and exits local to each run; only
+the child bash moves itself before starting the gate. Descendants inherit its group. Cleanup kills
+only remaining processes in this fresh group, never moves the calling shell, and preserves the
+gate exit status. A group that cannot yet be removed is left in place with a warning.
+
+```bash
+run_gate() (
+  set -euo pipefail
+  : "${BMA_GATE_CGROUP_PARENT:?set a delegated cgroup v2 parent}"
   name=$1
   log="$name.log"
   samples="$name.ps"
-  peak=/sys/fs/cgroup/memory.peak
-  [ -r "$peak" ] && printf '0\n' > "$peak"   # cgroup v2 reset; absent elsewhere
+  group="$BMA_GATE_CGROUP_PARENT/bma-gate-$BASHPID-$RANDOM"
+  mkdir -- "$group" || exit 125
+  sampler=
+  cleanup() {
+    saved=$?
+    trap - EXIT
+    if [ -n "$sampler" ]; then
+      kill "$sampler" 2>/dev/null || true
+      wait "$sampler" 2>/dev/null || true
+    fi
+    # Never remove files recursively on cgroupfs or migrate survivors elsewhere.
+    if ! printf '1\n' > "$group/cgroup.kill"; then
+      printf 'warning: could not stop remaining processes in %s\n' "$group" >&2
+    fi
+    rmdir -- "$group" || printf 'warning: retained cgroup %s\n' "$group" >&2
+    exit "$saved"
+  }
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  [ -r "$group/memory.peak" ] && [ -w "$group/cgroup.procs" ] &&
+    [ -w "$group/cgroup.kill" ] || exit 125
   ( while :; do
       printf '%s ' "$(date +%s)"
       # Read the whole listing before taking a prefix: a reader that exits early kills ps.
@@ -69,39 +107,44 @@ run_gate() {
     done > "$samples" ) &
   sampler=$!
   start=$(date +%s)
-  /usr/bin/time -v bin/check > "$log" 2>&1
-  status=$?
+  status=0
+  bash -c '
+    printf "%s\n" "$$" > "$1/cgroup.procs" || exit 125
+    exec /usr/bin/time -v bin/check
+  ' gate-runner "$group" > "$log" 2>&1 || status=$?
   elapsed=$(( $(date +%s) - start ))
   kill "$sampler" 2>/dev/null || true
   wait "$sampler" 2>/dev/null || true
+  sampler=
   peak_mib=unrecorded
-  if [ -r "$peak" ]; then
-    peak_mib=$(( $(tr -d '\n' < "$peak") / 1048576 ))
+  if IFS= read -r peak_bytes < "$group/memory.peak"; then
+    peak_mib=$(( peak_bytes / 1048576 ))
   fi
   printf '%s: peak %s MiB, elapsed %s s, exit %s\n' "$name" "$peak_mib" "$elapsed" "$status"
-}
-run_gate gate-before
+  exit "$status"
+)
+run_gate gate-before || printf 'gate-before failed: %s\n' "$?" >&2
 # apply the worker plan, then:
-run_gate gate-after
+run_gate gate-after || printf 'gate-after failed: %s\n' "$?" >&2
 ```
 
-Read `Maximum resident set size (KiB)` and `Elapsed (wall clock) time` in each log as well: those
-describe `bin/check` itself, while the cgroup peak includes its children. Repeat each side three
+The one-second `.ps` samples are host-wide diagnostic snapshots, not the processes at the exact
+cgroup peak. They can miss short-lived workers and include unrelated processes. Use them with
+the gate log to investigate likely overlap, not to equate summed RSS with cgroup memory (which
+also accounts for memory such as page cache). `/usr/bin/time`'s maximum RSS is not an aggregate
+concurrent tree peak; use the fresh group's peak for that comparison. Repeat each side three
 times on a warm target directory and compare the medians, since a cold compile dominates the
 numbers.
 
 ## Record
 
-| Run | Peak (MiB) | Elapsed (s) | Stage and processes at the peak |
+| Run | Peak (MiB) | Elapsed (s) | Approximate stage and process overlap |
 |---|---|---|---|
-| Historical, 31 runs before PR #120 | 12696 | not recorded | not recorded: only the run-tree total was captured |
 | gate-before, current main, local | from `run_gate gate-before` | from its log | from its `.ps` sample |
 | gate-after, with the plan, local | from `run_gate gate-after` | from its log | from its `.ps` sample |
 
-The historical 12696 MiB figure predates PR #120, which removed debug info from the Windows test
-builds, so it is a caveat and not a comparable baseline: the earlier attempt's gate run died of
-ENOSPC, a disk failure, not a memory measurement. The ceiling is 16384 MiB and the target is
-10240 MiB; the historical figure is 4688 MiB below the ceiling and 2456 MiB above the target.
-Fill both local rows from the corresponding `run_gate` output and from the largest-RSS sample in
-its `.ps` file. The after peak must be below 16384 MiB; the remaining gap to the target is
+The ceiling is 16384 MiB and the target is 10240 MiB. Fill both local rows from the corresponding
+`run_gate` output. Label process and stage attribution from `.ps` snapshots as approximate, or
+unrecorded when no evidence supports it. The after peak must be below 16384 MiB; the remaining
+gap to the target is
 `peak_mib - 10240` MiB. A green gate with an empty row is not evidence that the cap holds.
