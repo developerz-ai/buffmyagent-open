@@ -95,3 +95,40 @@ async fn a_least_privilege_read_role_gets_no_warning() {
     assert!(report.get("role_command").is_none());
     pg.exec(&format!("DROP ROLE {role}")).await;
 }
+
+/// A narrower role does not make the server tell more, so the command is not offered for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_warning_about_the_server_offers_no_other_role() {
+    let Some(mut pg) = admin::pg().await else {
+        return;
+    };
+    let role = sql::unique("bma_uncounted");
+    pg.exec(&format!(
+        "CREATE ROLE {role} LOGIN PASSWORD '{}'; ALTER ROLE {role} SET track_counts = off",
+        sql::PASSWORD
+    ))
+    .await;
+    let login = Login {
+        host: "127.0.0.1",
+        port: pg.port,
+        database: &pg.database,
+        user: &role,
+    };
+    let host = host();
+    mark(&host);
+    let call = sql::request(
+        "postgres",
+        "write",
+        &login,
+        "SELECT 1",
+        json!([]),
+        json!({}),
+    );
+    let report = db_probe(&scope(&host), &as_probe(call, "postgres"), Cancel::never())
+        .await
+        .unwrap();
+    assert_eq!(report["removals_unseen"], true, "{report:?}");
+    assert_eq!(report["warnings"], json!([bma_exec::sql::UNSEEN_WARNING]));
+    assert!(report.get("role_command").is_none(), "{report:?}");
+    pg.exec(&format!("DROP ROLE {role}")).await;
+}
