@@ -86,8 +86,8 @@ A stdio server is a program somebody else wrote, and the helper starts it with t
 | Place | The server |
 |---|---|
 | The helper's settings, state and keys, and the workspaces of other jobs | nothing |
-| Every hidden place of the home, what a hidden link there leads to, named keys and sign-ins wherever they lie | nothing |
-| The folders with programs among the hidden ones (`~/.cargo/bin`, `~/.nvm/versions`, the browsers Playwright and Puppeteer download) | reads, but no token found inside, and no browser profile beside them |
+| Every hidden place of the home, what a hidden link there leads to, the named keys and sign-ins in it, also where a link among them leads | nothing |
+| The folders with programs among the hidden ones (`~/.cargo/bin`, `~/.nvm/versions`, the browsers Playwright and Puppeteer download) | reads, but no token found inside (by its name, five folders deep, not among packages), and no browser profile beside them |
 | The person's terminals, their local mail, `/tmp` and `/var/tmp` | nothing: it has a folder of its own for temporary files |
 | Unix sockets, behind which another program would read a key for it | does not connect |
 | The drives of Windows, where this Linux runs under it (WSL) | nothing: the person has another home there |

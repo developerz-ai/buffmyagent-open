@@ -14,7 +14,7 @@ use crate::Env;
 use crate::cmd::stdio_stands::stands;
 
 /// The kinds of places no server reaches.
-const CLOSED: &str = "closed to every server here: hidden places of your home (but the folders \
+const CLOSED: &str = "closed to every server here, but for the exceptions below: hidden places of your home (but the folders \
     with programs), saved keys and sign-ins, your terminals, temporary files of other programs, \
     the helper's own files, and sockets";
 
