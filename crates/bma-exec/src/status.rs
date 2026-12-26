@@ -62,6 +62,7 @@ impl Status {
             | SqlUnparseable
             | SqlMultiStatement
             | SqlReadOnly
+            | SqlRemoves
             | SqlDialect
             | SqlLoginRefused
             | BrokerRequestInvalid
