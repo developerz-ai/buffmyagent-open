@@ -22,15 +22,25 @@ fn what_may_go_with_a_statement_is_in_its_hash() {
         how: how.to_owned(),
     };
     let tables = [table("orders", "dropped"), table("items", "deleted")];
+    let removes = |tables: &[RemovedTable], unseen| {
+        Some(SqlRemoves {
+            tables: tables.iter().cloned().collect(),
+            unseen,
+        })
+    };
     for (removes, body) in [
         (None, r#"{"params":[],"sql":"select 1"}"#),
         (
-            Some(SqlRemoves::Tables(tables.into())),
+            removes(&tables, false),
             r#"{"params":[],"removes":{"tables":[{"how":"deleted","schema":"public","table":"items"},{"how":"dropped","schema":"public","table":"orders"}]},"sql":"select 1"}"#,
         ),
         (
-            Some(SqlRemoves::Unseen),
+            removes(&[], true),
             r#"{"params":[],"removes":{"unseen":"all"},"sql":"select 1"}"#,
+        ),
+        (
+            removes(&tables[1..], true),
+            r#"{"params":[],"removes":{"tables":[{"how":"deleted","schema":"public","table":"items"}],"unseen":"all"},"sql":"select 1"}"#,
         ),
     ] {
         assert_eq!(

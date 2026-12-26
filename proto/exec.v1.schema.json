@@ -1825,7 +1825,7 @@
     },
     "Removes": {
       "additionalProperties": false,
-      "description": "What may go: the tables the first run named, one to [`MAX_REMOVED`] of them, or, where it could\nname none, [`Removes::unseen`].",
+      "description": "What may go: the tables the first run named, at most [`MAX_REMOVED`] of them, and\n[`Removes::unseen`] where it said so. One of the two at least.",
       "properties": {
         "tables": {
           "description": "The tables, each with how it may go. How many rows of it is not held.",

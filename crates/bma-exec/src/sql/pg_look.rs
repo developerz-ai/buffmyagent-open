@@ -4,60 +4,22 @@
 //! they name every table something can have gone from, however many the database has, and nothing
 //! of what another session does. For each, the server's own counter says how many rows this
 //! session deleted. It may hold what ran before in the same session, so it is read before the
-//! statement too. A table that is locked whole may have been dropped, given a new file or lost a
-//! column: what it was is asked in a second session ([`super::pg_before`]).
+//! statement too. What a table was, and its name, a second session says ([`super::pg_before`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use bma_broker::Refusal;
 use sqlx::postgres::types::Oid;
 use sqlx::postgres::{PgConnection, PgRow};
 use sqlx::{AssertSqlSafe, Row};
 
-use super::pg_before::{Touched, replaced};
+use super::pg_before::{Place, dial, were};
+use super::pg_questions::{FAMILY, SO_FAR, TOUCHED};
+use super::pg_touched::Touched;
 use super::removed::Look;
 use super::target::Session;
 use super::{errors, pg_settle};
-use crate::message::Gone;
 use crate::result::{Removed, RemovedTable};
-
-/// Whether this server counts deletions and keeps a session's locks, for all of a table's rows, and
-/// what it counted so far. Every name is the server's own: the search path is still the database's.
-/// With Citus a table's rows are on other servers.
-const SO_FAR: &str = "SELECT s.seen, t.id, t.deleted FROM \
-    (SELECT pg_catalog.current_setting('track_counts') OPERATOR(pg_catalog.=) 'on' \
-      AND EXISTS (SELECT 1 FROM pg_catalog.pg_locks l \
-        WHERE l.pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid() \
-          AND l.relation OPERATOR(pg_catalog.=) 1259::pg_catalog.oid) \
-      AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_extension e \
-        WHERE e.extname OPERATOR(pg_catalog.=) 'citus'::pg_catalog.name) AS seen) s \
-    LEFT JOIN (SELECT c.oid AS id, pg_catalog.pg_stat_get_xact_tuples_deleted(c.oid) AS deleted \
-      FROM pg_catalog.pg_class c WHERE c.relkind OPERATOR(pg_catalog.=) 'r' \
-        AND pg_catalog.pg_stat_get_xact_tuples_deleted(c.oid) OPERATOR(pg_catalog.>) 0) t ON true";
-
-/// The table `$1` names as the statement will read it, and every table that inherits from it.
-const FAMILY: &str = "WITH RECURSIVE family(id) AS ( \
-    SELECT pg_catalog.to_regclass($1)::pg_catalog.oid \
-    UNION SELECT i.inhrelid FROM pg_catalog.pg_inherits i \
-      JOIN family f ON i.inhparent OPERATOR(pg_catalog.=) f.id) \
-  SELECT id FROM family WHERE id IS NOT NULL";
-
-/// The tables this transaction touched. Objects under 16384 are the server's own, but for the two
-/// that hold large objects (2613 and 2995). Rows of a foreign table, or of one another engine keeps
-/// (2 is the server's own), are `elsewhere`. The search path is the server's from here to the end,
-/// so nothing of the database stands in for what is asked. A look that fails takes back only itself.
-const TOUCHED: &str = "SAVEPOINT bma_look; SET LOCAL search_path = pg_catalog; \
-  SELECT l.id, l.whole, c.relkind::text AS kind, c.relpersistence::text AS lasts, \
-      n.nspname::text AS schema, c.relname::text AS name, c.relfilenode AS file, \
-      c.relkind = 'f' OR (c.relkind IN ('r', 'm') AND c.relam NOT IN (0, 2)) AS elsewhere, \
-      (SELECT count(*) FROM pg_attribute a WHERE a.attrelid = l.id AND a.attisdropped) AS cut, \
-      coalesce(pg_stat_get_xact_tuples_deleted(l.id), 0) AS deleted \
-    FROM (SELECT relation AS id, bool_or(mode = 'AccessExclusiveLock') AS whole FROM pg_locks \
-        WHERE pid = pg_backend_pid() AND locktype = 'relation' AND relation >= 16384 \
-        GROUP BY relation \
-        UNION ALL VALUES (2613::oid, false), (2995::oid, false)) l \
-      LEFT JOIN pg_class c ON c.oid = l.id \
-      LEFT JOIN pg_namespace n ON n.oid = c.relnamespace";
 
 /// Servers that speak Postgres and are not known to keep its locks and counters.
 const UNSEEN: [&str; 5] = ["cockroach", "yugabyte", "-yb-", "greenplum", "redshift"];
@@ -68,15 +30,35 @@ pub(super) fn cannot_see(version: &str) -> bool {
     UNSEEN.iter().any(|name| version.contains(name))
 }
 
+/// Whether the server says that it can be looked at.
+pub(super) async fn sees(connection: &mut PgConnection) -> bool {
+    let rows = sqlx::raw_sql(SO_FAR).fetch_all(connection).await;
+    rows.is_ok_and(|rows| so_far(&rows).is_some())
+}
+
+/// The rows a session had written and deleted in one table.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Counts {
+    pub written: i64,
+    pub deleted: i64,
+}
+
 /// What is known before the statement runs.
 #[derive(Default)]
 pub(super) struct Before {
-    /// The rows the session had deleted by then, by table.
-    deleted: HashMap<Oid, i64>,
-    /// The tables the text itself deletes from.
-    deletes_from: HashSet<Oid>,
-    /// The tables the text itself may have written anew.
-    pub(super) alters: HashSet<Oid>,
+    counts: HashMap<Oid, Counts>,
+    /// The tables the text itself takes rows from, and their size.
+    own: HashMap<Oid, i64>,
+    /// The tables the text itself may have written anew, and their size.
+    pub(super) alters: HashMap<Oid, i64>,
+    /// The second session, opened before the statement that will need it takes its locks.
+    dialed: Option<PgConnection>,
+}
+
+impl Before {
+    pub(super) fn so_far(&self, id: Oid) -> Counts {
+        self.counts.get(&id).copied().unwrap_or_default()
+    }
 }
 
 /// Runs `begin`, and reads what is known before the statement runs; `None` when nobody will be able
@@ -88,19 +70,26 @@ pub(super) struct Before {
 pub(super) async fn begin(
     connection: &mut PgConnection,
     begin: &str,
+    session: &Session<'_>,
     look: Option<Look<'_>>,
 ) -> Result<Option<Before>, sqlx::Error> {
     if let Some(look) = look {
         let both = sqlx::raw_sql(AssertSqlSafe(format!("{begin}; {SO_FAR}")));
         if let Ok(rows) = both.fetch_all(&mut *connection).await {
-            return match so_far(&rows) {
-                Some(deleted) => Ok(Some(Before {
-                    deleted,
-                    deletes_from: families(connection, &look.says.deletes_from).await?,
-                    alters: families(connection, &look.says.alters).await?,
-                })),
-                None => Ok(None),
+            let Some(counts) = so_far(&rows) else {
+                return Ok(None);
             };
+            let own = look.says.own.as_ref().map(|own| &own.table);
+            let alters = look.says.alters.as_ref();
+            return Ok(Some(Before {
+                counts,
+                own: family(connection, own).await?,
+                alters: family(connection, alters).await?,
+                dialed: match alters {
+                    Some(_) => dial(session).await,
+                    None => None,
+                },
+            }));
         }
         // It may have been the question: without it the statement can still run.
         sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await?;
@@ -111,35 +100,38 @@ pub(super) async fn begin(
     Ok(None)
 }
 
-fn so_far(rows: &[PgRow]) -> Option<HashMap<Oid, i64>> {
+fn so_far(rows: &[PgRow]) -> Option<HashMap<Oid, Counts>> {
     if !rows.first()?.try_get::<bool, _>("seen").ok()? {
         return None;
     }
-    let mut deleted = HashMap::new();
+    let mut counts = HashMap::new();
     for row in rows {
         if let Some(id) = row.try_get::<Option<Oid>, _>("id").ok()? {
-            deleted.insert(id, row.try_get("deleted").ok()?);
+            let written = row.try_get("written").ok()?;
+            let deleted = row.try_get("deleted").ok()?;
+            counts.insert(id, Counts { written, deleted });
         }
     }
-    Some(deleted)
+    Some(counts)
 }
 
 /// A name the server cannot read is the statement's own error, and is answered as that.
-async fn families(
+async fn family(
     connection: &mut PgConnection,
-    names: &[String],
-) -> Result<HashSet<Oid>, sqlx::Error> {
-    let mut ids = HashSet::new();
-    for name in names {
-        let family = sqlx::query_scalar::<_, Oid>(FAMILY)
-            .bind(name)
-            .persistent(false);
-        ids.extend(family.fetch_all(&mut *connection).await?);
+    name: Option<&String>,
+) -> Result<HashMap<Oid, i64>, sqlx::Error> {
+    let mut family = HashMap::new();
+    if let Some(name) = name {
+        let asked = sqlx::query(FAMILY).bind(name).persistent(false);
+        for row in asked.fetch_all(&mut *connection).await? {
+            family.insert(row.try_get("id")?, row.try_get("size")?);
+        }
     }
-    Ok(ids)
+    Ok(family)
 }
 
 /// What went beyond what `look` and the text itself allow, or `None`: the transaction may commit.
+/// `reported` is the number of rows the statement said it took.
 ///
 /// # Errors
 ///
@@ -149,62 +141,82 @@ pub(super) async fn beyond(
     connection: &mut PgConnection,
     session: &Session<'_>,
     look: Look<'_>,
-    before: &Before,
+    mut before: Before,
+    reported: u64,
 ) -> Result<Option<Removed>, Refusal> {
     let failed = |error: sqlx::Error| errors::statement(&error);
-    if !pg_settle::settled(connection).await.map_err(failed)? {
-        return Ok(Removed::blind(look.agreed));
-    }
-    let Ok(rows) = sqlx::raw_sql(TOUCHED).fetch_all(&mut *connection).await else {
+    let settled = pg_settle::settled(connection, &before).await;
+    let mut unseen = !settled.map_err(failed)?;
+    let mut tables = Vec::new();
+    if let Ok(rows) = sqlx::raw_sql(TOUCHED).fetch_all(&mut *connection).await {
+        match gone(session, look, &mut before, &rows, reported).await {
+            Some((went, all)) => {
+                tables = went;
+                unseen |= !all;
+            }
+            None => unseen = true,
+        }
+    } else {
         sqlx::raw_sql("ROLLBACK TO SAVEPOINT bma_look")
             .execute(&mut *connection)
             .await
             .map_err(failed)?;
-        return Ok(Removed::blind(look.agreed));
-    };
-    Ok(match gone(session, &rows, before).await {
-        Some(tables) => Removed::beyond(tables, look.agreed),
-        None => Removed::blind(look.agreed),
-    })
+        unseen = true;
+    }
+    Ok(Removed::beyond(tables, unseen, look.agreed))
 }
 
-/// What went from the tables of `rows`; `None` when nobody can say.
-async fn gone(session: &Session<'_>, rows: &[PgRow], before: &Before) -> Option<Vec<RemovedTable>> {
-    let mut tables = Vec::new();
-    let mut whole = Vec::new();
+/// What went from the tables of `rows`, and whether that is known to be all; `None` when the answer
+/// cannot be read.
+async fn gone(
+    session: &Session<'_>,
+    look: Look<'_>,
+    before: &mut Before,
+    rows: &[PgRow],
+    reported: u64,
+) -> Option<(Vec<RemovedTable>, bool)> {
+    let mut all: bool = rows.first()?.try_get("seen").ok()?;
+    let place = Place::of(rows.first()?)?;
+    let mut touched = Vec::new();
     for row in rows {
-        let id: Oid = row.try_get("id").ok()?;
-        let kind: Option<String> = row.try_get("kind").ok()?;
-        let kind = kind.as_deref();
-        if row.try_get::<Option<bool>, _>("elsewhere").ok()? == Some(true) {
-            return None;
-        }
-        if row.try_get::<Option<String>, _>("lasts").ok()?.as_deref() == Some("t") {
-            continue;
-        }
-        let deleted: i64 = row.try_get("deleted").ok()?;
-        let deleted = deleted - before.deleted.get(&id).unwrap_or(&0);
-        if deleted > 0 && kind == Some("r") && !before.deletes_from.contains(&id) {
-            tables.push(RemovedTable {
-                schema: row.try_get("schema").ok()?,
-                table: row.try_get("name").ok()?,
-                how: Gone::Deleted,
-                rows: u64::try_from(deleted).ok(),
-            });
-        }
-        if row.try_get("whole").ok()? && matches!(kind, None | Some("r" | "p")) {
-            whole.push(Touched {
-                id,
-                there: kind.is_some(),
-                file: row.try_get("file").ok()?,
-                cut: row.try_get("cut").ok()?,
-            });
+        if let Some(one) = Touched::read(row, before)? {
+            all &= !one.elsewhere;
+            touched.push(one);
         }
     }
-    if !whole.is_empty() {
-        tables.extend(replaced(session, before, &whole).await?);
+    // The text's own rows are expected: as many as the statement reports, of the table and those
+    // that inherit from it.
+    if let Some(own) = &look.says.own {
+        let of = |one: &Touched| if own.merges { one.written } else { one.deleted };
+        let own = |one: &&mut Touched| before.own.contains_key(&one.id);
+        let took: i64 = touched.iter_mut().filter(own).map(|one| of(one)).sum();
+        if u64::try_from(took).is_ok_and(|took| took <= reported) {
+            touched
+                .iter_mut()
+                .filter(own)
+                .for_each(|one| one.deleted = 0);
+        }
     }
-    Some(tables)
+    touched.retain(|one| one.whole || one.deleted > 0);
+    if touched.is_empty() {
+        return Some((Vec::new(), all));
+    }
+    let ids = touched.iter().map(|one| one.id).collect();
+    let mut went = Vec::new();
+    match were(session, before.dialed.take(), &place, ids).await {
+        Some(were) => {
+            for one in &touched {
+                if let Some(was) = were.get(&one.id) {
+                    one.against(was, before.alters.get(&one.id), &mut went);
+                }
+            }
+        }
+        None => {
+            all = false;
+            went.extend(touched.iter().filter_map(Touched::as_it_is));
+        }
+    }
+    Some((went, all))
 }
 
 #[cfg(test)]

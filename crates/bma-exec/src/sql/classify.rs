@@ -229,6 +229,7 @@ impl<'a> Walk<'a> {
             return;
         }
         let _ = statement.visit(self);
+        self.says.top(statement);
     }
 }
 
@@ -275,7 +276,6 @@ impl Visitor for Walk<'_> {
     }
 
     fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<()> {
-        self.says.mention(relation);
         let name = relation.to_string();
         if self.objects.len() < MAX_OBJECTS && !self.objects.contains(&name) {
             self.objects.push(name);

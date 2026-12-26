@@ -100,15 +100,14 @@ mod managed_signed_gate {
             }
             call
         };
-        let agreed_to = |table: &str| {
-            bma_canon::SqlRemoves::Tables(
-                [bma_canon::RemovedTable {
-                    schema: "public".into(),
-                    table: table.into(),
-                    how: "dropped".into(),
-                }]
-                .into(),
-            )
+        let agreed_to = |table: &str| bma_canon::SqlRemoves {
+            tables: [bma_canon::RemovedTable {
+                schema: "public".into(),
+                table: table.into(),
+                how: "dropped".into(),
+            }]
+            .into(),
+            unseen: false,
         };
         let proof = |call: &Value, removes: Option<bma_canon::SqlRemoves>| {
             let url = format!("postgres://{DB_HOST}:5432/app");

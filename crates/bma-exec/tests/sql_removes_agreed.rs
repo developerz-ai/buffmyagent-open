@@ -76,7 +76,7 @@ async fn a_removes_of_another_shape_is_refused_before_the_dial() {
     for removes in [
         json!({}),
         json!({ "tables": [] }),
-        json!({ "tables": [table], "unseen": true }),
+        json!({ "tables": [], "unseen": false }),
         json!({ "tables": vec![table.clone(); 65] }),
     ] {
         let sql = "INSERT INTO sink VALUES (1)";

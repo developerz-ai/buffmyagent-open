@@ -1,76 +1,89 @@
-//! What the tables a Postgres transaction locked whole were before it ([`super::pg_look`]). Asked in
-//! a session of its own, to which the transaction has not happened. No other can have changed them:
-//! they are locked.
+//! What tables were before a Postgres transaction ([`super::pg_look`]). Asked in a session of its own,
+//! to which the transaction has not happened. No other can have changed them: they are locked. So a
+//! person reads the name a table had, whatever a function renamed.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use sqlx::postgres::types::Oid;
+use sqlx::postgres::{PgConnection, PgRow};
 use sqlx::{Connection, Row};
 
 use super::pg;
-use super::pg_look::Before;
+use super::pg_questions::WERE;
 use super::target::Session;
-use crate::message::Gone;
-use crate::result::RemovedTable;
-
-/// The tables, and what else is dropped by its name. Temporary ones are nobody's data.
-const BEFORE: &str = "SELECT c.oid AS id, n.nspname::pg_catalog.text AS schema, \
-      c.relname::pg_catalog.text AS name, c.relfilenode AS file, \
-      (SELECT pg_catalog.count(*) FROM pg_catalog.pg_attribute a \
-        WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid AND a.attisdropped) AS cut \
-    FROM pg_catalog.pg_class c \
-      JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace \
-    WHERE c.oid OPERATOR(pg_catalog.=) ANY ($1) \
-      AND c.relpersistence OPERATOR(pg_catalog.<>) 't' AND c.relkind::pg_catalog.text \
-        OPERATOR(pg_catalog.=) ANY (ARRAY['r', 'p', 'm', 'v', 'f', 'S']::pg_catalog.text[])";
 
 /// The transaction holds its locks while this is asked, so others wait for it too.
 const PATIENCE: Duration = Duration::from_secs(2);
 
-/// Something the transaction locked whole, as it is now.
-pub(super) struct Touched {
-    pub id: Oid,
-    /// It was not dropped.
-    pub there: bool,
-    pub file: Option<Oid>,
-    /// How many columns it lost since it was made.
+/// The server a session is on, by when it started, and the database.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Place(f64, String);
+
+impl Place {
+    pub(super) fn of(row: &PgRow) -> Option<Self> {
+        let started = row.try_get("started").ok()?;
+        Some(Self(started, row.try_get("database").ok()?))
+    }
+}
+
+/// A table, or something else that is dropped by its name, before the transaction.
+pub(super) struct Was {
+    pub kind: String,
+    pub schema: String,
+    pub table: String,
+    pub file: Oid,
+    /// How many columns it had lost since it was made.
     pub cut: i64,
 }
 
-/// Which of `touched` were dropped, emptied or lost a column; `None` when nobody can say.
-pub(super) async fn replaced(
+/// Opens the second session; `None` when it takes too long.
+pub(super) async fn dial(session: &Session<'_>) -> Option<PgConnection> {
+    let dialed = tokio::time::timeout(PATIENCE, pg::connect(session)).await;
+    dialed.ok()?.ok().map(|(connection, _)| connection)
+}
+
+/// What `ids` were, without those that were not there; `None` when nobody can say. The answer has to
+/// come from `place`: a pooler may lead a second session to a copy that is behind.
+pub(super) async fn were(
     session: &Session<'_>,
-    before: &Before,
-    touched: &[Touched],
-) -> Option<Vec<RemovedTable>> {
-    let ids: Vec<Oid> = touched.iter().map(|one| one.id).collect();
+    dialed: Option<PgConnection>,
+    place: &Place,
+    ids: Vec<Oid>,
+) -> Option<HashMap<Oid, Was>> {
+    let mut other = match dialed {
+        Some(other) => other,
+        None => dial(session).await?,
+    };
     let asked = async {
-        let (mut other, _) = pg::connect(session).await.ok()?;
-        let rows = sqlx::query(BEFORE).bind(ids).fetch_all(&mut other).await;
+        let rows = sqlx::query(WERE).bind(ids).fetch_all(&mut other).await;
         let _ = other.close().await;
         rows.ok()
     };
     let rows = tokio::time::timeout(PATIENCE, asked).await.ok()??;
-    let mut gone = Vec::new();
-    for row in rows {
-        let id: Oid = row.try_get("id").ok()?;
-        let now = touched.iter().find(|one| one.id == id)?;
-        let new_file = now.file != row.try_get("file").ok()?;
-        let how = if !now.there {
-            Gone::Dropped
-        } else if new_file && !before.alters.contains(&id) {
-            Gone::Emptied
-        } else if now.cut > row.try_get("cut").ok()? {
-            Gone::ColumnsDropped
-        } else {
+    if Place::of(rows.first()?).as_ref() != Some(place) {
+        return None;
+    }
+    let mut found = HashMap::new();
+    for row in &rows {
+        let Some(id) = row.try_get::<Option<Oid>, _>("id").ok()? else {
             continue;
         };
-        gone.push(RemovedTable {
-            schema: row.try_get("schema").ok()?,
-            table: row.try_get("name").ok()?,
-            how,
-            rows: None,
-        });
+        let kind: String = row.try_get("kind").ok()?;
+        // Neither an index nor a table's own store of long values.
+        if !["r", "p", "m", "v", "f", "S"].contains(&kind.as_str()) {
+            continue;
+        }
+        found.insert(
+            id,
+            Was {
+                kind,
+                schema: row.try_get("schema").ok()?,
+                table: row.try_get("name").ok()?,
+                file: row.try_get("file").ok()?,
+                cut: row.try_get("cut").ok()?,
+            },
+        );
     }
-    Some(gone)
+    Some(found)
 }

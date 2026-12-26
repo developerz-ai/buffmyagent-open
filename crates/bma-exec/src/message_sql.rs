@@ -37,8 +37,8 @@ pub struct SqlRequest {
 /// The most tables [`Removes`] and a refusal name.
 pub const MAX_REMOVED: usize = 64;
 
-/// What may go: the tables the first run named, one to [`MAX_REMOVED`] of them, or, where it could
-/// name none, [`Removes::unseen`].
+/// What may go: the tables the first run named, at most [`MAX_REMOVED`] of them, and
+/// [`Removes::unseen`] where it said so. One of the two at least.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Removes {

@@ -93,8 +93,9 @@ pub struct PgSession {
 pub async fn open(session: &Session<'_>) -> Result<PgSession, Refusal> {
     let (mut conn, options) = connect(session).await?;
     let (pid, started, version): (i32, String, String) = sqlx::query_as(
-        "SELECT pid, backend_start::text, version() FROM pg_stat_activity \
-         WHERE pid = pg_backend_pid()",
+        "SELECT a.pid, a.backend_start::pg_catalog.text, pg_catalog.version() \
+         FROM pg_catalog.pg_stat_activity a \
+         WHERE a.pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid()",
     )
     .fetch_one(&mut conn)
     .await
@@ -190,7 +191,7 @@ async fn transaction(
         ms + GRACE.as_millis(),
     );
     let look = session.look.filter(|_| !unseen);
-    let before = match pg_look::begin(connection, &begin, look).await {
+    let before = match pg_look::begin(connection, &begin, session, look).await {
         Ok(before) => before,
         Err(error) => {
             disarm(guard);
@@ -207,11 +208,11 @@ async fn transaction(
         ended.map_err(failed)?;
         return Ok(Collected::undone(removed, budget, needles));
     }
-    match execute(connection, sql, bound, budget, needles).await {
+    match execute(connection, sql, bound, budget, session).await {
         Ok(mut collected) => {
-            let removed = match (look, &before) {
+            let removed = match (look, before) {
                 (Some(look), Some(before)) => {
-                    pg_look::beyond(connection, session, look, before).await
+                    pg_look::beyond(connection, session, look, before, collected.affected).await
                 }
                 _ => Ok(None),
             };
@@ -254,8 +255,9 @@ async fn execute(
     sql: &str,
     bound: Vec<PgParam>,
     budget: Budget,
-    needles: &bma_broker::Needles,
+    session: &Session<'_>,
 ) -> Result<Collected, sqlx::Error> {
+    let needles = &session.login.needles;
     let types: Vec<_> = bound.iter().map(|param| param.info.clone()).collect();
     let statement = (&mut *connection)
         .prepare_with(AssertSqlSafe(sql.to_owned()).into_sql_str(), &types)
@@ -274,6 +276,7 @@ async fn execute(
     }
     let mut collected = Collected::new(columns, budget, needles);
     let mut stream = (&mut *connection).fetch_many(statement.query_with(arguments));
+    let mut full = false;
     while let Some(item) = stream.try_next().await? {
         match item {
             Either::Left(done) => collected.affected += done.rows_affected(),
@@ -282,7 +285,9 @@ async fn execute(
                 let values = (0..width)
                     .map(|index| pg_codec::value(&row, index))
                     .collect();
-                if !collected.push(values, needles) {
+                // A write is read to its end: only there it says how many rows it took.
+                full = full || !collected.push(values, needles);
+                if full && session.look.is_none() {
                     break;
                 }
             }

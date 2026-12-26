@@ -37,7 +37,9 @@ mod pg_cancel;
 mod pg_codec;
 mod pg_look;
 mod pg_options;
+mod pg_questions;
 mod pg_settle;
+mod pg_touched;
 pub mod pool;
 mod probe;
 #[cfg(test)]

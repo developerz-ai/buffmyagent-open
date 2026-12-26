@@ -52,9 +52,7 @@ const PG: &str = "SELECT r.rolsuper, \
         AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
         AND (has_table_privilege(c.oid, 'INSERT') OR has_table_privilege(c.oid, 'UPDATE') \
           OR has_table_privilege(c.oid, 'DELETE') OR has_table_privilege(c.oid, 'TRUNCATE'))), \
-    current_setting('server_version'), version(), \
-    current_setting('track_counts', true) IS DISTINCT FROM 'on' \
-      OR EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'citus') \
+    current_setting('server_version'), pg_catalog.version() \
   FROM pg_roles r WHERE r.rolname = current_user";
 
 /// The grantee spelling of `information_schema`: `'user'@'host'`.
@@ -163,14 +161,15 @@ async fn roles(
                 .fetch_one(&mut connection)
                 .await
                 .map_err(failed)?;
+            let version: String = row.try_get(4).map_err(failed)?;
+            let unseen = pg_look::cannot_see(&version) || !pg_look::sees(&mut connection).await;
             let _ = connection.close().await;
             (
                 row.try_get::<bool, _>(0).map_err(failed)?,
                 row.try_get::<bool, _>(1).map_err(failed)?,
                 row.try_get::<bool, _>(2).map_err(failed)?,
                 row.try_get::<String, _>(3).map_err(failed)?,
-                pg_look::cannot_see(&row.try_get::<String, _>(4).map_err(failed)?)
-                    || row.try_get::<bool, _>(5).map_err(failed)?,
+                unseen,
             )
         }
         Dialect::Mysql => {
@@ -179,9 +178,13 @@ async fn roles(
                 .fetch_one(&mut connection)
                 .await
                 .map_err(failed)?;
-            let _ = connection.close().await;
             let version: String = row.try_get(3).map_err(failed)?;
-            let unseen = my_look::Server::of(&version) == my_look::Server::Unseen;
+            let unseen = match my_look::Server::of(&version) {
+                my_look::Server::Counts => my_look::counted(&mut connection).await.is_none(),
+                my_look::Server::NoCode => false,
+                my_look::Server::Unseen => true,
+            };
+            let _ = connection.close().await;
             (
                 row.try_get::<i64, _>(0).map_err(failed)? != 0,
                 row.try_get::<i64, _>(1).map_err(failed)? != 0,

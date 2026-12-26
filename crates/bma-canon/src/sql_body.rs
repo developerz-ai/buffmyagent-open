@@ -209,13 +209,14 @@ fn checked_param(param: &SqlParam, index: usize) -> Result<Json, Fault> {
     ]))
 }
 
-/// What a person agreed may go with a statement besides what its text says.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SqlRemoves {
+/// What a person agreed may go with a statement besides what its text says. One of the two at
+/// least.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SqlRemoves {
     /// These tables, each once with each way it may go, sorted by code points.
-    Tables(BTreeSet<RemovedTable>),
-    /// Whatever goes: nobody can see it there.
-    Unseen,
+    pub tables: BTreeSet<RemovedTable>,
+    /// What goes and nobody can see.
+    pub unseen: bool,
 }
 
 /// A table of [`SqlRemoves`]: its schema, its name, then how it may go.
@@ -230,26 +231,25 @@ pub struct RemovedTable {
 }
 
 impl SqlRemoves {
-    /// `{"tables": [{"how", "schema", "table"}]}` or `{"unseen": "all"}`.
+    /// `{"tables": [{"how", "schema", "table"}], "unseen": "all"}`, without the one there is not.
     fn json(&self) -> Json {
         let text = |name: &str, value: &str| (name.to_owned(), Json::String(value.to_owned()));
-        let member = match self {
-            Self::Tables(tables) => {
-                let tables = tables
-                    .iter()
-                    .map(|one| {
-                        Json::Object(vec![
-                            text("schema", &one.schema),
-                            text("table", &one.table),
-                            text("how", &one.how),
-                        ])
-                    })
-                    .collect();
-                ("tables".to_owned(), Json::Array(tables))
-            }
-            Self::Unseen => text("unseen", "all"),
-        };
-        Json::Object(vec![member])
+        let mut members = Vec::new();
+        if !self.tables.is_empty() {
+            let table = |one: &RemovedTable| {
+                Json::Object(vec![
+                    text("schema", &one.schema),
+                    text("table", &one.table),
+                    text("how", &one.how),
+                ])
+            };
+            let tables = self.tables.iter().map(table).collect();
+            members.push(("tables".to_owned(), Json::Array(tables)));
+        }
+        if self.unseen {
+            members.push(text("unseen", "all"));
+        }
+        Json::Object(members)
     }
 }
 

@@ -6,12 +6,11 @@
 //! asks a person. Any other class is not looked at: a person is asked about the text itself.
 //!
 //! What they agree to comes back as `removes`. It holds to the tables, each with how it may go, and
-//! not to the rows, which move on. MySQL tells no table, so there it is what nobody can see.
+//! not to the rows, which move on. MySQL tells no table, so there it is what nobody can see. Where
+//! some of it was seen and some was not, it takes a yes to both.
 //!
 //! A server that cannot be looked at counts as one where something went (`Removed::blind`). It is
 //! asked about before the statement runs, and a person can agree to that too.
-
-use std::collections::BTreeSet;
 
 use bma_broker::{Needles, Refusal};
 use bma_canon::SqlRemoves;
@@ -20,7 +19,7 @@ use bma_types::Code;
 use super::classify::Class;
 use super::collect::scrub_text;
 use super::says::Says;
-use crate::message::{Dialect, ExecRequest, MAX_REMOVED, Removes, SqlRequest};
+use crate::message::{Dialect, ExecRequest, MAX_REMOVED, RemovableTable, Removes, SqlRequest};
 use crate::output;
 use crate::result::{ExecFlag, ExecResult, Removed, RemovedTable};
 
@@ -37,16 +36,18 @@ impl Removed {
     /// Nobody can say what went, or `None`: a person agreed to that.
     #[must_use]
     pub fn blind(agreed: Option<&Removes>) -> Option<Self> {
-        (!agreed.is_some_and(|agreed| agreed.unseen)).then(|| Self {
-            unseen: true,
-            ..Self::default()
-        })
+        Self::beyond(Vec::new(), true, agreed)
     }
 
-    /// `tables` that went and are not agreed to, or `None`: the statement may commit. All that
-    /// went is named, so the next question is the whole one.
+    /// `tables` that went, and whether something `unseen` may have, or `None`: a person agreed to
+    /// each of it, so the statement may commit. All of it is named, so the next question is the
+    /// whole one.
     #[must_use]
-    pub fn beyond(mut tables: Vec<RemovedTable>, agreed: Option<&Removes>) -> Option<Self> {
+    pub fn beyond(
+        mut tables: Vec<RemovedTable>,
+        unseen: bool,
+        agreed: Option<&Removes>,
+    ) -> Option<Self> {
         let may_go = |gone: &RemovedTable| {
             agreed.is_some_and(|agreed| {
                 agreed.tables.iter().any(|one| {
@@ -54,7 +55,8 @@ impl Removed {
                 })
             })
         };
-        if tables.iter().all(may_go) {
+        let unseen_may_go = !unseen || agreed.is_some_and(|agreed| agreed.unseen);
+        if unseen_may_go && tables.iter().all(may_go) {
             return None;
         }
         tables.sort();
@@ -63,6 +65,7 @@ impl Removed {
         Some(Self {
             tables,
             more,
+            unseen,
             ..Self::default()
         })
     }
@@ -78,25 +81,24 @@ pub(super) fn canonical(sql: &SqlRequest, class: Class) -> Result<Option<SqlRemo
     let Some(removes) = &sql.removes else {
         return Ok(None);
     };
-    match (sql.dialect, removes.tables.len(), removes.unseen) {
-        // Nobody would hold the statement to it.
-        _ if !looked_at(sql.dialect, class) => {}
-        (_, 0, true) => return Ok(Some(SqlRemoves::Unseen)),
-        (Dialect::Postgres, 1..=MAX_REMOVED, false) => {
-            let tables: BTreeSet<_> = removes
-                .tables
-                .iter()
-                .map(|one| bma_canon::RemovedTable {
-                    schema: one.schema.clone(),
-                    table: one.table.clone(),
-                    how: one.how.as_str().to_owned(),
-                })
-                .collect();
-            return Ok(Some(SqlRemoves::Tables(tables)));
-        }
-        _ => {}
+    let names = removes.tables.len();
+    let shape = match sql.dialect {
+        Dialect::Postgres => names <= MAX_REMOVED && (names > 0 || removes.unseen),
+        Dialect::Mysql => names == 0 && removes.unseen,
+    };
+    // With a class nobody looks at, nobody would hold the statement to it.
+    if !shape || !looked_at(sql.dialect, class) {
+        return Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("removes"));
     }
-    Err(Refusal::from(Code::BrokerRequestInvalid).with_cause("removes"))
+    let table = |one: &RemovableTable| bma_canon::RemovedTable {
+        schema: one.schema.clone(),
+        table: one.table.clone(),
+        how: one.how.as_str().to_owned(),
+    };
+    Ok(Some(SqlRemoves {
+        tables: removes.tables.iter().map(table).collect(),
+        unseen: removes.unseen,
+    }))
 }
 
 fn looked_at(dialect: Dialect, class: Class) -> bool {
@@ -122,10 +124,11 @@ pub(super) fn refused(
     mut removed: Removed,
     hash: Option<String>,
 ) -> ExecResult {
-    let cause = match (removed.kept, removed.unseen) {
-        (true, _) => "it removed something, and a part of that could not be undone",
-        (false, true) => "nobody can see here what this write removes",
-        (false, false) => "it would also have removed something",
+    let cause = match (removed.kept, removed.unseen, removed.tables.is_empty()) {
+        (true, ..) => "it removed something, and a part of that could not be undone",
+        (false, true, true) => "nobody can see here what this write removes",
+        (false, true, false) => "it would also have removed something, and nobody can see the rest",
+        (false, false, _) => "it would also have removed something",
     };
     let refusal = Refusal::from(Code::SqlRemoves).with_cause(cause);
     let mut result = output::refused(request, &refusal, hash);
@@ -146,7 +149,7 @@ pub(super) fn refused(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::message::{Gone, RemovableTable};
+    use crate::message::Gone;
 
     fn gone(table: &str, how: Gone, rows: u64) -> RemovedTable {
         RemovedTable {
@@ -176,16 +179,19 @@ mod tests {
     fn a_yes_holds_to_the_tables_and_to_how_they_go() {
         let orders = agreed(&[("orders", Gone::Deleted)]);
         let one = |how| vec![gone("orders", how, 900)];
-        assert_eq!(Removed::beyond(Vec::new(), None), None);
-        assert_eq!(Removed::beyond(one(Gone::Deleted), Some(&orders)), None);
+        assert_eq!(Removed::beyond(Vec::new(), false, None), None);
+        assert_eq!(
+            Removed::beyond(one(Gone::Deleted), false, Some(&orders)),
+            None
+        );
         for how in [Gone::Emptied, Gone::Dropped] {
-            assert!(Removed::beyond(one(how), Some(&orders)).is_some());
+            assert!(Removed::beyond(one(how), false, Some(&orders)).is_some());
         }
         let two = vec![
             gone("orders", Gone::Deleted, 1),
             gone("items", Gone::Deleted, 1),
         ];
-        let asked = Removed::beyond(two, Some(&orders)).unwrap();
+        let asked = Removed::beyond(two, false, Some(&orders)).unwrap();
         let names: Vec<_> = asked.tables.iter().map(|one| one.table.as_str()).collect();
         assert_eq!(names, ["items", "orders"], "the whole question again");
     }
@@ -200,13 +206,13 @@ mod tests {
         assert!(Removed::blind(Some(&agreed(&[("orders", Gone::Deleted)]))).is_some());
         assert_eq!(Removed::blind(Some(&whatever)), None);
         let seen = vec![gone("orders", Gone::Deleted, 1)];
-        assert!(Removed::beyond(seen, Some(&whatever)).is_some());
+        assert!(Removed::beyond(seen, false, Some(&whatever)).is_some());
     }
 
     #[test]
     fn more_tables_than_can_be_named_are_counted() {
         let many = (0..70).map(|n| gone(&format!("t{n:02}"), Gone::Dropped, 0));
-        let removed = Removed::beyond(many.collect(), None).unwrap();
+        let removed = Removed::beyond(many.collect(), false, None).unwrap();
         assert_eq!((removed.tables.len(), removed.more), (MAX_REMOVED, 6));
     }
 }

@@ -51,6 +51,13 @@ async fn world(db: &mut admin::My) -> String {
         format!("GRANT ALL ON {d}.* TO '{user}'@'%'"),
         format!("CREATE USER '{user}_n'@'%' IDENTIFIED BY '{PASSWORD}'"),
         format!("GRANT SELECT, INSERT, DELETE ON {d}.parent TO '{user}_n'@'%'"),
+        // A right on the whole schema, and none that shows its tables.
+        format!("CREATE USER '{user}_x'@'%' IDENTIFIED BY '{PASSWORD}'"),
+        format!("GRANT EXECUTE ON {d}.* TO '{user}_x'@'%'"),
+        format!("GRANT SELECT, DELETE ON {d}.parent TO '{user}_x'@'%'"),
+        format!("CREATE USER '{user}_r'@'%' IDENTIFIED BY '{PASSWORD}'"),
+        format!("GRANT SELECT ON {d}.* TO '{user}_r'@'%'"),
+        format!("GRANT DELETE ON {d}.parent TO '{user}_r'@'%'"),
     ]);
     for sql in setup {
         db.exec(&sql).await;
@@ -59,7 +66,10 @@ async fn world(db: &mut admin::My) -> String {
 }
 
 async fn runs(db: &admin::My, user: &str, sql: &str, removes: Option<Value>) -> ExecResult {
-    let database = format!("{}_db", user.trim_end_matches("_n"));
+    let of = ["_n", "_x", "_r"]
+        .iter()
+        .find_map(|suffix| user.strip_suffix(suffix));
+    let database = format!("{}_db", of.unwrap_or(user));
     let login = Login {
         host: "127.0.0.1",
         port: db.port,
@@ -122,6 +132,9 @@ async fn a_write_that_takes_nothing_else_away_is_not_asked_about() {
         "REPLACE INTO sink (n) VALUES (4)",
         "REPLACE INTO sink (n) SELECT id FROM victim",
         "DELETE FROM old WHERE id > 0",
+        // A foreign key of a table it only reads takes nothing along.
+        "DELETE FROM sink WHERE n IN (SELECT id + 5 FROM parent)",
+        "DELETE s FROM sink s JOIN parent p ON p.id + 6 = s.n",
     ] {
         let result = runs(&db, &user, sql, None).await;
         assert_eq!(code(&result), None, "{sql}: {result:?}");
@@ -143,7 +156,17 @@ async fn what_a_foreign_key_takes_along_is_asked_about() {
         (&user, "DELETE p FROM parent AS p WHERE p.id = 1"),
         (&user, "REPLACE INTO parent VALUES (1)"),
         (&user, "DELETE FROM window WHERE id = 1"),
+        (
+            &user,
+            "DELETE p FROM sink s JOIN parent p ON p.id = s.n WHERE p.id = 1",
+        ),
+        (
+            &user,
+            "DELETE FROM p USING parent AS p JOIN sink s ON p.id = s.n WHERE p.id = 1",
+        ),
         (&narrow, "DELETE FROM parent WHERE id = 1"),
+        (&format!("{user}_x"), "DELETE FROM parent WHERE id = 1"),
+        (&format!("{user}_r"), "DELETE FROM parent WHERE id = 1"),
     ] {
         asks(&runs(&db, user, sql, None).await, sql);
         assert_eq!(db.count(&left).await, 4, "{sql}");

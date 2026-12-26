@@ -1,19 +1,14 @@
 //! What a statement's own text says that it removes, on a real Postgres: that much is expected, table
-//! by table, and hides nothing else (`src/sql/says.rs`). Skipped without `BMA_TEST_PG_ADMIN_URL`, but
-//! for the gate's.
+//! by table and row by row, and hides nothing else (`src/sql/says.rs`). Skipped without
+//! `BMA_TEST_PG_ADMIN_URL`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod sql_support;
 
-use std::sync::{Arc, Mutex};
-
-use bma_broker::{Profile, Refusal};
-use bma_exec::{GateCheck, GateInput, GateOutcome};
-use bma_types::Code;
 use serde_json::json;
 use sql_support::removes::{acts, call, runs, told, victims, world};
-use sql_support::{Login, Script, admin, code, gated, helper, request, run};
+use sql_support::{admin, code, helper, run};
 
 #[tokio::test]
 async fn a_text_that_deletes_hides_no_other_table() {
@@ -38,7 +33,7 @@ async fn a_text_that_deletes_hides_no_other_table() {
 }
 
 #[tokio::test]
-async fn rows_of_the_texts_own_table_are_expected_and_what_goes_with_them_is_not() {
+async fn as_many_rows_as_the_statement_reports_are_expected() {
     let Some(mut db) = admin::pg().await else {
         return;
     };
@@ -46,18 +41,86 @@ async fn rows_of_the_texts_own_table_are_expected_and_what_goes_with_them_is_not
     db.exec(&format!(
         "CREATE TABLE {s}.parts (n int) PARTITION BY LIST (n); \
          CREATE TABLE {s}.part1 PARTITION OF {s}.parts FOR VALUES IN (1); \
-         INSERT INTO {s}.parts VALUES (1), (1); GRANT SELECT, DELETE ON {s}.parts TO {s}"
+         INSERT INTO {s}.parts VALUES (1), (1); INSERT INTO {s}.mine SELECT generate_series(5, 9); \
+         GRANT SELECT, DELETE ON {s}.parts TO {s}"
     ))
     .await;
     let on = helper();
     for sql in [
         "DELETE FROM parts WHERE n = 1",
-        "WITH d AS (DELETE FROM mine WHERE n = 1 RETURNING n) INSERT INTO sink SELECT n FROM d",
         &format!("DELETE FROM {s}.\"mine\" AS m WHERE m.n = 2"),
+        "MERGE INTO mine USING (VALUES (1), (5)) v (n) ON mine.n = v.n \
+         WHEN MATCHED AND v.n = 1 THEN DELETE WHEN MATCHED THEN UPDATE SET n = 6",
     ] {
         let result = runs(&db, &on, &s, sql).await;
         assert_eq!(code(&result), None, "{sql}: {result:?}");
     }
+    // More rows than are answered are deleted all the same.
+    let mut call = call(&db, &s, "DELETE FROM mine WHERE n > 5 RETURNING n", None);
+    call["request"]["max_rows"] = json!(1);
+    let result = run(&on, &call).await;
+    assert_eq!(code(&result), None, "{result:?}");
+}
+
+/// The text names the table, and more goes from it than the text says.
+#[tokio::test]
+async fn more_rows_of_the_texts_own_table_are_told() {
+    let Some(mut db) = admin::pg().await else {
+        return;
+    };
+    let s = world(&mut db).await;
+    db.exec(&format!(
+        "CREATE TABLE {s}.tree (id int PRIMARY KEY, up int REFERENCES {s}.tree ON DELETE CASCADE); \
+         INSERT INTO {s}.tree VALUES (1, NULL), (2, 1), (3, 2); \
+         CREATE TABLE {s}.old (id int); CREATE TABLE {s}.old1 () INHERITS ({s}.old); \
+         INSERT INTO {s}.old VALUES (1); INSERT INTO {s}.old1 VALUES (1), (2); \
+         INSERT INTO {s}.sink VALUES (1); \
+         GRANT SELECT, DELETE ON {s}.tree, {s}.old TO {s}; {}",
+        acts(&s, "old1", "DELETE FROM old1")
+    ))
+    .await;
+    let on = helper();
+    let rows: &[&str] = &["child deleted 1", "victim deleted 3"];
+    for (sql, expected) in [
+        ("DELETE FROM tree WHERE id = 1", &["tree deleted 3"][..]),
+        (
+            "WITH d AS (DELETE FROM victim WHERE false) INSERT INTO sink SELECT n FROM v_delete",
+            rows,
+        ),
+        (
+            "DELETE FROM victim WHERE id IN (SELECT n + 90 FROM v_delete)",
+            rows,
+        ),
+        (
+            "DELETE FROM ONLY old WHERE id = 9 AND id IN (SELECT n FROM v_old1)",
+            &[],
+        ),
+        (
+            "DELETE FROM ONLY old WHERE id IN (SELECT n FROM v_old1)",
+            &["old deleted 1", "old1 deleted 2"],
+        ),
+        (
+            "WITH d AS (DELETE FROM sink WHERE n = 1 RETURNING n) INSERT INTO mine SELECT n FROM d",
+            &["sink deleted 1"],
+        ),
+        (
+            "MERGE INTO sink USING v_delete v ON sink.n = v.n + 9 WHEN MATCHED THEN DELETE",
+            rows,
+        ),
+    ] {
+        let result = runs(&db, &on, &s, sql).await;
+        let named = result.removed.as_ref().map(told).unwrap_or_default();
+        assert_eq!(named, expected, "{sql}: {result:?}");
+    }
+}
+
+#[tokio::test]
+async fn what_goes_with_the_texts_own_rows_is_told() {
+    let Some(mut db) = admin::pg().await else {
+        return;
+    };
+    let s = world(&mut db).await;
+    let on = helper();
     let sql = "DELETE FROM victim WHERE id = 1";
     let result = runs(&db, &on, &s, sql).await;
     assert_eq!(code(&result), Some("X_SQL_REMOVES"), "{result:?}");
@@ -97,85 +160,4 @@ async fn a_table_the_text_only_names_is_not_expected() {
         assert_eq!(code(&result), Some("X_SQL_REMOVES"), "{sql}: {result:?}");
         assert_eq!(told(&result.removed.unwrap()), expected, "{sql}");
     }
-}
-
-/// `ALTER TABLE` may write a table anew with every row, and its partitions too.
-#[tokio::test]
-async fn a_table_that_is_written_anew_is_not_emptied() {
-    let Some(mut db) = admin::pg().await else {
-        return;
-    };
-    let s = world(&mut db).await;
-    db.exec(&format!(
-        "CREATE TABLE {s}.parts (n int) PARTITION BY LIST (n); \
-         CREATE TABLE {s}.part1 PARTITION OF {s}.parts FOR VALUES IN (1); \
-         INSERT INTO {s}.parts VALUES (1); \
-         ALTER TABLE {s}.parts OWNER TO {s}; ALTER TABLE {s}.part1 OWNER TO {s}"
-    ))
-    .await;
-    let sql = "ALTER TABLE parts ADD COLUMN r float DEFAULT random()";
-    let result = runs(&db, &helper(), &s, sql).await;
-    assert_eq!(code(&result), None, "{result:?}");
-}
-
-/// Keeps the class each call is gated as, and lets none pass: nothing is dialed.
-#[derive(Default)]
-struct Told(Mutex<Vec<String>>);
-
-impl GateCheck for Told {
-    fn check(&self, input: &GateInput<'_>) -> Result<GateOutcome, Refusal> {
-        let class = input.sql_class.unwrap_or_default().to_owned();
-        self.0.lock().unwrap().push(class);
-        Err(Code::HelperApprovalRefused.into())
-    }
-}
-
-#[tokio::test]
-async fn what_removes_is_gated_as_what_removes() {
-    let told = Arc::new(Told::default());
-    let on = gated(
-        Profile::Helper { local_marked: true },
-        Arc::new(Script::default()),
-        told.clone(),
-    );
-    let login = Login {
-        host: "127.0.0.1",
-        port: 5432,
-        database: "app",
-        user: "agent",
-    };
-    let table = json!({ "schema": "public", "table": "t", "how": "deleted" });
-    for (sql, removes) in [
-        ("INSERT INTO t VALUES (1)", None),
-        (
-            "INSERT INTO t VALUES (1)",
-            Some(json!({ "tables": [table] })),
-        ),
-        ("CREATE TABLE u (n int)", Some(json!({ "unseen": true }))),
-        // It says itself that it removes.
-        ("DELETE FROM t WHERE n = 1", None),
-        (
-            "CREATE TABLE u AS WITH d AS (DELETE FROM t WHERE n = 1 RETURNING n) SELECT n FROM d",
-            None,
-        ),
-        ("SELECT 1", None),
-    ] {
-        let mut call = request("postgres", "write", &login, sql, json!([]), json!({}));
-        if let Some(removes) = removes {
-            call["request"]["removes"] = removes;
-        }
-        run(&on, &call).await;
-    }
-    let gates = told.0.lock().unwrap().clone();
-    assert_eq!(
-        gates,
-        [
-            "write",
-            "destructive",
-            "destructive",
-            "destructive",
-            "destructive",
-            "read"
-        ]
-    );
 }

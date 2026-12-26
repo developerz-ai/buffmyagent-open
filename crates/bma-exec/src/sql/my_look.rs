@@ -90,7 +90,8 @@ const COUNTERS: &str = "SHOW SESSION STATUS WHERE Variable_name IN ('Com_delete'
     'Com_delete_multi', 'Com_replace', 'Com_replace_select', 'Com_insert', 'Com_insert_select', \
     'Com_update', 'Com_update_multi', 'Com_select')";
 
-async fn counted(connection: &mut MySqlConnection) -> Option<Counted> {
+/// `None` when one of the counters is missing: a server that only speaks like MySQL.
+pub(super) async fn counted(connection: &mut MySqlConnection) -> Option<Counted> {
     let rows = connection.fetch_all(sqlx::raw_sql(COUNTERS)).await.ok()?;
     let mut counted = Counted::default();
     for row in &rows {
@@ -104,25 +105,28 @@ async fn counted(connection: &mut MySqlConnection) -> Option<Counted> {
     (rows.len() == 9).then_some(counted)
 }
 
-/// Of the table `?` in the schema `?`: whether the login may see its whole schema, whether it is
-/// something else than a table, and whether a foreign key takes rows of another table along.
+/// Of the table `?` in the schema `?`: whether the login may delete in its whole schema, and so sees
+/// the foreign keys of every table there; whether it is something else than a table; and whether a
+/// foreign key takes rows of another table along.
 const TABLE: &str = "SELECT \
     EXISTS (SELECT 1 FROM information_schema.USER_PRIVILEGES u \
-        WHERE u.PRIVILEGE_TYPE IN ('SELECT', 'INSERT', 'UPDATE', 'DELETE')) \
+        WHERE u.GRANTEE = n.login AND u.PRIVILEGE_TYPE = 'DELETE') \
       OR EXISTS (SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES s \
-        WHERE n.within LIKE s.TABLE_SCHEMA), \
+        WHERE s.GRANTEE = n.login AND s.PRIVILEGE_TYPE = 'DELETE' \
+          AND n.within LIKE s.TABLE_SCHEMA), \
     EXISTS (SELECT 1 FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = n.within \
       AND t.TABLE_NAME = n.name AND t.TABLE_TYPE <> 'BASE TABLE'), \
     EXISTS (SELECT 1 FROM information_schema.REFERENTIAL_CONSTRAINTS r \
       WHERE r.UNIQUE_CONSTRAINT_SCHEMA = n.within AND r.REFERENCED_TABLE_NAME = n.name \
         AND r.DELETE_RULE = 'CASCADE' AND NOT (r.CONSTRAINT_SCHEMA = r.UNIQUE_CONSTRAINT_SCHEMA \
           AND r.TABLE_NAME = r.REFERENCED_TABLE_NAME)) \
-  FROM (SELECT COALESCE(?, DATABASE()) AS within, ? AS name) n";
+  FROM (SELECT COALESCE(?, DATABASE()) AS within, ? AS name, \
+    CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', \
+      SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''') AS login) n";
 
-/// Whether what the text removes stays in the tables it names; `None` when the server does not say.
-/// Asked of every table it mentions: an alias is none, and is found to be nothing.
+/// Whether what the text removes stays in the tables it takes rows from; `None` when nobody can say.
 async fn keeps_to_its_table(connection: &mut MySqlConnection, says: &Says) -> Option<bool> {
-    for (schema, table) in &says.mentions {
+    for (schema, table) in says.deletes_from.as_ref()? {
         let asked = sqlx::query(TABLE).bind(schema).bind(table);
         let row = asked.fetch_one(&mut *connection).await.ok()?;
         let is = |index: usize| Some(row.try_get_unchecked::<i64, _>(index).ok()? != 0);
@@ -130,7 +134,7 @@ async fn keeps_to_its_table(connection: &mut MySqlConnection, says: &Says) -> Op
             return Some(false);
         }
     }
-    Some(!says.mentions.is_empty())
+    Some(true)
 }
 
 /// `ER_WARNING_NOT_COMPLETE_ROLLBACK`.

@@ -8,8 +8,8 @@
 #![cfg(test)]
 
 use bma_canon::{
-    CanonicalRequest, Fault, SqlParam, SqlType, body_sha256, canonicalize, headers_sha256,
-    mcp_body_sha256_of_text, parse_json_text, sql_body_sha256,
+    CanonicalRequest, Fault, RemovedTable, SqlParam, SqlRemoves, SqlType, body_sha256,
+    canonicalize, headers_sha256, mcp_body_sha256_of_text, parse_json_text, sql_body_sha256,
 };
 use bma_types::Code;
 use serde_json::Value;
@@ -46,6 +46,21 @@ fn sql_params(input: &Value) -> Result<Vec<SqlParam>, Fault> {
         .collect()
 }
 
+/// What the input says may go with the statement.
+fn sql_removes(input: &Value) -> Option<SqlRemoves> {
+    let removes = input.get("removes")?;
+    let table = |one: &Value| RemovedTable {
+        schema: text(one, "schema").to_owned(),
+        table: text(one, "table").to_owned(),
+        how: text(one, "how").to_owned(),
+    };
+    let tables = removes["tables"].as_array().into_iter().flatten();
+    Some(SqlRemoves {
+        tables: tables.map(table).collect(),
+        unseen: removes["unseen"] == true,
+    })
+}
+
 /// The digest of one input by kind, as 64 lowercase hex.
 fn digest(kind: &str, input: &Value) -> Result<String, Fault> {
     let hex = match kind {
@@ -57,7 +72,11 @@ fn digest(kind: &str, input: &Value) -> Result<String, Fault> {
             headers_sha256(&pairs)?
         }
         "body" => body_sha256(text(input, "utf8").as_bytes()),
-        "sql" => sql_body_sha256(text(input, "sql"), &sql_params(input)?, None)?,
+        "sql" => sql_body_sha256(
+            text(input, "sql"),
+            &sql_params(input)?,
+            sql_removes(input).as_ref(),
+        )?,
         "mcp" => mcp_body_sha256_of_text(text(input, "arguments_json"))?,
         other => panic!("unknown digest kind {other}"),
     };
@@ -88,7 +107,7 @@ fn every_request_vector_has_its_canonical_text_and_hash() {
         assert_eq!(again, request, "{name}");
         checked += 1;
     }
-    assert_eq!(checked, 21);
+    assert_eq!(checked, 24);
 }
 
 #[test]
@@ -102,7 +121,7 @@ fn every_digest_vector_matches() {
         assert_eq!(found, text(vector, "sha256"), "{name}");
         checked += 1;
     }
-    assert_eq!(checked, 50);
+    assert_eq!(checked, 56);
 }
 
 #[test]

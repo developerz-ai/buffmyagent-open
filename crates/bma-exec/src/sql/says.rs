@@ -1,64 +1,92 @@
-//! What a statement's own text does to a table: which it deletes from, which it may write anew.
-//! That much is expected when a write is looked at ([`super::removed`]), table by table. It never
-//! decides whether anybody looks.
+//! What a statement's own text does to a table: which it takes rows from, which it may write anew.
+//! That much is expected when a write is looked at ([`super::removed`]). It never decides whether
+//! anybody looks.
 
-use sqlparser::ast::{Delete, FromTable, MergeAction, ObjectName, Statement, TableFactor};
+use sqlparser::ast::{
+    Delete, FromTable, MergeAction, ObjectName, Statement, TableFactor, TableObject, TableWithJoins,
+};
 
-/// The tables a text acts on, each as it wrote the name.
+/// A table as a text writes it: its schema, if it says one, and its name.
+pub type Named = (Option<String>, String);
+
+/// The tables a text acts on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Says {
-    /// It takes rows away: a `DELETE`, a `MERGE` that may delete, MySQL's `REPLACE`.
+    /// It takes rows away, on its own or inside another statement: a `DELETE`, a `MERGE` that may
+    /// delete, MySQL's `REPLACE`.
     pub deletes: bool,
-    /// The tables it deletes rows from. A name that cannot be told is left out, and its table is
-    /// then not expected.
-    pub deletes_from: Vec<String>,
-    /// The tables whose shape it changes: the server may write these anew, with every row.
-    pub alters: Vec<String>,
-    /// Every table it mentions: its schema, if it says one, and its name.
-    pub mentions: Vec<(Option<String>, String)>,
+    /// The table it takes rows from, where the statement is nothing else: the rows it reports are
+    /// rows of that table. One inside a `WITH` reports none, so what it takes is told.
+    pub own: Option<Own>,
+    /// The table whose shape it changes: the server may write that anew, with every row.
+    pub alters: Option<String>,
+    /// MySQL's names of the tables it takes rows from; `None` when one cannot be told.
+    pub deletes_from: Option<Vec<Named>>,
+}
+
+/// The table of [`Says::own`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Own {
+    /// As the text writes it.
+    pub table: String,
+    /// The statement also reports the rows it inserted and changed: a `MERGE`.
+    pub merges: bool,
 }
 
 impl Says {
-    /// Adds what `statement` does, without its children.
+    /// Adds what the whole statement does.
+    pub(super) fn top(&mut self, statement: &Statement) {
+        let own = |name: Option<&ObjectName>, merges| {
+            name.map(|name| Own {
+                table: name.to_string(),
+                merges,
+            })
+        };
+        match statement {
+            Statement::Delete(delete) => {
+                if let [one] = from_of(delete) {
+                    self.own = own(name_of(&one.relation), false);
+                }
+            }
+            Statement::Merge(merge) if self.deletes => self.own = own(name_of(&merge.table), true),
+            Statement::AlterTable(alter) => self.alters = Some(alter.name.to_string()),
+            _ => {}
+        }
+    }
+
+    /// Adds what `statement` takes away, which may stand inside another one.
     pub(super) fn add(&mut self, statement: &Statement) {
         let from = match statement {
-            Statement::Delete(delete) => from_of(delete),
+            Statement::Delete(delete) => tables_of(delete),
+            Statement::Insert(insert) if insert.replace_into => match &insert.table {
+                TableObject::TableName(name) => named(name).map(|name| vec![name]),
+                _ => None,
+            },
             Statement::Merge(merge)
                 if merge
                     .clauses
                     .iter()
                     .any(|clause| matches!(clause.action, MergeAction::Delete { .. })) =>
             {
-                name_of(&merge.table)
-            }
-            Statement::Insert(insert) if insert.replace_into => None,
-            Statement::AlterTable(alter) => {
-                self.alters.push(alter.name.to_string());
-                return;
+                None
             }
             _ => return,
         };
-        self.deletes = true;
-        self.deletes_from.extend(from.map(ToString::to_string));
-    }
-
-    /// Adds a table the statement mentions.
-    pub(super) fn mention(&mut self, name: &ObjectName) {
-        let mut parts = name.0.iter().rev().filter_map(|part| part.as_ident());
-        if let Some(table) = parts.next() {
-            let schema = parts.next().map(|schema| schema.value.clone());
-            self.mentions.push((schema, table.value.clone()));
-        }
+        let first = !std::mem::replace(&mut self.deletes, true);
+        self.deletes_from = match (first, self.deletes_from.take(), from) {
+            (true, _, from) => from,
+            (false, Some(mut before), Some(from)) => {
+                before.extend(from);
+                Some(before)
+            }
+            _ => None,
+        };
     }
 }
 
-/// The table a Postgres `DELETE` takes rows from. MySQL's may name more, and none is told there.
-fn from_of(delete: &Delete) -> Option<&ObjectName> {
+fn from_of(delete: &Delete) -> &[TableWithJoins] {
     let (FromTable::WithFromKeyword(from) | FromTable::WithoutKeyword(from)) = &delete.from;
-    match from.as_slice() {
-        [one] => name_of(&one.relation),
-        _ => None,
-    }
+    from
 }
 
 fn name_of(factor: &TableFactor) -> Option<&ObjectName> {
@@ -66,4 +94,50 @@ fn name_of(factor: &TableFactor) -> Option<&ObjectName> {
         TableFactor::Table { name, .. } => Some(name),
         _ => None,
     }
+}
+
+fn named(name: &ObjectName) -> Option<Named> {
+    let mut parts = name.0.iter().rev().map(|part| part.as_ident());
+    let table = parts.next()??.value.clone();
+    let schema = parts.next().flatten().map(|schema| schema.value.clone());
+    Some((schema, table))
+}
+
+/// The tables a MySQL `DELETE` takes rows from: `DELETE FROM a`, or `DELETE a, b FROM ...` and
+/// `DELETE FROM a, b USING ...`, which may name a joined table by its alias.
+fn tables_of(delete: &Delete) -> Option<Vec<Named>> {
+    let from = from_of(delete);
+    let of = |one: &TableWithJoins| name_of(&one.relation).and_then(named);
+    let (targets, joined): (Vec<Named>, _) = match (&delete.using, delete.tables.is_empty()) {
+        (None, true) => return from.iter().map(of).collect(),
+        (Some(using), true) => (
+            from.iter().map(of).collect::<Option<_>>()?,
+            using.as_slice(),
+        ),
+        (_, false) => (
+            delete.tables.iter().map(named).collect::<Option<_>>()?,
+            from,
+        ),
+    };
+    let mut found = Vec::new();
+    for (schema, called) in targets {
+        let before = found.len();
+        for one in joined {
+            let relations = std::iter::once(&one.relation);
+            for factor in relations.chain(one.joins.iter().map(|join| &join.relation)) {
+                let TableFactor::Table { name, alias, .. } = factor else {
+                    continue;
+                };
+                let name = named(name)?;
+                let is = alias.as_ref().map_or(&name.1, |alias| &alias.name.value);
+                if is.eq_ignore_ascii_case(&called) && (schema.is_none() || schema == name.0) {
+                    found.push(name);
+                }
+            }
+        }
+        if found.len() == before {
+            return None;
+        }
+    }
+    Some(found)
 }
