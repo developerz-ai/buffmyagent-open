@@ -30,9 +30,9 @@ The cap minus a 1536 MiB reserve for the compiler and the programs the tests sta
 512 MiB per worker. That many workers is
 capped again by the CPU count (`BMA_GATE_CPUS` overrides `nproc` and `sysctl`, so the plan can be
 compared with CPUs held fixed), with at least one worker. The counts go to `CARGO_BUILD_JOBS`,
-`NEXTEST_TEST_THREADS` and `RUST_TEST_THREADS`. The last two share the planned test count:
-nextest and libtest doctests both obey it. When both build and nextest counts are supplied by a
-caller, `bin/test` preserves them and sets doctest threads to the supplied nextest count.
+`NEXTEST_TEST_THREADS` and `RUST_TEST_THREADS`. Both `bin/check` and `bin/test` preserve each
+caller-supplied build or nextest count, planning only missing counts. `RUST_TEST_THREADS` is set
+to the resulting nextest count, so nextest and libtest doctests obey the same test limit.
 Nextest's `--build-jobs` has no environment variable, so cargo's `CARGO_BUILD_JOBS` sizes the build.
 
 The printer writes three lines before any stage:

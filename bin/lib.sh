@@ -156,7 +156,8 @@ gate_cpus() {
   printf '%s\n' 1
 }
 
-# Set the worker counts without printing them. A zero or non-numeric override falls back to the
+# Fill missing worker counts without printing them, preserving each caller-supplied count.
+# A zero or non-numeric memory override falls back to the
 # measured cap and the real CPU count; a test pins the deterministic override path.
 gate_plan() {
   local budget cpus usable build_jobs test_threads
@@ -176,9 +177,9 @@ gate_plan() {
   [ "$test_threads" -lt "$cpus" ] || test_threads="$cpus"
   [ "$build_jobs" -ge 1 ] || build_jobs=1
   [ "$test_threads" -ge 1 ] || test_threads=1
-  export CARGO_BUILD_JOBS="$build_jobs"
-  export NEXTEST_TEST_THREADS="$test_threads"
-  export RUST_TEST_THREADS="$test_threads"
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-$build_jobs}"
+  export NEXTEST_TEST_THREADS="${NEXTEST_TEST_THREADS:-$test_threads}"
+  export RUST_TEST_THREADS="$NEXTEST_TEST_THREADS"
   # Exported so the printer names the budget that was actually chosen, including the fallback.
   export BMA_GATE_RESOLVED_MIB="$budget"
 }

@@ -166,8 +166,9 @@ fn the_plan_is_printed_before_the_gate_starts_its_stages() {
 esac"#,
         );
     }
-    let run = |file| {
-        Command::new("bash")
+    let run = |file, jobs, threads| {
+        let mut command = Command::new("bash");
+        command
             .arg(fixture.0.join("bin").join(file))
             .env("HOME", &fixture.0)
             .env("GITHUB_ACTIONS", "true")
@@ -175,11 +176,16 @@ esac"#,
             .env("BMA_GATE_CPUS", "16")
             .env_remove("CARGO_BUILD_JOBS")
             .env_remove("NEXTEST_TEST_THREADS")
-            .env_remove("RUST_TEST_THREADS")
-            .output()
-            .unwrap()
+            .env_remove("RUST_TEST_THREADS");
+        if let Some(jobs) = jobs {
+            command.env("CARGO_BUILD_JOBS", jobs);
+        }
+        if let Some(threads) = threads {
+            command.env("NEXTEST_TEST_THREADS", threads);
+        }
+        command.output().unwrap()
     };
-    let out = run("check");
+    let out = run("check", None::<&str>, None::<&str>);
     assert_eq!(out.status.code(), Some(23), "{out:?}");
     let said = String::from_utf8(out.stdout).unwrap();
     assert!(
@@ -189,12 +195,38 @@ esac"#,
         "{said}"
     );
     assert!(said.contains("child workers: 2 2\n"), "{said}");
-    let out = run("test");
+    let out = run("test", None, None);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(
         String::from_utf8(out.stdout).unwrap(),
         "test workers: 2 2\ndoc workers: 2 2\n"
     );
+
+    for (jobs, threads, expected_jobs, expected_threads) in [
+        (Some("1"), None, 1, 2),
+        (None, Some("1"), 2, 1),
+        (Some("1"), Some("1"), 1, 1),
+    ] {
+        let out = run("check", jobs, threads);
+        assert_eq!(out.status.code(), Some(23), "{out:?}");
+        let said = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(numbers(&said), (2560, expected_jobs, expected_threads));
+        assert!(
+            said.contains(&format!(
+                "child workers: {expected_jobs} {expected_threads}\n"
+            )),
+            "{said}"
+        );
+
+        let out = run("test", jobs, threads);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!(
+                "test workers: {expected_jobs} {expected_threads}\ndoc workers: {expected_jobs} {expected_threads}\n"
+            )
+        );
+    }
 
     let out = Command::new("bash")
         .arg(fixture.0.join("bin/test"))
@@ -355,6 +387,10 @@ impl Fixture {
             .env("FIXTURE", &self.0)
             .env("BMA_GATE_MEMORY_MIB", memory)
             .env("BMA_GATE_CPUS", cpus)
+            .env_remove("CARGO_BUILD_JOBS")
+            .env_remove("NEXTEST_TEST_THREADS")
+            .env_remove("RUST_TEST_THREADS")
+            .env_remove("BMA_GATE_RESOLVED_MIB")
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
@@ -474,6 +510,17 @@ fn an_existing_candidate_is_rejected_and_only_owned_roots_are_cleaned() {
     assert!(!fresh.exists());
     assert!(!other_root.exists());
     untouched();
+}
+
+#[test]
+fn a_mount_path_with_a_space_resolves_its_cap() {
+    let fixture = Fixture::new("mount point");
+    fixture.write("cgroup", "0::/tenant\n");
+    fixture.mount("cgroup2", "/");
+    fixture.write("mount/tenant/memory.max", "2684354560\n");
+    let mountinfo = fs::read_to_string(fixture.0.join("mountinfo")).unwrap();
+    assert!(mountinfo.contains("\\040"), "{mountinfo}");
+    assert_eq!(fixture.plan("", "16"), (2560, 2, 2));
 }
 
 #[test]
