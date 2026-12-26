@@ -127,6 +127,10 @@ pub struct Decision {
     pub path: Option<String>,
     /// The SQL class (`sql`), or null.
     pub sql_class: Option<String>,
+    /// The statement takes something away, by its text or by what its `removes` allows (`sql`): the
+    /// gate takes it as `destructive`, whatever its class.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removes: bool,
     /// Hex SHA-256 of the canonical request: what an approval binds.
     pub request_hash: String,
 }

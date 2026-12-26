@@ -192,6 +192,63 @@
       "sha256": "ca55118197befbec549d574f6bda9ac26361e32031a6f5d90c0d9f010f86cd36"
     },
     {
+      "name": "sql-that-may-remove-tables",
+      "request": {
+        "v": 1,
+        "org": "0192f0c0-1111-7000-8000-000000000001",
+        "project": "0192f0c0-2222-7000-8000-000000000002",
+        "connection": "0192f0c0-3333-7000-8000-000000000003",
+        "method": "SQL",
+        "url": "postgres://db.example.com:5432/app",
+        "headers_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "body_sha256": "1bc50432e4f297313d22c849f07132725430edd54883711fb42bb7cb95a8a845",
+        "actor": "user:0192f0c0-4444-7000-8000-000000000004",
+        "run": null,
+        "nonce": "AAECAwQFBgcICQoLDA0ODw",
+        "exp": 1893456000
+      },
+      "canonical": "{\"actor\":\"user:0192f0c0-4444-7000-8000-000000000004\",\"body_sha256\":\"1bc50432e4f297313d22c849f07132725430edd54883711fb42bb7cb95a8a845\",\"connection\":\"0192f0c0-3333-7000-8000-000000000003\",\"exp\":1893456000,\"headers_sha256\":\"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\",\"method\":\"SQL\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODw\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"project\":\"0192f0c0-2222-7000-8000-000000000002\",\"run\":null,\"url\":\"postgres://db.example.com:5432/app\",\"v\":1}",
+      "sha256": "0c3f6c0e56210b2cd667eac31a33958a9f623565946e314d9d3f9fd11ac59e90"
+    },
+    {
+      "name": "sql-that-may-remove-what-nobody-sees",
+      "request": {
+        "v": 1,
+        "org": "0192f0c0-1111-7000-8000-000000000001",
+        "project": "0192f0c0-2222-7000-8000-000000000002",
+        "connection": "0192f0c0-3333-7000-8000-000000000003",
+        "method": "SQL",
+        "url": "mysql://db.example.com:3306/shop_eu",
+        "headers_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "body_sha256": "35ed9130f526a76fd4deb83faa1325ec6155272cd37b5f946551b374753d3831",
+        "actor": "user:0192f0c0-4444-7000-8000-000000000004",
+        "run": null,
+        "nonce": "AAECAwQFBgcICQoLDA0ODw",
+        "exp": 1893456000
+      },
+      "canonical": "{\"actor\":\"user:0192f0c0-4444-7000-8000-000000000004\",\"body_sha256\":\"35ed9130f526a76fd4deb83faa1325ec6155272cd37b5f946551b374753d3831\",\"connection\":\"0192f0c0-3333-7000-8000-000000000003\",\"exp\":1893456000,\"headers_sha256\":\"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\",\"method\":\"SQL\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODw\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"project\":\"0192f0c0-2222-7000-8000-000000000002\",\"run\":null,\"url\":\"mysql://db.example.com:3306/shop_eu\",\"v\":1}",
+      "sha256": "1c55945e161a5645650f14bf7c14246f394fa37e83e990ae0eedd2b9e81bb450"
+    },
+    {
+      "name": "sql-that-may-remove-a-table-and-what-nobody-sees",
+      "request": {
+        "v": 1,
+        "org": "0192f0c0-1111-7000-8000-000000000001",
+        "project": "0192f0c0-2222-7000-8000-000000000002",
+        "connection": "0192f0c0-3333-7000-8000-000000000003",
+        "method": "SQL",
+        "url": "postgres://db.example.com:5432/app",
+        "headers_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "body_sha256": "608e82c03b335596b86852c4ec671f2b7cdbdf6a90a407c65d8fa831a16da262",
+        "actor": "user:0192f0c0-4444-7000-8000-000000000004",
+        "run": null,
+        "nonce": "AAECAwQFBgcICQoLDA0ODw",
+        "exp": 1893456000
+      },
+      "canonical": "{\"actor\":\"user:0192f0c0-4444-7000-8000-000000000004\",\"body_sha256\":\"608e82c03b335596b86852c4ec671f2b7cdbdf6a90a407c65d8fa831a16da262\",\"connection\":\"0192f0c0-3333-7000-8000-000000000003\",\"exp\":1893456000,\"headers_sha256\":\"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945\",\"method\":\"SQL\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODw\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"project\":\"0192f0c0-2222-7000-8000-000000000002\",\"run\":null,\"url\":\"postgres://db.example.com:5432/app\",\"v\":1}",
+      "sha256": "079e15ca466ca6634be5dea795b1296f051c34588d8eb475c372dc96a3655bfd"
+    },
+    {
       "name": "headers-mixed-case-names",
       "request": {
         "v": 1,
@@ -618,6 +675,104 @@
         ]
       },
       "sha256": "4cdcc2a9436cbaca77727a88220e661ab7ec861348c46d1c06c5d2e192a2842c"
+    },
+    {
+      "name": "sql-that-may-remove-tables.headers",
+      "kind": "headers",
+      "input": {
+        "headers": []
+      },
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    {
+      "name": "sql-that-may-remove-tables.body",
+      "kind": "sql",
+      "input": {
+        "sql": "insert into orders values (1)",
+        "params": [],
+        "removes": {
+          "tables": [
+            {
+              "schema": "public",
+              "table": "😀",
+              "how": "deleted"
+            },
+            {
+              "schema": "public",
+              "table": "～",
+              "how": "emptied"
+            },
+            {
+              "schema": "public",
+              "table": "items",
+              "how": "dropped"
+            },
+            {
+              "schema": "public",
+              "table": "items",
+              "how": "deleted"
+            },
+            {
+              "schema": "app",
+              "table": "orders",
+              "how": "columns_dropped"
+            },
+            {
+              "schema": "public",
+              "table": "items",
+              "how": "dropped"
+            }
+          ]
+        }
+      },
+      "sha256": "1bc50432e4f297313d22c849f07132725430edd54883711fb42bb7cb95a8a845"
+    },
+    {
+      "name": "sql-that-may-remove-what-nobody-sees.headers",
+      "kind": "headers",
+      "input": {
+        "headers": []
+      },
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    {
+      "name": "sql-that-may-remove-what-nobody-sees.body",
+      "kind": "sql",
+      "input": {
+        "sql": "insert into orders values (1)",
+        "params": [],
+        "removes": {
+          "unseen": true
+        }
+      },
+      "sha256": "35ed9130f526a76fd4deb83faa1325ec6155272cd37b5f946551b374753d3831"
+    },
+    {
+      "name": "sql-that-may-remove-a-table-and-what-nobody-sees.headers",
+      "kind": "headers",
+      "input": {
+        "headers": []
+      },
+      "sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    {
+      "name": "sql-that-may-remove-a-table-and-what-nobody-sees.body",
+      "kind": "sql",
+      "input": {
+        "sql": "insert into orders values (1)",
+        "params": [],
+        "removes": {
+          "tables": [
+            {
+              "schema": "public",
+              "table": "items",
+              "how": "deleted"
+            }
+          ],
+          "unseen": true
+        }
+      },
+      "sha256": "608e82c03b335596b86852c4ec671f2b7cdbdf6a90a407c65d8fa831a16da262"
     },
     {
       "name": "headers-mixed-case-names.headers",

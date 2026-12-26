@@ -6,6 +6,15 @@
 
 - `ExecRequest`/`ExecResult` v1 and the `Executor` both binaries run: the `http` kind (104/09), `sql` (104/10, `docs/sql-roles.md`), `mcp_http`, reference placeholders, upstream OAuth custody (a connector's binding item and a client secret are items sealed with the injection `oauth_access_token`: the token endpoint routes take no other, and the call routes refuse that one; `refresh` and `forget` post a set's tokens only with the set's binding item in the message and no signed gates on it, and a forget revokes at the endpoint the exchange recorded) and stdio env (104/11).
 
+## What a write removes (`src/sql/removed.rs`, `says.rs`, `pg_look.rs`, `my_look.rs`)
+
+- Every `write` and `ddl` statement on a write connection is looked at before it commits. What went and nobody agreed to (`request.removes`) is rolled back: `X_SQL_REMOVES`, with `removed`.
+- The text never decides whether anybody looks. It only says what is expected to go, table by table, by OID and not by name.
+- Ask only what the call's own session knows (its locks, its counters), and compare it with what they said before the statement. A look at the whole catalog also shows what others do.
+- The statement ran in the session that is asked, so nothing of the database may answer in the server's place. Every question is in `pg_questions.rs`, with `pg_catalog.` before each table, function, type and sign; a test there refuses one without. Before you add one, ask of every name, setting and row it reads: can a statement make this say something else? (`tests/sql_removes_tricks.rs`)
+- What cannot be seen is `unseen`, never "nothing went", and hides nothing that was seen. A text that alone tells it (MySQL's `DELETE`) says so in `Classified.removes_unseen`, so that nobody is asked twice. Never answer "undone" for what was not (`kept`).
+- The live tests need Postgres and MySQL: `--test sql_removes_pg --test sql_removes_text --test sql_removes_hidden --test sql_removes_unseen --test sql_removes_tricks --test sql_removes_alter --test sql_removes_agreed --test sql_removes_gate --test sql_removes_mysql`. `docs/sql-roles.md` has the rules.
+
 ## A sealed form at call time (its parts are in `bma-broker`)
 
 - `crates/bma-exec/src/form.rs` runs them in step order.

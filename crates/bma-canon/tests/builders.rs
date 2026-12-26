@@ -5,13 +5,51 @@
 mod common;
 
 use bma_canon::{
-    CanonicalRequest, Json, RequestContext, SqlParam, SqlType, http_request, mcp_request,
-    sql_request,
+    CanonicalRequest, Json, RemovedTable, RequestContext, SqlParam, SqlRemoves, SqlType,
+    http_request, mcp_request, sql_request,
 };
 use bma_types::Code;
 use common::{context, post};
 
 const EMPTY_LIST: &str = "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945";
+
+/// What may go is part of what a person agrees to. A request that names nothing keeps its hash.
+#[test]
+fn what_may_go_with_a_statement_is_in_its_hash() {
+    let table = |table: &str, how: &str| RemovedTable {
+        schema: "public".to_owned(),
+        table: table.to_owned(),
+        how: how.to_owned(),
+    };
+    let tables = [table("orders", "dropped"), table("items", "deleted")];
+    let removes = |tables: &[RemovedTable], unseen| {
+        Some(SqlRemoves {
+            tables: tables.iter().cloned().collect(),
+            unseen,
+        })
+    };
+    for (removes, body) in [
+        (None, r#"{"params":[],"sql":"select 1"}"#),
+        (
+            removes(&tables, false),
+            r#"{"params":[],"removes":{"tables":[{"how":"deleted","schema":"public","table":"items"},{"how":"dropped","schema":"public","table":"orders"}]},"sql":"select 1"}"#,
+        ),
+        (
+            removes(&[], true),
+            r#"{"params":[],"removes":{"unseen":"all"},"sql":"select 1"}"#,
+        ),
+        (
+            removes(&tables[1..], true),
+            r#"{"params":[],"removes":{"tables":[{"how":"deleted","schema":"public","table":"items"}],"unseen":"all"},"sql":"select 1"}"#,
+        ),
+    ] {
+        assert_eq!(
+            bma_canon::sql_body_sha256("select 1", &[], removes.as_ref()).unwrap(),
+            bma_canon::Sha256Hex::of(body.as_bytes()),
+            "{body}"
+        );
+    }
+}
 
 #[test]
 fn a_sql_request_hashes_no_headers_and_the_typed_body() {
@@ -26,7 +64,7 @@ fn a_sql_request_hashes_no_headers_and_the_typed_body() {
         },
     ];
     let url = "postgres://db.example.com:5432/app";
-    let request = sql_request(&context(), url, "select $1, $2", &params).unwrap();
+    let request = sql_request(&context(), url, "select $1, $2", &params, None).unwrap();
     assert_eq!(
         (request.method.as_str(), request.headers_sha256.as_str()),
         ("SQL", EMPTY_LIST)
@@ -37,8 +75,14 @@ fn a_sql_request_hashes_no_headers_and_the_typed_body() {
         bma_canon::Sha256Hex::of(body.as_bytes()).into_string()
     );
 
-    let fault =
-        sql_request(&context(), "postgres://db.example.com/app", "select 1", &[]).unwrap_err();
+    let fault = sql_request(
+        &context(),
+        "postgres://db.example.com/app",
+        "select 1",
+        &[],
+        None,
+    )
+    .unwrap_err();
     assert_eq!((fault.field(), fault.reason()), ("url", "port is missing"));
 }
 
@@ -139,7 +183,7 @@ fn a_jsonb_value_is_checked_for_range_before_lone_surrogates() {
         t: SqlType::Jsonb,
         v: Some(r#"{"a":"\ud800","b":1e400}"#.to_owned()),
     };
-    let fault = bma_canon::sql_body_sha256("select $1", &[jsonb]).unwrap_err();
+    let fault = bma_canon::sql_body_sha256("select $1", &[jsonb], None).unwrap_err();
     assert_eq!(
         (fault.field(), fault.reason()),
         ("params[0].b", "number is out of the safe range")
@@ -148,7 +192,7 @@ fn a_jsonb_value_is_checked_for_range_before_lone_surrogates() {
         t: SqlType::Jsonb,
         v: Some(r#"{"a":"\ud800","b":1}"#.to_owned()),
     };
-    let fault = bma_canon::sql_body_sha256("select $1", &[lone]).unwrap_err();
+    let fault = bma_canon::sql_body_sha256("select $1", &[lone], None).unwrap_err();
     assert_eq!(
         (fault.field(), fault.reason()),
         ("params[0].a", "lone surrogate")

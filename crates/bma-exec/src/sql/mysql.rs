@@ -16,18 +16,18 @@ use bma_broker::{CONNECT_DEADLINE, Refusal};
 use bma_canon::SqlParam;
 use bma_types::Code;
 use futures_util::TryStreamExt;
-use sqlx::mysql::{MySqlArguments, MySqlConnectOptions, MySqlConnection, MySqlSslMode};
-use sqlx::{
-    AssertSqlSafe, Column, ConnectOptions, Connection, Either, Executor, SqlSafeStr, Statement,
-    TypeInfo,
-};
+use sqlx::mysql::{MySqlArguments, MySqlConnectOptions, MySqlConnection};
+use sqlx::{AssertSqlSafe, Column, Connection, Either, Executor, SqlSafeStr, Statement, TypeInfo};
 
 use super::collect::{Budget, Collected};
 use super::errors;
-use super::guard::{CANCEL_CONNECT, CANCEL_RECHECK, CancelGuard, left, left_ms};
+use super::guard::{CancelGuard, left, left_ms};
+use super::my_look;
+use super::mysql_cancel::cancel;
 use super::mysql_codec;
-use super::target::{Session, Tls};
-use crate::result::SqlColumn;
+use super::mysql_options::options;
+use super::target::Session;
+use crate::result::{Removed, SqlColumn};
 
 /// The session's `sql_mode`: MySQL 8's default, without `PIPES_AS_CONCAT`,
 /// `NO_BACKSLASH_ESCAPES`, `ANSI_QUOTES` or `ANSI`, nor `IGNORE_SPACE`, which the driver turns on
@@ -37,26 +37,6 @@ pub(super) const SQL_MODE: &str = "SET SESSION sql_mode = 'ONLY_FULL_GROUP_BY,ST
 
 /// The server's `max_execution_time` is this much later than the client's timer.
 pub const GRACE: Duration = Duration::from_millis(1500);
-
-fn options(session: &Session<'_>, addr: std::net::IpAddr) -> MySqlConnectOptions {
-    let target = session.target;
-    let ssl = match target.tls(addr) {
-        Tls::VerifyFull => MySqlSslMode::VerifyIdentity,
-        Tls::Private => MySqlSslMode::Required,
-        Tls::Loopback => MySqlSslMode::Preferred,
-    };
-    MySqlConnectOptions::new()
-        .host(&addr.to_string())
-        .tls_sni_servername(&target.place.server_name())
-        .port(target.place.url.port())
-        .username(&session.login.user)
-        .password(&session.login.password)
-        .database(&target.place.database)
-        .ssl_mode(ssl)
-        .statement_cache_capacity(0)
-        .pipes_as_concat(false)
-        .disable_statement_logging()
-}
 
 /// Opens a session at the first screened address that answers.
 ///
@@ -92,6 +72,7 @@ pub struct MySession {
     pub(super) conn: MySqlConnection,
     options: MySqlConnectOptions,
     id: u64,
+    server: my_look::Server,
 }
 
 /// Opens a session and reads its id.
@@ -101,11 +82,16 @@ pub struct MySession {
 /// The connect refusals, or the mapped error of the id query.
 pub async fn open(session: &Session<'_>) -> Result<MySession, Refusal> {
     let (mut conn, options) = connect(session).await?;
-    let id: u64 = sqlx::query_scalar("SELECT CONNECTION_ID()")
+    let (id, version): (u64, String) = sqlx::query_as("SELECT CONNECTION_ID(), VERSION()")
         .fetch_one(&mut conn)
         .await
         .map_err(|error| errors::statement(&error))?;
-    Ok(MySession { conn, options, id })
+    Ok(MySession {
+        conn,
+        options,
+        id,
+        server: my_look::Server::of(&version),
+    })
 }
 
 /// Closes the session politely.
@@ -136,7 +122,14 @@ pub async fn run(
     let mut guard = Some(
         CancelGuard::new(cancel(my.options.clone(), my.id), &session.cancels).with_recheck(recheck),
     );
-    let work = transaction(&mut my.conn, session, sql, arguments, budget, &mut guard);
+    let work = transaction(
+        (&mut my.conn, my.server),
+        session,
+        sql,
+        arguments,
+        budget,
+        &mut guard,
+    );
     match tokio::time::timeout(left(session.until) + GRACE, work).await {
         Ok(outcome) => outcome,
         Err(_) => {
@@ -151,7 +144,7 @@ pub async fn run(
 /// Set up, the statement under the client's timer, the end. `guard` is disarmed once nothing
 /// can still run on the server.
 async fn transaction(
-    connection: &mut MySqlConnection,
+    (connection, server): (&mut MySqlConnection, my_look::Server),
     session: &Session<'_>,
     sql: &str,
     arguments: MySqlArguments,
@@ -188,16 +181,35 @@ async fn transaction(
             "START TRANSACTION"
         },
     ] {
-        sqlx::raw_sql(setup)
-            .execute(&mut *connection)
-            .await
-            .map_err(failed)?;
+        if let Err(error) = sqlx::raw_sql(setup).execute(&mut *connection).await {
+            // The statement was not sent: there is nothing to cancel.
+            disarm(guard);
+            return Err(failed(error));
+        }
     }
     let needles = &session.login.needles;
+    let mut before = None;
+    if let Some(look) = session.look {
+        before = my_look::before(connection, look, server).await;
+        if before.is_none()
+            && let Some(removed) = Removed::blind(look.agreed)
+        {
+            disarm(guard);
+            let ended = sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await;
+            ended.map_err(failed)?;
+            return Ok(Collected::undone(removed, budget, needles));
+        }
+    }
     let work = execute(connection, sql, arguments, budget, needles);
     match tokio::time::timeout(left(session.until), work).await {
-        Ok(Ok(collected)) => {
-            let end = if session.read_only {
+        Ok(Ok(mut collected)) => {
+            let mut removed = match (session.look, before) {
+                (Some(look), Some(before)) => {
+                    my_look::beyond(connection, look, server, before).await
+                }
+                _ => None,
+            };
+            let end = if session.read_only || removed.is_some() {
                 "ROLLBACK"
             } else {
                 "COMMIT"
@@ -206,6 +218,10 @@ async fn transaction(
             // The end ran or failed: either way nothing of the call is left to cancel.
             disarm(guard);
             ended.map_err(failed)?;
+            if let Some(removed) = &mut removed {
+                removed.kept = my_look::kept(connection).await;
+            }
+            collected.removed = removed;
             Ok(collected)
         }
         Ok(Err(error)) => {
@@ -263,33 +279,4 @@ async fn execute(
         }
     }
     Ok(collected)
-}
-
-/// Stops the statement of session `id` from a second connection with the same options, and
-/// asks again every [`CANCEL_RECHECK`] until the server shows `id` running no query. `true` once
-/// that is seen; the caller bounds the wait.
-async fn cancel(options: MySqlConnectOptions, id: u64) -> bool {
-    let connect = MySqlConnection::connect_with(&options);
-    let Ok(Ok(mut connection)) = tokio::time::timeout(CANCEL_CONNECT, connect).await else {
-        return false;
-    };
-    let gone = loop {
-        let _ = sqlx::raw_sql(AssertSqlSafe(format!("KILL QUERY {id}")))
-            .execute(&mut connection)
-            .await;
-        tokio::time::sleep(CANCEL_RECHECK).await;
-        let running: Result<i64, _> = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = ? AND COMMAND = 'Query'",
-        )
-        .bind(id)
-        .fetch_one(&mut connection)
-        .await;
-        match running {
-            Ok(0) => break true,
-            Ok(_) => {}
-            Err(_) => break false,
-        }
-    };
-    let _ = connection.close().await;
-    gone
 }

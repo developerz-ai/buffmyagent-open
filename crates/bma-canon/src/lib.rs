@@ -55,6 +55,6 @@ pub use secrets::{
     is_field_name, is_field_value,
 };
 pub use sql::sql_request;
-pub use sql_body::{SqlParam, SqlType, sql_body_sha256};
+pub use sql_body::{RemovedTable, SqlParam, SqlRemoves, SqlType, sql_body_sha256};
 pub use unseen::{is_space, is_unseen};
 pub use url::{http_url_rule, mcp_url_rule, sql_url_rule, url_rule};

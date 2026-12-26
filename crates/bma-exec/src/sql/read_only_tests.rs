@@ -164,6 +164,12 @@ async fn mysql_runs_nothing_when_the_read_only_transaction_cannot_start() {
     let insert = "INSERT INTO t VALUES (1)";
     let refused = mysql::run(&mut session, &read, insert, &[], BUDGET).await;
     assert!(refused.is_err(), "{:?}", refused.map(|done| done.affected));
+    // Nothing of it runs, so no cancel comes after it: that would stop what the session runs next.
+    let stopped: i64 = sqlx::query_scalar("SELECT SLEEP(0.5)")
+        .fetch_one(&mut session.conn)
+        .await
+        .unwrap();
+    assert_eq!(stopped, 0, "a cancel came");
     // Asked in the same transaction, which would see its own row.
     let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM t")
         .fetch_one(&mut session.conn)

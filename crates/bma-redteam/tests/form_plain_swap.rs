@@ -158,6 +158,7 @@ mod form_plain_swap {
                 "postgres://db.example.com:5432/app",
                 "DROP TABLE accounts",
                 &[],
+                None,
             );
             proof_of(&approver, &canonical.unwrap())
         };

@@ -7,8 +7,8 @@
 //! host must be one the person marked for it (`bma_egress::hook::local_dial`), else a loopback,
 //! private or named target is refused; then `bma_exec::sql::probe_tls` on the executor the
 //! daemon lends for the connection, which re-checks the sealed binding and screens the address.
-//! The answer: server version, `is_superuser`, `can_create`, `can_write_any`, the TLS mode the
-//! dial used (read from the screened address), and for a read connection whose role can write,
+//! The answer: server version, `is_superuser`, `can_create`, `can_write_any`, `removals_unseen`, the
+//! TLS mode the dial used (read from the screened address), and for a read connection whose role can write,
 //! the warning plus the command that prints a narrower role. It does not block.
 //!
 //! A request that goes away (the tunnel dropped it, the kill switch) drops the probe: the
@@ -93,7 +93,11 @@ async fn probe(ctx: &Ctx<'_>, body: Json) -> Result<Json, Refusal> {
         _ => return Err(Refusal::from(Code::HelperUnsupported)),
     };
     answer.insert("tls".into(), target::tls_word(tls).into());
-    if !report.warnings.is_empty() {
+    if report
+        .warnings
+        .iter()
+        .any(|warning| warning == bma_exec::sql::WRITE_WARNING)
+    {
         answer.insert("role_command".into(), role_command(dialect).into());
     }
     Ok(answer)

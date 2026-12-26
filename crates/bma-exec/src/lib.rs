@@ -40,6 +40,8 @@ pub mod message;
 mod message_sql;
 pub mod presign_message;
 pub mod result;
+mod result_meta;
+mod result_removed;
 pub mod schema;
 pub mod secret_use;
 mod status;
@@ -119,7 +121,10 @@ pub mod sql {
 }
 
 pub use message::{ExecRequest, Kind, VERSION};
-pub use result::{BodyResult, ExecFlag, ExecResult, ExecWarning, HttpResult, ResultMeta, Status};
+pub use result::{
+    BodyResult, ExecFlag, ExecResult, ExecWarning, HttpResult, Removed, RemovedTable, ResultMeta,
+    Status,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use batch_message::{BatchResult, ExecBatch, Outcome, StepResult};
