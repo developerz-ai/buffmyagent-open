@@ -10,6 +10,7 @@
 
 pub mod binary;
 pub mod docker;
+mod folder;
 pub mod npx;
 pub mod tarball;
 mod uv_lock;
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use bma_broker::Refusal;
 use bma_capability::Cancel;
-use bma_proc::{Program, Spawner, probe};
+use bma_proc::{Program, Sandbox, Spawner, probe};
 use bma_types::Code;
 use sha2::{Digest, Sha256};
 
@@ -29,6 +30,9 @@ use crate::config::Config;
 use crate::ledger::Ledger;
 use crate::local::LockRule;
 use crate::pin::{Pin, Runner};
+use crate::reach::Held;
+
+pub(crate) use folder::{discard, finish, inside, prepare_dir, put, read_capped};
 
 /// What a runner works with: the spawner, the machine's config, the enrolment's cache.
 pub struct Ctx<'a> {
@@ -53,10 +57,16 @@ pub struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    /// How this context runs a command.
+    /// How this context runs a command that runs nothing of a package.
     #[must_use]
     pub fn how(&self) -> How<'_> {
+        self.how_under(Sandbox::Off)
+    }
+
+    /// How it runs one that runs a package's code: under `sandbox`.
+    pub(crate) fn how_under(&self, sandbox: Sandbox) -> How<'_> {
         How {
+            sandbox,
             spawner: self.spawner,
             commands: self.commands,
             cancel: self.cancel.clone(),
@@ -74,14 +84,21 @@ impl Ctx<'_> {
             .map_err(|_| Refusal::from(Code::HelperUnsupported).with_cause("runner"))
     }
 
-    /// The cache directory of `pin`: `<runner>-<192 bits of sha256(integrity)>`.
+    /// The cache directory of `pin`: `<runner>-<192 bits of sha256(integrity)>`, and `-scripts` for
+    /// one whose install scripts may run or `-plain`. A pin without them never starts what a script
+    /// has made, nor an install from before the two were apart, which had no ending.
     #[must_use]
     pub fn install_dir(&self, pin: &Pin) -> PathBuf {
         let digest = Sha256::digest(pin.integrity.text().as_bytes());
         self.cache.join(format!(
-            "{}-{}",
+            "{}-{}-{}",
             pin.runner.name(),
-            &hex::encode(digest)[..48]
+            &hex::encode(digest)[..48],
+            if pin.install_scripts {
+                "scripts"
+            } else {
+                "plain"
+            }
         ))
     }
 }
@@ -133,18 +150,24 @@ pub async fn resolve(
     }
 }
 
-/// Installs `pin` into its cache directory, once; checks it again each time.
+/// Installs `pin` into its cache directory, once; checks it again each time. The scripts of a
+/// package that may run them start under what `held` says, as its server will.
 ///
 /// # Errors
 ///
 /// `X_HELPER_MCP_UNPINNED` with cause `integrity_changed` when what arrived does not hash to
 /// the pin, cause `lock_changed` when the full lock is not the one approved here, the runner's
 /// refusal otherwise.
-pub async fn install(ctx: &Ctx<'_>, pin: &Pin, lock: &LockRule) -> Result<PathBuf, Refusal> {
+pub(crate) async fn install(
+    ctx: &Ctx<'_>,
+    pin: &Pin,
+    lock: &LockRule,
+    held: &Held<'_>,
+) -> Result<PathBuf, Refusal> {
     ctx.ledger.admit(pin)?;
     match pin.runner {
-        Runner::Npx => npx::install(ctx, pin, lock).await,
-        Runner::Uvx => uvx::install(ctx, pin, lock).await,
+        Runner::Npx => npx::install(ctx, pin, lock, held).await,
+        Runner::Uvx => uvx::install(ctx, pin, lock, held).await,
         Runner::Docker => docker::install(ctx, pin).await,
         Runner::Binary => binary::check(ctx, pin).map(|_| PathBuf::new()),
     }
@@ -171,37 +194,6 @@ pub fn launch(
     }
 }
 
-/// The marker a finished install leaves.
-pub(crate) const INSTALLED: &str = ".installed";
-
-/// The cache directory of `pin` when a finished install of an admitted lock is there, else a
-/// fresh one made for it (a half-finished one, or one of another lock, is removed first).
-pub(crate) fn prepare_dir(
-    ctx: &Ctx<'_>,
-    pin: &Pin,
-    lock: &LockRule,
-) -> Result<Option<bma_proc::WorkDir>, Refusal> {
-    let dir = ctx.install_dir(pin);
-    if let Ok(done) = std::fs::read_to_string(dir.join(INSTALLED)) {
-        let fits = match lock {
-            LockRule::Any => true,
-            LockRule::Must(digest) => done == *digest,
-        };
-        if fits {
-            return Ok(None);
-        }
-    }
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(|_| Code::HelperPathRefused)?;
-    }
-    crate::command::private_dir(ctx.cache)?;
-    let name = dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or(Code::HelperPathRefused)?;
-    Ok(Some(bma_proc::WorkDir::create(ctx.cache, name)?))
-}
-
 /// Checks a fresh install's full lock against `rule`.
 ///
 /// # Errors
@@ -217,33 +209,6 @@ pub(crate) fn check_lock(rule: &LockRule, digest: &str) -> Result<(), Refusal> {
     }
 }
 
-/// Leaves the marker of a finished install, naming the digest of its lock.
-pub(crate) fn finish(dir: &Path, lock: &str) -> Result<(), Refusal> {
-    std::fs::write(dir.join(INSTALLED), lock).map_err(|_| Code::HelperPathRefused.into())
-}
-
-/// Reads a file the runner wrote, at most `max` bytes.
-pub(crate) fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, Refusal> {
-    use std::io::Read;
-    let file = std::fs::File::open(path)
-        .map_err(|_| Refusal::from(Code::HelperUnsupported).with_cause("runner_output"))?;
-    let mut out = Vec::new();
-    file.take(max.saturating_add(1))
-        .read_to_end(&mut out)
-        .map_err(|_| Refusal::from(Code::HelperUnsupported).with_cause("runner_output"))?;
-    if out.len() as u64 > max {
-        return Err(Refusal::from(Code::HostResponseTooLarge).with_cause("runner_output"));
-    }
-    Ok(out)
-}
-
-/// Removes a scratch directory; a failure only leaves files under the state directory.
-pub(crate) fn discard(dir: &Path) {
-    if std::fs::remove_dir_all(dir).is_err() {
-        tracing::warn!("a scratch directory of a stdio server could not be removed");
-    }
-}
-
 /// The argument list as the spawner takes it.
 pub(crate) fn os_args<I, S>(args: I) -> Vec<OsString>
 where
@@ -251,6 +216,29 @@ where
     S: Into<OsString>,
 {
     args.into_iter().map(Into::into).collect()
+}
+
+/// What the commands of `pin`'s install start under that run its package's code; nothing for a
+/// pin whose scripts are off, since those run none.
+pub(crate) async fn scripts(
+    pin: &Pin,
+    held: &Held<'_>,
+    tool: &Program,
+    dir: &Path,
+) -> Result<Sandbox, Refusal> {
+    if pin.install_scripts {
+        held.scripts(tool, dir).await
+    } else {
+        Ok(Sandbox::Off)
+    }
+}
+
+/// A failed step of an install, whose scripts may have missed what the rules close.
+pub(crate) fn failed_under(step: &'static str, sandbox: &Sandbox) -> Refusal {
+    if *sandbox != Sandbox::Off {
+        crate::reach::hint("an install script");
+    }
+    failed(step)
 }
 
 /// A failed runner command.

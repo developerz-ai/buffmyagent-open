@@ -1,18 +1,19 @@
-//! What a program the helper starts may reach (`105/12`). Not switched on yet: no start asks for
-//! these rules.
+//! What a local server may reach (`105/12`). `bma-mcphost` starts every one that runs as a program
+//! of this machine under these rules.
 //!
-//! Every local server is a program somebody else wrote, running with all the rights of the
-//! person. A fixed set is out of its reach, whether or not a sandbox was asked for: the helper's
-//! own files, the person's keys and signed-in sessions, and the programs that would read them on
-//! its behalf (the session bus, the service manager, container engines, key agents). What the
-//! person's session starts by itself (shell profiles, user units, autostart, the folders on
-//! `PATH`) it may read and never write: a line in `.bashrc` runs later, with no rule over it.
+//! Such a server is a program somebody else wrote, running with all the rights of the person. A
+//! fixed set is out of its reach, whether or not a sandbox was asked for: the helper's own files,
+//! every hidden place of the home but the folders with programs, the person's keys and signed-in
+//! sessions wherever they lie, their terminals, other programs' temporary files, and the programs
+//! that would read a key on its behalf (the session bus, the service manager, container engines,
+//! key agents). What the person's session starts by itself (shell profiles, user units, autostart,
+//! the folders on `PATH`) it never writes: a line in `.bashrc` runs later, with no rule over it.
 //!
 //! | Item | Module |
 //! |---|---|
 //! | [`Reach`]: the facts of this machine and the person's exceptions | [`reach`] |
-//! | the places closed under a home | [`places`] |
-//! | the rules, by path, with links and second mounts followed | `rules`, `links`, `mounts` |
+//! | the places closed under a home, and the folders with programs opened there | [`places`], `opened` |
+//! | the rules, by path, with links and second mounts followed | `rules`, `home`, `links`, `mounts` |
 //! | [`enter`]: puts this process, and all it starts, under them for good | `linux`, `walk`, `filter` |
 //! | [`Open`]: what each version of Landlock leaves open | [`version`] |
 //!
@@ -30,11 +31,15 @@
 #[cfg(target_os = "linux")]
 mod filter;
 #[cfg(target_os = "linux")]
+mod home;
+#[cfg(target_os = "linux")]
 mod links;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 mod mounts;
+#[cfg(target_os = "linux")]
+mod opened;
 pub mod places;
 pub mod reach;
 #[cfg(target_os = "linux")]
@@ -45,7 +50,9 @@ mod walk;
 mod why;
 
 #[cfg(target_os = "linux")]
-pub use linux::{check, enter, enter_as};
+pub use links::leads;
+#[cfg(target_os = "linux")]
+pub use linux::{check, enter, enter_as, here, on_windows, sockets_one_by_one};
 pub use reach::{Exception, Reach};
 pub use version::Open;
 pub use why::Why;
@@ -68,6 +75,37 @@ pub fn enter(_reach: &Reach) -> Result<Vec<Open>, Why> {
 #[cfg(not(target_os = "linux"))]
 pub fn check(_reach: &Reach) -> Result<Vec<Open>, Why> {
     Err(Why::System)
+}
+
+/// What this machine leaves open: not known on this system yet.
+///
+/// # Errors
+///
+/// Always [`Why::System`].
+#[cfg(not(target_os = "linux"))]
+pub fn here() -> Result<Vec<Open>, Why> {
+    Err(Why::System)
+}
+
+/// Where `path` leads, with every link in its way followed; `path` itself while nothing is there.
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn leads(path: &std::path::Path) -> std::path::PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
+}
+
+/// Whether `path` lies on a drive of the Windows this Linux runs under: this is no Linux.
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn on_windows(_path: &std::path::Path) -> bool {
+    false
+}
+
+/// Whether this system can open one Unix socket and leave the others closed: not yet.
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn sockets_one_by_one() -> bool {
+    false
 }
 
 bma_capability::unsupported!("bma-sandbox", []);

@@ -3,7 +3,7 @@
 //!
 //! | Path | Holds |
 //! |---|---|
-//! | `cache/mcp/<runner>-<hash>/` | one install per pin, by content; `ledger.json` beside them |
+//! | `cache/mcp/<runner>-<hash>[-scripts]/` | one install per pin, by content, one with install scripts apart; `ledger.json` beside them |
 //! | `mcp/work/<server>/` | a server's working directory, removed at its stop |
 //! | `mcp/home/<server>/` | its private `HOME` and `TMPDIR`, removed at its stop |
 //! | `mcp/tmp/` | resolves and runner commands |

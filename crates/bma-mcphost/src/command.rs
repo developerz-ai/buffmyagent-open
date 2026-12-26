@@ -56,6 +56,8 @@ pub struct How<'a> {
     pub cancel: Cancel,
     /// The project and run of the request, for a scoped kill.
     pub tag: Tag,
+    /// What it starts under. A command that runs nothing of a package starts as the person's own.
+    pub sandbox: Sandbox,
 }
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -92,7 +94,7 @@ pub async fn run(
             env,
             cwd,
             stdin: Stdin::Null,
-            sandbox: Sandbox::Off,
+            sandbox: how.sandbox.clone(),
             proxy: None,
             redact: Needles::none(),
         },

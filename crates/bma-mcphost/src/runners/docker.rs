@@ -6,6 +6,11 @@
 //!   A secret reaches the container by name only (`-e NAME`, the value taken from the docker
 //!   CLI's own environment): no value is ever an argument.
 //!
+//! Every flag is written here, and no definition can add one: `docker run` reads none after the
+//! image, where the server's own arguments go, and the image and the names of variables cannot
+//! look like one ([`crate::names`], [`crate::env`]). So no container gets a folder, a device or a
+//! socket of this machine (`tests/docker_flags.rs`).
+//!
 //! The container runs under the docker daemon, not in the server's process group: stopping the
 //! CLI's group does not stop it, so a stop also runs `docker rm -f <name>` ([`remove`]).
 
@@ -187,6 +192,7 @@ pub async fn remove(spawner: Spawner, config: Config, scratch: PathBuf, containe
             commands: &commands,
             cancel: bma_capability::Cancel::never(),
             tag: crate::command::Tag::default(),
+            sandbox: bma_proc::Sandbox::Off,
         };
         let ran = run(
             &how,

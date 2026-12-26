@@ -5,13 +5,19 @@
 //! Landlock also keeps a process from reading another's memory, environment, open files and view
 //! of the disk (`/proc/<pid>/mem`, `environ`, `fd`, `root`), and from changing what is mounted.
 
+use std::os::fd::OwnedFd;
+use std::path::Path;
+
 use landlock::{
-    ABI, Access as _, AccessFs, BitFlags, CompatLevel, Compatible, PathBeneath, PathFd, Ruleset,
+    ABI, Access as _, AccessFs, BitFlags, CompatLevel, Compatible, PathBeneath, Ruleset,
     RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, RulesetStatus, Scope,
 };
 
+use rustix::fs::{CWD, FileType, Mode, OFlags, ResolveFlags, fstat, openat2};
+
 use crate::filter::{Closing, programs};
-use crate::mounts::{Mount, parse};
+use crate::links::leads;
+use crate::mounts::{Mount, drives, parse};
 use crate::rules::{Access, Rules};
 use crate::version::{Open, Version};
 use crate::walk::walk;
@@ -68,10 +74,35 @@ fn closing(version: Version, socket: bool) -> Closing {
 /// Why they cannot hold.
 pub fn check(reach: &Reach) -> Result<Vec<Open>, Why> {
     let (version, _) = newest(Version::Nine)?;
-    let socket = reach.sockets().next().is_some();
+    let socket = reach.a_socket();
     programs(closing(version, socket))?;
     Rules::new(reach, &mounts()?)?;
     Ok(version.open(socket))
+}
+
+/// What this machine leaves open for a server that has no exception.
+///
+/// # Errors
+///
+/// Why nothing holds here.
+pub fn here() -> Result<Vec<Open>, Why> {
+    let (version, _) = newest(Version::Nine)?;
+    programs(closing(version, false))?;
+    Ok(version.open(false))
+}
+
+/// Whether this kernel can open one Unix socket and leave the others closed.
+#[must_use]
+pub fn sockets_one_by_one() -> bool {
+    newest(Version::Nine).is_ok_and(|(version, _)| version >= Version::Nine)
+}
+
+/// Whether `path` lies on a drive of the Windows this Linux runs under, where the person has
+/// another home.
+#[must_use]
+pub fn on_windows(path: &Path) -> bool {
+    let path = leads(path);
+    mounts().is_ok_and(|mounts| drives(&mounts).any(|drive| path.starts_with(drive)))
 }
 
 /// The rights of one grant, among those `version` has.
@@ -80,14 +111,24 @@ fn rights(version: Version, access: Access, folder: bool) -> BitFlags<AccessFs> 
     let all = match access {
         Access::Closed => BitFlags::EMPTY,
         Access::Read => AccessFs::from_read(abi),
-        // A socket is opened by its own exception alone.
+        // A socket is opened by its own exception alone, but for those in the server's own folders.
         Access::Write => AccessFs::from_all(abi) & !BitFlags::from(AccessFs::ResolveUnix),
+        Access::Own => AccessFs::from_all(abi),
     };
     if folder {
         all
     } else {
         all & AccessFs::from_file(abi)
     }
+}
+
+/// The socket that lies at `path` itself. Never through a link: whoever replaced one would choose
+/// what it is. And nothing but a socket: a grant for a folder opens every one in it.
+fn socket_at(path: &Path) -> Option<OwnedFd> {
+    let flags = OFlags::PATH | OFlags::CLOEXEC;
+    let fd = openat2(CWD, path, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS).ok()?;
+    let kind = FileType::from_raw_mode(fstat(&fd).ok()?.st_mode);
+    (kind == FileType::Socket).then_some(fd)
 }
 
 /// Puts this process, and everything it starts, under the rules of `reach`. There is no way back.
@@ -119,7 +160,7 @@ pub fn enter_as(reach: &Reach, most: Version) -> Result<Vec<Open>, Why> {
     if version >= Version::Nine {
         for socket in reach.sockets() {
             // One that is not there yet stays closed until the next start.
-            if let Ok(fd) = PathFd::new(socket) {
+            if let Some(fd) = socket_at(socket) {
                 (&mut set)
                     .add_rule(PathBeneath::new(fd, AccessFs::ResolveUnix))
                     .map_err(|_| Why::Kernel)?;
@@ -130,7 +171,7 @@ pub fn enter_as(reach: &Reach, most: Version) -> Result<Vec<Open>, Why> {
     if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs {
         return Err(Why::Kernel);
     }
-    let socket = reach.sockets().next().is_some();
+    let socket = reach.a_socket();
     for program in programs(closing(version, socket))? {
         seccompiler::apply_filter(&program).map_err(|_| Why::Filter)?;
     }

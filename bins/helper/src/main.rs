@@ -118,13 +118,31 @@ fn cli_dirs() -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
+/// Whose machine this is, for the rules a local server starts under (`105/12`). Without a home
+/// nothing can be kept from a server, and none starts.
+fn person(
+    config_dir: &std::path::Path,
+    state_dir: &std::path::Path,
+) -> Option<bma_mcphost::Person> {
+    #[cfg(unix)]
+    let runtime = Some(format!("/run/user/{}", rustix::process::getuid().as_raw()).into());
+    #[cfg(not(unix))]
+    let runtime = None;
+    Some(bma_mcphost::Person {
+        home: var("HOME")?.into(),
+        runtime,
+        helper: vec![config_dir.to_owned(), state_dir.to_owned()],
+        keys: vec![config_dir.to_owned()],
+    })
+}
+
 /// The stdio MCP host's machine facts (`105/09`). The trampoline is this executable (it routes
 /// `bma_proc::trampoline::COMMAND`); `PATH` is where runner programs are looked for. What may run
 /// is each enrolment's own `stdio.json` (runners on, `binary` directories, approved pins), written
 /// by `buffmyagent stdio` and read by the host on every message: every runner is off until a
 /// person turns it on there. Without our own path the host stays unconfigured and refuses every
 /// server.
-fn configure_mcphost() {
+fn configure_mcphost(person: Option<bma_mcphost::Person>) {
     let Ok(trampoline) = std::env::current_exe() else {
         tracing::warn!("own executable unknown: stdio MCP servers are off");
         return;
@@ -132,6 +150,7 @@ fn configure_mcphost() {
     let child_path = std::env::var_os("PATH").unwrap_or_default();
     let mut config = bma_mcphost::Config::new(trampoline, cli_dirs(), child_path);
     config.lang = std::env::var_os("LANG").filter(|lang| !lang.is_empty());
+    config.person = person;
     bma_mcphost::configure(config);
 }
 
@@ -250,10 +269,11 @@ async fn serve() {
         std::process::exit(bma_cli::exit::REFUSED);
     };
     bma_daemon::settings::install(options);
-    configure_mcphost();
+    let config_dir = config_dir();
+    configure_mcphost(person(&config_dir, &state_dir));
     let env = Env {
         origin: var("BMA_ORIGIN").unwrap_or_else(|| DEFAULT_ORIGIN.to_owned()),
-        config_dir: config_dir(),
+        config_dir,
         daemon_socket: daemon_socket(&state_dir),
         state_dir,
         home: var("HOME").map(PathBuf::from),

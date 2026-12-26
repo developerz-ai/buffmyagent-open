@@ -62,6 +62,20 @@ impl Default for PoolLimits {
     }
 }
 
+/// The person this helper runs for, as the binary read it: what no server may reach
+/// ([`crate::reach`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Person {
+    /// Their home.
+    pub home: PathBuf,
+    /// Their folder for sockets, `/run/user/<uid>`.
+    pub runtime: Option<PathBuf>,
+    /// The helper's own folders: its settings, its state and its socket's.
+    pub helper: Vec<PathBuf>,
+    /// Those of them that hold keys.
+    pub keys: Vec<PathBuf>,
+}
+
 /// Everything this crate needs from the machine.
 #[derive(Clone)]
 pub struct Config {
@@ -74,6 +88,8 @@ pub struct Config {
     pub child_path: OsString,
     /// `LANG` for a server, when the daemon has one.
     pub lang: Option<OsString>,
+    /// Whose machine this is. Without it no server starts that has to be kept from their keys.
+    pub person: Option<Person>,
     /// The pool's numbers.
     pub limits: PoolLimits,
     /// The graceful stop's waits before the kill.
@@ -101,6 +117,7 @@ impl Config {
             runner_dirs,
             child_path,
             lang: None,
+            person: None,
             limits: PoolLimits::default(),
             stop_grace: Duration::from_secs(2),
             clock: Arc::new(SystemClock::default()),

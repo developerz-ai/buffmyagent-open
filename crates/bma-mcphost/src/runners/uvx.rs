@@ -12,6 +12,10 @@
 //!   one (any other file of that version is then refused), `uv venv`, then `uv pip install
 //!   --require-hashes` with `--only-binary :all:` unless the pin allows install scripts.
 //!
+//! With install scripts allowed, the compile and the install run a package's build: from the compile on
+//! every command then starts under the rules of the server (`crate::reach`), with this install's
+//! folder as its own.
+//!
 //! Every `uv` invocation carries `--no-config`: no `uv.toml` or `pyproject.toml` of a parent
 //! directory or of the user steers the index or the build.
 //! - launch: `<venv>/bin/<name>`, the console script named like the package, as `uvx` does.
@@ -19,16 +23,18 @@
 use std::path::{Path, PathBuf};
 
 use bma_broker::Refusal;
-use bma_proc::probe;
+use bma_proc::{Sandbox, probe};
 
 use super::npx::COMMAND_TIMEOUT;
 use super::uv_lock::{hashes_of, narrowed, wheels_of};
 use super::{
-    Ctx, Launch, Resolved, check_lock, discard, failed, finish, os_args, prepare_dir, read_capped,
+    Ctx, Launch, Resolved, check_lock, discard, failed, failed_under, finish, inside, os_args,
+    prepare_dir, put, read_capped, scripts,
 };
 use crate::command::{fresh_dir, run};
 use crate::local::LockRule;
 use crate::pin::{Pin, Runner, package_version, unpinned};
+use crate::reach::Held;
 use crate::secret_env::base;
 
 const LOCK_MAX: u64 = 16 * 1024 * 1024;
@@ -45,13 +51,15 @@ const SAYS_NO_WHEEL: &[&str] = &[
     "have no wheels with a matching",
 ];
 
-/// Has `uv` write what `name==version` needs into `file`, with these flags beside the usual ones.
+/// Has `uv` write what `name==version` needs into `file`, with these flags beside the usual ones and
+/// under these rules.
 async fn compile_to(
     ctx: &Ctx<'_>,
     work: &bma_proc::WorkDir,
     (name, version): (&str, &str),
     file: &str,
     flags: &[&str],
+    sandbox: &Sandbox,
 ) -> Result<String, Refusal> {
     let dir = work.path();
     std::fs::write(dir.join("requirements.in"), format!("{name}=={version}\n"))
@@ -68,7 +76,7 @@ async fn compile_to(
     ]);
     args.extend(os_args(flags));
     let ran = run(
-        &ctx.how(),
+        &ctx.how_under(sandbox.clone()),
         ctx.tool("uv")?,
         args,
         base(ctx.config, dir)?,
@@ -81,22 +89,39 @@ async fn compile_to(
         // It breaks its lines where they get long.
         let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
         let no_wheel = SAYS_NO_WHEEL.iter().any(|words| said.contains(words));
-        return Err(failed(if no_wheel { NO_WHEEL } else { "uv_compile" }));
+        return Err(if no_wheel {
+            failed(NO_WHEEL)
+        } else {
+            failed_under("uv_compile", sandbox)
+        });
     }
     String::from_utf8(read_capped(&dir.join(file), LOCK_MAX)?).map_err(|_| failed("uv_compile"))
 }
 
-/// The hashes of `name==version` and of all it needs. `build`: a package may be built for that.
+/// The hashes of `name==version` and of all it needs. `build`: a package may be built for that, under
+/// these rules.
 async fn compile(
     ctx: &Ctx<'_>,
     work: &bma_proc::WorkDir,
     name: &str,
     version: &str,
-    build: bool,
+    build: Option<Sandbox>,
 ) -> Result<String, Refusal> {
     let flags = ["--generate-hashes", "--no-build"];
-    let flags = if build { &flags[..1] } else { &flags[..] };
-    compile_to(ctx, work, (name, version), "requirements.txt", flags).await
+    let flags = if build.is_some() {
+        &flags[..1]
+    } else {
+        &flags[..]
+    };
+    compile_to(
+        ctx,
+        work,
+        (name, version),
+        "requirements.txt",
+        flags,
+        &build.unwrap_or_default(),
+    )
+    .await
 }
 
 /// Compiles `name==version` and answers its hashes, a wheel that fits this machine as the one to pin.
@@ -110,12 +135,20 @@ pub async fn resolve(ctx: &Ctx<'_>, package: &str, version: &str) -> Result<Reso
     let (name, version) = package_version(Runner::Uvx, package, version)?;
     let work = fresh_dir(ctx.scratch, "resolve")?;
     let result = async {
-        let lock = compile(ctx, &work, &name, &version, false).await?;
+        let lock = compile(ctx, &work, &name, &version, None).await?;
         let mut integrities = hashes_of(&lock, &name, &version);
         integrities.sort();
         integrities.dedup();
         let flags = ["--no-build", "--no-deps", "--format", "pylock.toml"];
-        let fits = compile_to(ctx, &work, (&name, &version), "pylock.toml", &flags).await?;
+        let fits = compile_to(
+            ctx,
+            &work,
+            (&name, &version),
+            "pylock.toml",
+            &flags,
+            &Sandbox::Off,
+        )
+        .await?;
         let mut fits = wheels_of(&fits, &name, &version).into_iter();
         let wheel = fits.find(|wheel| integrities.contains(wheel));
         let integrity = wheel.ok_or_else(|| failed("uv_wheel"))?;
@@ -141,13 +174,21 @@ pub async fn resolve(ctx: &Ctx<'_>, package: &str, version: &str) -> Result<Reso
 ///
 /// `X_HELPER_MCP_UNPINNED` with cause `integrity_changed` when the pinned hash is not one the
 /// index lists for the version; `X_HELPER_UNSUPPORTED` when a command fails.
-pub async fn install(ctx: &Ctx<'_>, pin: &Pin, rule: &LockRule) -> Result<PathBuf, Refusal> {
+pub(crate) async fn install(
+    ctx: &Ctx<'_>,
+    pin: &Pin,
+    rule: &LockRule,
+    held: &Held<'_>,
+) -> Result<PathBuf, Refusal> {
     let dir = ctx.install_dir(pin);
     let Some(work) = prepare_dir(ctx, pin, rule)? else {
         return Ok(dir);
     };
     let result = async {
-        let lock = compile(ctx, &work, &pin.package, &pin.version, pin.install_scripts).await?;
+        let uv = ctx.tool("uv")?;
+        let sandbox = scripts(pin, held, &uv, &dir).await?;
+        let build = pin.install_scripts.then(|| sandbox.clone());
+        let lock = compile(ctx, &work, &pin.package, &pin.version, build).await?;
         let digest = crate::lock::uv(&lock).ok_or_else(|| unpinned("lock_source"))?;
         check_lock(rule, &digest)?;
         let integrity = pin.integrity.text();
@@ -155,11 +196,12 @@ pub async fn install(ctx: &Ctx<'_>, pin: &Pin, rule: &LockRule) -> Result<PathBu
             return Err(unpinned("integrity_changed"));
         }
         let narrowed = narrowed(&lock, &pin.package, &pin.version, &integrity);
-        std::fs::write(dir.join("requirements.lock"), narrowed).map_err(|_| failed("uv_lock"))?;
-        let uv = ctx.tool("uv")?;
+        put(&dir, "requirements.lock", narrowed.as_bytes()).map_err(|_| failed("uv_lock"))?;
+        // A build may have run in here by now, so this one is held as well.
+        let how = ctx.how_under(sandbox.clone());
         let env = || base(ctx.config, &dir);
         let ran = run(
-            &ctx.how(),
+            &how,
             uv.clone(),
             os_args(["venv", "venv", "--no-config"]),
             env()?,
@@ -168,7 +210,7 @@ pub async fn install(ctx: &Ctx<'_>, pin: &Pin, rule: &LockRule) -> Result<PathBu
         )
         .await?;
         if !ran.ok() {
-            return Err(failed("uv_venv"));
+            return Err(failed_under("uv_venv", &sandbox));
         }
         let python = dir.join("venv").join("bin").join("python");
         let mut args = os_args(["pip", "install", "--python"]);
@@ -182,9 +224,9 @@ pub async fn install(ctx: &Ctx<'_>, pin: &Pin, rule: &LockRule) -> Result<PathBu
         if !pin.install_scripts {
             args.extend(os_args(["--only-binary", ":all:"]));
         }
-        let ran = run(&ctx.how(), uv, args, env()?, work.clone(), COMMAND_TIMEOUT).await?;
+        let ran = run(&how, uv, args, env()?, work.clone(), COMMAND_TIMEOUT).await?;
         if !ran.ok() {
-            return Err(failed("uv_install"));
+            return Err(failed_under("uv_install", &sandbox));
         }
         finish(&dir, &digest)
     }
@@ -203,7 +245,7 @@ pub async fn install(ctx: &Ctx<'_>, pin: &Pin, rule: &LockRule) -> Result<PathBu
 pub fn launch(pin: &Pin, dir: &Path) -> Result<Launch, Refusal> {
     let script = dir.join("venv").join("bin").join(&pin.package);
     let program = probe::at(&script).map_err(|_| failed("bin"))?;
-    let venv = std::fs::canonicalize(dir.join("venv")).map_err(|_| failed("bin"))?;
+    let venv = inside(dir, &dir.join("venv"))?;
     if !program.path().starts_with(&venv) {
         return Err(failed("bin"));
     }

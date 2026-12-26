@@ -55,5 +55,5 @@ async fn the_real_npm_installs_a_pinned_server() {
     let hello = call_body(CONNECTION, fixture.server(false), "hello");
     let answer = world.send("mcp.call", hello).await.unwrap();
     assert!(text_of(&answer).starts_with("hello from"));
-    assert!(!fixture.marker().exists(), "the install script did not run");
+    assert_eq!(fixture.marker(), None, "the install script did not run");
 }

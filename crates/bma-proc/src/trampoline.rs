@@ -256,4 +256,24 @@ mod tests {
         );
         assert_eq!(rest, os(&["-c", "true"]).as_slice());
     }
+
+    #[test]
+    fn a_reach_arrives_whole() {
+        let reach = Reach {
+            home: W.into(),
+            runtime: Some(W.into()),
+            own: vec![W.into()],
+            program: vec![SH.into()],
+            closed: vec![W.into()],
+            keys: vec![W.into()],
+            path: vec![W.into()],
+            exceptions: vec![bma_sandbox::Exception::Read(SH.into())],
+        };
+        let keys = Sandbox::Keys(Box::new(reach));
+        let built = args(Path::new(W), &keys, Path::new(SH), &[]).unwrap();
+        assert_eq!(
+            parse(&built),
+            Some((Path::new(W), keys, Path::new(SH), [].as_slice()))
+        );
+    }
 }

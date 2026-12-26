@@ -1,0 +1,230 @@
+//! What a started server may reach (`105/12`): the facts of one start for [`bma_sandbox`], and
+//! whether it starts at all.
+//!
+//! Every server that runs as a program of this machine starts under the rules, whether or not
+//! anybody asked for a sandbox. A `docker` server does not: it runs in a container that is given
+//! no folder of the person's, and the `docker` command needs the socket the rules close. What a
+//! package runs while it is installed starts under the same rules as its server.
+//!
+//! | This machine | A server |
+//! |---|---|
+//! | holds all of it | starts |
+//! | leaves something open ([`Open`]) | starts once the person agreed to that, here |
+//! | holds nothing ([`bma_sandbox::Why`]) | starts, unprotected, once the person said so, here |
+//! | could hold it, and a place of the person's stands in the way | does not start |
+//!
+//! Else it is `X_HELPER_SANDBOX_UNAVAILABLE`, and nothing was started. `buffmyagent stdio reach`
+//! shows all of it, and is the one place to agree or to make an exception.
+
+use std::path::{Path, PathBuf};
+
+use bma_broker::Refusal;
+use bma_proc::{Forbidden, Program, Sandbox, Workspaces};
+use bma_sandbox::{Open, Reach, Why};
+use bma_types::{Code, ConnectionId};
+
+use crate::config::Config;
+use crate::local::Local;
+use crate::pin::Runner;
+
+/// The cause of a refusal while the person has not agreed to what this machine leaves open.
+pub const NOT_AGREED: &str = "not_agreed";
+/// The cause of a server that ended before it answered, under the rules.
+pub const ENDED_EARLY: &str = "server_exited_under_rules";
+
+/// The folders of one start.
+pub(crate) struct Place {
+    /// What it runs, and nothing beside it: a `binary` lies in a folder with other programs.
+    pub(crate) program: Vec<PathBuf>,
+    /// What belongs to it alone.
+    pub(crate) own: Vec<PathBuf>,
+}
+
+/// For whom something starts, and what the person allowed there: one answer for a server and for
+/// what its package runs while it is installed.
+pub(crate) struct Held<'a> {
+    pub(crate) config: &'a Config,
+    pub(crate) local: &'a Local,
+    pub(crate) enrolment: &'a Path,
+    pub(crate) connection: ConnectionId,
+}
+
+fn unavailable(cause: &'static str) -> Refusal {
+    Refusal::from(Code::HelperSandboxUnavailable).with_cause(cause)
+}
+
+/// The workspaces of every enrolment beside the one at `enrolment`: each belongs to a job of its
+/// own.
+fn workspaces(enrolment: &Path) -> Result<Vec<PathBuf>, Refusal> {
+    let entries = enrolment
+        .parent()
+        .and_then(|all| std::fs::read_dir(all).ok())
+        .ok_or_else(|| unavailable("workspaces"))?;
+    let mut bound = Vec::new();
+    for entry in entries {
+        let dir = entry.map_err(|_| unavailable("workspaces"))?.path();
+        if dir.join(bma_proc::workspace::FILE).exists() {
+            let list = Workspaces::open(&dir, Forbidden::new(None, &dir, &dir)).list();
+            let list = list.map_err(|_| unavailable("workspaces"))?;
+            bound.extend(list.into_iter().map(|binding| binding.path));
+        }
+    }
+    Ok(bound)
+}
+
+/// Whether the person agreed to what this machine leaves open. Asked before a start is tried, so it
+/// answers as itself each time and is no failed start.
+///
+/// # Errors
+///
+/// `X_HELPER_SANDBOX_UNAVAILABLE`: with [`NOT_AGREED`], or with why nothing holds here.
+pub(crate) fn agreed(local: &Local, runner: Runner) -> Result<(), Refusal> {
+    if runner == Runner::Docker {
+        return Ok(());
+    }
+    let cause = not_agreed(&bma_sandbox::here(), local);
+    cause.map_or(Ok(()), |cause| {
+        tracing::warn!(
+            cause,
+            "a server did not start: see `buffmyagent stdio reach`"
+        );
+        Err(unavailable(cause))
+    })
+}
+
+fn not_agreed(here: &Result<Vec<Open>, Why>, local: &Local) -> Option<&'static str> {
+    match here {
+        Ok(open) if open.iter().all(|each| local.agreed().contains(each)) => None,
+        Ok(_) => Some(NOT_AGREED),
+        Err(_) if local.unprotected() => None,
+        Err(why) => Some(why.cause()),
+    }
+}
+
+impl Held<'_> {
+    fn facts(&self, place: Place) -> Result<Reach, Refusal> {
+        let person = self.config.person.clone();
+        let person = person.ok_or_else(|| unavailable("place"))?;
+        let mut closed = person.helper;
+        closed.extend(workspaces(self.enrolment)?);
+        Ok(Reach {
+            home: person.home,
+            runtime: person.runtime,
+            own: place.own,
+            program: place.program,
+            closed,
+            keys: person.keys,
+            path: self.config.runner_dirs.clone(),
+            exceptions: self.local.exceptions(self.connection),
+        })
+    }
+
+    /// What a program of this connection starts under, once the person [`agreed`]. What an allowed
+    /// socket costs beyond that was part of the question for that socket.
+    ///
+    /// # Errors
+    ///
+    /// `X_HELPER_SANDBOX_UNAVAILABLE`, with why the rules cannot hold for it.
+    pub(crate) async fn sandbox(&self, place: Place) -> Result<Sandbox, Refusal> {
+        let reach = self.facts(place)?;
+        let asked = reach.clone();
+        let holds = tokio::task::spawn_blocking(move || bma_sandbox::check(&asked))
+            .await
+            .map_err(|_| unavailable("check"))?;
+        holds.map_or_else(
+            |why| unheld(&why, self.local),
+            |_| Ok(Sandbox::Keys(Box::new(reach))),
+        )
+    }
+
+    /// What the commands start under that run a package's code while it is installed in `folder`,
+    /// with `tool`: its build and install scripts, and those of all it depends on.
+    pub(crate) async fn scripts(&self, tool: &Program, folder: &Path) -> Result<Sandbox, Refusal> {
+        let place = Place {
+            program: vec![tool.path().to_path_buf()],
+            own: vec![folder.to_path_buf()],
+        };
+        self.sandbox(place).await
+    }
+}
+
+/// Where the rules do not hold: nothing at all, once the person said so for a machine that holds
+/// none. That says nothing of a key with a second name, or of a home that cannot be read: there the
+/// rules could hold, and only that place stands in the way.
+fn unheld(why: &Why, local: &Local) -> Result<Sandbox, Refusal> {
+    if local.unprotected() && !why.is_a_place() {
+        tracing::warn!(cause = why.cause(), "a server starts unprotected");
+        return Ok(Sandbox::Off);
+    }
+    tracing::warn!(
+        cause = why.cause(),
+        "a server did not start: see `buffmyagent stdio reach`"
+    );
+    Err(unavailable(why.cause()))
+}
+
+/// Says on this machine that the rules may be why something ended.
+pub(crate) fn hint(what: &str) {
+    tracing::warn!(
+        "{what} ended early. Closed to it: hidden places of the home, saved keys and sign-ins, the \
+         helper's own files, Unix sockets. `buffmyagent stdio reach` shows and grants an exception"
+    );
+}
+
+/// A server that ended before it answered may have missed something the rules close. The refusal
+/// says so in its cause; which file it was is not known, and what the server printed is no proof.
+pub(crate) fn ended(refusal: Refusal, sandbox: &Sandbox) -> Refusal {
+    if *sandbox == Sandbox::Off || refusal.cause.as_deref() != Some("server_exited") {
+        return refusal;
+    }
+    hint("a server");
+    Refusal::from(refusal.code).with_cause(ENDED_EARLY)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_needs_the_agreement_to_exactly_what_stays_open() {
+        let said = |agreed: &[Open], unprotected| {
+            let mut local = Local::default();
+            local.file.agreed = agreed.to_vec();
+            local.file.unprotected = unprotected;
+            local
+        };
+        let partly = Ok(vec![Open::Signals]);
+        for (here, local, cause) in [
+            (Ok(Vec::new()), said(&[], false), None),
+            (partly.clone(), said(&[], false), Some(NOT_AGREED)),
+            (partly.clone(), said(&[Open::Signals], false), None),
+            // That servers may run where nothing holds says nothing about a kernel that holds.
+            (partly, said(&[], true), Some(NOT_AGREED)),
+            (
+                Err(Why::Kernel),
+                said(&[Open::Signals], false),
+                Some("kernel"),
+            ),
+            (Err(Why::Kernel), said(&[], true), None),
+        ] {
+            assert_eq!(not_agreed(&here, &local), cause, "{here:?}");
+        }
+    }
+
+    #[test]
+    fn unprotected_was_said_of_a_machine_and_not_of_a_place_in_the_way() {
+        let mut local = Local::default();
+        local.file.unprotected = true;
+        for (why, starts) in [
+            (Why::System, true),
+            (Why::Kernel, true),
+            (Why::Filter, true),
+            (Why::Place, false),
+            (Why::SecondName("/home/ana/.ssh/id".into()), false),
+        ] {
+            assert_eq!(unheld(&why, &local).is_ok(), starts, "{why:?}");
+        }
+        local.file.unprotected = false;
+        assert!(unheld(&Why::Kernel, &local).is_err());
+    }
+}

@@ -2,13 +2,14 @@
 //! above it, decides. Built from [`Reach`], the list in [`crate::places`] and what is on the disk.
 
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
-use crate::links::{both, directly_in, inside};
-use crate::mounts::{Mount, views};
-use crate::places::{DEVICES, KEYS, SESSIONS, STARTED_FROM, TEMPORARY, WRITABLE};
+use crate::home::hidden;
+use crate::links::{inside, way};
+use crate::mounts::{Mount, again, drives, views};
+use crate::places::{DEVICES, MAIL, TEMPORARY, WRITABLE};
 use crate::{Exception, Reach, Why};
 
 /// What a program may do with a file or folder and all below it.
@@ -18,20 +19,30 @@ pub(crate) enum Access {
     Closed,
     /// Read, list and execute.
     Read,
-    /// All of it.
+    /// All of it, but a socket somebody listens on there.
     Write,
+    /// All of it, sockets too: a folder made for this server.
+    Own,
 }
 
 /// Which place has which access.
 #[derive(Debug)]
-pub(crate) struct Rules(BTreeMap<PathBuf, Access>);
+pub(crate) struct Rules {
+    pub(crate) places: BTreeMap<PathBuf, Access>,
+    /// The home, at every place where the whole of it is mounted.
+    pub(crate) homes: Vec<PathBuf>,
+}
 
 /// What stays closed whatever the person allowed: the helper's own folders, the other workspaces,
 /// where links among the helper's keys lead, and every other place these are mounted at.
 fn never(reach: &Reach, mounts: &[Mount]) -> Result<Vec<PathBuf>, Why> {
-    let mut never: Vec<PathBuf> = reach.closed.iter().flat_map(|path| both(path)).collect();
+    let mut never: Vec<PathBuf> = reach
+        .closed
+        .iter()
+        .flat_map(|path| way(path).places())
+        .collect();
     for folder in &reach.keys {
-        never.extend(inside(folder)?);
+        never.extend(inside(folder, &[])?);
     }
     let elsewhere: Vec<PathBuf> = never.iter().flat_map(|path| views(mounts, path)).collect();
     never.extend(elsewhere);
@@ -42,8 +53,17 @@ fn within(path: &Path, places: &[PathBuf]) -> bool {
     places.iter().any(|place| path.starts_with(place))
 }
 
-fn hidden(name: &OsStr) -> bool {
-    name.as_encoded_bytes().starts_with(b".")
+/// The exceptions that name where they lie themselves. One with a link in its way would open what
+/// that link leads to by now.
+fn plain(exceptions: &[Exception]) -> Vec<Exception> {
+    let lies_there = |path: &Path| {
+        let way = way(path);
+        way.links.is_empty() && way.end == path
+    };
+    let each = exceptions.iter();
+    each.filter(|each| each.path().is_none_or(lies_there))
+        .cloned()
+        .collect()
 }
 
 impl Rules {
@@ -58,135 +78,108 @@ impl Rules {
         if home.parent().is_none() || !home.is_dir() {
             return Err(Why::Place);
         }
-        let mut rules = Self(BTreeMap::from([("/".into(), Access::Read)]));
-        rules.system();
+        let mut homes = again(mounts, &home);
+        homes.push(home.clone());
+        let mut rules = Self {
+            places: BTreeMap::from([("/".into(), Access::Read)]),
+            homes,
+        };
+        rules.system(mounts);
         rules.home(&home);
-        rules.keys(&home, reach)?;
         let never = never(reach, mounts)?;
-        rules.path(reach, &home, &never);
-        rules.exceptions(reach, &never);
+        let exceptions = plain(&reach.exceptions);
+        let mut closed = rules.names(&home, reach, &exceptions)?;
+        closed.extend(never.iter().cloned());
+        rules.programs(&home, reach, &closed);
+        rules.exceptions(&exceptions, &never);
         for path in never {
-            rules.0.insert(path, Access::Closed);
+            rules.places.insert(path, Access::Closed);
         }
         rules.mirror(mounts);
         for path in &reach.program {
             rules.set(path, Access::Read);
         }
         for path in &reach.own {
-            rules.set(path, Access::Write);
+            rules.set(path, Access::Own);
         }
         Ok(rules)
     }
 
-    fn system(&mut self) {
+    fn system(&mut self, mounts: &[Mount]) {
         for path in WRITABLE {
             self.set(Path::new(path), Access::Write);
         }
-        for path in TEMPORARY {
+        for path in TEMPORARY.iter().chain(MAIL) {
             self.set(Path::new(path), Access::Closed);
         }
-        self.0.insert("/dev".into(), Access::Closed);
+        self.places.insert("/dev".into(), Access::Closed);
         for path in DEVICES {
-            self.0.insert(path.into(), Access::Write);
+            self.places.insert(path.into(), Access::Write);
         }
-    }
-
-    /// The home: what is hidden may be read, for the programs installed there, and not written,
-    /// since the session starts from it. Everything else is the person's work.
-    fn home(&mut self, home: &Path) {
-        self.0.insert(home.to_owned(), Access::Write);
-        for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
-            if hidden(&entry.file_name()) {
-                self.0.insert(entry.path(), Access::Read);
-            }
-        }
-        for folder in STARTED_FROM {
-            for (name, lead) in directly_in(&home.join(folder)) {
-                // A visible link in the home itself is the person's work, like a visible folder.
-                if !folder.is_empty() || hidden(&name) {
-                    self.0.entry(lead).or_insert(Access::Read);
-                }
-            }
-        }
-        self.set(&home.join("bin"), Access::Read);
-    }
-
-    /// Closes the person's keys and sessions.
-    fn keys(&mut self, home: &Path, reach: &Reach) -> Result<(), Why> {
-        for name in KEYS {
-            for path in both(&home.join(name)) {
-                for lead in inside(&path)? {
-                    self.0.insert(lead, Access::Closed);
-                }
-                self.0.insert(path, Access::Closed);
-            }
-        }
-        for name in SESSIONS {
-            self.set(&home.join(name), Access::Closed);
-        }
-        if let Some(runtime) = &reach.runtime {
-            self.set(runtime, Access::Closed);
-        }
-        Ok(())
-    }
-
-    /// Keeps the folders on `PATH` from being written. A program can have changed `PATH`, so a
-    /// folder on it never opens a closed place, and the home itself does not count.
-    fn path(&mut self, reach: &Reach, home: &Path, never: &[PathBuf]) {
-        for path in reach.path.iter().flat_map(|folder| both(folder)) {
-            let closed = self.of(&path) == Access::Closed || within(&path, never);
-            if !closed && path != home {
-                self.0.insert(path, Access::Read);
-            }
+        // The person has another home there, with keys and browsers in it.
+        for drive in drives(mounts) {
+            self.places.insert(drive.to_owned(), Access::Closed);
         }
     }
 
     /// Opens what the person allowed this server, but nothing in a place of `never`.
-    fn exceptions(&mut self, reach: &Reach, never: &[PathBuf]) {
-        for exception in &reach.exceptions {
+    fn exceptions(&mut self, exceptions: &[Exception], never: &[PathBuf]) {
+        for exception in exceptions {
             let (path, access) = match exception {
                 Exception::Read(path) => (path, Access::Read),
                 Exception::Write(path) => (path, Access::Write),
-                Exception::Socket(_) => continue,
+                Exception::Socket(_) | Exception::OwnSockets => continue,
             };
-            for path in both(path) {
-                if !within(&path, never) {
-                    self.0.insert(path, access);
-                }
+            if !within(path, never) {
+                self.places.insert(path.clone(), access);
             }
         }
     }
 
+    /// Gives `path` this access where it lies, and lets nobody replace a link on the way there.
     fn set(&mut self, path: &Path, access: Access) {
-        for path in both(path) {
-            self.0.insert(path, access);
+        let way = way(path);
+        for link in way.links {
+            self.hold(link);
         }
+        self.places.insert(way.end, access);
     }
 
     /// Holds what is not writable at every other place where the same files are mounted.
     fn mirror(&mut self, mounts: &[Mount]) {
         let held: Vec<(PathBuf, Access)> = self
-            .0
+            .places
             .iter()
-            .filter(|(path, access)| **access != Access::Write && path.parent().is_some())
+            .filter(|(path, access)| **access < Access::Write && path.parent().is_some())
             .flat_map(|(path, access)| views(mounts, path).into_iter().map(|view| (view, *access)))
             .collect();
         for (view, access) in held {
-            let here = self.0.entry(view).or_insert(access);
+            let here = self.places.entry(view).or_insert(access);
             *here = (*here).min(access);
         }
     }
 
-    /// The access of `path`.
+    /// `path` lies directly in the home and is hidden.
+    fn hidden_at_home(&self, path: &Path) -> bool {
+        path.file_name().is_some_and(hidden)
+            && path
+                .parent()
+                .is_some_and(|above| self.homes.iter().any(|home| home == above))
+    }
+
+    /// The access of `path`. A hidden place of the home is closed by its name, so one that was
+    /// made after the rules is closed too.
     pub(crate) fn of(&self, path: &Path) -> Access {
         path.ancestors()
-            .find_map(|at| self.0.get(at))
-            .copied()
+            .find_map(|at| {
+                let own = self.places.get(at).copied();
+                own.or_else(|| self.hidden_at_home(at).then_some(Access::Closed))
+            })
             .unwrap_or(Access::Closed)
     }
 
     fn below<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = (&'a PathBuf, Access)> {
-        self.0
+        self.places
             .range::<Path, _>((Bound::Excluded(path), Bound::Unbounded))
             .take_while(move |(at, _)| at.starts_with(path))
             .map(|(at, access)| (at, *access))
@@ -212,4 +205,4 @@ impl Rules {
 
 #[cfg(test)]
 #[path = "rules_tests.rs"]
-mod tests;
+pub(crate) mod tests;

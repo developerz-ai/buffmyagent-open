@@ -42,12 +42,29 @@ fn no_right_is_asked_for_that_the_version_lacks_and_none_it_has_is_left_out() {
             has(version),
             "{version:?}"
         );
-        for access in [Access::Closed, Access::Read, Access::Write] {
+        for access in [Access::Closed, Access::Read, Access::Write, Access::Own] {
             for folder in [true, false] {
                 let asked = rights(version, access, folder);
                 assert!(has(version).contains(asked), "{version:?} {access:?}");
             }
         }
+    }
+}
+
+#[test]
+fn a_socket_is_reached_only_in_the_servers_own_folders() {
+    for version in Version::ALL {
+        let socket = has(version) & AccessFs::ResolveUnix;
+        for access in [Access::Closed, Access::Read, Access::Write] {
+            assert!(
+                !rights(version, access, true).contains(AccessFs::ResolveUnix),
+                "{version:?} {access:?}"
+            );
+        }
+        assert!(
+            rights(version, Access::Own, true).contains(socket),
+            "{version:?}"
+        );
     }
 }
 
@@ -80,5 +97,27 @@ fn the_kernel_is_asked_and_an_older_one_is_used_for_what_it_has() {
     let (running, _) = newest(Version::Nine).unwrap();
     for most in Version::ALL {
         assert_eq!(newest(most).unwrap().0, most.min(running));
+    }
+}
+
+#[test]
+fn an_allowed_socket_is_opened_where_it_lies_and_never_through_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(at.join("run")).unwrap();
+    let _listener = std::os::unix::net::UnixListener::bind(at.join("run/app.sock")).unwrap();
+    std::fs::write(at.join("run/file"), "").unwrap();
+    std::os::unix::fs::symlink("run", at.join("link")).unwrap();
+    std::os::unix::fs::symlink("run/app.sock", at.join("app.sock")).unwrap();
+    assert!(socket_at(&at.join("run/app.sock")).is_some());
+    // Nor a folder: that would open every socket in it.
+    for through in [
+        "link/app.sock",
+        "app.sock",
+        "run/gone.sock",
+        "run",
+        "run/file",
+    ] {
+        assert!(socket_at(&at.join(through)).is_none(), "{through}");
     }
 }

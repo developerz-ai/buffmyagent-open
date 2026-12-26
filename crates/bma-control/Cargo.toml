@@ -41,6 +41,7 @@ tracing-subscriber = { workspace = true }
 rustix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
+bma-sandbox = { workspace = true }
 bma-control = { workspace = true, features = ["test-trampoline"] }
 base64 = { workspace = true }
 bma-approval = { workspace = true }

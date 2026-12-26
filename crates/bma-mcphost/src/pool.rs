@@ -8,6 +8,9 @@
 //! | restart backoff | 1 s doubling to 60 s | `X_HELPER_BUSY`, cause `backoff`, `meta.retry_after_ms` |
 //! | breaker | 5 failed starts in a row | `X_HELPER_BUSY`, cause `breaker`, until `mcp.stop` or the idle period |
 //!
+//! Both end when the person changes, at this machine, what the server may reach ([`crate::reach`]).
+//! No message can.
+//!
 //! A key whose configuration changed (another environment, a rotated secret) stops the old
 //! server and starts a new one. Stops are in [`crate::pool_stop`].
 
@@ -45,6 +48,8 @@ pub(crate) struct State {
     fingerprint: [u8; 32],
     failures: u32,
     retry_at: Option<Duration>,
+    /// What the person allowed here at its last start.
+    allowed: [u8; 32],
     pub(crate) last_used: Duration,
 }
 
@@ -142,7 +147,8 @@ impl Pool {
         Err(busy("full", soonest))
     }
 
-    /// The warm server of `key`, or a new one from `start`.
+    /// The warm server of `key`, or a new one from `start`. `allowed` tells what the person opened
+    /// to it at this machine: with that changed, a start waits for no earlier one that failed.
     ///
     /// # Errors
     ///
@@ -151,6 +157,7 @@ impl Pool {
         &self,
         key: &Key,
         fingerprint: [u8; 32],
+        allowed: [u8; 32],
         start: F,
     ) -> Result<Arc<Server>, Refusal>
     where
@@ -160,6 +167,11 @@ impl Pool {
         let slot = self.slot(key)?;
         let mut state = slot.state.lock().await;
         let now = self.clock.now();
+        if state.allowed != allowed {
+            state.allowed = allowed;
+            state.failures = 0;
+            state.retry_at = None;
+        }
         if let Some(server) = state.server.clone() {
             if server.alive() && state.fingerprint == fingerprint {
                 state.last_used = now;

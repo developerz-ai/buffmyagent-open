@@ -6,7 +6,8 @@
 //!   (`npm install --package-lock-only`) and its digest answered ([`crate::lock`]).
 //! - install: the lock is generated again, its root entry must carry the pin's version and
 //!   integrity and its digest must be the one approved at the machine (so every transitive
-//!   version is the one the person saw), then `npm ci` checks every tarball against it.
+//!   version is the one the person saw), then `npm ci` checks every tarball against it. Scripts
+//!   that may run do so under the server's rules (`crate::reach`), with this folder as their own.
 //!
 //! Every npm invocation carries `--ignore-scripts` (dropped only for the `ci` of a pin that
 //! allows install scripts) and `--prefix <its own directory>`, so no project `.npmrc` of a parent
@@ -27,11 +28,13 @@ use sha2::{Digest, Sha512};
 
 use super::tarball::{self, Manifest};
 use super::{
-    Ctx, Launch, Resolved, check_lock, discard, failed, finish, os_args, prepare_dir, read_capped,
+    Ctx, Launch, Resolved, check_lock, discard, failed, failed_under, finish, inside, os_args,
+    prepare_dir, read_capped, scripts,
 };
 use crate::command::{fresh_dir, run};
 use crate::local::LockRule;
 use crate::pin::{Pin, Runner, package_version, unpinned};
+use crate::reach::Held;
 use crate::secret_env::base;
 
 /// The longest a runner command may take.
@@ -125,10 +128,11 @@ fn only_tarball(dir: &Path) -> Result<std::path::PathBuf, Refusal> {
 ///
 /// `X_HELPER_MCP_UNPINNED` with cause `integrity_changed` when the lock's root entry is not the
 /// pin; `X_HELPER_UNSUPPORTED` when a command fails.
-pub async fn install(
+pub(crate) async fn install(
     ctx: &Ctx<'_>,
     pin: &Pin,
     rule: &LockRule,
+    held: &Held<'_>,
 ) -> Result<std::path::PathBuf, Refusal> {
     let dir = ctx.install_dir(pin);
     let Some(work) = prepare_dir(ctx, pin, rule)? else {
@@ -146,8 +150,9 @@ pub async fn install(
         }
         let mut args = os_args(ci_args);
         args.extend(os_args(["--prefix".into(), dir.clone().into_os_string()]));
+        let sandbox = scripts(pin, held, &npm, &dir).await?;
         let ran = run(
-            &ctx.how(),
+            &ctx.how_under(sandbox.clone()),
             npm,
             args,
             npm_env(ctx, &home, pin.install_scripts)?,
@@ -156,7 +161,7 @@ pub async fn install(
         )
         .await?;
         if !ran.ok() {
-            return Err(failed("npm_ci"));
+            return Err(failed_under("npm_ci", &sandbox));
         }
         let installed = installed_manifest(&dir, pin)?;
         if installed.version != pin.version {
@@ -261,11 +266,9 @@ fn check_root(dir: &Path, pin: &Pin) -> Result<(), Refusal> {
 }
 
 fn installed_manifest(dir: &Path, pin: &Pin) -> Result<Manifest, Refusal> {
-    let path = dir
-        .join("node_modules")
-        .join(&pin.package)
-        .join("package.json");
-    tarball::parse(&read_capped(&path, 1024 * 1024)?)
+    // A script may have left a link in its place.
+    let package = inside(dir, &dir.join("node_modules").join(&pin.package))?;
+    tarball::parse(&read_capped(&package.join("package.json"), 1024 * 1024)?)
 }
 
 /// `node <the package's binary> <args>`. The binary path is the package's own declaration and
@@ -277,8 +280,7 @@ fn installed_manifest(dir: &Path, pin: &Pin) -> Result<Manifest, Refusal> {
 /// `X_HELPER_PATH_REFUSED` for a binary outside the package.
 pub fn launch(ctx: &Ctx<'_>, pin: &Pin, dir: &Path) -> Result<Launch, Refusal> {
     let node = ctx.tool("node")?;
-    let package_dir = std::fs::canonicalize(dir.join("node_modules").join(&pin.package))
-        .map_err(|_| failed("package"))?;
+    let package_dir = inside(dir, &dir.join("node_modules").join(&pin.package))?;
     let manifest = installed_manifest(dir, pin)?;
     let bin = manifest.main_bin().ok_or_else(|| failed("bin"))?;
     let path = std::fs::canonicalize(package_dir.join(bin)).map_err(|_| failed("bin"))?;

@@ -6,6 +6,7 @@ use bma_capability::{Cancel, Capability, Ctx};
 use bma_mcphost::local;
 use bma_mcphost::message::ServerSpec;
 use bma_mcphost::pin::Runner;
+use bma_sandbox::Open;
 use serde_json::Value;
 
 use super::{World, resolve_body};
@@ -18,6 +19,9 @@ impl World {
             local::set_runner(dir, runner, true).unwrap();
         }
         local::add_binary_dir(dir, &self.dir.path().join("bin")).unwrap();
+        // Whatever the kernel under the tests leaves open, this person agreed to. Elsewhere than on
+        // Linux nothing holds yet, and they agreed to that.
+        local::agree(dir, &[Open::Signals], !cfg!(target_os = "linux")).unwrap();
     }
 
     /// Approves `server` for `connection` here, as `buffmyagent stdio pins add` does.

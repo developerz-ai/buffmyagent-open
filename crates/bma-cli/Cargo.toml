@@ -19,6 +19,7 @@ bma-exec = { workspace = true }
 bma-mcphost = { workspace = true }
 bma-pairing = { workspace = true }
 bma-resolve = { workspace = true }
+bma-sandbox = { workspace = true }
 bma-types = { workspace = true }
 bma-shim = { workspace = true }
 bma-vault = { workspace = true }

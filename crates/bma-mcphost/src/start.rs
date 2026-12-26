@@ -7,7 +7,7 @@ use std::sync::Arc;
 use bma_broker::{Limits, Refusal};
 use bma_capability::{BoxFuture, Cancel, Scope};
 use bma_exec::message::WireItem;
-use bma_proc::StopMode;
+use bma_proc::{Sandbox, StopMode};
 use bma_types::{Code, ConnectionId};
 use sha2::{Digest, Sha256};
 
@@ -15,16 +15,19 @@ use crate::command::{fresh_dir, private_dir};
 use crate::host::Inner;
 use crate::local::Local;
 use crate::message::ServerSpec;
-use crate::pin::Pin;
+use crate::pin::{Pin, Runner};
 use crate::pool::Key;
 use crate::process::{Server, StartSpec};
+use crate::reach::{self, Held, Place};
 use crate::runners::{self, docker};
 use crate::secret_env::{self, EnvInput};
 
 /// What tells two configurations of one key apart: the environment as declared and the item
 /// versions. Literal values are hashed, never kept.
-fn fingerprint(spec: &ServerSpec, items: &[WireItem]) -> [u8; 32] {
+fn fingerprint(spec: &ServerSpec, items: &[WireItem], allowed: [u8; 32]) -> [u8; 32] {
     let mut hash = Sha256::new();
+    // An exception made or taken back counts from the next call: the warm server is another one.
+    hash.update(allowed);
     for entry in &spec.env {
         for part in [
             Some(entry.name.as_str()),
@@ -81,18 +84,27 @@ impl Start<'_> {
             .retire_spent(self.connection, self.pin, self.spec, exec.now())
             .await?;
         let lock = self.local.admit(self.connection, self.spec, self.pin)?;
+        reach::agreed(self.local, self.pin.runner)?;
+        let held = &Held {
+            config: &inner.config,
+            local: self.local,
+            enrolment: &self.scope.dirs.enrolment,
+            connection: self.connection,
+        };
         let evictions = inner.pool.eviction_generation();
-        let fingerprint = fingerprint(self.spec, self.items);
+        let allowed = self.local.allowed_mark(self.connection);
+        let fingerprint = fingerprint(self.spec, self.items, allowed);
         inner.sweep();
         let server = inner
             .pool
-            .acquire(&key, fingerprint, |place, register| async move {
+            .acquire(&key, fingerprint, allowed, |place, register| async move {
                 let dir = {
                     let _one = inner.installs.lock().await;
                     runners::install(
                         &inner.ctx(self.local, &self.cancel, &self.tag),
                         self.pin,
                         &lock,
+                        held,
                     )
                     .await?
                 };
@@ -120,10 +132,20 @@ impl Start<'_> {
                         &env.names,
                         &slug,
                     )?;
-                    Ok::<_, Refusal>((env, launch))
+                    let mut program = vec![launch.program.path().to_path_buf()];
+                    if self.pin.runner != Runner::Binary {
+                        program.push(dir);
+                    }
+                    let own = vec![cwd.path().to_path_buf(), home.clone()];
+                    let sandbox = if self.pin.runner == Runner::Docker {
+                        Sandbox::Off
+                    } else {
+                        held.sandbox(Place { program, own }).await?
+                    };
+                    Ok::<_, Refusal>((env, launch, sandbox))
                 }
                 .await;
-                let (env, launch) = match made {
+                let (env, launch, sandbox) = match made {
                     Ok(made) => made,
                     Err(refusal) => {
                         runners::discard(cwd.path());
@@ -154,6 +176,7 @@ impl Start<'_> {
                         home,
                         env,
                         launch,
+                        sandbox: sandbox.clone(),
                         place,
                         on_stop,
                     },
@@ -169,7 +192,7 @@ impl Start<'_> {
                 let timeout = inner.config.limits.start_timeout.min(self.limits.deadline);
                 if let Err(refusal) = server.initialize(timeout, self.cancel.clone()).await {
                     server.stop(StopMode::Kill).await;
-                    return Err(refusal);
+                    return Err(reach::ended(refusal, &sandbox));
                 }
                 Ok(server)
             })

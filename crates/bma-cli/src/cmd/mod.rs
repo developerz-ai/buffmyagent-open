@@ -22,6 +22,8 @@ pub mod self_test;
 pub mod status;
 pub mod stdio;
 pub mod stdio_args;
+pub mod stdio_reach;
+pub mod stdio_stands;
 pub mod stop_all;
 pub mod unenroll;
 pub mod version;

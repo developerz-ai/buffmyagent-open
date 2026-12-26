@@ -1,9 +1,13 @@
-//! `buffmyagent status`: every enrolment with its tunnel, pause and requests in flight. With the
-//! daemon down it says so and lists the enrolments on this machine.
+//! `buffmyagent status`: every enrolment with its tunnel, pause and requests in flight, and, where
+//! local servers may run, how far they are kept from what is the person's. With the daemon down it
+//! says so and lists the enrolments on this machine.
 
+use bma_mcphost::local::Local;
 use serde_json::Value;
 
 use crate::cmd::common::{layout, out};
+use crate::cmd::stdio::install_key;
+use crate::cmd::{stdio_reach, stdio_stands};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -39,6 +43,23 @@ pub fn lines(answer: &Value) -> Vec<String> {
         .collect()
 }
 
+/// How far the local servers of enrolment `slug` are kept from what is the person's, and which of
+/// them may do more: every time, not only when it was agreed to. Nothing while no server may run.
+async fn servers(env: &Env, slug: &str) -> Vec<String> {
+    install_key(env, Some(slug)).await;
+    let settings = layout(env)
+        .dirs(slug)
+        .and_then(|dirs| Local::load(&dirs.enrolment).ok())
+        .filter(|settings| !settings.runners().is_empty());
+    let Some(settings) = settings else {
+        return Vec::new();
+    };
+    let mut lines = vec![stdio_stands::stands(&settings, env)];
+    lines.extend(stdio_reach::exceptions(&settings));
+    lines.extend(stdio_reach::containers(&settings));
+    lines
+}
+
 /// Runs `status`.
 pub async fn run(args: &[&str], env: &Env) -> i32 {
     if !args.is_empty() {
@@ -56,6 +77,11 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             for slug in layout(env).enrolled().unwrap_or_default() {
                 out(&format!("{slug}  enrolled, offline"));
             }
+        }
+    }
+    for slug in layout(env).enrolled().unwrap_or_default() {
+        for line in servers(env, &slug).await {
+            out(&format!("{slug}  {line}"));
         }
     }
     exit::OK

@@ -13,9 +13,12 @@
 //! | 6.12 | 6 | signals, and sockets with a name of their own | [`Open::Signals`]; the filter closes the sockets |
 //! | 7.1 | 9 | sockets by their path | the filter closes every one, or the person opens every one: [`Open::Sockets`] |
 
+use serde::{Deserialize, Serialize};
+
 /// What a program under the rules can do all the same. Shown before the person agrees to it and
 /// each time `status` is asked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Open {
     /// It may end or pause the person's other programs.
     Signals,

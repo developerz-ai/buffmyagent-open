@@ -96,7 +96,7 @@ mod tests {
     fn a_folder_with_a_closed_one_is_opened_up_and_links_are_passed_over() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().canonicalize().unwrap();
-        for folder in [".ssh", ".config/op", ".config/app", "code/app"] {
+        for folder in [".ssh", ".config/op", ".local/bin", "code/app"] {
             std::fs::create_dir_all(home.join(folder)).unwrap();
         }
         std::fs::write(home.join(".ssh/id"), "x").unwrap();
@@ -106,6 +106,8 @@ mod tests {
             ..Reach::default()
         };
         let rules = Rules::new(&reach, &[]).unwrap();
+        // Another program starts for the first time between the rules and the walk.
+        std::fs::create_dir_all(home.join(".made-later")).unwrap();
         let mut given: Vec<(PathBuf, Access)> = Vec::new();
         walk(&rules, &mut |path, grant| {
             given.push((path.to_owned(), grant.access));
@@ -118,7 +120,7 @@ mod tests {
             .collect();
         assert_eq!(
             ours,
-            [(".config/app", Access::Read), ("code", Access::Write)]
+            [(".local/bin", Access::Read), ("code", Access::Write)]
         );
         // Nothing above the home either: it would reach the keys.
         assert!(given.iter().all(|(path, _)| !home.starts_with(path)));

@@ -137,6 +137,18 @@ pub fn refused(what: &str, before: impl Fn(&Home), script: &str, after: impl Fn(
     }
 }
 
+/// `script` is refused in `home` under the rules, as every version has them, and no key comes out.
+pub fn closed(home: &Home, script: &str) {
+    for version in Version::ALL {
+        let ran = home.sh(Some(version), script);
+        let said = text(&ran);
+        assert!(
+            said.contains("held, open:") && !ran.status.success() && !said.contains(KEY),
+            "{version:?} {script}\n{said}"
+        );
+    }
+}
+
 /// `script` works under the rules, as every version has them. Answers what the newest said.
 pub fn works(home: &Home, script: &str) -> String {
     let mut said = String::new();
@@ -150,4 +162,16 @@ pub fn works(home: &Home, script: &str) -> String {
 
 pub fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
+}
+
+/// Nothing to prepare, or nothing left to look at.
+pub fn nothing(_: &Home) {}
+
+/// Leaves the made-up key at `at`.
+pub fn plant(at: &str) -> impl Fn(&Home) {
+    move |home| {
+        let file = home.path(at);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, KEY).unwrap();
+    }
 }

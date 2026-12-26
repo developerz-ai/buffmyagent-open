@@ -75,6 +75,8 @@ pub struct StartSpec {
     pub env: ServerEnv,
     /// What to execute.
     pub launch: Launch,
+    /// What it may reach ([`crate::reach`]).
+    pub sandbox: Sandbox,
     /// The pool place this server holds.
     pub place: Place,
     /// Runs once the processes are gone (a `docker` server's `docker rm -f`).
@@ -97,8 +99,7 @@ impl Server {
                 env: spec.env.env,
                 cwd: spec.cwd,
                 stdin: Stdin::Piped,
-                // 105/12 sets the sandbox here when the connector asks for one.
-                sandbox: Sandbox::Off,
+                sandbox: spec.sandbox,
                 proxy: None,
                 // Scrubbed on the raw pipes, flushed at each newline (see `rpc`).
                 redact: spec.env.needles,

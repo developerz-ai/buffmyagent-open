@@ -12,6 +12,7 @@
 //! | [`process`], [`rpc`], [`ring`] | the process (through `bma-proc`), newline JSON-RPC, the stderr ring |
 //! | [`pool`], [`place`] | one server per (connection, pin), 16 per enrolment, idle stop, backoff, breaker |
 //! | [`gate`], [`digest`], [`tools`] | the gate before a call is written, the server bound into its canonical request; tools and results as data |
+//! | `browser` | what the agent reads when full Chrome ended at its socket |
 //! | `owner` | whose call it is, before a server starts: the owner, or the team switch (`105/18`) |
 //! | [`McpHost`] | the capability: `mcp.resolve`, `mcp.list`, `mcp.call`, `mcp.stop` |
 //!
@@ -20,9 +21,11 @@
 //! `binary` pin under a directory the person listed here); arguments are arrays, never a shell
 //! line; working directories are made by the daemon.
 //!
-//! Sandboxing is slice `105/12`'s: its hook is the `sandbox` field of the spawn in [`process`].
+//! What a server may reach is decided in [`reach`], before it starts (`105/12`).
 
+mod allowed;
 pub mod approval;
+mod browser;
 pub mod capability;
 pub mod command;
 pub mod commands;
@@ -44,6 +47,7 @@ pub mod place;
 pub mod pool;
 mod pool_stop;
 pub mod process;
+pub mod reach;
 mod refusals;
 pub mod ring;
 pub mod rpc;
@@ -55,7 +59,7 @@ pub mod var;
 
 use std::sync::{Arc, OnceLock};
 
-pub use config::{Clock, Config, PoolLimits, SystemClock};
+pub use config::{Clock, Config, Person, PoolLimits, SystemClock};
 pub use host::McpHost;
 
 static CONFIG: OnceLock<Config> = OnceLock::new();

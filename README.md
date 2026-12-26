@@ -18,7 +18,8 @@ In development, before the first beta.
 | The broker: HTTP, SQL and MCP calls, host binding, redaction, approvals | Built |
 | The private vault, sealed in the browser, and the managed vault | Built |
 | The helper for Linux: enrolment, daemon, local databases, stdio MCP servers, kill switch | Built |
-| Sandboxes for what the helper starts, signed updates, installers | Not built yet |
+| A local MCP server kept away from the person's keys, on Linux | Built |
+| Sandbox modes for agent runs, signed updates, installers | Not built yet |
 
 There is no helper to download yet. A release here marks a version of the source.
 
@@ -80,7 +81,7 @@ bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 | `crates/bma-proc` | Process supervision, run trees and workspaces |
 | `crates/bma-paths` | Path containment: the only writer under `.claude` |
 | `crates/bma-control` | Kill switch, local logs, doctor and report |
-| `crates/bma-sandbox` | Not switched on yet: rules that keep the person's keys and sessions away from a program the helper starts. Linux so far |
+| `crates/bma-sandbox` | What a local MCP server may reach: the person's keys, sessions and terminals stay closed to it. Linux so far |
 | `crates/bma-update` | A stub: the signed update client |
 
 ### Shared, binaries and proof

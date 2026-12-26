@@ -1,6 +1,7 @@
 //! The trampoline as the run's parent: another process of the user cannot trace or rewrite it,
 //! a trampoline ended by anything but the helper always leaves the run lost, and a spawn that
-//! fails after the trampoline started leaves nothing running.
+//! fails after the trampoline started leaves nothing running. It enters the rules of a run before
+//! it starts the program, and starts nothing where they cannot hold.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #![cfg(target_os = "linux")]
@@ -8,9 +9,12 @@
 mod support;
 
 use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::time::Duration;
 
-use bma_proc::{Records, StopMode};
+use bma_proc::trampoline::NOT_HELD;
+use bma_proc::{Exit, Records, Sandbox, StopMode};
+use bma_sandbox::Reach;
 use support::{Cleanup, pid_in, running, scratch, sh, spawner, until};
 
 fn status_owner(pid: i32) -> u32 {
@@ -100,4 +104,44 @@ async fn a_spawn_that_fails_after_the_trampoline_started_leaves_nothing_running(
         .filter(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).is_ok_and(|cwd| cwd == work))
         .collect();
     assert!(left.is_empty(), "left running: {left:?}");
+}
+
+const KEY: &str = "MADE-UP-KEY-7f3a";
+
+/// Has a run read the key of a made-up home into `name/read`, under the rules or without them.
+async fn reads_the_key(dir: &Path, name: &str, held: bool) -> Exit {
+    let home = dir.join("home");
+    let script = format!("cat {}/.ssh/id > read 2>&1; true", home.display());
+    let mut spec = sh(dir, name, &script);
+    if held {
+        spec.sandbox = Sandbox::Keys(Box::new(Reach {
+            home,
+            own: vec![dir.join(name)],
+            ..Reach::default()
+        }));
+    }
+    let mut cleanup = Cleanup::default();
+    let child = spawner().spawn(name, spec).unwrap();
+    cleanup.session(child.pid());
+    child.wait().await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_starts_under_the_rules_it_was_given_or_not_at_all() {
+    let dir = scratch();
+    let dir = dir.path().canonicalize().unwrap();
+    let key = dir.join("home/.ssh/id");
+    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    std::fs::write(&key, KEY).unwrap();
+    let read = |name: &str| std::fs::read_to_string(dir.join(name).join("read"));
+    assert_eq!(reads_the_key(&dir, "free", false).await.code, Some(0));
+    assert_eq!(read("free").unwrap(), KEY);
+    assert_eq!(reads_the_key(&dir, "held", true).await.code, Some(0));
+    let said = read("held").unwrap();
+    assert!(said.contains("Permission denied"), "{said}");
+    // No rule holds a key with a second name: nothing is started.
+    std::fs::hard_link(&key, dir.join("copy")).unwrap();
+    let refused = reads_the_key(&dir, "refused", true).await;
+    assert_eq!(refused.code, Some(NOT_HELD));
+    assert!(read("refused").is_err(), "the program ran");
 }
