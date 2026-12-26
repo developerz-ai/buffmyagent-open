@@ -189,18 +189,61 @@ pub(crate) fn leader_cpu(_pid: i32) -> Duration {
     Duration::ZERO
 }
 
+/// The longest it may take until a dropped run, or one that failed to start, is gone.
+const GONE_WITHIN: Duration = Duration::from_secs(5);
+/// How long after a look the next one starts.
+#[cfg(target_os = "linux")]
+const LOOK_AGAIN: Duration = Duration::from_millis(5);
+
+/// Whether the trampoline `leader` starts nothing any more: it is stopped, or it has ended.
+#[cfg(target_os = "linux")]
+fn starts_nothing(leader: i32) -> bool {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let state = WaitIdOptions::STOPPED | WaitIdOptions::EXITED;
+    let look = WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    let running = |pid| match waitid(WaitId::Pid(pid), state | look) {
+        Ok(state) => state.is_none(),
+        Err(error) => error == rustix::io::Errno::INTR,
+    };
+    !Pid::from_raw(leader).is_some_and(running)
+}
+
+/// Ends a whole run, its trampoline last. The trampoline is stopped first ([`Tracker`] says why),
+/// then every process below it is killed until nobody is found, or `within` is over. Every way a run
+/// ends by force ends here: the last step of a stop ([`crate::stop`]) too.
+pub(crate) fn end(tracker: &Mutex<Tracker>, within: Duration) {
+    lock(tracker).stop_leader();
+    #[cfg(target_os = "linux")]
+    {
+        let until = Instant::now() + within;
+        loop {
+            // Asked before the look: what a trampoline started before it stopped is there by then.
+            let stopped = lock(tracker).leader_pid().is_none_or(starts_nothing);
+            if lock(tracker).kill_now() && stopped {
+                break;
+            }
+            if Instant::now() >= until {
+                tracing::warn!("a killed run still has processes");
+                break;
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = within;
+        lock(tracker).kill_now();
+    }
+    lock(tracker).kill_leader();
+}
+
 /// Kills what a dropped run still has: every member, the trampoline last. The record stays
 /// until nothing is left, so a crash before the kill lands still finds the run.
 pub(crate) fn drop_run(tracker: &Mutex<Tracker>, record: Option<&std::path::Path>) {
-    let mut tracker = lock(tracker);
-    if !tracker.members().is_empty() {
+    let alive = !lock(tracker).members().is_empty();
+    if alive {
         tracing::warn!("a run was dropped while alive: killing its processes");
-        tracker.kill_now();
-        let until = Instant::now() + Duration::from_secs(5);
-        while tracker.members().len() > 1 && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        tracker.kill_leader();
+        end(tracker, GONE_WITHIN);
         return;
     }
     if let Some(record) = record {
@@ -226,11 +269,7 @@ impl Drop for Abort {
             return;
         };
         tracing::warn!("a run failed to start after its trampoline did: killing it");
-        {
-            let mut tracker = lock(&tracker);
-            tracker.kill_now();
-            tracker.kill_leader();
-        }
+        end(&tracker, GONE_WITHIN);
         let mut leaders = crate::adopt::registry();
         if let Some(pid) = rustix::process::Pid::from_raw(self.pid) {
             use rustix::process::{WaitOptions, waitpid};
@@ -239,3 +278,8 @@ impl Drop for Abort {
         leaders.remove(&self.pid);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[cfg(test)]
+#[path = "reaper_tests.rs"]
+mod tests;

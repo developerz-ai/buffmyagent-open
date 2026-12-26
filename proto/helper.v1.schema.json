@@ -362,6 +362,7 @@
             "X_SQL_UNPARSEABLE",
             "X_SQL_MULTI_STATEMENT",
             "X_SQL_READ_ONLY",
+            "X_SQL_REMOVES",
             "X_SQL_TIMEOUT",
             "X_SQL_DIALECT",
             "X_SQL_CONNECT",

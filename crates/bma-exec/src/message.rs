@@ -288,4 +288,4 @@ pub struct HttpRequest {
     pub body_b64: Option<String>,
 }
 
-pub use crate::message_sql::{Dialect, SqlRequest};
+pub use crate::message_sql::{Dialect, Gone, MAX_REMOVED, RemovableTable, Removes, SqlRequest};

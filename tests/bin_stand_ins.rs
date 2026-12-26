@@ -15,6 +15,8 @@ const DOCKER: &str = r#"
 case "$*" in
   *'{{.Config.User}}'*) echo 65532 ;;
   *'/op '*) echo 2.30.0 ;;
+  'create '*) echo c0 ;;
+  'cp c0:/usr/local/bin/bma-sidecar '*) printf '%s\n' "$BINARY" >"$3" ;;
   'run -d '*) printf '%s\n' "$@" | sed -n 's/^BROKER_APP_TOKEN=//p' >"$STAND_INS/token"; echo c1 ;;
   'port '*8443*) echo 127.0.0.1:8443 ;;
   'port '*) echo 127.0.0.1:9090 ;;
@@ -84,12 +86,19 @@ impl Drop for StandIns {
     }
 }
 
+/// What the program of a release holds, among all else.
+const AUTHORITIES: &str = "ISRG Root X1 DigiCert Global Root G2 GTS Root R1 Amazon Root CA 1";
+
 fn smoke(name: &str, log: &str, plain: &str) -> (bool, String) {
+    smoke_of(name, AUTHORITIES, log, plain)
+}
+
+fn smoke_of(name: &str, binary: &str, log: &str, plain: &str) -> (bool, String) {
     let programs = [("docker", DOCKER), ("curl", CURL), ("openssl", OPENSSL)];
     StandIns::new(name, &programs).run(
         "sidecar-smoke",
         &["--image", "sound"],
-        &[("LOG", log), ("PLAIN", plain)],
+        &[("BINARY", binary), ("LOG", log), ("PLAIN", plain)],
     )
 }
 
@@ -97,6 +106,26 @@ fn smoke(name: &str, log: &str, plain: &str) -> (bool, String) {
 fn a_sound_image_with_a_long_log_passes_the_smoke() {
     let (passed, said) = smoke("sound", LONG, "exit 52");
     assert!(passed, "{said}");
+}
+
+#[test]
+fn a_program_built_for_tests_fails_the_smoke() {
+    // The sentence itself: tests/workspace_policy.rs holds it to the source of the fake.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = fs::read_to_string(root.join("bin/sidecar-smoke")).unwrap();
+    let mark = script.split_once("if holds '").unwrap().1;
+    let fake = format!("{AUTHORITIES} {}", mark.split_once('\'').unwrap().0);
+    for (name, binary, why) in [
+        (
+            "authority",
+            "An authority of a test",
+            "does not know the public authority ISRG Root X1",
+        ),
+        ("fake", fake.as_str(), "holds the fake key service"),
+    ] {
+        let (passed, said) = smoke_of(name, binary, LONG, "exit 52");
+        assert!(!passed && said.contains(why), "{said}");
+    }
 }
 
 #[test]

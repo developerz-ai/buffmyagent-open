@@ -75,7 +75,7 @@ fn proof(key: &SigningKey, call: &Value, port: u16, database: &str) -> Value {
     };
     let url = format!("postgres://127.0.0.1:{port}/{database}");
     let sql = call["request"]["sql"].as_str().unwrap();
-    let canonical = bma_canon::sql_request(&context, &url, sql, &[]).unwrap();
+    let canonical = bma_canon::sql_request(&context, &url, sql, &[], None).unwrap();
     let bytes = canonical.canonical_bytes().unwrap();
     let spki = key.verifying_key().to_public_key_der().unwrap().into_vec();
     let signature: Ecdsa = key.sign(&bytes);

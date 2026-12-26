@@ -14,7 +14,8 @@ pub fn spawner() -> Spawner {
     Spawner::new(PathBuf::from(env!("CARGO_BIN_EXE_bma-control-trampoline"))).with_ladder(Ladder {
         interrupt: Duration::from_millis(200),
         terminate: Duration::from_millis(200),
-        kill: Duration::from_secs(2),
+        kill: Duration::from_secs(1),
+        last: Duration::from_secs(1),
     })
 }
 

@@ -70,7 +70,8 @@ mod managed_signed_gate {
     fn sql_proof(approver: &Approver, call: &Value) -> Value {
         let url = format!("postgres://{DB_HOST}:5432/app");
         let sql = call["request"]["sql"].as_str().unwrap();
-        let canonical = bma_canon::sql_request(&context_of(call, None), &url, sql, &[]).unwrap();
+        let canonical =
+            bma_canon::sql_request(&context_of(call, None), &url, sql, &[], None).unwrap();
         proof_of(approver, &canonical)
     }
 
@@ -80,6 +81,69 @@ mod managed_signed_gate {
         assert_ne!(answer["status"], "ok", "ran: {answer}");
         let text = |name: &str| answer[name].as_str().unwrap_or_default().to_owned();
         (text("code"), text("cause"))
+    }
+
+    /// A signed yes to a write, or to the loss of another table, is no yes to what goes with this
+    /// one: what may go is in the hash.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_write_that_names_what_goes_needs_a_proof_over_just_that() {
+        let two = TwoReplicas::new();
+        two.net.answer(DB_HOST, &[&["127.0.0.1"]]);
+        let approver = Approver::new(3);
+        let at = address(1, 7, 1);
+        let envelope = gated_database(&two, at, &approver).await;
+        let naming = |n: u64, table: Option<&str>| {
+            let mut call = sql_call(&two, n, at, &envelope, "INSERT INTO notes VALUES (1)");
+            if let Some(table) = table {
+                let gone = json!({ "schema": "public", "table": table, "how": "dropped" });
+                call["request"]["removes"] = json!({ "tables": [gone] });
+            }
+            call
+        };
+        let agreed_to = |table: &str| bma_canon::SqlRemoves {
+            tables: [bma_canon::RemovedTable {
+                schema: "public".into(),
+                table: table.into(),
+                how: "dropped".into(),
+            }]
+            .into(),
+            unseen: false,
+        };
+        let proof = |call: &Value, removes: Option<bma_canon::SqlRemoves>| {
+            let url = format!("postgres://{DB_HOST}:5432/app");
+            let sql = call["request"]["sql"].as_str().unwrap();
+            let context = context_of(call, None);
+            let canonical = bma_canon::sql_request(&context, &url, sql, &[], removes.as_ref());
+            proof_of(&approver, &canonical.unwrap())
+        };
+
+        // The write alone, with a yes to it: it stops at the address screen, past the gate.
+        let mut plain = naming(1, None);
+        plain["approval"] = proof(&plain, None);
+        let (code, _) = refused(&two.a, &plain).await;
+        assert_eq!(code, "X_HOST_PRIVATE_ADDRESS");
+        let passed = reached(&two);
+        for (n, removes, reason) in [
+            (2u64, None, "missing"),
+            (3, Some(None), "hash_mismatch"),
+            (4, Some(Some(agreed_to("notes"))), "hash_mismatch"),
+        ] {
+            let mut call = naming(n, Some("accounts"));
+            if let Some(removes) = removes {
+                call["approval"] = proof(&call, removes);
+            }
+            let answer = refused(&two.a, &call).await;
+            assert_eq!(
+                answer,
+                ("X_HELPER_APPROVAL_REFUSED".into(), reason.into()),
+                "{n}"
+            );
+        }
+        assert_eq!(reached(&two), passed, "none of them came past the gate");
+        let mut approved = naming(5, Some("accounts"));
+        approved["approval"] = proof(&approved, Some(agreed_to("accounts")));
+        let (code, _) = refused(&two.b, &approved).await;
+        assert_eq!(code, "X_HOST_PRIVATE_ADDRESS", "the right yes passes");
     }
 
     #[tokio::test(flavor = "multi_thread")]

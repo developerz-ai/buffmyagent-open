@@ -33,9 +33,10 @@ use super::errors;
 use super::guard::{CancelGuard, left, left_ms};
 use super::pg_cancel::cancel;
 use super::pg_codec::{self, PgParam};
+use super::pg_look;
 use super::pg_options::options;
 use super::target::Session;
-use crate::result::SqlColumn;
+use crate::result::{Removed, SqlColumn};
 
 /// The server's own statement timeout fires first; the client's timer is this much later, a
 /// backstop that cancels from a second connection.
@@ -80,6 +81,8 @@ pub struct PgSession {
     options: PgConnectOptions,
     pid: i32,
     started: String,
+    /// The server is not known to keep the locks and counters a look asks for.
+    unseen: bool,
 }
 
 /// Opens a session and reads its pid and start.
@@ -89,8 +92,10 @@ pub struct PgSession {
 /// The connect refusals, or the mapped error of the pid query.
 pub async fn open(session: &Session<'_>) -> Result<PgSession, Refusal> {
     let (mut conn, options) = connect(session).await?;
-    let (pid, started): (i32, String) = sqlx::query_as(
-        "SELECT pid, backend_start::text FROM pg_stat_activity WHERE pid = pg_backend_pid()",
+    let (pid, started, version): (i32, String, String) = sqlx::query_as(
+        "SELECT a.pid, a.backend_start::pg_catalog.text, pg_catalog.version() \
+         FROM pg_catalog.pg_stat_activity a \
+         WHERE a.pid OPERATOR(pg_catalog.=) pg_catalog.pg_backend_pid()",
     )
     .fetch_one(&mut conn)
     .await
@@ -100,6 +105,7 @@ pub async fn open(session: &Session<'_>) -> Result<PgSession, Refusal> {
         options,
         pid,
         started,
+        unseen: pg_look::cannot_see(&version),
     })
 }
 
@@ -135,7 +141,14 @@ pub async fn run(
         cancel(pg.options.clone(), pg.pid, pg.started.clone()),
         &session.cancels,
     ));
-    let work = transaction(&mut pg.conn, session, sql, bound, budget, &mut guard);
+    let work = transaction(
+        (&mut pg.conn, pg.unseen),
+        session,
+        sql,
+        bound,
+        budget,
+        &mut guard,
+    );
     match tokio::time::timeout(left(session.until) + GRACE, work).await {
         Ok(outcome) => outcome,
         Err(_) => {
@@ -150,7 +163,7 @@ pub async fn run(
 /// Set up, the statement, the end. `guard` is disarmed once nothing of the call can still run
 /// on the server.
 async fn transaction(
-    connection: &mut PgConnection,
+    (connection, unseen): (&mut PgConnection, bool),
     session: &Session<'_>,
     sql: &str,
     bound: Vec<PgParam>,
@@ -177,14 +190,41 @@ async fn transaction(
         },
         ms + GRACE.as_millis(),
     );
-    sqlx::raw_sql(AssertSqlSafe(begin))
-        .execute(&mut *connection)
-        .await
-        .map_err(failed)?;
+    let look = session.look.filter(|_| !unseen);
+    let before = match pg_look::begin(connection, &begin, session, look).await {
+        Ok(before) => before,
+        Err(error) => {
+            disarm(guard);
+            let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await;
+            return Err(failed(error));
+        }
+    };
     let needles = &session.login.needles;
-    match execute(connection, sql, bound, budget, needles).await {
-        Ok(collected) => {
-            let end = if session.read_only {
+    if let (Some(look), None) = (session.look, &before)
+        && let Some(removed) = Removed::blind(look.agreed)
+    {
+        disarm(guard);
+        let ended = sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await;
+        ended.map_err(failed)?;
+        return Ok(Collected::undone(removed, budget, needles));
+    }
+    match execute(connection, sql, bound, budget, session).await {
+        Ok(mut collected) => {
+            let removed = match (look, before) {
+                (Some(look), Some(before)) => {
+                    pg_look::beyond(connection, session, look, before, collected.affected).await
+                }
+                _ => Ok(None),
+            };
+            let removed = match removed {
+                Ok(removed) => removed,
+                Err(refusal) => {
+                    disarm(guard);
+                    let _ = sqlx::raw_sql("ROLLBACK").execute(&mut *connection).await;
+                    return Err(refusal);
+                }
+            };
+            let end = if session.read_only || removed.is_some() {
                 "ROLLBACK"
             } else {
                 "COMMIT"
@@ -193,6 +233,7 @@ async fn transaction(
             // The end ran or failed: either way nothing of the call is left to cancel.
             disarm(guard);
             ended.map_err(failed)?;
+            collected.removed = removed;
             Ok(collected)
         }
         Err(error) => {
@@ -214,8 +255,9 @@ async fn execute(
     sql: &str,
     bound: Vec<PgParam>,
     budget: Budget,
-    needles: &bma_broker::Needles,
+    session: &Session<'_>,
 ) -> Result<Collected, sqlx::Error> {
+    let needles = &session.login.needles;
     let types: Vec<_> = bound.iter().map(|param| param.info.clone()).collect();
     let statement = (&mut *connection)
         .prepare_with(AssertSqlSafe(sql.to_owned()).into_sql_str(), &types)
@@ -239,10 +281,9 @@ async fn execute(
             Either::Left(done) => collected.affected += done.rows_affected(),
             Either::Right(row) => {
                 let width = collected.columns.len();
-                let values = (0..width)
-                    .map(|index| pg_codec::value(&row, index))
-                    .collect();
-                if !collected.push(values, needles) {
+                let values = || (0..width).map(|index| pg_codec::value(&row, index));
+                // A write is read to its end: only there it says how many rows it took.
+                if !collected.take(|| values().collect(), needles) && session.look.is_none() {
                     break;
                 }
             }

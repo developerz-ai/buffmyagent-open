@@ -6,13 +6,15 @@
 //! secret, admit the bound place, build the canonical request, the gate and the approval nonce,
 //! resolve and screen the address, then run through [`pg`] or [`mysql`] on a session of the pool
 //! ([`pool`], slice 19), whose key holds the org, the connection, the role and the secret
-//! version, so a session never crosses any of them.
+//! version, so a session never crosses any of them. A write is looked at before it commits
+//! ([`removed`]): what it would remove without saying so is rolled back and answered.
 //!
 //! Known gap (slice 20): SQL through a proxy. `sqlx` dials its own socket, so a SOCKS5 tunnel
 //! needs a connector seam there first; until then `egress::admit` refuses a `sql` call with a
 //! proxy (`X_HELPER_UNSUPPORTED`, cause `sql via proxy`) and never sends it direct. See
 //! `docs/sql-roles.md`, "Known limits and follow-ups".
 
+mod apart;
 mod calls;
 mod classify;
 mod collect;
@@ -23,18 +25,30 @@ pub(crate) mod facts;
 mod fixture;
 pub(crate) mod guard;
 mod lex;
+mod my_look;
 mod mysql;
+mod mysql_cancel;
 mod mysql_codec;
+mod mysql_options;
 mod params;
 mod pg;
+mod pg_before;
 mod pg_cancel;
 mod pg_codec;
+mod pg_look;
 mod pg_options;
+mod pg_questions;
+mod pg_settle;
+mod pg_touched;
 pub mod pool;
 mod probe;
 #[cfg(test)]
 mod read_only_tests;
+mod removed;
+#[cfg(test)]
+mod removes_tests;
 mod rows;
+mod says;
 mod statement;
 mod target;
 mod time;
@@ -50,7 +64,7 @@ use serde::Serialize;
 pub use classify::{Class, EXPLAIN_PLAN_ONLY, MAX_OBJECTS, classify_call, classify_for};
 pub use guard::Tag as CancelTag;
 pub use params::{MAX_PARAMS, Param};
-pub use probe::WRITE_WARNING;
+pub use probe::{UNSEEN_WARNING, WRITE_WARNING};
 pub use rows::{BYTES_HINT, DEFAULT_ROWS, MAX_ROWS, NEXT_HINT, PREVIEW_ROWS};
 pub use target::Tls;
 
@@ -78,6 +92,16 @@ pub struct Classified {
     pub calls_functions: bool,
     /// The statements in the text: anything but 1 is `X_SQL_MULTI_STATEMENT` (0 is empty).
     pub statements: usize,
+    /// Its text takes something away, whatever its first word: rows, or what holds them. A `write`
+    /// or `ddl` statement of these is gated as `destructive`.
+    pub removes: bool,
+    /// Nobody will be able to say all that goes with it, whatever the login may see: a yes to it has to
+    /// cover that too. So the first question says it, and the call carries `"unseen": true` in
+    /// `removes`. Else it is refused with `X_SQL_REMOVES`, and somebody is asked a second time.
+    pub removes_unseen: bool,
+    /// What it does to which table.
+    #[serde(skip)]
+    pub says: says::Says,
 }
 
 /// What "test connection" reports (`POST /v1/probe/sql`).
@@ -91,6 +115,8 @@ pub struct ProbeReport {
     pub can_write_any: bool,
     /// The server's version text.
     pub server_version: String,
+    /// The server cannot say what a write removes: on a write connection every write asks first.
+    pub removals_unseen: bool,
     /// Advice, such as the role setup link for a read connection whose role can write.
     pub warnings: Vec<String>,
 }
@@ -106,6 +132,7 @@ pub fn classify(dialect: Dialect, sql: &str) -> Classified {
 struct Prepared {
     sql: SqlRequest,
     class: Class,
+    says: says::Says,
     params: Vec<SqlParam>,
     max_rows: usize,
     login: Login,
@@ -127,6 +154,7 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
         login: &prepared.login,
         // Step 4: a `read` runs in a read-only transaction on a write connection too.
         read_only: request.connection.scope.mode == Mode::Read || prepared.class == Class::Read,
+        look: removed::look(&prepared.sql, prepared.class, &prepared.says),
         until,
         cancels: exec.cancels.tagged(guard::tag_of(request)),
     };
@@ -145,6 +173,9 @@ pub async fn run(exec: &Executor, request: &ExecRequest) -> ExecResult {
         Ok(collected) => collected,
         Err(refusal) => return output::refused(request, &refusal, hash),
     };
+    if let Some(removed) = collected.removed {
+        return removed::refused(request, &prepared.login.needles, removed, hash);
+    }
     let (sql_result, redactions, stored) =
         match rows::finish(exec, request, prepared.class.as_str(), collected) {
             Ok(done) => done,
@@ -184,6 +215,8 @@ async fn prepare(
     let facts::Built {
         sql,
         class,
+        removes,
+        says,
         params,
         max_rows,
         resolved,
@@ -195,7 +228,7 @@ async fn prepare(
     } = facts::build(exec, request).await?;
     let with_hash = |refusal: Refusal| (refusal, Some(hash.clone()));
     let list_hash = crate::bulk::bind(request, &hash).map_err(with_hash)?;
-    let gate_class = facts::gate_class(&sql, class, &resolved);
+    let gate_class = facts::gate_class(&sql, class, removes, &resolved);
     exec.parts
         .gate
         .check(&GateInput {
@@ -224,6 +257,7 @@ async fn prepare(
     Ok(Prepared {
         sql,
         class,
+        says,
         params,
         max_rows,
         login,

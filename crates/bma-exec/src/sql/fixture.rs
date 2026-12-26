@@ -53,6 +53,7 @@ pub fn session<'a>(target: &'a Target, login: &'a Login, read_only: bool) -> Ses
         target,
         login,
         read_only,
+        look: None,
         until: Instant::now() + Duration::from_secs(30),
         cancels: super::guard::Cancels::default(),
     }

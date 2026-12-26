@@ -64,7 +64,8 @@ impl McpHost {
                 .with_ladder(Ladder {
                     interrupt: config.stop_grace,
                     terminate: config.stop_grace,
-                    kill: Duration::from_secs(3),
+                    kill: Duration::from_secs(1),
+                    last: Duration::from_secs(2),
                 })
                 .with_output(OutputLimits {
                     cap: u64::MAX,

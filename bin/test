@@ -11,6 +11,14 @@ cd "$(dirname "$0")/.."
 use_pinned_tools
 need cargo cargo-nextest
 
+# bin/check has already planned and exported these; a standalone run needs its own plan.
+if [ -z "${CARGO_BUILD_JOBS:-}" ] || [ -z "${NEXTEST_TEST_THREADS:-}" ]; then
+  gate_plan
+fi
+
+# Doctests use libtest, not nextest, including when the caller supplied both worker counts.
+export RUST_TEST_THREADS="$NEXTEST_TEST_THREADS"
+
 if [ "$#" -eq 0 ]; then
   # Every failure in one run, not the first alone.
   cargo nextest run --workspace --locked --no-fail-fast

@@ -79,6 +79,7 @@ fn facts_of(call: Assembled) -> Decision {
         host: call.draft.url.host().to_string(),
         path: Some(call.draft.url.path().to_owned()),
         sql_class: None,
+        removes: false,
         request_hash: call.hash,
     }
 }
@@ -138,6 +139,7 @@ async fn sql_facts(exec: &Executor, request: &ExecRequest) -> Facts {
         host: built.place.url.host().to_string(),
         path: None,
         sql_class: Some(built.class.as_str().to_owned()),
+        removes: built.removes || built.sql.removes.is_some(),
         request_hash: built.hash,
     })
 }

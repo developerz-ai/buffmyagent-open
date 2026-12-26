@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::rows::PREVIEW_ROWS;
 use crate::message::ExecRequest;
-use crate::result::SqlColumn;
+use crate::result::{Removed, SqlColumn};
 
 /// The hint of a result `limits.max_response_bytes` cut: raising `max_rows` would not help.
 pub const BYTES_HINT: &str =
@@ -58,6 +58,8 @@ pub struct Collected {
     pub affected: u64,
     /// Replacements the scrub made.
     pub redactions: u64,
+    /// What the statement took away and nobody agreed to: it was rolled back.
+    pub removed: Option<Removed>,
     pub(super) budget: Budget,
 }
 
@@ -78,12 +80,28 @@ impl Collected {
             over_bytes: false,
             affected: 0,
             redactions,
+            removed: None,
             budget,
         }
     }
 
+    /// No rows: the statement was rolled back, or not run, for `removed`.
+    #[must_use]
+    pub fn undone(removed: Removed, budget: Budget, needles: &Needles) -> Self {
+        Self {
+            removed: Some(removed),
+            ..Self::new(Vec::new(), budget, needles)
+        }
+    }
+
+    /// Keeps the row that `read` gives, as [`Self::push`] does. Once the set is cut, no row is read: a
+    /// write goes on to its end for the number of rows it took, and not for their values.
+    pub fn take(&mut self, read: impl FnOnce() -> Vec<Value>, needles: &Needles) -> bool {
+        !self.truncated && self.push(read(), needles)
+    }
+
     /// Keeps `row`, or answers `false` (and marks the set cut) when it is past `max_rows` or its
-    /// line would pass `max_bytes`. The caller stops reading on `false`.
+    /// line would pass `max_bytes`.
     pub fn push(&mut self, mut row: Vec<Value>, needles: &Needles) -> bool {
         if self.kept >= self.budget.max_rows as u64 {
             self.truncated = true;
@@ -115,7 +133,7 @@ impl Collected {
 }
 
 /// `text` scrubbed of the secret's forms; the number of replacements.
-fn scrub_text(text: &mut String, needles: &Needles) -> u64 {
+pub(super) fn scrub_text(text: &mut String, needles: &Needles) -> u64 {
     let (clean, count) = needles.scrub_str(text);
     if count > 0 {
         *text = clean;
@@ -181,6 +199,24 @@ mod tests {
         assert!(!collected.push(row(), &needles()));
         assert_eq!((collected.kept, collected.rows.len()), (0, 0));
         assert!(collected.lines.is_empty() && collected.truncated);
+    }
+
+    #[test]
+    fn once_the_set_is_cut_no_value_is_read() {
+        let mut collected = set(2, 1 << 20, 100);
+        let mut read = 0;
+        for _ in 0..50 {
+            let row = || {
+                read += 1;
+                vec![Value::from(1)]
+            };
+            collected.take(row, &needles());
+        }
+        assert_eq!(
+            (collected.kept, read),
+            (2, 3),
+            "the third says that it is cut"
+        );
     }
 
     #[test]

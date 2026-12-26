@@ -22,6 +22,20 @@ pub async fn pg() -> Option<Pg> {
 }
 
 impl Pg {
+    /// A new database of this server, with a superuser connection in it.
+    pub async fn database(&mut self, name: &str) -> Pg {
+        self.exec(&format!("CREATE DATABASE {name}")).await;
+        let options: PgConnectOptions = super::admin_url("BMA_TEST_PG_ADMIN_URL")
+            .unwrap()
+            .parse()
+            .unwrap();
+        Pg {
+            admin: options.database(name).connect().await.unwrap(),
+            port: self.port,
+            database: name.to_owned(),
+        }
+    }
+
     pub async fn exec(&mut self, sql: &str) {
         let done = sqlx::raw_sql(AssertSqlSafe(sql.to_owned())).execute(&mut self.admin);
         done.await.unwrap_or_else(|error| panic!("{sql}: {error}"));

@@ -183,7 +183,7 @@ impl Child {
             return false;
         }
         // Once the trampoline is reaped its pid may name another process.
-        if crate::reaper::lock(&self.tracker).is_leader_reaped() {
+        if crate::reaper::lock(&self.tracker).leader_pid().is_none() {
             return false;
         }
         #[cfg(target_os = "linux")]

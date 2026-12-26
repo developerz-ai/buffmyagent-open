@@ -1,5 +1,8 @@
-//! `body_sha256` of a SQL request: JCS of `{"sql", "params": [{"t", "v"}]}`. Every value is a
-//! string or null in its one spelling per type, so no implementation ever formats a number.
+//! `body_sha256` of a SQL request: JCS of `{"sql", "params": [{"t", "v"}]}`, and `"removes"` on a call
+//! that names what may go with it. Every value is a string or null in its one spelling per type, so
+//! no implementation ever formats a number.
+
+use std::collections::BTreeSet;
 
 use crate::fault::{Fault, refuse};
 use crate::jcs::{Json, canonicalize, canonicalize_to_bytes};
@@ -206,12 +209,61 @@ fn checked_param(param: &SqlParam, index: usize) -> Result<Json, Fault> {
     ]))
 }
 
-/// `body_sha256` of a SQL request: the exact statement and its bound parameters.
+/// What a person agreed may go with a statement besides what its text says. One of the two at
+/// least.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SqlRemoves {
+    /// These tables, each once with each way it may go, sorted by code points.
+    pub tables: BTreeSet<RemovedTable>,
+    /// What goes and nobody can see.
+    pub unseen: bool,
+}
+
+/// A table of [`SqlRemoves`]: its schema, its name, then how it may go.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RemovedTable {
+    /// The schema.
+    pub schema: String,
+    /// The table.
+    pub table: String,
+    /// `deleted`, `emptied`, `dropped` or `columns_dropped`.
+    pub how: String,
+}
+
+impl SqlRemoves {
+    /// `{"tables": [{"how", "schema", "table"}], "unseen": "all"}`, without the one there is not.
+    fn json(&self) -> Json {
+        let text = |name: &str, value: &str| (name.to_owned(), Json::String(value.to_owned()));
+        let mut members = Vec::new();
+        if !self.tables.is_empty() {
+            let table = |one: &RemovedTable| {
+                Json::Object(vec![
+                    text("schema", &one.schema),
+                    text("table", &one.table),
+                    text("how", &one.how),
+                ])
+            };
+            let tables = self.tables.iter().map(table).collect();
+            members.push(("tables".to_owned(), Json::Array(tables)));
+        }
+        if self.unseen {
+            members.push(text("unseen", "all"));
+        }
+        Json::Object(members)
+    }
+}
+
+/// `body_sha256` of a SQL request: the exact statement, its bound parameters, and what may go
+/// with it. A call that names nothing has the hash it had before there was a third member.
 ///
 /// # Errors
 ///
 /// An empty statement, or the first parameter whose value is not its type's one spelling.
-pub fn sql_body_sha256(sql: &str, params: &[SqlParam]) -> Result<Sha256Hex, Fault> {
+pub fn sql_body_sha256(
+    sql: &str,
+    params: &[SqlParam],
+    removes: Option<&SqlRemoves>,
+) -> Result<Sha256Hex, Fault> {
     if sql.is_empty() {
         return refuse("sql", "the statement is a non-empty string");
     }
@@ -220,9 +272,15 @@ pub fn sql_body_sha256(sql: &str, params: &[SqlParam]) -> Result<Sha256Hex, Faul
         .enumerate()
         .map(|(index, param)| checked_param(param, index))
         .collect::<Result<Vec<_>, _>>()?;
-    let body = Json::Object(vec![
+    let mut body = vec![
         ("sql".to_owned(), Json::String(sql.to_owned())),
         ("params".to_owned(), Json::Array(params)),
-    ]);
-    Ok(Sha256Hex::of(&canonicalize_to_bytes(&body, "sql")?))
+    ];
+    if let Some(removes) = removes {
+        body.push(("removes".to_owned(), removes.json()));
+    }
+    Ok(Sha256Hex::of(&canonicalize_to_bytes(
+        &Json::Object(body),
+        "sql",
+    )?))
 }

@@ -157,6 +157,8 @@ pub struct Session<'a> {
     pub login: &'a super::credential::Login,
     /// A read connection.
     pub read_only: bool,
+    /// What a write is looked at for before it commits; `None` for one that is not.
+    pub look: Option<super::removed::Look<'a>>,
     /// The call's deadline.
     pub until: std::time::Instant,
     /// Where a cancel handed to the runtime is recorded, for a kill to wait on.

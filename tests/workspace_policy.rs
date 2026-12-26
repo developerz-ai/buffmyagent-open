@@ -4,6 +4,9 @@
 //!   system certificate store: one HTTP client (the broker's) and one TLS stack (rustls with
 //!   bundled roots). `Cargo.lock` is the graph, with every optional and platform-specific
 //!   dependency in it.
+//! - Every crate of the graph that is not in this repository comes from crates.io with its
+//!   checksum, and no manifest replaces one (`[patch]`, `[replace]`). A release is built with
+//!   `--locked`, so no crate of it, the list of trusted authorities among them, is another one.
 //! - `bin/check` runs `cargo deny` over the whole workspace: from the root package alone it reads a
 //!   graph with no dependency and passes whatever the lockfile holds. The toolchain is a stable
 //!   release, which the one ignored advisory in `deny.toml` rests on.
@@ -19,7 +22,8 @@
 //! - The release image builds the sidecar alone (`-p bma-sidecar`) with no cargo feature, the
 //!   sidecar has no default feature, and the fake key service is a module `bma-keysvc` compiles
 //!   only with its `fake` feature, which only the sidecar's `fake-keys` turns on: the fake is
-//!   never in the binary that ships.
+//!   never in the binary that ships. `bin/sidecar-smoke` looks for the fake's own sentence in that
+//!   binary, so the sentence stands in the source under that feature and nowhere else.
 //! - No crate but `bma-paths` both names a `.claude` path and calls a file-creating API
 //!   (105/13): the helper writes only `.claude/skills/` and `.claude/agents/`, through that one
 //!   crate. A text check: it finds a `.claude` literal, `claude` in any string literal (a path
@@ -86,6 +90,56 @@ fn banned_in(lock: &str) -> Vec<&str> {
     locked_packages(lock)
         .into_iter()
         .filter(|name| BANNED.contains(name))
+        .collect()
+}
+
+/// The packages of a `Cargo.lock` that are neither `ours` nor taken from crates.io with a checksum.
+fn from_elsewhere<'a>(lock: &'a str, ours: &[String]) -> Vec<&'a str> {
+    let locked = |package: &str| {
+        package.contains("\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n")
+            && package.contains("\nchecksum = \"")
+    };
+    lock.split("[[package]]")
+        .skip(1)
+        .filter(|package| !locked(package))
+        .flat_map(|package| {
+            package
+                .lines()
+                .find_map(|line| line.strip_prefix("name = \""))
+        })
+        .map(|name| name.trim_end_matches('"'))
+        .filter(|name| !ours.iter().any(|own| own == name))
+        .collect()
+}
+
+/// The packages of the workspace: the root's and one for each folder right under `crates/` and
+/// `bins/`, as `members` in the root manifest has it. A copy of a crate deeper down is none.
+fn members(root: &Path) -> Vec<String> {
+    let folders = ["crates", "bins"]
+        .into_iter()
+        .flat_map(|dir| fs::read_dir(root.join(dir)).unwrap())
+        .map(|entry| entry.unwrap().path());
+    std::iter::once(root.to_owned())
+        .chain(folders)
+        .filter_map(|folder| {
+            let manifest = fs::read_to_string(folder.join("Cargo.toml")).ok()?;
+            let name = manifest
+                .lines()
+                .find_map(|line| line.strip_prefix("name = \""))?;
+            Some(name.trim_end_matches('"').to_owned())
+        })
+        .collect()
+}
+
+/// The lines of a manifest, or of cargo's own config, that put another crate in a crate's place.
+fn replacements(manifest: &str) -> Vec<&str> {
+    manifest
+        .lines()
+        .filter(|line| {
+            let key = line.trim_start().trim_start_matches('[').trim_start();
+            let end = key.find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+            matches!(&key[..end.unwrap_or(key.len())], "patch" | "replace")
+        })
         .collect()
 }
 
@@ -239,6 +293,63 @@ fn a_planted_banned_crate_is_found() {
         [""; 0]
     );
     assert_eq!(banned_in("[[package]]\nname = \"openssl\"\n"), ["openssl"]);
+}
+
+#[test]
+fn a_planted_crate_from_elsewhere_is_found() {
+    let registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+    let sum = "checksum = \"00\"\n";
+    let package = |name: &str, rest: &str| {
+        format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n{rest}\n")
+    };
+    let lock = [
+        package("bma-types", ""),
+        package("serde", &format!("{registry}{sum}")),
+        // By a path, from a git repository, from another registry, and with no checksum.
+        package("webpki-roots", ""),
+        package("tokio", "source = \"git+https://example.com/tokio#00\"\n"),
+        package(
+            "hyper",
+            &format!("source = \"registry+https://example.com/index\"\n{sum}"),
+        ),
+        package("axum", registry),
+    ]
+    .concat();
+    assert_eq!(
+        from_elsewhere(&lock, &["bma-types".into()]),
+        ["webpki-roots", "tokio", "hyper", "axum"]
+    );
+}
+
+#[test]
+fn a_planted_replacement_of_a_crate_is_found() {
+    for (manifest, found) in [
+        ("[patch.crates-io]\nwebpki-roots = { path = \"x\" }\n", 1),
+        ("[patch.\"https://example.com/index\"]\n", 1),
+        (" [ patch . crates-io . webpki-roots ]\npath = \"x\"\n", 1),
+        ("[replace]\n\"webpki-roots:1.0.0\" = { path = \"x\" }\n", 1),
+        ("patch.crates-io.webpki-roots.path = \"x\"\n", 1),
+        (
+            "[workspace]\nmembers = []\n# [patch.crates-io]\n[dependencies]\npatchwork = \"1\"\n",
+            0,
+        ),
+    ] {
+        assert_eq!(replacements(manifest).len(), found, "{manifest}");
+    }
+}
+
+#[test]
+fn every_crate_is_of_this_repository_or_locked_from_crates_io() {
+    let lock = fs::read_to_string(root().join("Cargo.lock")).unwrap();
+    let ours = members(&root());
+    assert!(ours.len() > 20 && lock.contains("name = \"webpki-roots\""));
+    assert_eq!(from_elsewhere(&lock, &ours), [""; 0]);
+    // The two places cargo reads a replacement from. The second is not there today.
+    for file in ["Cargo.toml", ".cargo/config.toml", ".cargo/config"] {
+        let manifest = fs::read_to_string(root().join(file)).unwrap_or_default();
+        assert!(file != "Cargo.toml" || manifest.contains("[workspace]"));
+        assert_eq!(replacements(&manifest), [""; 0], "{file} replaces a crate");
+    }
 }
 
 #[test]
@@ -744,6 +855,41 @@ fn a_planted_feature_flag_or_default_feature_is_found() {
     assert!(!has_default_features(
         "[features]\n# default = [\"x\"]\nfake-keys = []\n[lints]\n"
     ));
+}
+
+/// What `bin/sidecar-smoke` looks for to know the fake key service in a binary.
+fn mark_of_the_fake(smoke: &str) -> Option<&str> {
+    let (_, after) = smoke.split_once("if holds '")?;
+    Some(after.split_once("'; then")?.0)
+}
+
+#[test]
+fn the_smoke_looks_for_what_only_a_build_with_the_fake_holds() {
+    let smoke = fs::read_to_string(root().join("bin/sidecar-smoke")).unwrap();
+    let mark = mark_of_the_fake(&smoke).expect("the smoke looks for the fake key service");
+    assert!(mark.len() > 20, "{mark}");
+    let main = fs::read_to_string(root().join("bins/bma-sidecar/src/main.rs")).unwrap();
+    let (_, arm) = main
+        .split_once("#[cfg(feature = \"fake-keys\")]\n        KeyServiceConfig::Fake(dir) => {")
+        .unwrap();
+    let (arm, _) = arm
+        .split_once("#[cfg(not(feature = \"fake-keys\"))]")
+        .unwrap();
+    assert!(
+        arm.contains(mark),
+        "a build with the fake no longer says: {mark}"
+    );
+    // Said anywhere else, a release would hold it too.
+    let mut sources = Vec::new();
+    for dir in ["crates", "bins"] {
+        files_under(&root().join(dir), &mut sources);
+    }
+    let holding: Vec<_> = sources
+        .into_iter()
+        .filter(|path| fs::read_to_string(path).is_ok_and(|text| text.contains(mark)))
+        .collect();
+    assert_eq!(holding, [root().join("bins/bma-sidecar/src/main.rs")]);
+    assert_eq!(main.matches(mark).count(), 1);
 }
 
 #[test]

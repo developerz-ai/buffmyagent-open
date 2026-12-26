@@ -16,9 +16,12 @@ use sqlparser::dialect::{Dialect as SqlDialect, MySqlDialect, PostgreSqlDialect}
 use sqlparser::parser::Parser;
 
 use super::Classified;
+use super::apart::Apart;
 use super::calls::{impure_expr, impure_table, reaches_out};
 use super::lex::{Lexed, lex};
-use super::statement::shallow;
+use super::my_look;
+use super::says::Says;
+use super::statement::{fills_a_new_table, shallow};
 use crate::message::Dialect;
 
 /// The most objects a classification lists.
@@ -92,7 +95,8 @@ impl Class {
 
 /// Classifies `sql` in `dialect` for a `mode` connection: the class its call runs under. On a
 /// write connection a `read`, `write` or `ddl` statement that calls a function off the pure list
-/// of its dialect is `unknown` (the parser cannot see into the call), and gated as `destructive`;
+/// of its dialect is `unknown` (the parser cannot see into the call), and gated as `destructive`,
+/// and so is MySQL's `CREATE TABLE ... AS SELECT`;
 /// on a read connection the role and the read-only transaction hold it, so the class stays.
 /// Pure; `run` and `POST /v1/classify/sql` both answer with it.
 #[must_use]
@@ -107,8 +111,9 @@ pub fn classify_for(dialect: Dialect, sql: &str, mode: Mode) -> Classified {
         admin: false,
         replaces: false,
         executable: false,
+        apart: Apart::default(),
     });
-    let mut walk = Walk::new(dialect);
+    let mut walk = Walk::new(dialect, &lexed.apart);
     let class = match Parser::parse_sql(parser_dialect, sql) {
         Ok(statements) if statements.len() == 1 => {
             walk.top(&statements[0]);
@@ -124,7 +129,11 @@ pub fn classify_for(dialect: Dialect, sql: &str, mode: Mode) -> Classified {
     let class = match (lexed.admin, lexed.executable) {
         (true, _) => Class::Admin,
         (false, true) => Class::Unknown,
-        (false, false) if mode == Mode::Write && walk.calls && class < Class::Destructive => {
+        (false, false)
+            if mode == Mode::Write
+                && (walk.calls || walk.commits)
+                && class < Class::Destructive =>
+        {
             Class::Unknown
         }
         (false, false) => class,
@@ -136,6 +145,10 @@ pub fn classify_for(dialect: Dialect, sql: &str, mode: Mode) -> Classified {
         unbounded: walk.unbounded,
         calls_functions: walk.calls,
         statements: lexed.statements,
+        removes: walk.says.deletes || class >= Class::Destructive,
+        // Any other class is not looked at, and takes no `removes`.
+        removes_unseen: class == Class::Write && my_look::unseen_by_its_text(dialect, &walk.says),
+        says: walk.says,
     }
 }
 
@@ -160,22 +173,30 @@ pub fn classify_call(dialect: Dialect, sql: &str, mode: Mode) -> Result<Classifi
 }
 
 /// The walk over one statement's tree.
-struct Walk {
+struct Walk<'a> {
     dialect: Dialect,
+    apart: &'a Apart,
     class: Class,
     objects: Vec<String>,
     unbounded: bool,
     calls: bool,
+    says: Says,
+    /// MySQL commits a table it makes from a query, with what the query's functions did: nothing
+    /// could be taken back, so a write connection asks first.
+    commits: bool,
 }
 
-impl Walk {
-    fn new(dialect: Dialect) -> Self {
+impl<'a> Walk<'a> {
+    fn new(dialect: Dialect, apart: &'a Apart) -> Self {
         Self {
             dialect,
+            apart,
             class: Class::default(),
             objects: Vec::new(),
             unbounded: false,
             calls: false,
+            says: Says::default(),
+            commits: false,
         }
     }
 
@@ -206,20 +227,24 @@ impl Walk {
                 self.class = Class::Read;
                 self.unbounded = false;
                 self.calls = false;
+                self.says = Says::default();
             }
             return;
         }
         let _ = statement.visit(self);
+        self.says.top(statement);
     }
 }
 
-impl Visitor for Walk {
+impl Visitor for Walk<'_> {
     type Break = ();
 
     fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<()> {
         let (class, unbounded) = shallow(statement);
         self.raise(class);
+        self.commits |= self.dialect == Dialect::Mysql && fills_a_new_table(statement);
         self.unbounded |= unbounded;
+        self.says.add(statement);
         ControlFlow::Continue(())
     }
 
@@ -238,7 +263,7 @@ impl Visitor for Walk {
     }
 
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
-        self.calls |= impure_expr(self.dialect, expr);
+        self.calls |= impure_expr(self.dialect, self.apart, expr);
         if reaches_out(Some(expr), None) {
             self.raise(Class::Admin);
         }
@@ -246,7 +271,7 @@ impl Visitor for Walk {
     }
 
     fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
-        self.calls |= impure_table(self.dialect, factor);
+        self.calls |= impure_table(self.dialect, self.apart, factor);
         if reaches_out(None, Some(factor)) {
             self.raise(Class::Admin);
         }
