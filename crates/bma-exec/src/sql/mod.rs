@@ -111,6 +111,8 @@ pub struct ProbeReport {
     pub can_write_any: bool,
     /// The server's version text.
     pub server_version: String,
+    /// The server cannot say what a write removes: on a write connection every write asks first.
+    pub removals_unseen: bool,
     /// Advice, such as the role setup link for a read connection whose role can write.
     pub warnings: Vec<String>,
 }

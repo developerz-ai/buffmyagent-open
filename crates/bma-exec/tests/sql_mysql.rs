@@ -238,6 +238,7 @@ async fn the_probe_warns_a_read_connection_whose_role_can_write() {
     call["request"] = json!({ "dialect": "mysql" });
     let report = sql_support::probe(&call).await.unwrap();
     assert!(!report.is_superuser && report.can_write_any, "{report:?}");
+    assert!(!report.removals_unseen, "{report:?}");
     assert_eq!(report.warnings, [bma_exec::sql::WRITE_WARNING]);
 }
 

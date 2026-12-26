@@ -253,6 +253,33 @@ async fn the_probe_warns_a_read_connection_whose_role_can_write() {
     assert!(!report.server_version.is_empty());
 }
 
+/// Such a write is asked about every time, so whoever connects the database is told beforehand.
+#[tokio::test]
+async fn the_probe_says_when_nobody_can_tell_what_a_write_removes() {
+    let Some(mut db) = admin::pg().await else {
+        return;
+    };
+    let (role, _) = owner(&mut db).await;
+    let ask = async |db: &admin::Pg, mode: &str| {
+        let login = login(db, &role);
+        let mut call = request("postgres", mode, &login, "SELECT 1", json!([]), json!({}));
+        call["request"] = json!({ "dialect": "postgres" });
+        sql_support::probe(&call).await.unwrap()
+    };
+    let report = ask(&db, "write").await;
+    assert!(!report.removals_unseen, "{report:?}");
+    assert!(report.warnings.is_empty(), "{report:?}");
+    db.exec(&format!("ALTER ROLE {role} SET track_counts = off"))
+        .await;
+    let report = ask(&db, "write").await;
+    assert!(report.removals_unseen, "{report:?}");
+    assert_eq!(report.warnings, [bma_exec::sql::UNSEEN_WARNING]);
+    // A connection that only reads removes nothing: the fact stands, the advice is another.
+    let report = ask(&db, "read").await;
+    assert!(report.removals_unseen, "{report:?}");
+    assert_eq!(report.warnings, [bma_exec::sql::WRITE_WARNING]);
+}
+
 #[tokio::test]
 async fn limits_errors_and_calls_hold() {
     let Some(mut db) = admin::pg().await else {

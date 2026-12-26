@@ -143,6 +143,7 @@ pub async fn run(
         can_create,
         can_write_any,
         server_version,
+        removals_unseen: unseen,
         warnings,
     })
 }

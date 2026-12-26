@@ -99,7 +99,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON app.* TO 'agent_write'@<host>;
 
 Do not grant `FILE`, `SUPER`, `PROCESS`, `CREATE USER`, `GRANT OPTION`, `DROP` or `ALTER`. `<host>` is the executor's address in quotes, or `'%'` for any; narrow it when you can. Every statement carries a placeholder on purpose: run unedited, even with `mysql --force`, none succeeds, so no `GRANT` line can create a user without a password on a server that still lets `GRANT` create accounts.
 
-"Test connection" (`probe`) reports `is_superuser`, `can_create`, `can_write_any` and the server version, in a read-only session. A read connection whose role can write, create or administer gets a warning pointing here. It does not block. A write connection to a server that does not say what a write removes gets a warning too.
+"Test connection" (`probe`) reports `is_superuser`, `can_create`, `can_write_any`, the server version and `removals_unseen` (the server cannot say what a write removes), in a read-only session. A read connection whose role can write, create or administer gets a warning pointing here. It does not block. A write connection to a server that does not say what a write removes gets a warning too.
 
 ## The sealed item
 
