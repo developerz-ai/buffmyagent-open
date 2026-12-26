@@ -85,15 +85,20 @@ impl Ctx<'_> {
     }
 
     /// The cache directory of `pin`: `<runner>-<192 bits of sha256(integrity)>`, and `-scripts` for
-    /// one whose install scripts may run. A pin without them never starts what a script has made.
+    /// one whose install scripts may run or `-plain`. A pin without them never starts what a script
+    /// has made, nor an install from before the two were apart, which had no ending.
     #[must_use]
     pub fn install_dir(&self, pin: &Pin) -> PathBuf {
         let digest = Sha256::digest(pin.integrity.text().as_bytes());
         self.cache.join(format!(
-            "{}-{}{}",
+            "{}-{}-{}",
             pin.runner.name(),
             &hex::encode(digest)[..48],
-            if pin.install_scripts { "-scripts" } else { "" }
+            if pin.install_scripts {
+                "scripts"
+            } else {
+                "plain"
+            }
         ))
     }
 }

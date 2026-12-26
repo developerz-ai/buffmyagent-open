@@ -171,12 +171,21 @@ pub const PROGRAMS: &[&str] = &[
     ".volta/tools/image",
 ];
 
-/// Where Playwright puts the browsers it downloads, and what their names begin with: a revision
-/// follows, as in `chromium_headless_shell-1260`. Only those are opened. A server may have kept a
-/// profile beside them, with its signed-in sessions.
+/// Where Playwright puts the browsers it downloads, and their names: a revision follows, as in
+/// `chromium_headless_shell-1260`. Only those are opened. A server may have kept a profile beside
+/// them, with its signed-in sessions.
 pub const BROWSERS: (&str, &[&str]) = (
     ".cache/ms-playwright",
-    &["chromium", "ffmpeg", "firefox", "webkit"],
+    &[
+        "chromium",
+        "chromium_headless_shell",
+        "chromium_tip_of_tree",
+        "chromium_tip_of_tree_headless_shell",
+        "ffmpeg",
+        "firefox",
+        "firefox_beta",
+        "webkit",
+    ],
 );
 
 /// Files that hold a token or a key wherever they lie: closed inside every opened folder.

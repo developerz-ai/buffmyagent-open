@@ -26,6 +26,31 @@ fn it_says_partly_and_what_is_missing_and_asks_only_until_the_person_agreed() {
     );
 }
 
+/// Whatever this machine is by the time it is written: it is not looked at again.
+#[test]
+fn what_is_kept_is_what_the_person_was_asked() {
+    let asked = |here| agreement("acme", &here).map(|lines| lines.join("\n"));
+    assert_eq!(asked(Ok(Vec::new())), None);
+    let open = asked(Ok(vec![Open::Signals])).unwrap();
+    assert!(open.contains(&Open::Signals.to_string()) && !open.contains("unprotected"));
+    assert!(asked(Err(Why::Kernel)).unwrap().contains("unprotected"));
+    let dir = tempfile::tempdir().unwrap();
+    let key = bma_approval::sealed::MacKey::new([5; 32]);
+    bma_approval::file_keys::install(dir.path(), std::sync::Arc::new(key));
+    for (here, agreed, unprotected) in [
+        (Ok(vec![Open::Signals]), vec![Open::Signals], false),
+        (Err(Why::Kernel), Vec::new(), true),
+        (Ok(Vec::new()), Vec::new(), false),
+    ] {
+        assert!(agree(dir.path(), &here).unwrap());
+        let kept = Local::load(dir.path()).unwrap();
+        assert_eq!(
+            (kept.agreed(), kept.unprotected()),
+            (&agreed[..], unprotected)
+        );
+    }
+}
+
 #[test]
 fn where_nothing_holds_it_says_so_every_time() {
     for (unprotected, says) in [(false, "reach agree"), (true, "NOT PROTECTED")] {
@@ -61,6 +86,25 @@ fn an_exception_that_leads_elsewhere_by_now_says_so_and_how_to_ask_again() {
     assert!(line.ends_with(&again), "{line}");
 }
 
+fn env(at: &Path) -> Env {
+    Env {
+        origin: "https://app.example.com".into(),
+        config_dir: at.join("config"),
+        state_dir: at.join("state"),
+        daemon_socket: at.join("no-daemon.sock"),
+        home: Some(at.join("home")),
+        in_run: false,
+    }
+}
+
+#[test]
+fn a_place_is_called_closed_only_where_the_rules_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let told = lines(&Local::default(), &env(dir.path())).join("\n");
+    let holds = bma_sandbox::here().is_ok();
+    assert_eq!(told.contains("closed to every server"), holds, "{told}");
+}
+
 /// Someone who keeps `~/.ssh/work -> /mnt/company`, or a key with a second name, is told so where
 /// the helper's log sends them, and not to agree to something.
 #[cfg(target_os = "linux")]
@@ -68,14 +112,7 @@ fn an_exception_that_leads_elsewhere_by_now_says_so_and_how_to_ask_again() {
 fn what_stands_in_the_way_in_the_home_is_named_here() {
     let dir = tempfile::tempdir().unwrap();
     let at = dir.path().canonicalize().unwrap();
-    let env = Env {
-        origin: "https://app.example.com".into(),
-        config_dir: at.join("config"),
-        state_dir: at.join("state"),
-        daemon_socket: at.join("no-daemon.sock"),
-        home: Some(at.join("home")),
-        in_run: false,
-    };
+    let env = env(&at);
     for folder in ["config", "state", "home/.ssh"] {
         std::fs::create_dir_all(at.join(folder)).unwrap();
     }

@@ -59,11 +59,12 @@ pub(crate) struct File {
     pub(crate) require_local_pins: bool,
     #[serde(default)]
     pub(crate) pins: Vec<Approval>,
-    #[serde(default)]
+    // Written only once the person said something: an older helper refuses a name it does not know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) reach: Vec<Allowed>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) agreed: Vec<Open>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unprotected: bool,
 }
 

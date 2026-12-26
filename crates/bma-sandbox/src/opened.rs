@@ -62,11 +62,15 @@ fn beside(folder: &Path, closed: &[PathBuf]) -> bool {
 /// The browsers Playwright downloaded: a known name and a revision, and nothing else that lies there.
 fn browsers(home: &Path) -> Vec<PathBuf> {
     let (folder, known) = BROWSERS;
+    // Playwright's name for one built for an older system: `webkit_ubuntu20.04_x64_special`.
+    let special =
+        |name: &str| name.ends_with("_special") && known.iter().any(|each| name.starts_with(each));
     let is_browser = |name: &str| {
-        let revision = name.rsplit_once('-').map_or("", |(_, revision)| revision);
-        known.iter().any(|each| name.starts_with(each))
-            && !revision.is_empty()
-            && revision.bytes().all(|byte| byte.is_ascii_digit())
+        name.rsplit_once('-').is_some_and(|(name, revision)| {
+            (known.contains(&name) || special(name))
+                && !revision.is_empty()
+                && revision.bytes().all(|byte| byte.is_ascii_digit())
+        })
     };
     std::fs::read_dir(home.join(folder))
         .into_iter()
@@ -141,9 +145,13 @@ mod tests {
         for name in [
             "chromium-1260",
             "chromium_headless_shell-1260",
+            "firefox_beta-1489",
+            "webkit_ubuntu20.04_x64_special-2092",
             "mcp-chrome-profile",
             "mcp-chromium-1260",
             "chromium-profile",
+            "chromium-profile-1260",
+            "chromium_profile-1260",
             "chromium",
         ] {
             create_dir_all(at.join(name)).unwrap();
@@ -155,7 +163,13 @@ mod tests {
         opened.sort();
         assert_eq!(
             opened,
-            ["chromium-1260", "chromium_headless_shell-1260"].map(|name| at.join(name))
+            [
+                "chromium-1260",
+                "chromium_headless_shell-1260",
+                "firefox_beta-1489",
+                "webkit_ubuntu20.04_x64_special-2092",
+            ]
+            .map(|name| at.join(name))
         );
     }
 

@@ -13,7 +13,7 @@ use landlock::{
     RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, RulesetStatus, Scope,
 };
 
-use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
+use rustix::fs::{CWD, FileType, Mode, OFlags, ResolveFlags, fstat, openat2};
 
 use crate::filter::{Closing, programs};
 use crate::links::leads;
@@ -122,10 +122,13 @@ fn rights(version: Version, access: Access, folder: bool) -> BitFlags<AccessFs> 
     }
 }
 
-/// What lies at `path` itself. Never through a link: whoever replaced one would choose what it is.
-fn lies_at(path: &Path) -> Option<OwnedFd> {
+/// The socket that lies at `path` itself. Never through a link: whoever replaced one would choose
+/// what it is. And nothing but a socket: a grant for a folder opens every one in it.
+fn socket_at(path: &Path) -> Option<OwnedFd> {
     let flags = OFlags::PATH | OFlags::CLOEXEC;
-    openat2(CWD, path, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS).ok()
+    let fd = openat2(CWD, path, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS).ok()?;
+    let kind = FileType::from_raw_mode(fstat(&fd).ok()?.st_mode);
+    (kind == FileType::Socket).then_some(fd)
 }
 
 /// Puts this process, and everything it starts, under the rules of `reach`. There is no way back.
@@ -157,7 +160,7 @@ pub fn enter_as(reach: &Reach, most: Version) -> Result<Vec<Open>, Why> {
     if version >= Version::Nine {
         for socket in reach.sockets() {
             // One that is not there yet stays closed until the next start.
-            if let Some(fd) = lies_at(socket) {
+            if let Some(fd) = socket_at(socket) {
                 (&mut set)
                     .add_rule(PathBeneath::new(fd, AccessFs::ResolveUnix))
                     .map_err(|_| Why::Kernel)?;

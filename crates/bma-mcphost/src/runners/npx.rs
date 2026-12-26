@@ -266,11 +266,9 @@ fn check_root(dir: &Path, pin: &Pin) -> Result<(), Refusal> {
 }
 
 fn installed_manifest(dir: &Path, pin: &Pin) -> Result<Manifest, Refusal> {
-    let path = dir
-        .join("node_modules")
-        .join(&pin.package)
-        .join("package.json");
-    tarball::parse(&read_capped(&path, 1024 * 1024)?)
+    // A script may have left a link in its place.
+    let package = inside(dir, &dir.join("node_modules").join(&pin.package))?;
+    tarball::parse(&read_capped(&package.join("package.json"), 1024 * 1024)?)
 }
 
 /// `node <the package's binary> <args>`. The binary path is the package's own declaration and

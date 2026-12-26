@@ -65,7 +65,8 @@ mod tests {
     use super::*;
     use crate::rpc::Rpc;
 
-    /// What a request to a server that reads nothing any more comes to.
+    /// What a request to a server that reads nothing any more comes to. Nobody waits for its answer
+    /// then.
     async fn asked(ends: bool) -> Fault {
         let (_, writer) = std::io::pipe().unwrap();
         let stdin = std::process::ChildStdin::from(OwnedFd::from(writer));
@@ -78,7 +79,9 @@ mod tests {
                 rpc.fail_all(Fault::Exited);
             }
         };
-        tokio::join!(request, end).0.unwrap_err()
+        let fault = tokio::join!(request, end).0.unwrap_err();
+        assert!(rpc.pending.lock().unwrap().is_empty(), "{fault:?}");
+        fault
     }
 
     #[tokio::test]

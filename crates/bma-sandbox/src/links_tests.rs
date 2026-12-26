@@ -1,4 +1,5 @@
-use std::os::unix::fs::symlink;
+use std::fs::{Permissions, set_permissions};
+use std::os::unix::fs::{PermissionsExt, symlink};
 
 use super::*;
 
@@ -128,4 +129,30 @@ fn a_folder_too_large_is_named_with_the_link_to_it() {
         look(&company, std::slice::from_ref(&company), 3),
         full(&company, None)
     );
+}
+
+/// The folder named is the one an exception helps with: where the link leads, not what lies in it.
+#[test]
+fn what_cannot_be_read_is_told_by_the_place_the_link_leads_to() {
+    // A closed folder in the place, and one on the way there.
+    for (place, closed) in [("company", "company/inner"), ("outer/company", "outer")] {
+        let (_dir, home) = home();
+        let (ssh, link) = (home.join(".ssh"), home.join(".ssh/work"));
+        let (place, closed) = (home.join(place), home.join(closed));
+        for folder in [&ssh, &place, &closed] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        symlink(&place, &link).unwrap();
+        set_permissions(&closed, Permissions::from_mode(0o000)).unwrap();
+        let told = inside(&ssh, &[]);
+        let opened = inside(&ssh, std::slice::from_ref(&place));
+        set_permissions(&closed, Permissions::from_mode(0o700)).unwrap();
+        let why = Why::Unread {
+            folder: place.clone(),
+            link: Some(link),
+            full: false,
+        };
+        assert_eq!(told, Err(why), "{}", closed.display());
+        assert_eq!(opened, Ok(vec![place]), "{}", closed.display());
+    }
 }

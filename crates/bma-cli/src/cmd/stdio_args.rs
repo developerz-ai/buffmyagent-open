@@ -7,7 +7,7 @@ use std::str::FromStr;
 use bma_mcphost::local::{Allowed, Approval};
 use bma_mcphost::pin::Runner;
 use bma_mcphost::var::Var;
-use bma_sandbox::Exception;
+use bma_sandbox::{Exception, Open, Why};
 use bma_types::{ConnectionId, ItemId};
 
 use crate::cmd::stdio_reach;
@@ -38,8 +38,9 @@ pub enum Action {
     Allow(Allowed),
     /// Close it again; no path: the sockets of its own.
     Disallow(ConnectionId, Option<PathBuf>),
-    /// Agree to what this machine leaves open.
-    Agree,
+    /// Agree to what this machine leaves open, or to that nothing holds: as it is now, so that what
+    /// the person is asked is what is written.
+    Agree(Result<Vec<Open>, Why>),
 }
 
 /// In place of a path: the sockets a server makes itself.
@@ -75,7 +76,7 @@ impl Action {
             }
             ["pins"] => Self::Pins,
             ["reach"] => Self::Reach,
-            ["reach", "agree"] => Self::Agree,
+            ["reach", "agree"] => Self::Agree(bma_sandbox::here()),
             ["reach", "remove", connection, path] => {
                 let path = (*path != OWN_SOCKETS).then(|| PathBuf::from(path));
                 Self::Disallow(ConnectionId::from_str(connection).ok()?, path)
@@ -156,7 +157,7 @@ impl Action {
             }
             Self::Add(approval, literals) => approval_lines(org, approval, literals),
             Self::Allow(allowed) => stdio_reach::question(org, allowed, pins),
-            Self::Agree => stdio_reach::agreement(org)?,
+            Self::Agree(here) => stdio_reach::agreement(org, here)?,
             _ => return None,
         };
         Some(lines)

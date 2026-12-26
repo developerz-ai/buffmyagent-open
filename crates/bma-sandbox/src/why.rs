@@ -78,10 +78,11 @@ impl std::fmt::Display for Why {
                 } else {
                     write!(f, "{folder}")?;
                 }
-                f.write_str(if *full {
-                    " has too many files to look through"
-                } else {
-                    " cannot be read"
+                f.write_str(match (full, link) {
+                    (true, _) => " has too many files to look through",
+                    // It, or something in it.
+                    (false, Some(_)) => " cannot be looked through",
+                    (false, None) => " cannot be read",
                 })?;
                 f.write_str(". The helper looks there for other ways to your keys. ")?;
                 if link.is_some() {
@@ -115,6 +116,11 @@ mod tests {
              The helper looks there for other ways to your keys. Take the link out, or open that \
              place to the server that may read it: buffmyagent stdio reach allow <connection> \
              /mnt/company"
+        );
+        let inside = unread(Some("/home/ana/.ssh/work"), false).to_string();
+        assert!(
+            inside.contains("/mnt/company, and that cannot be looked through."),
+            "{inside}"
         );
         let own = unread(None, false).to_string();
         assert!(own.starts_with("/mnt/company cannot be read."), "{own}");

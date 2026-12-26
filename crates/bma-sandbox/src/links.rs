@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::Metadata;
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -105,10 +106,11 @@ pub(crate) fn inside(folder: &Path, opened: &[PathBuf]) -> Result<Vec<PathBuf>, 
 /// The link that led to a place, and where it leads.
 type From = Option<Rc<(PathBuf, PathBuf)>>;
 
-/// Names the folder that stood in the way: where a link led, when one did.
+/// Names the folder that stood in the way: where a link led, when one did. An exception for that one
+/// passes over all that lies in it.
 fn unread(at: &Path, from: &From, full: bool) -> Why {
     let link = from.as_ref().map(|from| from.0.clone());
-    let folder = from.as_ref().filter(|_| full).map_or(at, |from| &from.1);
+    let folder = from.as_ref().map_or(at, |from| &from.1);
     Why::Unread {
         folder: folder.to_owned(),
         link,
@@ -121,9 +123,13 @@ fn look(folder: &Path, opened: &[PathBuf], most: usize) -> Result<Vec<PathBuf>, 
     let mut open: Vec<(PathBuf, From)> = vec![(folder.to_owned(), None)];
     let mut seen = 0;
     while let Some((at, from)) = open.pop() {
-        // Nothing there yet, or gone between the listing and here: nothing to hold.
-        let Ok(meta) = std::fs::symlink_metadata(&at) else {
-            continue;
+        let meta = match std::fs::symlink_metadata(&at) {
+            Ok(meta) => meta,
+            // Nothing there yet, or gone between the listing and here: nothing to hold.
+            Err(gone) if matches!(gone.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                continue;
+            }
+            Err(_) => return Err(unread(&at, &from, false)),
         };
         one_name(&at, &meta)?;
         if meta.is_symlink() {

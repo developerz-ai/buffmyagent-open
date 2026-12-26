@@ -176,6 +176,11 @@ fn the_file_is_private_and_a_bad_pin_is_never_written() {
         .mode();
     assert_eq!(mode & 0o777, 0o600);
     let before = std::fs::read(enrolment.join(STDIO_FILE)).unwrap();
+    // A helper from before 105/12 refuses a file with a name it does not know.
+    let text = String::from_utf8(before.clone()).unwrap();
+    for later in ["reach", "agreed", "unprotected"] {
+        assert!(!text.contains(later), "{text}");
+    }
     let connection = CONNECTION.parse().unwrap();
     for bad in [
         local::Approval::new(connection, Runner::Npx, "example-server", "^1.0.0", ""),

@@ -54,7 +54,7 @@ type Waiter = oneshot::Sender<Outcome>;
 /// One server's JSON-RPC session.
 pub struct Rpc {
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
-    pending: Mutex<HashMap<u64, Waiter>>,
+    pub(crate) pending: Mutex<HashMap<u64, Waiter>>,
     next: AtomicU64,
     broken: AtomicBool,
     pub(crate) refusals: mpsc::Sender<String>,
@@ -189,8 +189,10 @@ impl Rpc {
             outcome = tokio::time::timeout(timeout, exchange) => outcome.unwrap_or(Err(Fault::Timeout)),
             () = cancel.cancelled() => Err(Fault::Cancelled),
         };
-        if matches!(outcome, Err(Fault::Timeout | Fault::Cancelled)) {
+        if outcome.is_err() {
             self.forget(id);
+        }
+        if matches!(outcome, Err(Fault::Timeout | Fault::Cancelled)) {
             let note = json!({ "requestId": id, "reason": "cancelled" });
             let _ =
                 tokio::time::timeout(REFUSAL_WRITE, self.notify("notifications/cancelled", &note))

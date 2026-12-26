@@ -7,7 +7,7 @@ use std::path::Path;
 
 use bma_mcphost::local::{self, Allowed, Approval, Local, WriteError};
 use bma_mcphost::pin::{Runner, is_absolute_plain};
-use bma_sandbox::{Exception, Open, leads, places};
+use bma_sandbox::{Exception, Open, Why, leads, places};
 use bma_types::ConnectionId;
 
 use crate::Env;
@@ -138,10 +138,10 @@ pub(crate) fn scripts() -> &'static str {
     }
 }
 
-/// The question before the person agrees to what this machine leaves open; `None` when it leaves
-/// nothing open.
-pub(crate) fn agreement(org: &str) -> Option<Vec<String>> {
-    match bma_sandbox::here() {
+/// The question before the person agrees to `here`, what this machine leaves open; `None` when it
+/// leaves nothing open.
+pub(crate) fn agreement(org: &str, here: &Result<Vec<Open>, Why>) -> Option<Vec<String>> {
+    match here {
         Ok(open) if open.is_empty() => None,
         Ok(open) => {
             let mut lines = vec![format!("{org}: servers may start on this machine although")];
@@ -156,10 +156,10 @@ pub(crate) fn agreement(org: &str) -> Option<Vec<String>> {
     }
 }
 
-/// Writes what the person agreed to.
-pub(crate) fn agree(dir: &Path) -> Result<bool, WriteError> {
-    match bma_sandbox::here() {
-        Ok(open) => local::agree(dir, &open, false),
+/// Writes what the person agreed to: `here`, as [`agreement`] asked.
+pub(crate) fn agree(dir: &Path, here: &Result<Vec<Open>, Why>) -> Result<bool, WriteError> {
+    match here {
+        Ok(open) => local::agree(dir, open, false),
         Err(_) => local::agree(dir, &[], true),
     }
 }
@@ -239,7 +239,9 @@ fn in_container(connection: ConnectionId) -> String {
 
 /// Everything `stdio reach` prints.
 pub(crate) fn lines(settings: &Local, env: &Env) -> Vec<String> {
-    let mut lines = vec![stands(settings, env), CLOSED.to_owned()];
+    let mut lines = vec![stands(settings, env)];
+    // Where no rules hold, nothing is closed to anybody.
+    lines.extend(bma_sandbox::here().is_ok().then(|| CLOSED.to_owned()));
     lines.extend(exceptions(settings));
     lines.extend(containers(settings));
     let browsers = settings.pins().iter().filter_map(|pin| {

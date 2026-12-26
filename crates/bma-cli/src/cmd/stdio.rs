@@ -105,7 +105,7 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
         Action::Remove(connection) => local::remove_pins(&dir, connection),
         Action::Allow(allowed) => local::allow(&dir, allowed),
         Action::Disallow(connection, path) => local::disallow(&dir, connection, path.as_deref()),
-        Action::Agree => stdio_reach::agree(&dir),
+        Action::Agree(here) => stdio_reach::agree(&dir, &here),
     };
     match written {
         Ok(true) => out("done"),

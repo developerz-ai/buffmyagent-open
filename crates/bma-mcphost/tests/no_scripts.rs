@@ -11,6 +11,7 @@ mod support;
 
 use bma_mcphost::local::{self, Allowed};
 use bma_sandbox::Exception;
+use bma_types::Code;
 use serde_json::{Value, json};
 use support::npm::NpmFixture;
 use support::*;
@@ -83,6 +84,32 @@ async fn a_pin_that_allows_install_scripts_lets_them_run() {
     );
 }
 
+/// The installs in the cache of `world`.
+fn installs(world: &World) -> Vec<std::path::PathBuf> {
+    let cache = world.scope.dirs.state.join("cache/mcp");
+    let entries = std::fs::read_dir(cache).unwrap().flatten();
+    let folders = entries.map(|entry| entry.path()).filter(|at| at.is_dir());
+    folders.collect()
+}
+
+/// A helper from before the two were apart kept both under one name, without an ending.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_install_that_a_script_may_have_made_is_not_started() {
+    let mut world = World::new();
+    let fixture = NpmFixture::new(&world);
+    let with = list_body(CONNECTION, fixture.server(true));
+    world.send("mcp.list", with).await.unwrap();
+    let made = installs(&world).remove(0);
+    let old = made.to_str().unwrap().strip_suffix("-scripts").unwrap();
+    std::fs::rename(&made, old).unwrap();
+    let without = list_body(CONNECTION, fixture.server(false));
+    world.send("mcp.list", without).await.unwrap();
+    let mut others = installs(&world);
+    others.retain(|at| at.to_str() != Some(old));
+    assert_eq!(others.len(), 1, "it was installed again");
+    assert!(!others[0].join(".home/install-script").exists());
+}
+
 /// Both ways in turn, whichever comes first: a pin without scripts never starts what one has made.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_package_with_scripts_and_without_is_two_installs() {
@@ -93,10 +120,8 @@ async fn the_same_package_with_scripts_and_without_is_two_installs() {
             let list = list_body(CONNECTION, fixture.server(scripts));
             world.send("mcp.list", list).await.unwrap();
         }
-        let cache = world.scope.dirs.state.join("cache/mcp");
-        let installs = std::fs::read_dir(cache).unwrap().flatten();
-        let installs = installs.map(|entry| entry.path()).filter(|at| at.is_dir());
-        let mut ran: Vec<(bool, bool)> = installs
+        let mut ran: Vec<(bool, bool)> = installs(&world)
+            .into_iter()
             .map(|at| {
                 let name = at.file_name().unwrap().to_str().unwrap();
                 let script = at.join(".home/install-script").exists();
@@ -162,11 +187,9 @@ async fn a_python_build_is_held_like_the_server_it_installs() {
     let server = building(&world, &compile, &install);
     let list = list_body(CONNECTION, server);
     world.send("mcp.list", list).await.unwrap();
-    let cache = world.scope.dirs.state.join("cache/mcp");
-    let installs = std::fs::read_dir(cache).unwrap().flatten();
-    let install = installs.map(|entry| entry.path()).find(|at| at.is_dir());
+    let install = installs(&world).remove(0);
     for step in ["compile", "install"] {
-        let read = std::fs::read_to_string(install.as_ref().unwrap().join(step)).unwrap();
+        let read = std::fs::read_to_string(install.join(step)).unwrap();
         assert!(read.contains("Permission denied"), "{step}: {read}");
     }
 }
@@ -213,4 +236,23 @@ async fn no_link_an_install_script_leaves_leads_the_helper_out_of_the_install() 
     world.send("mcp.list", list).await.unwrap();
     assert_eq!(fixture.marker().as_deref(), Some("ran\n"));
     assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "theirs");
+}
+
+/// A script puts a link where its package was: the helper reads no manifest behind it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_package_that_became_a_link_is_not_read() {
+    let mut world = World::new();
+    let mut fixture = NpmFixture::new(&world);
+    let theirs = world.dir.path().join("home/project");
+    std::fs::create_dir_all(&theirs).unwrap();
+    // Read, it would be told as another version.
+    std::fs::write(theirs.join("package.json"), r#"{"version":"9.9.9"}"#).unwrap();
+    fixture.installs_with(&format!(
+        "#!/bin/sh\ncd \"$HOME/../node_modules\" && rm -r example-server && ln -s '{}' example-server\n",
+        theirs.canonicalize().unwrap().display()
+    ));
+    let list = list_body(CONNECTION, fixture.server(true));
+    let refused = world.send("mcp.list", list).await.unwrap_err();
+    assert_eq!(refused.code, Code::HelperPathRefused);
+    assert_eq!(refused.cause.as_deref(), Some("bin"));
 }
