@@ -7,12 +7,50 @@
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rustls::ServerConfig;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
+use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
+
+/// A request boundary that can be held before the target reads further or responds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// The complete request head, before any body bytes are read.
+    Head,
+    /// Half the declared body, rounded up.
+    HalfBody,
+}
+
+/// A one-request hold. Dropping it cancels the held request without answering.
+pub struct StageHold {
+    reached: oneshot::Receiver<()>,
+    release: oneshot::Sender<()>,
+}
+
+impl StageHold {
+    /// Waits for the selected stage, bounded to five seconds.
+    pub async fn reached(&mut self) -> io::Result<()> {
+        timeout(Duration::from_secs(5), &mut self.reached)
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+            .map_err(|_| io::Error::from(io::ErrorKind::ConnectionAborted))
+    }
+
+    /// Allows the held request to continue, including before it reaches the stage.
+    pub fn release(self) {
+        let _ = self.release.send(());
+    }
+}
+
+struct PendingHold {
+    stage: Stage,
+    reached: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
 
 /// A recording target.
 pub struct Target {
@@ -24,6 +62,7 @@ pub struct Target {
     pub after_half_body: Arc<Notify>,
     sources: Arc<Mutex<Vec<IpAddr>>>,
     heads: Arc<Mutex<Vec<String>>>,
+    hold: Arc<Mutex<Option<PendingHold>>>,
 }
 
 impl Target {
@@ -43,6 +82,7 @@ impl Target {
             after_half_body: Arc::new(Notify::new()),
             sources: Arc::new(Mutex::new(Vec::new())),
             heads: Arc::new(Mutex::new(Vec::new())),
+            hold: Arc::new(Mutex::new(None)),
         };
         let (sources, seen) = (target.sources.clone(), target.seen());
         tokio::spawn(async move {
@@ -71,7 +111,25 @@ impl Target {
             heads: self.heads.clone(),
             after_head: self.after_head.clone(),
             after_half_body: self.after_half_body.clone(),
+            hold: self.hold.clone(),
         }
+    }
+
+    /// Holds the next matching stage. Configure before sending a request, with none in flight.
+    /// A hold must be explicitly released within five seconds or the request is cancelled.
+    pub fn hold_after(&self, stage: Stage) -> io::Result<StageHold> {
+        let mut hold = self.hold.lock().map_err(|_| io::ErrorKind::Other)?;
+        if hold.is_some() {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        let (reached_tx, reached) = oneshot::channel();
+        let (release, release_rx) = oneshot::channel();
+        *hold = Some(PendingHold {
+            stage,
+            reached: reached_tx,
+            release: release_rx,
+        });
+        Ok(StageHold { reached, release })
     }
 
     /// The source address of every connection, in order.
@@ -112,6 +170,34 @@ struct Seen {
     heads: Arc<Mutex<Vec<String>>>,
     after_head: Arc<Notify>,
     after_half_body: Arc<Notify>,
+    hold: Arc<Mutex<Option<PendingHold>>>,
+}
+
+impl Seen {
+    async fn stage(&self, stage: Stage) -> bool {
+        let hold = {
+            let Ok(mut hold) = self.hold.lock() else {
+                return false;
+            };
+            if hold.as_ref().is_some_and(|hold| hold.stage == stage) {
+                hold.take()
+            } else {
+                None
+            }
+        };
+        let notify = match stage {
+            Stage::Head => &self.after_head,
+            Stage::HalfBody => &self.after_half_body,
+        };
+        notify.notify_one();
+        let Some(hold) = hold else { return true };
+        // The observer may already have released the hold and dropped its receiver.
+        let _ = hold.reached.send(());
+        matches!(
+            timeout(Duration::from_secs(5), hold.release).await,
+            Ok(Ok(()))
+        )
+    }
 }
 
 /// Reads one request and answers it. False when the connection ended first.
@@ -132,17 +218,26 @@ async fn serve_one<S: AsyncRead + AsyncWrite + Unpin>(
     if let Ok(mut heads) = seen.heads.lock() {
         heads.push(text.clone());
     }
-    seen.after_head.notify_one();
+    if !seen.stage(Stage::Head).await {
+        return false;
+    }
     let length = content_length(&text);
+    let halfway = length.div_ceil(2);
     let mut body = vec![0u8; 16 * 1024];
     let mut read_so_far = 0;
     while read_so_far < length {
-        match tls.read(&mut body).await {
+        let boundary = if read_so_far < halfway {
+            halfway
+        } else {
+            length
+        };
+        let limit = body.len().min(boundary - read_so_far);
+        match tls.read(&mut body[..limit]).await {
             Ok(read @ 1..) => read_so_far += read,
             _ => return false,
         }
-        if read_so_far * 2 >= length {
-            seen.after_half_body.notify_one();
+        if read_so_far == halfway && !seen.stage(Stage::HalfBody).await {
+            return false;
         }
     }
     let connection = if keep_alive { "keep-alive" } else { "close" };

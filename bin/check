@@ -17,6 +17,9 @@ need cargo cargo-deny cargo-nextest bun
 cargo fmt --version >/dev/null 2>&1 || unavailable 'rustfmt is missing: run bin/setup'
 cargo clippy --version >/dev/null 2>&1 || unavailable 'clippy is missing: run bin/setup'
 
+# Print and export one plan for every stage, including bin/test's doctests.
+gate_plan_report
+
 echo '→ format'
 unformatted=0
 # The root by its name: by its manifest, cargo fmt takes the whole workspace.
