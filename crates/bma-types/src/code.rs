@@ -76,6 +76,7 @@ codes! {
     SqlUnparseable => "X_SQL_UNPARSEABLE",
     SqlMultiStatement => "X_SQL_MULTI_STATEMENT",
     SqlReadOnly => "X_SQL_READ_ONLY",
+    SqlRemoves => "X_SQL_REMOVES",
     SqlTimeout => "X_SQL_TIMEOUT",
     SqlDialect => "X_SQL_DIALECT",
     SqlConnect => "X_SQL_CONNECT",
