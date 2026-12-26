@@ -3,7 +3,8 @@
 //! anybody looks.
 
 use sqlparser::ast::{
-    Delete, FromTable, MergeAction, ObjectName, Statement, TableFactor, TableObject, TableWithJoins,
+    Delete, FromTable, MergeAction, ObjectName, ObjectNamePart, Statement, TableFactor,
+    TableObject, TableWithJoins,
 };
 
 /// A table as a text writes it: its schema, if it says one, and its name.
@@ -37,10 +38,8 @@ impl Says {
     /// Adds what the whole statement does.
     pub(super) fn top(&mut self, statement: &Statement) {
         let own = |name: Option<&ObjectName>, merges| {
-            name.map(|name| Own {
-                table: name.to_string(),
-                merges,
-            })
+            let table = name.and_then(written)?;
+            Some(Own { table, merges })
         };
         match statement {
             Statement::Delete(delete) => {
@@ -49,7 +48,7 @@ impl Says {
                 }
             }
             Statement::Merge(merge) if self.deletes => self.own = own(name_of(&merge.table), true),
-            Statement::AlterTable(alter) => self.alters = Some(alter.name.to_string()),
+            Statement::AlterTable(alter) => self.alters = written(&alter.name),
             _ => {}
         }
     }
@@ -94,6 +93,20 @@ fn name_of(factor: &TableFactor) -> Option<&ObjectName> {
         TableFactor::Table { name, .. } => Some(name),
         _ => None,
     }
+}
+
+/// `name` as Postgres reads it: each part in quotes where the text had it in quotes, and a quote in it
+/// twice. The parser's own spelling does not keep two quotes in a name apart from one.
+fn written(name: &ObjectName) -> Option<String> {
+    let part = |part: &ObjectNamePart| {
+        let ident = part.as_ident()?;
+        Some(match ident.quote_style {
+            None => ident.value.clone(),
+            Some(_) => format!("\"{}\"", ident.value.replace('"', "\"\"")),
+        })
+    };
+    let parts: Option<Vec<_>> = name.0.iter().map(part).collect();
+    Some(parts?.join("."))
 }
 
 fn named(name: &ObjectName) -> Option<Named> {

@@ -107,7 +107,7 @@ pub(super) async fn counted(connection: &mut MySqlConnection) -> Option<Counted>
 
 /// Of the table `?` in the schema `?`: whether the login may delete in its whole schema, and so sees
 /// the foreign keys of every table there; whether it is something else than a table; and whether a
-/// foreign key takes rows of another table along.
+/// foreign key takes rows along: of the same table too, where the server reports none of them.
 const TABLE: &str = "SELECT \
     EXISTS (SELECT 1 FROM information_schema.USER_PRIVILEGES u \
         WHERE u.GRANTEE = n.login AND u.PRIVILEGE_TYPE = 'DELETE') \
@@ -118,8 +118,7 @@ const TABLE: &str = "SELECT \
       AND t.TABLE_NAME = n.name AND t.TABLE_TYPE <> 'BASE TABLE'), \
     EXISTS (SELECT 1 FROM information_schema.REFERENTIAL_CONSTRAINTS r \
       WHERE r.UNIQUE_CONSTRAINT_SCHEMA = n.within AND r.REFERENCED_TABLE_NAME = n.name \
-        AND r.DELETE_RULE = 'CASCADE' AND NOT (r.CONSTRAINT_SCHEMA = r.UNIQUE_CONSTRAINT_SCHEMA \
-          AND r.TABLE_NAME = r.REFERENCED_TABLE_NAME)) \
+        AND r.DELETE_RULE = 'CASCADE') \
   FROM (SELECT COALESCE(?, DATABASE()) AS within, ? AS name, \
     CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', \
       SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''') AS login) n";

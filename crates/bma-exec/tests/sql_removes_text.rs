@@ -161,3 +161,56 @@ async fn a_table_the_text_only_names_is_not_expected() {
         assert_eq!(told(&result.removed.unwrap()), expected, "{sql}");
     }
 }
+
+/// A name with a quote in it is one table, and the one beside it another.
+#[tokio::test]
+async fn a_name_with_quotes_in_it_is_the_table_it_names() {
+    let Some(mut db) = admin::pg().await else {
+        return;
+    };
+    let s = world(&mut db).await;
+    let (one, two) = (r#""a""b""#, r#""a""""b""#);
+    db.exec(&format!(
+        "CREATE TABLE {s}.{one} (n int); CREATE TABLE {s}.{two} (n int); \
+         INSERT INTO {s}.{one} VALUES (1); INSERT INTO {s}.{two} VALUES (1); \
+         GRANT SELECT, DELETE ON {s}.{one}, {s}.{two} TO {s}; {}",
+        acts(&s, "one", &format!("DELETE FROM {one}"))
+    ))
+    .await;
+    let on = helper();
+    let sql = format!("DELETE FROM {two} WHERE n = 2 AND n IN (SELECT n FROM v_one)");
+    assert_eq!(code(&runs(&db, &on, &s, &sql).await), None);
+    let sql = format!("DELETE FROM {two} WHERE n IN (SELECT n FROM v_one)");
+    let result = runs(&db, &on, &s, &sql).await;
+    assert_eq!(told(&result.removed.unwrap()), ["a\"b deleted 1"]);
+    let sql = format!("DELETE FROM {two} WHERE n = 1");
+    let result = runs(&db, &on, &s, &sql).await;
+    assert_eq!(code(&result), None, "{result:?}");
+}
+
+/// Emptying a table takes its counter back, so its rows would leave room for those of another one.
+#[tokio::test]
+async fn rows_of_one_partition_do_not_stand_in_for_anothers() {
+    let Some(mut db) = admin::pg().await else {
+        return;
+    };
+    let s = world(&mut db).await;
+    db.exec(&format!(
+        "CREATE TABLE {s}.parts (n int) PARTITION BY LIST (n); \
+         CREATE TABLE {s}.part1 PARTITION OF {s}.parts FOR VALUES IN (1); \
+         CREATE TABLE {s}.part2 PARTITION OF {s}.parts FOR VALUES IN (2); \
+         INSERT INTO {s}.parts VALUES (1), (1), (1), (2), (2); GRANT SELECT, DELETE ON {s}.parts TO {s}; \
+         CREATE TABLE {s}.steps (n int); \
+         CREATE FUNCTION {s}.on_part() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER \
+           SET search_path = {s} AS $$ BEGIN INSERT INTO steps VALUES (1); RETURN NULL; END $$; \
+         CREATE TRIGGER t AFTER DELETE ON {s}.parts FOR EACH STATEMENT EXECUTE FUNCTION {s}.on_part(); \
+         CREATE FUNCTION {s}.on_step() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER \
+           SET search_path = {s} AS $$ BEGIN TRUNCATE part1; DELETE FROM part2; RETURN NULL; END $$; \
+         CREATE CONSTRAINT TRIGGER t AFTER INSERT ON {s}.steps DEFERRABLE INITIALLY DEFERRED \
+           FOR EACH ROW EXECUTE FUNCTION {s}.on_step()"
+    ))
+    .await;
+    let result = runs(&db, &helper(), &s, "DELETE FROM parts WHERE n = 1").await;
+    let named = told(&result.removed.unwrap());
+    assert_eq!(named, ["part1 emptied", "part2 deleted 2"]);
+}

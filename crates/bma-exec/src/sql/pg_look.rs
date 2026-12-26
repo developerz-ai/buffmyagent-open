@@ -13,7 +13,7 @@ use sqlx::postgres::types::Oid;
 use sqlx::postgres::{PgConnection, PgRow};
 use sqlx::{AssertSqlSafe, Row};
 
-use super::pg_before::{Place, dial, were};
+use super::pg_before::{Place, Second, were};
 use super::pg_questions::{FAMILY, SO_FAR, TOUCHED};
 use super::pg_touched::Touched;
 use super::removed::Look;
@@ -52,7 +52,7 @@ pub(super) struct Before {
     /// The tables the text itself may have written anew, and their size.
     pub(super) alters: HashMap<Oid, i64>,
     /// The second session, opened before the statement that will need it takes its locks.
-    dialed: Option<PgConnection>,
+    second: Second,
 }
 
 impl Before {
@@ -85,9 +85,9 @@ pub(super) async fn begin(
                 counts,
                 own: family(connection, own).await?,
                 alters: family(connection, alters).await?,
-                dialed: match alters {
-                    Some(_) => dial(session).await,
-                    None => None,
+                second: match alters {
+                    Some(_) => Second::dial(session).await,
+                    None => Second::NotYet,
                 },
             }));
         }
@@ -187,14 +187,15 @@ async fn gone(
     // The text's own rows are expected: as many as the statement reports, of the table and those
     // that inherit from it.
     if let Some(own) = &look.says.own {
-        let of = |one: &Touched| if own.merges { one.written } else { one.deleted };
-        let own = |one: &&mut Touched| before.own.contains_key(&one.id);
-        let took: i64 = touched.iter_mut().filter(own).map(|one| of(one)).sum();
-        if u64::try_from(took).is_ok_and(|took| took <= reported) {
-            touched
-                .iter_mut()
-                .filter(own)
-                .for_each(|one| one.deleted = 0);
+        let its_own = |one: &Touched| before.own.contains_key(&one.id);
+        let family = || touched.iter().filter(|one| its_own(one));
+        let took: i64 = family()
+            .map(|one| if own.merges { one.written } else { one.deleted })
+            .sum();
+        // Emptying a table takes its counter back: its rows leave no room for another's.
+        let counted = !family().any(|one| one.whole);
+        if counted && u64::try_from(took).is_ok_and(|took| took <= reported) {
+            touched.retain(|one| !its_own(one));
         }
     }
     touched.retain(|one| one.whole || one.deleted > 0);
@@ -203,7 +204,8 @@ async fn gone(
     }
     let ids = touched.iter().map(|one| one.id).collect();
     let mut went = Vec::new();
-    match were(session, before.dialed.take(), &place, ids).await {
+    let second = std::mem::take(&mut before.second);
+    match were(session, second, &place, ids).await {
         Some(were) => {
             for one in &touched {
                 if let Some(was) = were.get(&one.id) {

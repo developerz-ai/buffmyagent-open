@@ -40,7 +40,21 @@ A statement runs what the database's owner attached to it: triggers, column defa
 - **`kept` says that a part could not be rolled back**: a table whose engine has no rollback, such as MyISAM.
 - **PlanetScale's MySQL and TiDB run no triggers and no stored functions**, so only their foreign keys are looked up.
 - **Names in `removed` are the database's text**, as they were before the statement. They are scrubbed, and the answer is flagged `untrusted_content`.
-- **What counts is what the call's session takes from the connected database.** A changed row is not a removed one. A row that moves to another partition is. A `DROP`, a `TRUNCATE` and a `DELETE` without a `WHERE` are asked for by their text.
+- **A row that moves to another partition counts as removed**, from the one it leaves. A `DROP`, a `TRUNCATE` and a `DELETE` without a `WHERE` are asked for by their text.
+
+### What it does not hold
+
+Read this before you connect a database whose triggers and functions you do not know. In these cases a write is done and nobody was asked:
+
+- **An `UPDATE` with a `WHERE` is not asked about, however much it overwrites.** A changed row is not a removed one, and what stood in it before is gone all the same. Give the login `UPDATE` only on the tables, or the columns, that an agent may change.
+- **A yes names tables, not a number of rows.** Between the question and the answer a table may have grown, and then more rows go than the person read.
+- **What a trigger or a function does over another session or on another server** is not in this session's locks and counters. It is not undone either.
+- **On MySQL, rows that a foreign key takes from another database** which the login may not see.
+- **Deletions while a function of a superuser has the server's counters switched off.** Only a superuser can switch them.
+- **Rows that a rule on a table deletes from its own partitions in place of the statement's own.** They count as the rows the statement reports.
+- **A function, a trigger, a policy or an index that goes.** They hold no data, so they are not named.
+
+The first lock is what the login may do. This is the second.
 
 `crates/bma-exec/tests/sql_removes_*.rs` hold each of these against real servers.
 

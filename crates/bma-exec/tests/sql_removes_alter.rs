@@ -5,8 +5,12 @@
 
 mod sql_support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use sql_support::removes::{runs, told, world};
 use sql_support::{admin, code, helper, unique};
+use tokio::net::{TcpListener, TcpStream};
 
 /// `ALTER TABLE` may write a table anew with every row, and its partitions too.
 #[tokio::test]
@@ -77,4 +81,40 @@ async fn a_table_that_is_emptied_while_it_is_altered_is_told() {
         assert_eq!(code(&result), Some("X_SQL_REMOVES"), "{sql}: {result:?}");
         assert_eq!(told(&result.removed.unwrap()), ["mine emptied"], "{sql}");
     }
+}
+
+/// A second session that does not come is waited for once, before the statement holds its lock.
+#[tokio::test]
+async fn a_second_session_that_does_not_come_is_waited_for_once() {
+    let Some(mut db) = admin::pg().await else {
+        return;
+    };
+    let s = world(&mut db).await;
+    let door = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (port, server) = (door.local_addr().unwrap().port(), db.port);
+    let dialed = Arc::new(AtomicUsize::new(0));
+    let counted = dialed.clone();
+    // The first one through is the call's own. The others are taken and never answered.
+    tokio::spawn(async move {
+        let mut kept = Vec::new();
+        while let Ok((mut client, _)) = door.accept().await {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                let mut there = TcpStream::connect(("127.0.0.1", server)).await.unwrap();
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut there).await;
+                });
+            } else {
+                kept.push(client);
+            }
+        }
+    });
+    db.port = port;
+    let result = runs(&db, &helper(), &s, "ALTER TABLE mine ADD COLUMN c int").await;
+    assert_eq!(code(&result), Some("X_SQL_REMOVES"), "{result:?}");
+    assert!(result.removed.unwrap().unseen);
+    assert_eq!(
+        dialed.load(Ordering::SeqCst),
+        2,
+        "the call's own, and one more"
+    );
 }

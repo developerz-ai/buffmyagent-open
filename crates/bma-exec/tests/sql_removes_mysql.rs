@@ -37,6 +37,11 @@ async fn world(db: &mut admin::My) -> String {
         format!("INSERT INTO {d}.parent VALUES (1), (2)"),
         format!("INSERT INTO {d}.child VALUES (1), (1), (1), (2)"),
         format!("CREATE VIEW {d}.window AS SELECT id FROM {d}.parent"),
+        format!(
+            "CREATE TABLE {d}.comments (id INT PRIMARY KEY, up INT, \
+             FOREIGN KEY (up) REFERENCES {d}.comments (id) ON DELETE CASCADE)"
+        ),
+        format!("INSERT INTO {d}.comments VALUES (1, NULL), (2, 1), (3, 2)"),
         format!("CREATE TABLE {d}.sink (n INT PRIMARY KEY)"),
         format!("INSERT INTO {d}.sink VALUES (1), (2), (3)"),
     ];
@@ -156,6 +161,8 @@ async fn what_a_foreign_key_takes_along_is_asked_about() {
         (&user, "DELETE p FROM parent AS p WHERE p.id = 1"),
         (&user, "REPLACE INTO parent VALUES (1)"),
         (&user, "DELETE FROM window WHERE id = 1"),
+        // More rows of the same table go: the server reports one.
+        (&user, "DELETE FROM comments WHERE id = 1"),
         (
             &user,
             "DELETE p FROM sink s JOIN parent p ON p.id = s.n WHERE p.id = 1",

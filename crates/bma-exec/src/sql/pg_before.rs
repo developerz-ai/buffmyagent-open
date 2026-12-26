@@ -37,26 +37,41 @@ pub(super) struct Was {
     pub cut: i64,
 }
 
-/// Opens the second session; `None` when it takes too long.
-pub(super) async fn dial(session: &Session<'_>) -> Option<PgConnection> {
-    let dialed = tokio::time::timeout(PATIENCE, pg::connect(session)).await;
-    dialed.ok()?.ok().map(|(connection, _)| connection)
+/// The second session. It is dialed once: others may wait for what the first one holds.
+#[derive(Default)]
+pub(super) enum Second {
+    #[default]
+    NotYet,
+    Open(Box<PgConnection>),
+    Refused,
+}
+
+impl Second {
+    pub(super) async fn dial(session: &Session<'_>) -> Self {
+        match tokio::time::timeout(PATIENCE, pg::connect(session)).await {
+            Ok(Ok((connection, _))) => Self::Open(Box::new(connection)),
+            _ => Self::Refused,
+        }
+    }
 }
 
 /// What `ids` were, without those that were not there; `None` when nobody can say. The answer has to
 /// come from `place`: a pooler may lead a second session to a copy that is behind.
 pub(super) async fn were(
     session: &Session<'_>,
-    dialed: Option<PgConnection>,
+    second: Second,
     place: &Place,
     ids: Vec<Oid>,
 ) -> Option<HashMap<Oid, Was>> {
-    let mut other = match dialed {
-        Some(other) => other,
-        None => dial(session).await?,
+    let second = match second {
+        Second::NotYet => Second::dial(session).await,
+        dialed => dialed,
+    };
+    let Second::Open(mut other) = second else {
+        return None;
     };
     let asked = async {
-        let rows = sqlx::query(WERE).bind(ids).fetch_all(&mut other).await;
+        let rows = sqlx::query(WERE).bind(ids).fetch_all(&mut *other).await;
         let _ = other.close().await;
         rows.ok()
     };
