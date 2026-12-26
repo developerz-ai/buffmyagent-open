@@ -1,9 +1,13 @@
 //! What a MySQL or `MariaDB` transaction took away, asked before it commits ([`super::removed`]).
 //!
-//! These servers tell no table, and not every row: one a foreign key takes along is in no counter.
-//! But each statement a session runs is counted by its kind, also inside a trigger or a function.
-//! So a `DELETE` or a `REPLACE` that the text does not say is noticed, and what it took is not
-//! known. A foreign key acts on a `DELETE` or a `REPLACE` alone, and is looked up before one runs.
+//! These servers tell no table. But each statement a session runs is counted by its kind, also inside
+//! a trigger or a function. So a `DELETE` or a `REPLACE` that the text does not say is noticed, and
+//! what it took is not known.
+//!
+//! A row that a foreign key takes along is in no counter, and the server shows a login only the keys
+//! of tables it may use: one of another database can take rows there, and neither its key nor its
+//! rows are told. A foreign key acts on a `DELETE` or a `REPLACE` alone. So nobody can say all that
+//! goes with a text that has one ([`unseen_by_its_text`]), and that is known before it runs.
 //!
 //! The server refuses to drop or empty a table inside a trigger or a function.
 
@@ -12,7 +16,13 @@ use sqlx::{Executor, Row};
 
 use super::removed::Look;
 use super::says::Says;
+use crate::message::Dialect;
 use crate::result::Removed;
+
+/// Whether the text alone tells that nobody will be able to say all that goes with it.
+pub(super) fn unseen_by_its_text(dialect: Dialect, says: &Says) -> bool {
+    dialect == Dialect::Mysql && says.deletes
+}
 
 /// What can be known of a server that speaks MySQL, by its `VERSION()`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,9 +63,7 @@ pub(super) async fn before(
     look: Look<'_>,
     server: Server,
 ) -> Option<Counted> {
-    if server == Server::Unseen
-        || look.says.deletes && !keeps_to_its_table(connection, look.says).await?
-    {
+    if server == Server::Unseen || unseen_by_its_text(Dialect::Mysql, look.says) {
         return None;
     }
     match server {
@@ -78,8 +86,7 @@ pub(super) async fn beyond(
     let ran = |after: u64, before: u64| after.checked_sub(before);
     // One statement at least, or this is not where it was counted.
     let here = ran(after.all, before.all) >= Some(1);
-    let its_own = ran(after.removing, before.removing) == Some(u64::from(look.says.deletes));
-    if here && its_own {
+    if here && ran(after.removing, before.removing) == Some(0) {
         None
     } else {
         Removed::blind(look.agreed)
@@ -103,37 +110,6 @@ pub(super) async fn counted(connection: &mut MySqlConnection) -> Option<Counted>
         }
     }
     (rows.len() == 9).then_some(counted)
-}
-
-/// Of the table `?` in the schema `?`: whether the login may delete in its whole schema, and so sees
-/// the foreign keys of every table there; whether it is something else than a table; and whether a
-/// foreign key takes rows along: of the same table too, where the server reports none of them.
-const TABLE: &str = "SELECT \
-    EXISTS (SELECT 1 FROM information_schema.USER_PRIVILEGES u \
-        WHERE u.GRANTEE = n.login AND u.PRIVILEGE_TYPE = 'DELETE') \
-      OR EXISTS (SELECT 1 FROM information_schema.SCHEMA_PRIVILEGES s \
-        WHERE s.GRANTEE = n.login AND s.PRIVILEGE_TYPE = 'DELETE' \
-          AND n.within LIKE s.TABLE_SCHEMA), \
-    EXISTS (SELECT 1 FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = n.within \
-      AND t.TABLE_NAME = n.name AND t.TABLE_TYPE <> 'BASE TABLE'), \
-    EXISTS (SELECT 1 FROM information_schema.REFERENTIAL_CONSTRAINTS r \
-      WHERE r.UNIQUE_CONSTRAINT_SCHEMA = n.within AND r.REFERENCED_TABLE_NAME = n.name \
-        AND r.DELETE_RULE = 'CASCADE') \
-  FROM (SELECT COALESCE(?, DATABASE()) AS within, ? AS name, \
-    CONCAT('''', SUBSTRING_INDEX(CURRENT_USER(), '@', 1), '''@''', \
-      SUBSTRING_INDEX(CURRENT_USER(), '@', -1), '''') AS login) n";
-
-/// Whether what the text removes stays in the tables it takes rows from; `None` when nobody can say.
-async fn keeps_to_its_table(connection: &mut MySqlConnection, says: &Says) -> Option<bool> {
-    for (schema, table) in says.deletes_from.as_ref()? {
-        let asked = sqlx::query(TABLE).bind(schema).bind(table);
-        let row = asked.fetch_one(&mut *connection).await.ok()?;
-        let is = |index: usize| Some(row.try_get_unchecked::<i64, _>(index).ok()? != 0);
-        if !is(0)? || is(1)? || is(2)? {
-            return Some(false);
-        }
-    }
-    Some(true)
 }
 
 /// `ER_WARNING_NOT_COMPLETE_ROLLBACK`.

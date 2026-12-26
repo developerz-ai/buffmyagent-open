@@ -72,7 +72,7 @@
       },
       "Classified": {
         "type": "object",
-        "required": ["class", "statement", "objects", "unbounded", "calls_functions", "statements", "removes"],
+        "required": ["class", "statement", "objects", "unbounded", "calls_functions", "statements", "removes", "removes_unseen"],
         "properties": {
           "class": { "enum": ["read", "write", "ddl", "destructive", "admin", "unknown"] },
           "statement": { "type": "string" },
@@ -80,7 +80,8 @@
           "unbounded": { "type": "boolean" },
           "calls_functions": { "type": "boolean", "description": "Calls a function outside the pure list: on a write connection the statement is gated as unknown" },
           "statements": { "type": "integer", "minimum": 0, "description": "Statements in the text: anything but 1 is refused by exec with X_SQL_MULTI_STATEMENT" },
-          "removes": { "type": "boolean", "description": "The text takes something away, whatever its first word: a CREATE TABLE around a DELETE too. A gate takes such a write or ddl statement as destructive" }
+          "removes": { "type": "boolean", "description": "The text takes something away, whatever its first word: a CREATE TABLE around a DELETE too. A gate takes such a write or ddl statement as destructive" },
+          "removes_unseen": { "type": "boolean", "description": "Nobody will be able to say all that goes with it (MySQL: a foreign key can take rows of a database the login cannot see). The first question says so, and the call carries removes.unseen, or it is refused with X_SQL_REMOVES and somebody is asked twice" }
         }
       },
       "ExecBatch": {

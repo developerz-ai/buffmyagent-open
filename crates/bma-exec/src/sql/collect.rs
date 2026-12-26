@@ -94,8 +94,14 @@ impl Collected {
         }
     }
 
+    /// Keeps the row that `read` gives, as [`Self::push`] does. Once the set is cut, no row is read: a
+    /// write goes on to its end for the number of rows it took, and not for their values.
+    pub fn take(&mut self, read: impl FnOnce() -> Vec<Value>, needles: &Needles) -> bool {
+        !self.truncated && self.push(read(), needles)
+    }
+
     /// Keeps `row`, or answers `false` (and marks the set cut) when it is past `max_rows` or its
-    /// line would pass `max_bytes`. The caller stops reading on `false`.
+    /// line would pass `max_bytes`.
     pub fn push(&mut self, mut row: Vec<Value>, needles: &Needles) -> bool {
         if self.kept >= self.budget.max_rows as u64 {
             self.truncated = true;
@@ -193,6 +199,24 @@ mod tests {
         assert!(!collected.push(row(), &needles()));
         assert_eq!((collected.kept, collected.rows.len()), (0, 0));
         assert!(collected.lines.is_empty() && collected.truncated);
+    }
+
+    #[test]
+    fn once_the_set_is_cut_no_value_is_read() {
+        let mut collected = set(2, 1 << 20, 100);
+        let mut read = 0;
+        for _ in 0..50 {
+            let row = || {
+                read += 1;
+                vec![Value::from(1)]
+            };
+            collected.take(row, &needles());
+        }
+        assert_eq!(
+            (collected.kept, read),
+            (2, 3),
+            "the third says that it is cut"
+        );
     }
 
     #[test]

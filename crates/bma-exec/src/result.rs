@@ -153,7 +153,8 @@ pub struct ExecResult {
     pub request_hash: Option<String>,
     /// Time spent.
     pub timing_ms: Timing,
-    /// What a rolled back write would have removed (`X_SQL_REMOVES`). Absent otherwise.
+    /// What a write removed or would have, beyond what was agreed to (`X_SQL_REMOVES`): it was rolled
+    /// back, but for what `kept` says. Absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed: Option<Removed>,
     /// Facts about a refusal the caller acts on (slice 19). Absent when empty.

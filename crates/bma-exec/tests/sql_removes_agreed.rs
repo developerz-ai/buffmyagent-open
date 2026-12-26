@@ -7,8 +7,8 @@ mod sql_support;
 
 use bma_exec::message::Gone;
 use serde_json::json;
-use sql_support::removes::{call, runs, victims, world};
-use sql_support::{admin, code, helper, run};
+use sql_support::removes::{acts, call, runs, victims, world};
+use sql_support::{PASSWORD, admin, code, helper, run};
 
 #[tokio::test]
 async fn a_yes_holds_to_the_tables_and_to_how_they_go() {
@@ -90,5 +90,35 @@ async fn a_removes_of_another_shape_is_refused_before_the_dial() {
         let result = run(&helper(), &call(&db, &s, sql, Some(removes))).await;
         assert_eq!(code(&result), Some("X_BROKER_REQUEST_INVALID"), "{sql}");
         assert_eq!(result.cause.as_deref(), Some("removes"));
+    }
+}
+
+/// A yes names at most 64 tables, each as the database calls it. Where it cannot, the answer says so,
+/// and nobody is asked for one that would not hold.
+#[tokio::test]
+async fn what_no_yes_can_name_is_said_to_be_that() {
+    let Some(mut db) = admin::pg().await else {
+        return;
+    };
+    let s = world(&mut db).await;
+    let each = |does: &str| format!("FOR i IN 1..65 LOOP EXECUTE format('{does}', i); END LOOP");
+    db.exec(&format!(
+        "DO $$ BEGIN {}; END $$; CREATE TABLE {s}.\"of {PASSWORD}\" (n int); {}{}",
+        each(&format!("CREATE TABLE {s}.many%s ()")),
+        acts(&s, "many", &each("DROP TABLE many%s")),
+        acts(&s, "named", &format!("DROP TABLE \"of {PASSWORD}\"")),
+    ))
+    .await;
+    for (view, more, says) in [
+        ("v_many", 1, "split the write"),
+        ("v_named", 0, "cannot be shown"),
+    ] {
+        let sql = format!("INSERT INTO sink SELECT n FROM {view}");
+        let result = runs(&db, &helper(), &s, &sql).await;
+        assert_eq!(code(&result), Some("X_SQL_REMOVES"), "{view}: {result:?}");
+        assert!(result.cause.as_ref().unwrap().contains(says), "{result:?}");
+        assert!(!format!("{result:?}").contains(PASSWORD));
+        let removed = result.removed.unwrap();
+        assert!(removed.cannot_agree && removed.more == more, "{removed:?}");
     }
 }

@@ -7,11 +7,13 @@
 mod sql_support;
 
 use bma_exec::ExecResult;
+use bma_exec::message::Dialect;
+use bma_exec::sql::classify;
 use serde_json::{Value, json};
-use sql_support::{Login, PASSWORD, admin, code, helper, request, run, unique};
+use sql_support::{Login, PASSWORD, admin, code, helper, looked_at, request, run, unique};
 
-/// A database `<user>_db` whose triggers and functions delete from `victim` (three rows), and a
-/// user with every privilege on it.
+/// A database `<user>_db` whose triggers and functions delete from `victim` (three rows), a user with
+/// every privilege on it, and a database `<user>_far` which that user cannot see.
 async fn world(db: &mut admin::My) -> String {
     let user = unique("bma_rm");
     let d = format!("{user}_db");
@@ -37,6 +39,14 @@ async fn world(db: &mut admin::My) -> String {
         format!("INSERT INTO {d}.parent VALUES (1), (2)"),
         format!("INSERT INTO {d}.child VALUES (1), (1), (1), (2)"),
         format!("CREATE VIEW {d}.window AS SELECT id FROM {d}.parent"),
+        format!("CREATE TABLE {d}.known (id INT PRIMARY KEY)"),
+        format!("INSERT INTO {d}.known VALUES (1), (2)"),
+        format!("CREATE DATABASE {user}_far"),
+        format!(
+            "CREATE TABLE {user}_far.child (p INT, FOREIGN KEY (p) REFERENCES {d}.known (id) \
+             ON DELETE CASCADE)"
+        ),
+        format!("INSERT INTO {user}_far.child VALUES (1), (1), (2)"),
         format!(
             "CREATE TABLE {d}.comments (id INT PRIMARY KEY, up INT, \
              FOREIGN KEY (up) REFERENCES {d}.comments (id) ON DELETE CASCADE)"
@@ -56,13 +66,6 @@ async fn world(db: &mut admin::My) -> String {
         format!("GRANT ALL ON {d}.* TO '{user}'@'%'"),
         format!("CREATE USER '{user}_n'@'%' IDENTIFIED BY '{PASSWORD}'"),
         format!("GRANT SELECT, INSERT, DELETE ON {d}.parent TO '{user}_n'@'%'"),
-        // A right on the whole schema, and none that shows its tables.
-        format!("CREATE USER '{user}_x'@'%' IDENTIFIED BY '{PASSWORD}'"),
-        format!("GRANT EXECUTE ON {d}.* TO '{user}_x'@'%'"),
-        format!("GRANT SELECT, DELETE ON {d}.parent TO '{user}_x'@'%'"),
-        format!("CREATE USER '{user}_r'@'%' IDENTIFIED BY '{PASSWORD}'"),
-        format!("GRANT SELECT ON {d}.* TO '{user}_r'@'%'"),
-        format!("GRANT DELETE ON {d}.parent TO '{user}_r'@'%'"),
     ]);
     for sql in setup {
         db.exec(&sql).await;
@@ -71,10 +74,7 @@ async fn world(db: &mut admin::My) -> String {
 }
 
 async fn runs(db: &admin::My, user: &str, sql: &str, removes: Option<Value>) -> ExecResult {
-    let of = ["_n", "_x", "_r"]
-        .iter()
-        .find_map(|suffix| user.strip_suffix(suffix));
-    let database = format!("{}_db", of.unwrap_or(user));
+    let database = format!("{}_db", user.strip_suffix("_n").unwrap_or(user));
     let login = Login {
         host: "127.0.0.1",
         port: db.port,
@@ -128,26 +128,54 @@ async fn a_write_that_takes_nothing_else_away_is_not_asked_about() {
         "INSERT INTO sink VALUES (4), (5)",
         "INSERT INTO sink SELECT id + 10 FROM victim",
         "UPDATE sink SET n = 6 WHERE n = 1",
+        "SELECT n FROM sink FOR UPDATE",
+        // They commit themselves and run no code of the database, so nobody looks.
         "ALTER TABLE sink ADD COLUMN m INT",
         "CREATE TABLE made (n INT)",
-        "SELECT n FROM sink FOR UPDATE",
-        // The text says so: it is asked for as what it is.
-        "DELETE FROM sink WHERE n = 3",
-        "DELETE s FROM sink s JOIN victim v ON v.id = s.n WHERE v.id = 2",
-        "REPLACE INTO sink (n) VALUES (4)",
-        "REPLACE INTO sink (n) SELECT id FROM victim",
-        "DELETE FROM old WHERE id > 0",
-        // A foreign key of a table it only reads takes nothing along.
-        "DELETE FROM sink WHERE n IN (SELECT id + 5 FROM parent)",
-        "DELETE s FROM sink s JOIN parent p ON p.id + 6 = s.n",
     ] {
+        let ddl = sql.starts_with("ALTER") || sql.starts_with("CREATE");
+        assert_eq!(looked_at(Dialect::Mysql, sql), !ddl, "{sql}");
         let result = runs(&db, &user, sql, None).await;
         assert_eq!(code(&result), None, "{sql}: {result:?}");
     }
 }
 
-/// A foreign key takes rows along that no counter holds. So it is looked up before the statement
-/// runs, and where the login cannot look it up, nobody can say.
+/// A foreign key of another database takes rows along, and the server tells this login neither the
+/// key nor the rows. So a text that deletes is asked about as one that nobody can see the end of. Its
+/// class says so beforehand: with one yes to both, it runs at once.
+#[tokio::test]
+async fn a_text_that_deletes_may_take_what_nobody_sees() {
+    let Some(mut db) = admin::mysql().await else {
+        return;
+    };
+    let user = world(&mut db).await;
+    let far = format!("SELECT COUNT(*) FROM {user}_far.child");
+    for sql in [
+        "DELETE FROM known WHERE id = 1",
+        "DELETE FROM sink WHERE n = 3",
+        "DELETE s FROM sink s JOIN victim v ON v.id = s.n WHERE v.id = 2",
+        "REPLACE INTO sink (n) VALUES (4)",
+        "REPLACE INTO sink (n) SELECT id FROM victim",
+        "DELETE FROM old WHERE id > 0",
+        "DELETE FROM sink WHERE n IN (SELECT id + 5 FROM parent)",
+    ] {
+        assert!(classify(Dialect::Mysql, sql).removes_unseen, "{sql}");
+        let result = runs(&db, &user, sql, None).await;
+        asks(&result, sql);
+        assert!(!result.removed.unwrap().kept, "it did not run: {sql}");
+        assert_eq!(db.count(&far).await, 3, "{sql}");
+    }
+    for sql in [
+        "DELETE FROM known WHERE id = 1",
+        "DELETE FROM old WHERE id > 0",
+    ] {
+        let result = runs(&db, &user, sql, Some(json!({ "unseen": true }))).await;
+        assert_eq!(code(&result), None, "{sql}: {result:?}");
+    }
+    assert_eq!(db.count(&far).await, 1);
+}
+
+/// A foreign key takes rows along that no counter holds.
 #[tokio::test]
 async fn what_a_foreign_key_takes_along_is_asked_about() {
     let Some(mut db) = admin::mysql().await else {
@@ -172,8 +200,6 @@ async fn what_a_foreign_key_takes_along_is_asked_about() {
             "DELETE FROM p USING parent AS p JOIN sink s ON p.id = s.n WHERE p.id = 1",
         ),
         (&narrow, "DELETE FROM parent WHERE id = 1"),
-        (&format!("{user}_x"), "DELETE FROM parent WHERE id = 1"),
-        (&format!("{user}_r"), "DELETE FROM parent WHERE id = 1"),
     ] {
         asks(&runs(&db, user, sql, None).await, sql);
         assert_eq!(db.count(&left).await, 4, "{sql}");
@@ -256,14 +282,15 @@ async fn an_ordinary_write_of_an_ordinary_login_is_not_asked_about() {
         "UPDATE orders o JOIN customers c ON c.id = o.customer SET o.total = 0 WHERE c.name = 'c'",
         "UPDATE recent SET total = 7 WHERE customer = 9",
         "SELECT * FROM orders WHERE customer = 1 FOR UPDATE",
-        "DELETE FROM items WHERE order_id = 1",
-        "DELETE FROM log WHERE what = 'order'",
     ] {
+        assert!(looked_at(Dialect::Mysql, sql), "{sql}");
         let result = runs(&db, &user, sql, None).await;
         assert_eq!(code(&result), None, "{sql}: {result:?}");
     }
-    // Here rows of another table are at stake.
+    // Here rows of another table may be at stake.
     for sql in [
+        "DELETE FROM items WHERE order_id = 1",
+        "DELETE FROM log WHERE what = 'order'",
         "DELETE FROM orders WHERE id = 1",
         "REPLACE INTO customers (id, name) VALUES (1, 'd')",
     ] {

@@ -945,7 +945,7 @@
               "type": "null"
             }
           ],
-          "description": "What a rolled back write would have removed (`X_SQL_REMOVES`). Absent otherwise."
+          "description": "What a write removed or would have, beyond what was agreed to (`X_SQL_REMOVES`): it was rolled\nback, but for what `kept` says. Absent otherwise."
         },
         "request_hash": {
           "description": "Hex SHA-256 of the canonical request the executor built, null before it was built.",
@@ -1761,10 +1761,14 @@
     },
     "Removed": {
       "additionalProperties": false,
-      "description": "What went, or would have: the statement was rolled back.",
+      "description": "What went, or would have. The statement was rolled back, but for what `kept` says: read that before\nthe call is sent again.",
       "properties": {
+        "cannot_agree": {
+          "description": "No `removes` can cover it, so nobody is to be asked for one: there are `more` tables than a\nrequest can name, or a name held the login's secret and was scrubbed.",
+          "type": "boolean"
+        },
         "kept": {
-          "description": "The server said that a part could not be rolled back: that part is done.",
+          "description": "The server said that a part could not be rolled back: that part is done, and a second call\nwould do it again.",
           "type": "boolean"
         },
         "more": {

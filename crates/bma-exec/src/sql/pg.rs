@@ -276,18 +276,14 @@ async fn execute(
     }
     let mut collected = Collected::new(columns, budget, needles);
     let mut stream = (&mut *connection).fetch_many(statement.query_with(arguments));
-    let mut full = false;
     while let Some(item) = stream.try_next().await? {
         match item {
             Either::Left(done) => collected.affected += done.rows_affected(),
             Either::Right(row) => {
                 let width = collected.columns.len();
-                let values = (0..width)
-                    .map(|index| pg_codec::value(&row, index))
-                    .collect();
+                let values = || (0..width).map(|index| pg_codec::value(&row, index));
                 // A write is read to its end: only there it says how many rows it took.
-                full = full || !collected.push(values, needles);
-                if full && session.look.is_none() {
+                if !collected.take(|| values().collect(), needles) && session.look.is_none() {
                     break;
                 }
             }

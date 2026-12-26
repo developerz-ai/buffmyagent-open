@@ -124,18 +124,28 @@ pub(super) fn refused(
     mut removed: Removed,
     hash: Option<String>,
 ) -> ExecResult {
-    let cause = match (removed.kept, removed.unseen, removed.tables.is_empty()) {
-        (true, ..) => "it removed something, and a part of that could not be undone",
-        (false, true, true) => "nobody can see here what this write removes",
-        (false, true, false) => "it would also have removed something, and nobody can see the rest",
-        (false, false, _) => "it would also have removed something",
+    let hidden: u64 = removed
+        .tables
+        .iter_mut()
+        .map(|one| scrub_text(&mut one.schema, needles) + scrub_text(&mut one.table, needles))
+        .sum();
+    removed.cannot_agree = removed.more > 0 || hidden > 0;
+    let cause = if removed.kept {
+        "it removed something, and a part of that could not be undone"
+    } else if removed.more > 0 {
+        "it would also have removed more tables than a yes can name: split the write"
+    } else if hidden > 0 {
+        "it would also have removed a table whose name cannot be shown: no yes can name it"
+    } else if !removed.unseen {
+        "it would also have removed something"
+    } else if removed.tables.is_empty() {
+        "nobody can see here what this write removes"
+    } else {
+        "it would also have removed something, and nobody can see the rest"
     };
     let refusal = Refusal::from(Code::SqlRemoves).with_cause(cause);
     let mut result = output::refused(request, &refusal, hash);
-    for one in &mut removed.tables {
-        result.redactions += scrub_text(&mut one.schema, needles);
-        result.redactions += scrub_text(&mut one.table, needles);
-    }
+    result.redactions += hidden;
     if !removed.tables.is_empty() {
         result.flags.push(ExecFlag::UntrustedContent);
     }

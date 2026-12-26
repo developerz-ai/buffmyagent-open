@@ -95,6 +95,10 @@ pub struct Classified {
     /// Its text takes something away, whatever its first word: rows, or what holds them. A `write`
     /// or `ddl` statement of these is gated as `destructive`.
     pub removes: bool,
+    /// Nobody will be able to say all that goes with it, whatever the login may see: a yes to it has to
+    /// cover that too. So the first question says it, and the call carries `"unseen": true` in
+    /// `removes`. Else it is refused with `X_SQL_REMOVES`, and somebody is asked a second time.
+    pub removes_unseen: bool,
     /// What it does to which table.
     #[serde(skip)]
     pub says: says::Says,

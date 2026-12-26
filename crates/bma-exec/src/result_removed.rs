@@ -1,4 +1,4 @@
-//! What a rolled back write would have removed. Part of [`ExecResult`](crate::ExecResult) v1:
+//! What a write removed or would have, beyond what was agreed to. Part of [`ExecResult`](crate::ExecResult) v1:
 //! `result.rs` re-exports it, and `sql/removed.rs` fills it.
 
 use schemars::JsonSchema;
@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::message::Gone;
 
-/// What went, or would have: the statement was rolled back.
+/// What went, or would have. The statement was rolled back, but for what `kept` says: read that before
+/// the call is sent again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Removed {
@@ -18,9 +19,14 @@ pub struct Removed {
     /// Nobody can see what went, or whether anything did.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unseen: bool,
-    /// The server said that a part could not be rolled back: that part is done.
+    /// The server said that a part could not be rolled back: that part is done, and a second call
+    /// would do it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub kept: bool,
+    /// No `removes` can cover it, so nobody is to be asked for one: there are `more` tables than a
+    /// request can name, or a name held the login's secret and was scrubbed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cannot_agree: bool,
 }
 
 /// A table of [`Removed`].

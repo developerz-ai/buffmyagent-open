@@ -22,6 +22,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_broker::{Broker, Direct, Lookup, Profile, Resolve, Trust};
+use bma_exec::message::Dialect;
 use bma_exec::{AllowAll, ExecResult, Executor, GateCheck, MemoryApprovals, MemoryHandles, Parts};
 use bma_resolve::{Clock, HelperKeyring, Keyring, Opened, SealedItem};
 use bma_types::{Code, ItemId, OrgId};
@@ -41,6 +42,13 @@ pub const NOW: u64 = 1_900_000_000;
 pub const NONCE: &str = "AAAAAAAAAAAAAAAAAAAAAA";
 /// The password of every role a test creates. Made up, and long enough to scrub.
 pub const PASSWORD: &str = "not-a-real-db-password-0001";
+
+/// Whether a write connection looks at `sql` before it commits. That another statement is not asked
+/// about proves nothing about the look.
+pub fn looked_at(dialect: Dialect, sql: &str) -> bool {
+    let class = bma_exec::sql::classify(dialect, sql).class;
+    class == "write" || class == "ddl" && dialect == Dialect::Postgres
+}
 
 /// The superuser URL of the test database in `var`, or `None` (skip) when it is not set.
 pub fn admin_url(var: &str) -> Option<String> {

@@ -12,7 +12,7 @@
 - The text never decides whether anybody looks. It only says what is expected to go, table by table, by OID and not by name.
 - Ask only what the call's own session knows (its locks, its counters), and compare it with what they said before the statement. A look at the whole catalog also shows what others do.
 - The statement ran in the session that is asked, so nothing of the database may answer in the server's place. Every question is in `pg_questions.rs`, with `pg_catalog.` before each table, function, type and sign; a test there refuses one without. Before you add one, ask of every name, setting and row it reads: can a statement make this say something else? (`tests/sql_removes_tricks.rs`)
-- What cannot be seen is `unseen`, never "nothing went", and hides nothing that was seen. Never answer "undone" for what was not (`kept`).
+- What cannot be seen is `unseen`, never "nothing went", and hides nothing that was seen. A text that alone tells it (MySQL's `DELETE`) says so in `Classified.removes_unseen`, so that nobody is asked twice. Never answer "undone" for what was not (`kept`).
 - The live tests need Postgres and MySQL: `--test sql_removes_pg --test sql_removes_text --test sql_removes_hidden --test sql_removes_unseen --test sql_removes_tricks --test sql_removes_alter --test sql_removes_agreed --test sql_removes_gate --test sql_removes_mysql`. `docs/sql-roles.md` has the rules.
 
 ## A sealed form at call time (its parts are in `bma-broker`)

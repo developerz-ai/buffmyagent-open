@@ -172,7 +172,7 @@ struct ClassifyBody {
 }
 
 /// `POST /v1/classify/sql`: `{ class, statement, objects, unbounded, calls_functions,
-/// statements }`, the class a connection of `mode` (default `write`) runs the statement under.
+/// statements, removes, removes_unseen }`, the class a connection of `mode` (default `write`) runs the statement under.
 /// Pure.
 pub async fn classify_sql(State(state): State<Arc<AppState>>, body: Body) -> Response {
     let started = Instant::now();

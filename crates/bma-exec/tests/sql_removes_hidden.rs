@@ -168,14 +168,32 @@ async fn views_columns_and_large_objects_are_named_too() {
     db.exec(&act("view", "DROP VIEW v_undo")).await;
     db.exec(&act("cut", "ALTER TABLE other2 DROP COLUMN n"))
         .await;
+    db.exec(&act(
+        "both",
+        "TRUNCATE other2; ALTER TABLE other2 DROP COLUMN n; INSERT INTO other2 DEFAULT VALUES",
+    ))
+    .await;
+    db.exec(&format!(
+        "CREATE TYPE {s}.pair AS (a int, b text); CREATE TABLE {s}.pairs (p {s}.pair); \
+         INSERT INTO {s}.pairs VALUES ((1, 'kept')); {}",
+        act("half", "ALTER TYPE pair DROP ATTRIBUTE b")
+    ))
+    .await;
     for (view, expected) in [
-        ("v_unlink", "pg_largeobject_metadata deleted 1"),
-        ("v_view", "v_undo dropped"),
-        ("v_cut", "other2 columns_dropped"),
+        (
+            "v_unlink",
+            &["pg_largeobject_metadata deleted 1"] as &[&str],
+        ),
+        ("v_view", &["v_undo dropped"]),
+        ("v_cut", &["other2 columns_dropped"]),
+        // Every row with a column of this type loses what stood in it.
+        ("v_half", &["pair columns_dropped"]),
+        // A yes to the rows is none to the column.
+        ("v_both", &["other2 emptied", "other2 columns_dropped"]),
     ] {
         let sql = format!("INSERT INTO sink SELECT n FROM {view}");
         let result = runs(&db, &helper(), &s, &sql).await;
-        assert_eq!(told(&result.removed.unwrap()), [expected], "{view}");
+        assert_eq!(told(&result.removed.unwrap()), expected, "{view}");
     }
 }
 

@@ -4,11 +4,8 @@
 
 use sqlparser::ast::{
     Delete, FromTable, MergeAction, ObjectName, ObjectNamePart, Statement, TableFactor,
-    TableObject, TableWithJoins,
+    TableWithJoins,
 };
-
-/// A table as a text writes it: its schema, if it says one, and its name.
-pub type Named = (Option<String>, String);
 
 /// The tables a text acts on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -21,8 +18,6 @@ pub struct Says {
     pub own: Option<Own>,
     /// The table whose shape it changes: the server may write that anew, with every row.
     pub alters: Option<String>,
-    /// MySQL's names of the tables it takes rows from; `None` when one cannot be told.
-    pub deletes_from: Option<Vec<Named>>,
 }
 
 /// The table of [`Says::own`].
@@ -55,30 +50,14 @@ impl Says {
 
     /// Adds what `statement` takes away, which may stand inside another one.
     pub(super) fn add(&mut self, statement: &Statement) {
-        let from = match statement {
-            Statement::Delete(delete) => tables_of(delete),
-            Statement::Insert(insert) if insert.replace_into => match &insert.table {
-                TableObject::TableName(name) => named(name).map(|name| vec![name]),
-                _ => None,
-            },
-            Statement::Merge(merge)
-                if merge
-                    .clauses
-                    .iter()
-                    .any(|clause| matches!(clause.action, MergeAction::Delete { .. })) =>
-            {
-                None
+        self.deletes |= match statement {
+            Statement::Delete(_) => true,
+            Statement::Insert(insert) => insert.replace_into,
+            Statement::Merge(merge) => {
+                let deletes = |action: &MergeAction| matches!(action, MergeAction::Delete { .. });
+                merge.clauses.iter().any(|clause| deletes(&clause.action))
             }
-            _ => return,
-        };
-        let first = !std::mem::replace(&mut self.deletes, true);
-        self.deletes_from = match (first, self.deletes_from.take(), from) {
-            (true, _, from) => from,
-            (false, Some(mut before), Some(from)) => {
-                before.extend(from);
-                Some(before)
-            }
-            _ => None,
+            _ => false,
         };
     }
 }
@@ -107,50 +86,4 @@ fn written(name: &ObjectName) -> Option<String> {
     };
     let parts: Option<Vec<_>> = name.0.iter().map(part).collect();
     Some(parts?.join("."))
-}
-
-fn named(name: &ObjectName) -> Option<Named> {
-    let mut parts = name.0.iter().rev().map(|part| part.as_ident());
-    let table = parts.next()??.value.clone();
-    let schema = parts.next().flatten().map(|schema| schema.value.clone());
-    Some((schema, table))
-}
-
-/// The tables a MySQL `DELETE` takes rows from: `DELETE FROM a`, or `DELETE a, b FROM ...` and
-/// `DELETE FROM a, b USING ...`, which may name a joined table by its alias.
-fn tables_of(delete: &Delete) -> Option<Vec<Named>> {
-    let from = from_of(delete);
-    let of = |one: &TableWithJoins| name_of(&one.relation).and_then(named);
-    let (targets, joined): (Vec<Named>, _) = match (&delete.using, delete.tables.is_empty()) {
-        (None, true) => return from.iter().map(of).collect(),
-        (Some(using), true) => (
-            from.iter().map(of).collect::<Option<_>>()?,
-            using.as_slice(),
-        ),
-        (_, false) => (
-            delete.tables.iter().map(named).collect::<Option<_>>()?,
-            from,
-        ),
-    };
-    let mut found = Vec::new();
-    for (schema, called) in targets {
-        let before = found.len();
-        for one in joined {
-            let relations = std::iter::once(&one.relation);
-            for factor in relations.chain(one.joins.iter().map(|join| &join.relation)) {
-                let TableFactor::Table { name, alias, .. } = factor else {
-                    continue;
-                };
-                let name = named(name)?;
-                let is = alias.as_ref().map_or(&name.1, |alias| &alias.name.value);
-                if is.eq_ignore_ascii_case(&called) && (schema.is_none() || schema == name.0) {
-                    found.push(name);
-                }
-            }
-        }
-        if found.len() == before {
-            return None;
-        }
-    }
-    Some(found)
 }

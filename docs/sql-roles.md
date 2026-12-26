@@ -24,22 +24,24 @@ A statement runs what the database's owner attached to it: triggers, column defa
 | | Postgres | MySQL and MariaDB |
 |---|---|---|
 | Looked at | `write` and `ddl` | `write`. A `ddl` statement commits itself, so `CREATE TABLE ... AS SELECT` is `unknown` and passes the gate first |
-| How | The locks the session holds name every table it touched. The server's counter, read before the statement and after it, says how many rows went from each. What a table was, and its name, a second session says, which still sees it as it was | The server counts each `DELETE` and `REPLACE` a session runs, in a trigger or a function too. Foreign keys that delete are looked up before the text's own `DELETE` or `REPLACE` runs |
-| Expected | As many rows of the table a `DELETE` or `MERGE` is about, with its partitions, as the statement reports. A new file for the table of an `ALTER TABLE` | The text's own `DELETE` or `REPLACE`, where no foreign key takes rows of another table along |
-| `removed` | `tables`: `schema`, `table`, `how` (`deleted` with `rows`, `emptied`, `dropped` or `columns_dropped`), at most 64, and `more`. With `unseen` when there may be more than was seen | `unseen` |
+| How | The locks the session holds name every table it touched. The server's counter, read before the statement and after it, says how many rows went from each. What a table was, and its name, a second session says, which still sees it as it was | The server counts each `DELETE` and `REPLACE` a session runs, in a trigger or a function too. Rows that a foreign key takes along are in no counter, so a text with a `DELETE` or a `REPLACE` is asked about before it runs |
+| Expected | As many rows of the table a `DELETE` or `MERGE` is about, with its partitions, as the statement reports. A new file for the table of an `ALTER TABLE` | No `DELETE` and no `REPLACE` |
+| `removed` | `tables`: `schema`, `table`, `how` (`deleted` with `rows`, `emptied`, `dropped` or `columns_dropped`), at most 64, and `more`. One table can stand there twice, emptied and without a column. A composite type that lost an attribute, or was dropped, stands there like a table. With `unseen` when there may be more than was seen | `unseen` |
 | `removes` | `{"tables": [{"schema", "table", "how"}]}`. It holds to the tables and to how each goes, not to the number of rows. Where the answer said `unseen` too, `"unseen": true` beside it | `{"unseen": true}` |
 
 - **`removes` is part of the request's hash, and the gate takes the call as `destructive`.** A yes to the write is no yes to what goes with it. More than was agreed to is rolled back and answered again, with all of it. With a statement that is not looked at, `removes` is refused.
 - **A statement whose text removes is gated as `destructive` too, whatever its first word**: a `DELETE` with a `WHERE`, a `REPLACE`, a `CREATE TABLE` around a `DELETE`. `/v1/classify/sql` says so in `removes`.
+- **On MySQL and MariaDB a text that deletes is `unseen` from the start.** A foreign key can take rows along in a database the login may not see, and the server tells it neither the key nor the rows. `/v1/classify/sql` says so in `removes_unseen`, before anybody is asked. So the first question says it too, and the call carries `"removes": {"unseen": true}`. One yes holds for both.
+- **`cannot_agree` says that no yes can cover it**: more than 64 tables went, so split the write, or a table's name holds the login's password and is not shown. Then nobody is to be asked for one.
 - **A `DELETE` inside a `WITH` reports no rows of its own**, so its table is named with its rows, like any other.
 - **Where nobody can see, the answer says `unseen`**, beside what was seen. A yes to one of the two is no yes to the other. So it is:
-  - on MySQL, when a trigger or a function ran a `DELETE` or a `REPLACE`, when a foreign key takes rows of another table along with a `DELETE` or a `REPLACE`, and when the login may not `DELETE` in the whole schema, for then it may not see every foreign key
+  - on MySQL, for a text with a `DELETE` or a `REPLACE`, and when a trigger or a function ran one
   - on Postgres, with `track_counts` off, for a write to a foreign table or to a table of another storage engine, for triggers that find no end, and without a second session on the same server where one is needed
   - on CockroachDB, YugabyteDB, Greenplum, Redshift, Vitess, a Postgres with Citus, and a server that speaks like MySQL and lacks its counters. There every write asks, before it runs, and "Test connection" says so
-- **An ordinary `INSERT` or `UPDATE` does not ask**, on MySQL and MariaDB either. A login with every right on one database is enough. Foreign keys that cascade, triggers that keep a date, a sum or a log, `ON DUPLICATE KEY UPDATE` and MyISAM tables change nothing about that. It asks where a trigger or a function deletes. A `DELETE` or a `REPLACE` there asks once more only where a foreign key takes rows of another table along, or where the login may not `DELETE` in the whole schema.
-- **`kept` says that a part could not be rolled back**: a table whose engine has no rollback, such as MyISAM.
-- **PlanetScale's MySQL and TiDB run no triggers and no stored functions**, so only their foreign keys are looked up.
-- **Names in `removed` are the database's text**, as they were before the statement. They are scrubbed, and the answer is flagged `untrusted_content`.
+- **An ordinary `INSERT` or `UPDATE` does not ask**, on MySQL and MariaDB either. A login with every right on one database is enough. Foreign keys that cascade, triggers that keep a date, a sum or a log, `ON DUPLICATE KEY UPDATE` and MyISAM tables change nothing about that. It asks where a trigger or a function deletes.
+- **`kept` says that a part could not be rolled back**: a table whose engine has no rollback, such as MyISAM. That part is done, so look at it before the call is sent again.
+- **PlanetScale's MySQL and TiDB run no triggers and no stored functions**, so there only a text with a `DELETE` or a `REPLACE` asks.
+- **Names in `removed` are the database's text**, as they were before the statement. They are scrubbed, and the answer is flagged `untrusted_content`. Where no second session can say what a table was called, its rows stand under the name it has after the statement, which the statement may have changed. The answer is `unseen` then: do not take the name for the one you know.
 - **A row that moves to another partition counts as removed**, from the one it leaves. A `DROP`, a `TRUNCATE` and a `DELETE` without a `WHERE` are asked for by their text.
 
 ### What it does not hold
@@ -49,8 +51,7 @@ Read this before you connect a database whose triggers and functions you do not 
 - **An `UPDATE` with a `WHERE` is not asked about, however much it overwrites.** A changed row is not a removed one, and what stood in it before is gone all the same. Give the login `UPDATE` only on the tables, or the columns, that an agent may change.
 - **A yes names tables, not a number of rows.** Between the question and the answer a table may have grown, and then more rows go than the person read.
 - **What a trigger or a function does over another session or on another server** is not in this session's locks and counters. It is not undone either.
-- **On MySQL, rows that a foreign key takes from another database** which the login may not see.
-- **Deletions while a function of a superuser has the server's counters switched off.** Only a superuser can switch them.
+- **Deletions while a function of a superuser has the server's counters switched off, and what such a function writes into the server's own catalog.** Only a superuser can do either.
 - **Rows that a rule on a table deletes from its own partitions in place of the statement's own.** They count as the rows the statement reports.
 - **A function, a trigger, a policy or an index that goes.** They hold no data, so they are not named.
 

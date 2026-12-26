@@ -168,6 +168,7 @@ async fn every_documented_route_answers_as_documented() {
                     "unbounded",
                     "calls_functions",
                     "removes",
+                    "removes_unseen",
                 ] {
                     assert!(body.get(key).is_some(), "classify: {key}");
                 }

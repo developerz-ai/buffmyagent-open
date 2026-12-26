@@ -19,6 +19,7 @@ use super::Classified;
 use super::apart::Apart;
 use super::calls::{impure_expr, impure_table, reaches_out};
 use super::lex::{Lexed, lex};
+use super::my_look;
 use super::says::Says;
 use super::statement::{fills_a_new_table, shallow};
 use crate::message::Dialect;
@@ -145,6 +146,8 @@ pub fn classify_for(dialect: Dialect, sql: &str, mode: Mode) -> Classified {
         calls_functions: walk.calls,
         statements: lexed.statements,
         removes: walk.says.deletes || class >= Class::Destructive,
+        // Any other class is not looked at, and takes no `removes`.
+        removes_unseen: class == Class::Write && my_look::unseen_by_its_text(dialect, &walk.says),
         says: walk.says,
     }
 }

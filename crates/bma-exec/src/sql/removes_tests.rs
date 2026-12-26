@@ -82,40 +82,31 @@ fn a_text_names_the_table_it_acts_on() {
     }
 }
 
-/// MySQL's `DELETE` may take rows from several tables, and name each by an alias.
+/// On MySQL a foreign key may take rows along that the login cannot see. The text tells that much, so
+/// the first question can say it, and nobody is asked twice.
 #[test]
-fn a_mysql_text_names_every_table_it_deletes_from() {
-    let from = |sql| {
-        classify_for(Dialect::Mysql, sql, Mode::Write)
-            .says
-            .deletes_from
-    };
-    for (sql, expected) in [
-        ("DELETE FROM a.`T` WHERE id = 1", Some(vec!["a.T"])),
-        ("DELETE FROM t AS x WHERE x.id = 1", Some(vec!["t"])),
-        (
-            "DELETE X FROM t AS x JOIN u ON x.id = u.id",
-            Some(vec!["t"]),
-        ),
-        (
-            "DELETE x, u FROM t x JOIN u ON x.id = u.id",
-            Some(vec!["t", "u"]),
-        ),
-        (
-            "DELETE FROM x USING t AS x JOIN u ON x.id = u.id",
-            Some(vec!["t"]),
-        ),
-        ("DELETE y FROM t AS x JOIN u ON x.id = u.id", None),
-        ("REPLACE INTO a.t SELECT * FROM u", Some(vec!["a.t"])),
-        ("INSERT INTO t SELECT * FROM u", None),
+fn a_mysql_text_that_deletes_says_that_nobody_can_see_all_of_it() {
+    let facts = |dialect, sql| classify_for(dialect, sql, Mode::Write);
+    for sql in [
+        "DELETE FROM a.`T` WHERE id = 1",
+        "DELETE x, u FROM t x JOIN u ON x.id = u.id WHERE u.id = 1",
+        "DELETE FROM x USING t AS x JOIN u ON x.id = u.id WHERE u.id = 1",
+        "REPLACE INTO a.t SELECT * FROM u",
     ] {
-        let named = from(sql).map(|tables| {
-            let one = |(schema, table): (Option<String>, String)| {
-                schema.map_or(table.clone(), |schema| format!("{schema}.{table}"))
-            };
-            tables.into_iter().map(one).collect::<Vec<_>>()
-        });
-        let expected = expected.map(|names| names.into_iter().map(str::to_owned).collect());
-        assert_eq!(named, expected, "{sql}");
+        let said = facts(Dialect::Mysql, sql);
+        assert_eq!(said.class, "write", "{sql}");
+        assert!(said.removes && said.removes_unseen, "{sql}");
     }
+    for sql in [
+        "INSERT INTO t SELECT * FROM u",
+        "UPDATE t SET a = 1 WHERE id = 1",
+        // A person is asked about these as they are: nobody looks, so no `removes` is taken.
+        "DELETE FROM t",
+        "DROP TABLE t",
+        "DELETE FROM t WHERE id = my_func()",
+    ] {
+        assert!(!facts(Dialect::Mysql, sql).removes_unseen, "{sql}");
+    }
+    // Postgres names what goes along.
+    assert!(!facts(Dialect::Postgres, "DELETE FROM t WHERE id = 1").removes_unseen);
 }

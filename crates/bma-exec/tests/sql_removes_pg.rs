@@ -6,8 +6,9 @@
 
 mod sql_support;
 
+use bma_exec::message::Dialect;
 use sql_support::removes::{call, runs, told, victims, world};
-use sql_support::{admin, code, helper, run};
+use sql_support::{admin, code, helper, looked_at, run};
 
 #[tokio::test]
 async fn what_a_write_would_take_away_is_undone_and_named() {
@@ -36,7 +37,7 @@ async fn what_a_write_would_take_away_is_undone_and_named() {
         let removed = result.removed.unwrap();
         assert_eq!(told(&removed), expected, "{sql}");
         assert!(removed.tables.iter().all(|table| table.schema == s));
-        assert!(!removed.unseen && !removed.kept && removed.more == 0);
+        assert!(!removed.unseen && !removed.kept && removed.more == 0 && !removed.cannot_agree);
         assert_eq!(victims(&mut db, &s).await, 3, "{sql}");
     }
     let left = format!("SELECT count(*) FROM {s}.sink");
@@ -52,7 +53,7 @@ async fn a_write_that_takes_nothing_away_is_not_asked_about() {
     let on = helper();
     for sql in [
         "INSERT INTO sink VALUES (1)",
-        "UPDATE mine SET n = 3",
+        "UPDATE mine SET n = 3 WHERE n = 1",
         "INSERT INTO sink SELECT n FROM v_undo",
         "INSERT INTO sink SELECT n FROM v_work",
         "INSERT INTO sink SELECT n FROM v_temp, generate_series(1, 2)",
@@ -63,6 +64,7 @@ async fn a_write_that_takes_nothing_away_is_not_asked_about() {
         // The text says so: it was asked for as what it is.
         "DELETE FROM mine WHERE n = 3",
     ] {
+        assert!(looked_at(Dialect::Postgres, sql), "{sql}");
         let result = runs(&db, &on, &s, sql).await;
         assert_eq!(code(&result), None, "{sql}: {result:?}");
         assert_eq!(result.removed, None, "{sql}");

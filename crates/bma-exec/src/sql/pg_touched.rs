@@ -68,7 +68,8 @@ impl Touched {
                 rows,
             });
         };
-        // An empty table can be made a view: the table is gone then too.
+        // An empty table can be made a view: the table is gone then too, with all it held. So this
+        // hides nothing. Below, each way something can go is told beside the others.
         if self.now.as_ref().map(|(kind, ..)| kind) != Some(&was.kind) {
             return add(Gone::Dropped, None);
         }
@@ -76,9 +77,8 @@ impl Touched {
         let kept =
             altered.is_some_and(|&size| self.written == 0 && (size == 0 || self.size > Some(0)));
         if was.kind == "r" && self.file != Some(was.file) && !kept {
-            return add(Gone::Emptied, None);
-        }
-        if was.kind == "r" && self.deleted > 0 {
+            add(Gone::Emptied, None);
+        } else if was.kind == "r" && self.deleted > 0 {
             add(Gone::Deleted, u64::try_from(self.deleted).ok());
         }
         if self.cut > was.cut {

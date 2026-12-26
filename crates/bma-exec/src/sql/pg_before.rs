@@ -85,8 +85,9 @@ pub(super) async fn were(
             continue;
         };
         let kind: String = row.try_get("kind").ok()?;
-        // Neither an index nor a table's own store of long values.
-        if !["r", "p", "m", "v", "f", "S"].contains(&kind.as_str()) {
+        // A composite type (`c`) holds what every column of it does. Neither an index nor a table's own store
+        // of long values holds more than its table.
+        if !["r", "p", "m", "v", "f", "S", "c"].contains(&kind.as_str()) {
             continue;
         }
         found.insert(
