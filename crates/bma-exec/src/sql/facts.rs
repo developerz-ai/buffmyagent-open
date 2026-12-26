@@ -12,8 +12,9 @@ use bma_types::Code;
 
 use super::classify::{Class, classify_call};
 use super::credential::{self, Login};
+use super::says::Says;
 use super::target::{self, Place};
-use super::{Classified, params, rows};
+use super::{Classified, params, removed, rows};
 use crate::executor::{Executor, elapsed_ms};
 use crate::message::{ExecRequest, SqlRequest};
 use crate::{check, secret, secret_use};
@@ -22,6 +23,9 @@ use crate::{check, secret, secret_use};
 pub(crate) struct Built {
     pub sql: SqlRequest,
     pub class: Class,
+    /// Its text takes something away.
+    pub removes: bool,
+    pub says: Says,
     pub params: Vec<SqlParam>,
     pub max_rows: usize,
     pub resolved: Resolved,
@@ -63,16 +67,24 @@ fn admit_class(classified: &Classified, mode: Mode) -> Result<Class, Refusal> {
 /// is classed again by the rules of a write connection, whatever mode the row gives: the row is
 /// the app's, and under `read` a `SELECT` that calls a function stays `read`, while the
 /// function may do anything the database's read-only transaction does not stop. An unparsed
-/// statement could be a `DROP`: the gate sees it as destructive.
-pub(crate) fn gate_class(sql: &SqlRequest, class: Class, resolved: &Resolved) -> Class {
-    let class = if resolved.signed_gates.is_some() {
-        classify_call(sql.dialect, &sql.sql, Mode::Write)
-            .map_or(Class::Unknown, |facts| Class::from_name(&facts.class))
+/// statement could be a `DROP`: the gate sees it as destructive. So it sees one that `removes`, by
+/// its text or by what somebody agreed to, whatever its first word.
+pub(crate) fn gate_class(
+    sql: &SqlRequest,
+    class: Class,
+    removes: bool,
+    resolved: &Resolved,
+) -> Class {
+    let (class, removes) = if resolved.signed_gates.is_some() {
+        classify_call(sql.dialect, &sql.sql, Mode::Write).map_or((Class::Unknown, true), |facts| {
+            (Class::from_name(&facts.class), facts.removes)
+        })
     } else {
-        class
+        (class, removes)
     };
     match class {
         Class::Unknown => Class::Destructive,
+        Class::Write | Class::Ddl if removes || sql.removes.is_some() => Class::Destructive,
         other => other,
     }
 }
@@ -86,10 +98,11 @@ pub(crate) async fn build(
     let sql = parse(request).map_err(fail)?;
     // The same function `POST /v1/classify/sql` answers with: the two never disagree.
     let mode = request.connection.scope.mode;
-    let class = classify_call(sql.dialect, &sql.sql, mode)
+    let facts = classify_call(sql.dialect, &sql.sql, mode)
         .map_err(Refusal::from)
-        .and_then(|facts| admit_class(&facts, mode))
         .map_err(fail)?;
+    let class = admit_class(&facts, mode).map_err(fail)?;
+    let removes = removed::canonical(&sql, class).map_err(fail)?;
     let max_rows = rows::max_rows(sql.max_rows).map_err(fail)?;
     let params = params::canonical(&sql.params).map_err(fail)?;
     let started = Instant::now();
@@ -114,12 +127,15 @@ pub(crate) async fn build(
         &place.canonical_url(sql.dialect),
         &sql.sql,
         &params,
+        removes.as_ref(),
     )
     .map_err(invalid)?;
     let hash = canonical.hash().map_err(invalid)?.to_hex();
     Ok(Built {
         sql,
         class,
+        removes: facts.removes,
+        says: facts.says,
         params,
         max_rows,
         resolved,

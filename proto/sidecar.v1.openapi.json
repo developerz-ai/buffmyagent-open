@@ -72,14 +72,15 @@
       },
       "Classified": {
         "type": "object",
-        "required": ["class", "statement", "objects", "unbounded", "calls_functions", "statements"],
+        "required": ["class", "statement", "objects", "unbounded", "calls_functions", "statements", "removes"],
         "properties": {
           "class": { "enum": ["read", "write", "ddl", "destructive", "admin", "unknown"] },
           "statement": { "type": "string" },
           "objects": { "type": "array", "items": { "type": "string" } },
           "unbounded": { "type": "boolean" },
           "calls_functions": { "type": "boolean", "description": "Calls a function outside the pure list: on a write connection the statement is gated as unknown" },
-          "statements": { "type": "integer", "minimum": 0, "description": "Statements in the text: anything but 1 is refused by exec with X_SQL_MULTI_STATEMENT" }
+          "statements": { "type": "integer", "minimum": 0, "description": "Statements in the text: anything but 1 is refused by exec with X_SQL_MULTI_STATEMENT" },
+          "removes": { "type": "boolean", "description": "The text takes something away, whatever its first word: a CREATE TABLE around a DELETE too. A gate takes such a write or ddl statement as destructive" }
         }
       },
       "ExecBatch": {

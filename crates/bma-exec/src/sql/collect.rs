@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::rows::PREVIEW_ROWS;
 use crate::message::ExecRequest;
-use crate::result::SqlColumn;
+use crate::result::{Removed, SqlColumn};
 
 /// The hint of a result `limits.max_response_bytes` cut: raising `max_rows` would not help.
 pub const BYTES_HINT: &str =
@@ -58,6 +58,8 @@ pub struct Collected {
     pub affected: u64,
     /// Replacements the scrub made.
     pub redactions: u64,
+    /// What the statement took away and nobody agreed to: it was rolled back.
+    pub removed: Option<Removed>,
     pub(super) budget: Budget,
 }
 
@@ -78,7 +80,17 @@ impl Collected {
             over_bytes: false,
             affected: 0,
             redactions,
+            removed: None,
             budget,
+        }
+    }
+
+    /// No rows: the statement was rolled back, or not run, for `removed`.
+    #[must_use]
+    pub fn undone(removed: Removed, budget: Budget, needles: &Needles) -> Self {
+        Self {
+            removed: Some(removed),
+            ..Self::new(Vec::new(), budget, needles)
         }
     }
 
@@ -115,7 +127,7 @@ impl Collected {
 }
 
 /// `text` scrubbed of the secret's forms; the number of replacements.
-fn scrub_text(text: &mut String, needles: &Needles) -> u64 {
+pub(super) fn scrub_text(text: &mut String, needles: &Needles) -> u64 {
     let (clean, count) = needles.scrub_str(text);
     if count > 0 {
         *text = clean;

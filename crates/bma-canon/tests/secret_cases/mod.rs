@@ -81,7 +81,7 @@ pub fn accepted() -> Vec<(&'static str, CanonicalRequest)> {
         ),
         (
             "a-database-password",
-            sql_request(&with(vec![single(1)]), database, "SELECT 1", &[]).unwrap(),
+            sql_request(&with(vec![single(1)]), database, "SELECT 1", &[], None).unwrap(),
         ),
         (
             "a-connection-and-its-proxy",
@@ -143,7 +143,7 @@ pub fn accepted() -> Vec<(&'static str, CanonicalRequest)> {
         ),
         (
             "a-database-login",
-            sql_request(&login, database, "DROP TABLE accounts", &[]).unwrap(),
+            sql_request(&login, database, "DROP TABLE accounts", &[], None).unwrap(),
         ),
         (
             "names-sorted-by-code-unit",

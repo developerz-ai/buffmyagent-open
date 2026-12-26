@@ -161,6 +161,7 @@ fn canonical(
             "postgres://db.example.com:5432/app",
             shape.target,
             &[],
+            None,
         ),
         "mcp_http" => bma_canon::http_request(&context, shape.method, shape.target, &[], TOOL_CALL),
         _ => bma_canon::http_request(&context, shape.method, shape.target, &[], b""),

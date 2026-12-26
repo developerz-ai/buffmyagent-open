@@ -19,7 +19,8 @@ use super::Classified;
 use super::apart::Apart;
 use super::calls::{impure_expr, impure_table, reaches_out};
 use super::lex::{Lexed, lex};
-use super::statement::shallow;
+use super::says::Says;
+use super::statement::{fills_a_new_table, shallow};
 use crate::message::Dialect;
 
 /// The most objects a classification lists.
@@ -93,7 +94,8 @@ impl Class {
 
 /// Classifies `sql` in `dialect` for a `mode` connection: the class its call runs under. On a
 /// write connection a `read`, `write` or `ddl` statement that calls a function off the pure list
-/// of its dialect is `unknown` (the parser cannot see into the call), and gated as `destructive`;
+/// of its dialect is `unknown` (the parser cannot see into the call), and gated as `destructive`,
+/// and so is MySQL's `CREATE TABLE ... AS SELECT`;
 /// on a read connection the role and the read-only transaction hold it, so the class stays.
 /// Pure; `run` and `POST /v1/classify/sql` both answer with it.
 #[must_use]
@@ -126,7 +128,11 @@ pub fn classify_for(dialect: Dialect, sql: &str, mode: Mode) -> Classified {
     let class = match (lexed.admin, lexed.executable) {
         (true, _) => Class::Admin,
         (false, true) => Class::Unknown,
-        (false, false) if mode == Mode::Write && walk.calls && class < Class::Destructive => {
+        (false, false)
+            if mode == Mode::Write
+                && (walk.calls || walk.commits)
+                && class < Class::Destructive =>
+        {
             Class::Unknown
         }
         (false, false) => class,
@@ -138,6 +144,8 @@ pub fn classify_for(dialect: Dialect, sql: &str, mode: Mode) -> Classified {
         unbounded: walk.unbounded,
         calls_functions: walk.calls,
         statements: lexed.statements,
+        removes: walk.says.deletes || class >= Class::Destructive,
+        says: walk.says,
     }
 }
 
@@ -169,6 +177,10 @@ struct Walk<'a> {
     objects: Vec<String>,
     unbounded: bool,
     calls: bool,
+    says: Says,
+    /// MySQL commits a table it makes from a query, with what the query's functions did: nothing
+    /// could be taken back, so a write connection asks first.
+    commits: bool,
 }
 
 impl<'a> Walk<'a> {
@@ -180,6 +192,8 @@ impl<'a> Walk<'a> {
             objects: Vec::new(),
             unbounded: false,
             calls: false,
+            says: Says::default(),
+            commits: false,
         }
     }
 
@@ -210,6 +224,7 @@ impl<'a> Walk<'a> {
                 self.class = Class::Read;
                 self.unbounded = false;
                 self.calls = false;
+                self.says = Says::default();
             }
             return;
         }
@@ -223,7 +238,9 @@ impl Visitor for Walk<'_> {
     fn pre_visit_statement(&mut self, statement: &Statement) -> ControlFlow<()> {
         let (class, unbounded) = shallow(statement);
         self.raise(class);
+        self.commits |= self.dialect == Dialect::Mysql && fills_a_new_table(statement);
         self.unbounded |= unbounded;
+        self.says.add(statement);
         ControlFlow::Continue(())
     }
 
@@ -258,6 +275,7 @@ impl Visitor for Walk<'_> {
     }
 
     fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<()> {
+        self.says.mention(relation);
         let name = relation.to_string();
         if self.objects.len() < MAX_OBJECTS && !self.objects.contains(&name) {
             self.objects.push(name);

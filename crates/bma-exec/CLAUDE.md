@@ -6,6 +6,14 @@
 
 - `ExecRequest`/`ExecResult` v1 and the `Executor` both binaries run: the `http` kind (104/09), `sql` (104/10, `docs/sql-roles.md`), `mcp_http`, reference placeholders, upstream OAuth custody (a connector's binding item and a client secret are items sealed with the injection `oauth_access_token`: the token endpoint routes take no other, and the call routes refuse that one; `refresh` and `forget` post a set's tokens only with the set's binding item in the message and no signed gates on it, and a forget revokes at the endpoint the exchange recorded) and stdio env (104/11).
 
+## What a write removes (`src/sql/removed.rs`, `says.rs`, `pg_look.rs`, `my_look.rs`)
+
+- Every `write` and `ddl` statement on a write connection is looked at before it commits. What went and nobody agreed to (`request.removes`) is rolled back: `X_SQL_REMOVES`, with `removed`.
+- The text never decides whether anybody looks. It only says what is expected to go, table by table, by OID and not by name.
+- Ask only what the call's own session knows (its locks, its counters), and compare it with what they said before the statement. A look at the whole catalog also shows what others do.
+- What cannot be seen is `unseen`, never "nothing went". Never answer "undone" for what was not (`kept`).
+- The live tests need Postgres and MySQL: `--test sql_removes_pg --test sql_removes_text --test sql_removes_hidden --test sql_removes_agreed --test sql_removes_mysql`. `docs/sql-roles.md` has the rules.
+
 ## A sealed form at call time (its parts are in `bma-broker`)
 
 - `crates/bma-exec/src/form.rs` runs them in step order.

@@ -479,6 +479,10 @@
             "null"
           ]
         },
+        "removes": {
+          "description": "The statement takes something away, by its text or by what its `removes` allows (`sql`): the\ngate takes it as `destructive`, whatever its class.",
+          "type": "boolean"
+        },
         "request_hash": {
           "description": "Hex SHA-256 of the canonical request: what an approval binds.",
           "type": "string"
@@ -932,6 +936,17 @@
           "minimum": 0,
           "type": "integer"
         },
+        "removed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Removed"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a rolled back write would have removed (`X_SQL_REMOVES`). Absent otherwise."
+        },
         "request_hash": {
           "description": "Hex SHA-256 of the canonical request the executor built, null before it was built.",
           "type": [
@@ -1078,6 +1093,31 @@
         "pointer"
       ],
       "type": "object"
+    },
+    "Gone": {
+      "description": "How something of a table went.",
+      "oneOf": [
+        {
+          "const": "deleted",
+          "description": "Rows were deleted.",
+          "type": "string"
+        },
+        {
+          "const": "emptied",
+          "description": "Every row went at once, as by `TRUNCATE`.",
+          "type": "string"
+        },
+        {
+          "const": "dropped",
+          "description": "The table is not there any more.",
+          "type": "string"
+        },
+        {
+          "const": "columns_dropped",
+          "description": "A column is not there any more, with what every row held in it.",
+          "type": "string"
+        }
+      ]
     },
     "HttpRequest": {
       "additionalProperties": false,
@@ -1695,6 +1735,113 @@
       ],
       "type": "object"
     },
+    "RemovableTable": {
+      "additionalProperties": false,
+      "description": "A table of [`Removes`].",
+      "properties": {
+        "how": {
+          "$ref": "#/$defs/Gone",
+          "description": "How it may go."
+        },
+        "schema": {
+          "description": "Its schema.",
+          "type": "string"
+        },
+        "table": {
+          "description": "Its name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "table",
+        "how"
+      ],
+      "type": "object"
+    },
+    "Removed": {
+      "additionalProperties": false,
+      "description": "What went, or would have: the statement was rolled back.",
+      "properties": {
+        "kept": {
+          "description": "The server said that a part could not be rolled back: that part is done.",
+          "type": "boolean"
+        },
+        "more": {
+          "description": "How many more tables there were.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tables": {
+          "description": "The tables, at most [`MAX_REMOVED`](crate::message::MAX_REMOVED). Their names are the database's text.",
+          "items": {
+            "$ref": "#/$defs/RemovedTable"
+          },
+          "type": "array"
+        },
+        "unseen": {
+          "description": "Nobody can see what went, or whether anything did.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "tables"
+      ],
+      "type": "object"
+    },
+    "RemovedTable": {
+      "additionalProperties": false,
+      "description": "A table of [`Removed`].",
+      "properties": {
+        "how": {
+          "$ref": "#/$defs/Gone",
+          "description": "How it went."
+        },
+        "rows": {
+          "description": "The rows deleted, where the server counted them.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "schema": {
+          "description": "Its schema.",
+          "type": "string"
+        },
+        "table": {
+          "description": "Its name.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "table",
+        "how"
+      ],
+      "type": "object"
+    },
+    "Removes": {
+      "additionalProperties": false,
+      "description": "What may go: the tables the first run named, one to [`MAX_REMOVED`] of them, or, where it could\nname none, [`Removes::unseen`].",
+      "properties": {
+        "tables": {
+          "description": "The tables, each with how it may go. How many rows of it is not held.",
+          "items": {
+            "$ref": "#/$defs/RemovableTable"
+          },
+          "type": "array"
+        },
+        "unseen": {
+          "default": false,
+          "description": "Whatever goes, for nobody can see it: MySQL, or a server that could not be asked. It allows\nnothing where somebody can see.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
     "RequestUlid": {
       "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
       "type": "string"
@@ -1928,6 +2075,17 @@
             "$ref": "#/$defs/Param"
           },
           "type": "array"
+        },
+        "removes": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Removes"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What a person agreed may go with a `write` or `ddl` statement besides what its text says: what\nthe call's first run answered under `X_SQL_REMOVES`. The gate takes it as `destructive`."
         },
         "sql": {
           "description": "The caller's exact text: one statement.",

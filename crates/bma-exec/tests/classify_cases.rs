@@ -151,6 +151,9 @@ const CASES: &[(Dialect, &str, &str)] = &[
     ),
     (Postgres, "SELECT * INTO new_t FROM t", "ddl"),
     (Mysql, "CREATE TABLE t (id INT PRIMARY KEY)", "ddl"),
+    // It commits itself, with what the query's functions did.
+    (Mysql, "CREATE TABLE t AS SELECT n FROM v", "unknown"),
+    (Postgres, "CREATE TABLE t AS SELECT n FROM v", "ddl"),
     (Mysql, "ALTER TABLE t ADD COLUMN c INT", "ddl"),
     // destructive
     (Postgres, "DROP TABLE t", "destructive"),

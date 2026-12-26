@@ -89,7 +89,7 @@ mod approval_names_secret {
             Kind::Http | Kind::Mcp => http("POST", API),
             Kind::Sql => {
                 let url = "postgres://db.example.com:5432/app";
-                bma_canon::sql_request(&context, url, STATEMENT, &[])
+                bma_canon::sql_request(&context, url, STATEMENT, &[], None)
             }
             Kind::Link => http(
                 "GET",

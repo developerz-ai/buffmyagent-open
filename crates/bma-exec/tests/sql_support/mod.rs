@@ -11,6 +11,7 @@
 
 pub mod admin;
 pub mod cases;
+pub mod removes;
 
 use std::collections::HashMap;
 use std::net::IpAddr;

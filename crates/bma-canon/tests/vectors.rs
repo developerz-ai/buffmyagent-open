@@ -57,7 +57,7 @@ fn digest(kind: &str, input: &Value) -> Result<String, Fault> {
             headers_sha256(&pairs)?
         }
         "body" => body_sha256(text(input, "utf8").as_bytes()),
-        "sql" => sql_body_sha256(text(input, "sql"), &sql_params(input)?)?,
+        "sql" => sql_body_sha256(text(input, "sql"), &sql_params(input)?, None)?,
         "mcp" => mcp_body_sha256_of_text(text(input, "arguments_json"))?,
         other => panic!("unknown digest kind {other}"),
     };

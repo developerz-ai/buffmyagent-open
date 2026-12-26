@@ -125,6 +125,11 @@ pub(super) fn shallow(statement: &Statement) -> (Class, bool) {
     (class, false)
 }
 
+/// `CREATE TABLE ... AS SELECT`.
+pub(super) fn fills_a_new_table(statement: &Statement) -> bool {
+    matches!(statement, Statement::CreateTable(table) if table.query.is_some())
+}
+
 /// A `MERGE`: `destructive` when it can delete every row of its table (an unconditioned
 /// `WHEN MATCHED THEN DELETE` joined `ON TRUE`), else `write`. Kept simple on purpose: a join
 /// that is true for every row in some other spelling (`ON 1 = 1`) is a `write` here.

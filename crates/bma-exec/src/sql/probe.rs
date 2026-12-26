@@ -12,7 +12,7 @@ use super::ProbeReport;
 use super::guard::left;
 use super::target::{Session, Tls};
 use super::{credential, errors, target};
-use super::{mysql, pg};
+use super::{my_look, mysql, pg, pg_look};
 use crate::executor::Executor;
 use crate::message::{Dialect, ExecRequest};
 use crate::{check, secret};
@@ -39,6 +39,10 @@ pub fn dialect(request: &crate::message::ExecRequest) -> Result<Dialect, Refusal
 pub const WRITE_WARNING: &str =
     "this read connection's role can write: give it SELECT only (docs/sql-roles.md)";
 
+/// The advice a write connection gets on a server that does not say what a write removed.
+pub const UNSEEN_WARNING: &str =
+    "this server does not say what a write removes, so every write asks first (docs/sql-roles.md)";
+
 const PG: &str = "SELECT r.rolsuper, \
     r.rolcreatedb OR r.rolcreaterole OR has_database_privilege(current_database(), 'CREATE') \
       OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname NOT LIKE 'pg\\_%' \
@@ -48,7 +52,9 @@ const PG: &str = "SELECT r.rolsuper, \
         AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
         AND (has_table_privilege(c.oid, 'INSERT') OR has_table_privilege(c.oid, 'UPDATE') \
           OR has_table_privilege(c.oid, 'DELETE') OR has_table_privilege(c.oid, 'TRUNCATE'))), \
-    current_setting('server_version') \
+    current_setting('server_version'), version(), \
+    current_setting('track_counts', true) IS DISTINCT FROM 'on' \
+      OR EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'citus') \
   FROM pg_roles r WHERE r.rolname = current_user";
 
 /// The grantee spelling of `information_schema`: `'user'@'host'`.
@@ -93,6 +99,7 @@ pub(super) async fn checked(
         target: &target,
         login: &login,
         read_only: true,
+        look: None,
         until,
         cancels: exec.cancels.tagged(super::guard::tag_of(request)),
     };
@@ -122,13 +129,16 @@ pub async fn run(
     read_connection: bool,
 ) -> Result<ProbeReport, Refusal> {
     let read = roles(dialect, session);
-    let (is_superuser, can_create, can_write_any, server_version) =
+    let (is_superuser, can_create, can_write_any, server_version, unseen) =
         tokio::time::timeout(left(session.until) + pg::GRACE, read)
             .await
             .map_err(|_| Refusal::from(Code::SqlTimeout))??;
     let mut warnings = Vec::new();
     if read_connection && (is_superuser || can_create || can_write_any) {
         warnings.push(WRITE_WARNING.to_owned());
+    }
+    if !read_connection && unseen {
+        warnings.push(UNSEEN_WARNING.to_owned());
     }
     Ok(ProbeReport {
         is_superuser,
@@ -139,13 +149,14 @@ pub async fn run(
     })
 }
 
-/// The role's facts: superuser, can create, can write any table, server version.
+/// The role's facts: superuser, can create, can write any table, server version; and whether the
+/// server cannot say what a write removes.
 async fn roles(
     dialect: Dialect,
     session: &Session<'_>,
-) -> Result<(bool, bool, bool, String), Refusal> {
+) -> Result<(bool, bool, bool, String, bool), Refusal> {
     let failed = |error: sqlx::Error| errors::statement(&error);
-    let (is_superuser, can_create, can_write_any, server_version) = match dialect {
+    Ok(match dialect {
         Dialect::Postgres => {
             let (mut connection, _) = pg::connect(session).await?;
             let row = sqlx::query(PG)
@@ -158,6 +169,8 @@ async fn roles(
                 row.try_get::<bool, _>(1).map_err(failed)?,
                 row.try_get::<bool, _>(2).map_err(failed)?,
                 row.try_get::<String, _>(3).map_err(failed)?,
+                pg_look::cannot_see(&row.try_get::<String, _>(4).map_err(failed)?)
+                    || row.try_get::<bool, _>(5).map_err(failed)?,
             )
         }
         Dialect::Mysql => {
@@ -167,15 +180,17 @@ async fn roles(
                 .await
                 .map_err(failed)?;
             let _ = connection.close().await;
+            let version: String = row.try_get(3).map_err(failed)?;
+            let unseen = my_look::Server::of(&version) == my_look::Server::Unseen;
             (
                 row.try_get::<i64, _>(0).map_err(failed)? != 0,
                 row.try_get::<i64, _>(1).map_err(failed)? != 0,
                 row.try_get::<i64, _>(2).map_err(failed)? != 0,
-                row.try_get::<String, _>(3).map_err(failed)?,
+                version,
+                unseen,
             )
         }
-    };
-    Ok((is_superuser, can_create, can_write_any, server_version))
+    })
 }
 
 #[cfg(test)]
