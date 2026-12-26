@@ -35,6 +35,7 @@ A statement runs what the database's owner attached to it: triggers, column defa
   - on MySQL, when a trigger or a function ran a `DELETE` or a `REPLACE`, when a foreign key takes rows along, and when the login may not see the whole schema a `DELETE` acts in
   - on Postgres, with `track_counts` off, for a foreign table or a table of another storage engine, for triggers that find no end, and without a second session where one is needed
   - on CockroachDB, YugabyteDB, Greenplum, Redshift, Vitess and a Postgres with Citus. There every write asks, before it runs, and "Test connection" says so
+- **An ordinary `INSERT` or `UPDATE` does not ask**, on MySQL and MariaDB either. A login with every right on one database is enough. Foreign keys that cascade, triggers that keep a date, a sum or a log, `ON DUPLICATE KEY UPDATE` and MyISAM tables change nothing about that. It asks where a trigger or a function deletes. A `DELETE` or a `REPLACE` there asks once more only where a foreign key takes rows of another table along, or where the login has rights on single tables only.
 - **`kept` says that a part could not be rolled back**: a table whose engine has no rollback, such as MyISAM.
 - **PlanetScale's MySQL and TiDB run no triggers and no stored functions**, so only their foreign keys are looked up.
 - **Names in `removed` are the database's text.** They are scrubbed, and the answer is flagged `untrusted_content`.

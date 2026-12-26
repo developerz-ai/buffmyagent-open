@@ -170,3 +170,73 @@ async fn what_cannot_be_undone_is_said_to_be_done() {
     let left = format!("SELECT COUNT(*) FROM {user}_db.old");
     assert_eq!(db.count(&left).await, 0);
 }
+
+/// Who is asked about every write learns to say yes to every write. So an ordinary one is not asked
+/// about: with the login a hosted service gives (every right on one database, no more), on tables
+/// with foreign keys and with triggers that keep a date, a sum and a log.
+#[tokio::test]
+async fn an_ordinary_write_of_an_ordinary_login_is_not_asked_about() {
+    let Some(mut db) = admin::mysql().await else {
+        return;
+    };
+    let user = unique("bma_shop");
+    let d = format!("{user}_db");
+    let cascade = "ON DELETE CASCADE ON UPDATE CASCADE";
+    for sql in [
+        format!("CREATE DATABASE {d}"),
+        format!("CREATE TABLE {d}.customers (id INT PRIMARY KEY, name TEXT, spent INT DEFAULT 0)"),
+        format!(
+            "CREATE TABLE {d}.orders (id INT AUTO_INCREMENT PRIMARY KEY, customer INT, total INT, \
+             at DATETIME, UNIQUE (customer, total), \
+             FOREIGN KEY (customer) REFERENCES {d}.customers (id) {cascade})"
+        ),
+        format!(
+            "CREATE TABLE {d}.items (id INT AUTO_INCREMENT PRIMARY KEY, order_id INT, \
+             FOREIGN KEY (order_id) REFERENCES {d}.orders (id) {cascade})"
+        ),
+        format!("CREATE TABLE {d}.log (at DATETIME, what TEXT) ENGINE = MyISAM"),
+        format!(
+            "CREATE TRIGGER {d}.dated BEFORE INSERT ON {d}.orders FOR EACH ROW SET NEW.at = NOW()"
+        ),
+        format!(
+            "CREATE TRIGGER {d}.summed AFTER INSERT ON {d}.orders FOR EACH ROW \
+             UPDATE {d}.customers SET spent = spent + NEW.total WHERE id = NEW.customer"
+        ),
+        format!(
+            "CREATE TRIGGER {d}.logged AFTER UPDATE ON {d}.orders FOR EACH ROW \
+             INSERT INTO {d}.log VALUES (NOW(), 'order')"
+        ),
+        format!("CREATE VIEW {d}.recent AS SELECT id, customer, total FROM {d}.orders"),
+        format!("CREATE USER '{user}'@'%' IDENTIFIED BY '{PASSWORD}'"),
+        // As a console writes it: an underscore of the name is no wildcard.
+        format!("GRANT ALL ON `{}`.* TO '{user}'@'%'", d.replace('_', "\\_")),
+    ] {
+        db.exec(&sql).await;
+    }
+    for sql in [
+        "INSERT INTO customers (id, name) VALUES (1, 'a'), (2, 'b'), (3, 'c')",
+        "INSERT INTO orders (customer, total) VALUES (1, 10), (1, 20), (2, 30)",
+        "INSERT INTO orders (customer, total) VALUES (1, 10) ON DUPLICATE KEY UPDATE total = 11",
+        "INSERT IGNORE INTO orders (customer, total) VALUES (2, 30)",
+        "INSERT INTO items (order_id) SELECT id FROM orders",
+        "INSERT INTO recent (customer, total) VALUES (3, 5)",
+        "INSERT INTO log VALUES (NOW(), 'by hand')",
+        "UPDATE orders SET total = total + 1 WHERE customer = 1",
+        "UPDATE customers SET id = 9 WHERE id = 2",
+        "UPDATE orders o JOIN customers c ON c.id = o.customer SET o.total = 0 WHERE c.name = 'c'",
+        "UPDATE recent SET total = 7 WHERE customer = 9",
+        "SELECT * FROM orders WHERE customer = 1 FOR UPDATE",
+        "DELETE FROM items WHERE order_id = 1",
+        "DELETE FROM log WHERE what = 'order'",
+    ] {
+        let result = runs(&db, &user, sql, None).await;
+        assert_eq!(code(&result), None, "{sql}: {result:?}");
+    }
+    // Here rows of another table are at stake.
+    for sql in [
+        "DELETE FROM orders WHERE id = 1",
+        "REPLACE INTO customers (id, name) VALUES (1, 'd')",
+    ] {
+        asks(&runs(&db, &user, sql, None).await, sql);
+    }
+}
