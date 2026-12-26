@@ -181,10 +181,11 @@ async fn transaction(
             "START TRANSACTION"
         },
     ] {
-        sqlx::raw_sql(setup)
-            .execute(&mut *connection)
-            .await
-            .map_err(failed)?;
+        if let Err(error) = sqlx::raw_sql(setup).execute(&mut *connection).await {
+            // The statement was not sent: there is nothing to cancel.
+            disarm(guard);
+            return Err(failed(error));
+        }
     }
     let needles = &session.login.needles;
     let mut before = None;
