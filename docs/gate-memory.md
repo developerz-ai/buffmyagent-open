@@ -20,8 +20,9 @@ The cap is read in this order:
    including the mount's root and mount point. It reads cgroup v2 `memory.max`, or cgroup v1
    `memory.limit_in_bytes` on the memory controller, at that group and each visible ancestor
    through the mount root. The smallest finite limit wins; v2 `max` and v1 unlimited sentinels
-   contribute no finite limit. Limits above a cgroup namespace's visible mount root cannot be
-   observed from inside it.
+   contribute no finite limit. A literal zero is a finite cap, reports 0 MiB and selects the
+   minimum of one worker, never the fallback. Limits above a cgroup namespace's visible mount root
+   cannot be observed from inside it.
 3. Without a usable finite cap, every system uses `GATE_MEMORY_FALLBACK_MIB=10240`
    (10 GiB). It is finite on purpose: an unbounded plan is what exhausted the box.
 

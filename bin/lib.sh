@@ -56,10 +56,15 @@ gate_decimal() {
   fi
 }
 
-# Bytes to whole MiB, rounded down, but a positive sub-MiB cap must not become unlimited.
+# Bytes to whole MiB. Empty means no finite cap, distinct from a literal zero-byte cap.
+# A positive sub-MiB cap must not become unlimited.
 gate_mib_of_bytes() {
-  local bytes mib
-  bytes="$(gate_decimal "$1")"
+  local bytes="$1" mib
+  case "$bytes" in '' | *[!0-9]*) return ;; esac
+  while [ "${bytes#0}" != "$bytes" ]; do bytes="${bytes#0}"; done
+  # Includes the v1 unlimited sentinels, which exceed the arithmetic input bound.
+  [ "${#bytes}" -le 18 ] || return 0
+  bytes="${bytes:-0}"
   mib=$((bytes / 1048576))
   if [ "$bytes" -gt 0 ] && [ "$mib" -eq 0 ]; then mib=1; fi
   printf '%s\n' "$mib"
@@ -70,10 +75,10 @@ gate_mib_of_bytes() {
 # The optional proc directory is a fixture seam, not an environment override of kernel detection.
 gate_cap_mib() {
   local proc="${1:-/proc/self}" id controllers member line i kind mount_root mount path file cap
-  local v1= v2= minimum=0
+  local v1= v2= minimum=
   local fields=()
   if [ ! -r "$proc/cgroup" ] || [ ! -r "$proc/mountinfo" ]; then
-    printf '%s\n' 0; return
+    printf '\n'; return
   fi
   while IFS=: read -r id controllers member; do
     if [ "$id" = 0 ] && [ -z "$controllers" ]; then v2="$member"; fi
@@ -108,7 +113,7 @@ gate_cap_mib() {
       while :; do
         if [ -r "$path/$file" ]; then
           cap="$(gate_mib_of_bytes "$(< "$path/$file")")"
-          if [ "$cap" -gt 0 ] && { [ "$minimum" -eq 0 ] || [ "$cap" -lt "$minimum" ]; }; then
+          if [ -n "$cap" ] && { [ -z "$minimum" ] || [ "$cap" -lt "$minimum" ]; }; then
             minimum="$cap"
           fi
         fi
@@ -157,7 +162,7 @@ gate_plan() {
   local budget cpus usable build_jobs test_threads
   budget="$(gate_decimal "${BMA_GATE_MEMORY_MIB:-}")"
   [ "$budget" != 0 ] || budget="$(gate_cap_mib "${1:-/proc/self}")"
-  case "$budget" in '' | *[!0-9]* | 0) budget="$GATE_MEMORY_FALLBACK_MIB" ;; esac
+  case "$budget" in '' | *[!0-9]*) budget="$GATE_MEMORY_FALLBACK_MIB" ;; esac
   cpus="$(gate_cpus)"
   case "$cpus" in '' | *[!0-9]* | 0) cpus=1 ;; esac
   if [ "$budget" -le "$GATE_MEMORY_RESERVE_MIB" ]; then

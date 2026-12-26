@@ -128,8 +128,8 @@ fn the_budget_line_names_the_budget_that_was_chosen() {
         String::from_utf8_lossy(&out.stderr)
     );
     let said = String::from_utf8(out.stdout).unwrap();
-    let (budget, jobs, _) = numbers(&said);
-    assert!(budget > 0, "the resolved budget is not printed: {said}");
+    // Parsing requires a numeric budget, including a detected finite zero.
+    let (_, jobs, _) = numbers(&said);
     assert!(jobs >= 1, "{said}");
 }
 
@@ -344,6 +344,37 @@ fn nested_v2_caps_and_decimal_overrides_resolve_exactly() {
     assert_eq!(fixture.plan("", "16"), (2560, 2, 2));
     fixture.write("mount/memory.max", "max\n");
     assert_eq!(fixture.plan("", "16"), (10240, 16, 16));
+}
+
+#[test]
+fn zero_cgroup_caps_never_fall_back_to_the_default_budget() {
+    for (kind, file, membership, unlimited) in [
+        ("cgroup2", "memory.max", "0::/tenant/gate\n", "max\n"),
+        (
+            "cgroup",
+            "memory.limit_in_bytes",
+            "5:memory:/tenant/gate\n",
+            "9223372036854771712\n",
+        ),
+    ] {
+        let fixture = Fixture::new(kind);
+        fixture.write("cgroup", membership);
+        fixture.mount(kind, "/");
+        for zero_at in ["tenant/gate/", "tenant/", ""] {
+            for path in ["tenant/gate/", "tenant/", ""] {
+                fixture.write(&format!("mount/{path}{file}"), unlimited);
+            }
+            fixture.write(&format!("mount/{zero_at}{file}"), "0\n");
+            assert_eq!(fixture.plan("", "16"), (0, 1, 1), "{kind} {zero_at}");
+            // Finite ancestors and descendants must not replace an already smaller zero cap.
+            for path in ["tenant/gate/", "tenant/", ""] {
+                if path != zero_at {
+                    fixture.write(&format!("mount/{path}{file}"), "2684354560\n");
+                }
+            }
+            assert_eq!(fixture.plan("", "16"), (0, 1, 1), "{kind} {zero_at}");
+        }
+    }
 }
 
 #[test]
