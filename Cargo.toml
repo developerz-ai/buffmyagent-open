@@ -118,9 +118,9 @@ tracing-subscriber = { version = "~0.3", default-features = false, features = ["
 
 # The stdio shim (105/08): the OS keystore for a person's sign-in (Secret Service, Keychain,
 # Credential Manager, each pure Rust or the platform's own API), and the process group of a run
-# handle's peer.
+# handle's peer. `rt-default` is the D-Bus client's own small executor, not tokio.
 keyring-core = "~1.1"
-zbus-secret-service-keyring-store = { version = "~1.0", default-features = false, features = ["rt-async-io-crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "~2.0", default-features = false, features = ["crypto-rust", "rt-default"] }
 apple-native-keyring-store = { version = "~1.0", default-features = false, features = ["keychain"] }
 windows-native-keyring-store = { version = "~1.1", default-features = false }
 rustix = { version = "~1.1", default-features = false, features = ["std", "process"] }
