@@ -52,3 +52,11 @@ release:
 escalate:
   always: [security, license, cla, hostile_tone, direct_mention]
   ask_before_acting: [major_dep_bump, breaking_change, first_time_contributor]
+
+# Added by the developerz.ai maintainer agent: blocks from the current template this file did not have. Each states the value already in effect; edit it like any other key.
+
+# scout: the platform's daily survey of this repo files only what is already BROKEN
+# (red CI, failing tests, a security advisory, a broken build or link), never an
+# improvement idea. `full` lets it file ideas too; `off` stops the survey.
+scout:
+  survey: broken_only
