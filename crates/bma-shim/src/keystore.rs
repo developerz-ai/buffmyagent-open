@@ -13,6 +13,12 @@ use zeroize::Zeroizing;
 /// The keystore service every helper entry is filed under.
 pub const SERVICE: &str = "buffmyagent";
 
+/// The content type a value has in the Secret Service: bytes, as every release has stored it. The
+/// store crate's own default is `text/plain`, and KeePassXC then fills in placeholders such as
+/// `{USERNAME}` when it reads the value back.
+#[cfg(target_os = "linux")]
+const STORED_AS: (&str, &str) = ("password-content-type", "application/octet-stream");
+
 /// The entry name for the shim's sign-in at `origin`.
 #[must_use]
 pub fn entry_name(origin: &str) -> String {
@@ -52,6 +58,14 @@ impl OsKeystore {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    fn entry(&self, name: &str) -> Result<keyring_core::Entry, Code> {
+        let marked = HashMap::from([STORED_AS]);
+        keyring_core::Entry::new_in_store_with_modifiers(&self.store, &self.service, name, &marked)
+            .map_err(unavailable)
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn entry(&self, name: &str) -> Result<keyring_core::Entry, Code> {
         keyring_core::Entry::new_in_store(&self.store, &self.service, name).map_err(unavailable)
     }
@@ -158,6 +172,71 @@ impl Keystore for MemoryKeystore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the app asks of a store when it builds an entry: service, name, modifiers.
+    type Asked = (String, String, HashMap<String, String>);
+
+    /// Notes how an entry is asked for and builds none.
+    #[derive(Default)]
+    struct Noting(Mutex<Vec<Asked>>);
+
+    impl keyring_core::api::CredentialStoreApi for Noting {
+        fn vendor(&self) -> String {
+            "noting".to_owned()
+        }
+
+        fn id(&self) -> String {
+            "noting".to_owned()
+        }
+
+        fn build(
+            &self,
+            service: &str,
+            user: &str,
+            modifiers: Option<&HashMap<&str, &str>>,
+        ) -> keyring_core::Result<keyring_core::Entry> {
+            let modifiers = modifiers.into_iter().flatten();
+            self.0.lock().unwrap().push((
+                service.to_owned(),
+                user.to_owned(),
+                modifiers
+                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                    .collect(),
+            ));
+            Err(keyring_core::Error::NoEntry)
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    #[test]
+    fn an_entry_is_named_and_marked_as_every_release_stored_it() {
+        let noting = Arc::new(Noting::default());
+        let store = OsKeystore {
+            store: Arc::<Noting>::clone(&noting),
+            service: SERVICE.to_owned(),
+        };
+        assert!(store.entry("shim/https://app.example.com").is_err());
+        let marked = if cfg!(target_os = "linux") {
+            HashMap::from([(
+                "password-content-type".to_owned(),
+                "application/octet-stream".to_owned(),
+            )])
+        } else {
+            HashMap::new()
+        };
+        let asked = noting.0.lock().unwrap();
+        assert_eq!(
+            asked.as_slice(),
+            [(
+                "buffmyagent".to_owned(),
+                "shim/https://app.example.com".to_owned(),
+                marked
+            )]
+        );
+    }
 
     #[test]
     fn memory_store_round_trips_and_deleting_nothing_is_fine() {
