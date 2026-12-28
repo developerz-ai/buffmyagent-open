@@ -128,6 +128,7 @@ async fn http(core: &Inner, request: &mut ExecRequest, now_ms: u64) -> Result<Ex
         // The device's items are private: its gate reads the trust roots the host passed in.
         signed_gates: None,
         header_names: &header_names,
+        encoding: draft.body_encoding(&reserved),
     };
     let matched = gate_check(core, &input, now).await.map_err(with_hash)?;
     let Draft {

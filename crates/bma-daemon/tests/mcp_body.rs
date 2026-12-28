@@ -16,6 +16,7 @@ use bma_canon::{RequestContext, http_request};
 use bma_daemon::exec::SystemClock;
 use bma_daemon::gate::LocalGate;
 use bma_daemon::trust::Trust;
+use bma_exec::body_encoding::BodyEncoding;
 use bma_exec::mcp_body::MAX_BODY;
 use bma_exec::{GateCheck, GateInput};
 use bma_types::Code;
@@ -96,6 +97,7 @@ fn run_gate_as(gate: &LocalGate, kind: &str, method: &str, body: &[u8]) -> Resul
         body: Some(body),
         signed_gates: None,
         header_names: &[],
+        encoding: BodyEncoding::Plain,
     };
     gate.check(&input).map(|_| ())
 }

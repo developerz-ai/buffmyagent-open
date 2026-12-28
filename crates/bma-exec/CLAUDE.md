@@ -20,7 +20,7 @@
 - `crates/bma-exec/src/form.rs` runs them in step order.
 - `connection.fields` carries the row's plain values.
 - `crates/bma-exec/src/secret_use.rs` names every secret of a call, by item and version, in the canonical request (`secrets`), with each plain value the call uses, so an approval covers them.
-- `crates/bma-exec/src/call_build.rs` builds a call for every place (body cap, binding, placeholders, a rehearsal of the rules, the canonical request) and `gate_facts.rs` is what a gate rule reads, also for the browser core.
+- `crates/bma-exec/src/call_build.rs` builds a call for every place (body cap, binding, placeholders, a rehearsal of the rules, the canonical request) and `gate_facts.rs` is what a gate rule reads, also for the browser core. The tool of a call is `mcp_body.rs`; how a body's headers say it is written, and a decoded copy to read, is `body_encoding.rs`: a header a server reads the body by belongs in its table.
 
 ## `src/presign.rs`, `presign_message.rs`
 

@@ -22,6 +22,8 @@ The helper reads some facts itself: the method, host and path it is about to sen
 
 The tool of an MCP call is read from the bytes about to be sent, whatever kind of connection sends them. A message whose tool cannot be read exactly is refused before the gate (`X_BROKER_REQUEST_INVALID`): a batch, a key given twice, a key in other letter case. On a connection that is not MCP only a body that may be a tool call is refused so; any other body goes through (`bma_exec::mcp_body`).
 
+A gate with a rule on a tool also reads a body as the server does that decodes it: when the headers name an encoding the helper decodes itself (`gzip`, `deflate`, `br`), a decoded copy is read, at most 40 MiB of it. Such a gate refuses a body it cannot read as every server would (cause `body_encoding`, `body_size` past the 40 MiB): another encoding or several, a body that is not what its header says, a character set that hides ASCII. What is sent, and what an approval covers, are the bytes the caller gave (`bma_exec::body_encoding`).
+
 A relayed fact can add a match and never remove one. But a rule that matches only on relayed facts holds only while the cloud relays them honestly: a compromised cloud can leave a `payments` tag off a connection. So each built-in rule keyed on a relayed fact has a sibling keyed on the sealed item's own tags (`payments`, `production`), which the cloud cannot change. Tag the secret, not only the connection, for a gate that holds against a compromised cloud.
 
 A task scope bound to a client trusts the cloud's relay of which client made the call; one bound to a run is checked against the run in the signed request.

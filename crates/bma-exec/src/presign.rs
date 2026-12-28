@@ -29,6 +29,7 @@ use bma_canon::SecretRole;
 use bma_types::Code;
 use sha2::{Digest, Sha256};
 
+use crate::body_encoding::BodyEncoding;
 use crate::executor::{Executor, elapsed_ms};
 use crate::hooks::GateInput;
 use crate::message::ExecRequest;
@@ -222,6 +223,7 @@ async fn sign(exec: &Executor, request: &ExecRequest) -> Result<ExecResult, Refu
             body: Some(&[]),
             signed_gates: resolved.signed_gates.as_ref(),
             header_names: &header_names,
+            encoding: BodyEncoding::Plain,
         })
         .map_err(with_hash)?;
     crate::hooks::spend_approval(exec, request, Code::HostTimeout)

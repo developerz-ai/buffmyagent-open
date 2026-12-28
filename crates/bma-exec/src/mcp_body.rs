@@ -1,6 +1,7 @@
 //! The JSON-RPC body of a call, read for the gate of the helper and of the browser core: the tool a `tools/call` names.
-//! It reads the decoded bytes the executor is about to send (`GateInput::body`), never a second
-//! decode, so what is checked is what is sent. A gate rule on a tool must never be skipped
+//! It reads the bytes the executor is about to send (`GateInput::body`), so what is checked is
+//! what is sent, and what a server makes of them when their headers say they are encoded
+//! ([`crate::body_encoding`]). A gate rule on a tool must never be skipped
 //! because the body could not be read. For an `mcp_http` call ([`tool`]) a body that cannot be
 //! read exactly is refused before the gate. For any other kind ([`tool_if_any`]) it is refused
 //! when some server could take it for a tool call, and else adds no tool: an ordinary API's
@@ -31,7 +32,7 @@ use serde::de::IgnoredAny;
 /// the daemon's tests), which bounds anything the executor can be sent.
 pub const MAX_BODY: usize = 40 * 1024 * 1024;
 
-fn refused(cause: &'static str) -> Refusal {
+pub(crate) fn refused(cause: &'static str) -> Refusal {
     Refusal::from(Code::BrokerRequestInvalid).with_cause(cause)
 }
 
@@ -71,13 +72,18 @@ fn member<'a>(members: &[Member<'a>], key: &str) -> Option<&'a str> {
         .map(|(_, value)| *value)
 }
 
+/// Whether a `method` call with `body` can hold a message: only a `POST` with a body is read.
+pub(crate) fn holds_a_message(method: &str, body: &[u8]) -> bool {
+    method == "POST" && !body.is_empty()
+}
+
 /// The tool a `method` call with the decoded `body` (the bytes about to be sent) names.
 ///
 /// # Errors
 ///
 /// `X_BROKER_REQUEST_INVALID` with the cause of the table.
 pub fn tool(method: &str, body: &[u8]) -> Result<Option<String>, Refusal> {
-    if method != "POST" || body.is_empty() {
+    if !holds_a_message(method, body) {
         return Ok(None);
     }
     if body.len() > MAX_BODY {

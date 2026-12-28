@@ -85,7 +85,7 @@ fn tagged_verdict(
     let params = tool_params(&call).unwrap();
     let body = wire_body(&params);
     let input = gate_input(&request, &canonical, body.as_bytes(), tags);
-    let facts = facts_of(&input, now()).unwrap();
+    let facts = facts_of(&input, &delete_gate(), now()).unwrap();
     let context = CallContext {
         request: &canonical,
         exec_id: &request.id,

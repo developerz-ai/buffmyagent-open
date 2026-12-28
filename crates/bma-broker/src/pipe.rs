@@ -5,7 +5,8 @@
 //! chunks of the browser's stream. One copy of the caps and the redactor for both.
 //!
 //! Both read what an upstream wrote, so each step runs [`contained`]: a panic in it ends this body
-//! as a broken encoding does, and no other call.
+//! as a broken encoding does, and no other call. [`decode_whole`] reads a body the caller wrote,
+//! for the gate, under the same rule.
 
 use bma_types::Code;
 use bma_types::contain::{Alone, contained};
@@ -36,6 +37,41 @@ struct Step<'a> {
 
 /// The parts are this body's own, and the chunk is only read.
 impl Alone for Step<'_> {}
+
+/// A whole body and its decoder.
+struct Whole<'a> {
+    decoder: Decoder,
+    body: &'a [u8],
+    max: usize,
+}
+
+/// The decoder is this body's own, and the body is only read.
+impl Alone for Whole<'_> {}
+
+/// `body` decoded with `decoder`, for a reader of it: at most `max` bytes, counted as they come
+/// out, so a small body that decodes to a large one costs no more than `max`. Nothing is scrubbed.
+///
+/// # Errors
+///
+/// [`Code::HostResponseTooLarge`] past `max`, [`Code::HostUnreachable`] for an encoding that is
+/// broken or cut short, or that ends before the body does.
+pub fn decode_whole(decoder: Decoder, body: &[u8], max: usize) -> Result<Vec<u8>, Code> {
+    let whole = Whole { decoder, body, max };
+    contained(whole, |mut whole| {
+        let mut out = Vec::new();
+        let mut take = |bytes: &[u8]| {
+            if bytes.len() > whole.max - out.len() {
+                return Err(Code::HostResponseTooLarge);
+            }
+            out.extend_from_slice(bytes);
+            Ok(())
+        };
+        whole.decoder.push(whole.body, &mut take)?;
+        whole.decoder.finish(&mut take)?;
+        Ok(out)
+    })
+    .map_err(|_| Code::HostUnreachable)?
+}
 
 impl Pipe {
     /// A pipe that decodes with `decoder`, refuses past `max` decoded bytes, and scrubs with

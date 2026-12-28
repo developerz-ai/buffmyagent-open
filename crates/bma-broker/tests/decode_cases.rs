@@ -1,6 +1,6 @@
 //! Content decoding before redaction: every encoding is scrubbed after decoding, a bomb is
 //! stopped by the cap or the ratio before it is held in memory, and an empty encoded body (a
-//! `HEAD`, a 204) reads as empty.
+//! `HEAD`, a 204) reads as empty. A body decoded whole, for a reader, has the cap alone.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -9,7 +9,7 @@ mod support;
 use std::io::Write;
 use std::sync::Arc;
 
-use bma_broker::{Decoder, LimitsInput, Scope};
+use bma_broker::{Decoder, LimitsInput, Scope, decode_whole};
 use bma_types::Code;
 use http::Method;
 use support::{binding, broker, call, reply, single};
@@ -175,4 +175,28 @@ async fn a_large_window_brotli_stream_is_refused() {
         read("br", encoded, Method::GET, LimitsInput::default()).await,
         Err(Code::HostUnreachable)
     );
+}
+
+#[test]
+fn a_body_decoded_whole_stops_at_its_cap() {
+    // Zeros, then noise: a stream cut short at its end has all the zeros in it.
+    let mut text = vec![0u8; 8 * 1024 * 1024];
+    text.extend((0..64 * 1024u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
+    let whole = |encoding, body: &[u8], max| {
+        decode_whole(Decoder::for_encoding(Some(encoding)).unwrap(), body, max)
+    };
+    for (encoding, body) in [("gzip", gzip(&text, 9)), ("br", brotli(&text))] {
+        assert!(body.len() * 100 < text.len(), "{encoding}: over the ratio");
+        assert!(whole(encoding, &body, text.len()).unwrap() == text);
+        let over = whole(encoding, &body, text.len() - 1);
+        assert_eq!(over, Err(Code::HostResponseTooLarge), "{encoding}");
+        // The cap comes before the missing end: the rest is never decoded.
+        let cut = &body[..body.len() - 1];
+        let over = whole(encoding, cut, 1024 * 1024);
+        assert_eq!(over, Err(Code::HostResponseTooLarge), "{encoding}");
+        let ends_early = whole(encoding, cut, text.len());
+        assert_eq!(ends_early, Err(Code::HostUnreachable), "{encoding}");
+        let goes_on = whole(encoding, &[&body[..], b" "].concat(), text.len());
+        assert_eq!(goes_on, Err(Code::HostUnreachable), "{encoding}");
+    }
 }

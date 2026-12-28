@@ -4,11 +4,15 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
+use std::io::Write;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bma_approval::matcher::{Match, McpMatch};
 use bma_approval::{GateRule, GateSet, Level, Tier};
 use bma_vault::Injection;
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde_json::{Value, json};
 
 /// One row of the table.
@@ -63,6 +67,14 @@ fn merge(target: &mut Value, patch: &Value) {
     }
 }
 
+/// `body` as a client compresses it: by the same code on both sides, so both gates get the same
+/// bytes.
+fn gzip(body: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(body).unwrap();
+    encoder.finish().unwrap()
+}
+
 impl Case {
     /// What the row says.
     pub fn name(&self) -> &str {
@@ -102,8 +114,12 @@ impl Case {
     pub fn edit(&self, request: &mut Value) {
         merge(request, &self.row["patch"]);
         if let Some(body) = self.row.get("body") {
-            let sent = URL_SAFE_NO_PAD.encode(body.to_string());
-            request["request"]["body_b64"] = Value::from(sent);
+            let sent = match self.row["encoded"].as_str() {
+                None => body.to_string().into_bytes(),
+                Some("gzip") => gzip(body.to_string().as_bytes()),
+                Some(other) => panic!("no encoder for {other}"),
+            };
+            request["request"]["body_b64"] = Value::from(URL_SAFE_NO_PAD.encode(sent));
         }
     }
 

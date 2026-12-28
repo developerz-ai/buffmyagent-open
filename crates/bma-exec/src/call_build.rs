@@ -13,6 +13,7 @@ use bma_types::Code;
 use bytes::Bytes;
 use http::Method;
 
+use crate::body_encoding::BodyEncoding;
 use crate::message::{ExecRequest, HttpRequest, Kind};
 use crate::{form, secret_use, wire};
 
@@ -90,6 +91,12 @@ impl Draft {
         names.sort_unstable();
         names.dedup();
         names
+    }
+
+    /// How the headers about to be sent say the body is written, for the gate.
+    #[must_use]
+    pub fn body_encoding(&self, reserved: &[String]) -> BodyEncoding {
+        BodyEncoding::of(&self.headers, reserved)
     }
 
     fn check_body(&self, limits: &Limits) -> Result<(), Refusal> {
