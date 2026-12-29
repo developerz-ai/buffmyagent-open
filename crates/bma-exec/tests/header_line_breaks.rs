@@ -116,7 +116,7 @@ async fn an_http_call_with_a_line_break_in_a_header_is_refused_before_any_dial()
             .control("x-test", &http("x-test", "plain", secret))
             .await;
         for value in LINE_BREAKS {
-            for name in ["x-test", "content-type", "user-agent", "proxy-foo"] {
+            for name in ["x-test", "content-type", "user-agent"] {
                 let what = format!("{name} {value:?}, secret {secret}");
                 let request = http(name, value, secret);
                 world.refused(&what, Code::HostUrlInvalid, &request).await;
@@ -125,13 +125,16 @@ async fn an_http_call_with_a_line_break_in_a_header_is_refused_before_any_dial()
     }
 }
 
-/// A caller never sets `authorization`: it is left out before the request is hashed.
+/// A caller never sets `authorization` or a `proxy-*` header: it is left out before the request is
+/// hashed.
 #[tokio::test]
-async fn the_callers_own_authorization_is_left_out_whatever_it_holds() {
+async fn a_header_no_caller_sets_is_left_out_whatever_it_holds() {
     let world = http_world().await;
     for value in LINE_BREAKS.into_iter().chain(["plain"]) {
-        let request = http("authorization", value, false);
-        world.left_out("authorization", value, &request).await;
+        for name in ["authorization", "proxy-foo"] {
+            let request = http(name, value, false);
+            world.left_out(name, value, &request).await;
+        }
     }
 }
 

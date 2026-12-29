@@ -234,6 +234,15 @@ impl<'f> InjectPlan<'f> {
         self.writes.iter().any(|(position, _)| position.in_body())
     }
 
+    /// Whether `test` holds for a value the plan writes into a JSON body: it is given the names on
+    /// the way to the value, and the value itself.
+    pub fn any_json(&self, test: impl Fn(&[String], &[u8]) -> bool) -> bool {
+        self.writes.iter().any(|(position, value)| match position {
+            Position::Json(pointer) => test(&json_splice::names_of(pointer), value),
+            _ => false,
+        })
+    }
+
     /// The headers the plan writes, lowercase (SigV4's included): the caller's copies are
     /// dropped by the header rules.
     #[must_use]

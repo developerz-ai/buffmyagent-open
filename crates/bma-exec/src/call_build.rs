@@ -15,7 +15,7 @@ use http::Method;
 
 use crate::body_encoding::BodyEncoding;
 use crate::message::{ExecRequest, HttpRequest, Kind};
-use crate::{form, secret_use, wire};
+use crate::{form, mcp_body, secret_use, wire};
 
 /// The caller's request, read and admitted by the connection's scope and limits, before any
 /// secret is read.
@@ -139,6 +139,22 @@ pub fn admitted(
     Ok(binding)
 }
 
+/// Refuses a sealed rule that writes which tool a call runs, or makes a tool call of a body that
+/// was none: the gate reads the caller's body, so it would judge another call than the one sent.
+/// Judged by where the rule writes, so the body with the sealed value in it is not read, and the
+/// answer is the same whether the caller guessed the value or not.
+fn same_tool(plan: &InjectPlan<'_>, draft: &Draft) -> Result<(), Refusal> {
+    // The caller's own body cannot be read: a gate that asks for the tool refuses it.
+    let Ok(asked) = mcp_body::tool_if_any(draft.method.as_str(), &draft.body) else {
+        return Ok(());
+    };
+    if plan.any_json(|path, value| mcp_body::decides_the_tool(path, value, asked.is_some())) {
+        return Err(Refusal::from(Code::SecretFormatUnsupported)
+            .with_cause("a sealed rule may not write which tool a call runs"));
+    }
+    Ok(())
+}
+
 /// Steps 5 and 6, for a call at `now` (Unix seconds): the sealed binding admits the URL before
 /// anything is built with the secret; a sealed form's placeholders are judged and filled, and
 /// the scope, the binding and the cap judge the filled request; its rules are tried on it, so a
@@ -180,6 +196,9 @@ pub fn assemble(
                 &draft.body,
                 UNIX_EPOCH + Duration::from_secs(now),
             )?;
+            if plan.writes_body() {
+                same_tool(&plan, &draft)?;
+            }
             (draft, filled)
         }
     };

@@ -8,17 +8,17 @@
 //! | one encoding the broker decodes in answers (`bma_broker::Decoder`), in any letter case, with spaces around it | as it is, for the many servers that never look at the header, and decoded |
 //! | another encoding, a list of them, the header twice | not at all |
 //! | a `charset` in the `content-type` under which the bytes of ASCII are not always ASCII | not at all |
-//! | a transfer encoding, under the name the header rules let through | not at all |
 //! | any of the three written by the secret: its value is not known here | not at all |
 //! | any `content-encoding` of an `mcp_http` call | as it is: the header is not sent, so a compressed body is no message to the server either, and is refused whatever the rules are (`body_json`) |
 //!
-//! `_` in a name counts as `-`, as CGI, WSGI and PHP servers take it. Not at all means refused
+//! A name counts in every spelling a server takes for it (`bma_types::name_as_read`). A caller's
+//! `transfer-encoding` is never sent (`bma_broker::filter_request`). Not at all means refused
 //! (`body_encoding`), and only by a gate that asks which tool a call runs: nothing else needs the
 //! body read. The same goes for a body that is not what its header says, that goes on after its
 //! encoding ends, or that decodes to more than [`MAX_BODY`] (`body_size`).
 
 use bma_broker::{Decoder, Refusal, decode_whole};
-use bma_types::Code;
+use bma_types::{Code, name_as_read};
 
 use crate::mcp_body::{MAX_BODY, refused};
 
@@ -92,22 +92,19 @@ impl BodyEncoding {
     /// The encoding `headers` name, the caller's, beside those the secret writes (`reserved`).
     #[must_use]
     pub fn of(headers: &[(String, String)], reserved: &[String]) -> Self {
-        let plain = |name: &str| name.to_ascii_lowercase().replace('_', "-");
         // A sealed item cannot be made to write a `transfer-encoding`, or a name with `_`
         // (`InjectRule::check`, `Injection::validate`). Held here all the same.
         if reserved
             .iter()
-            .any(|name| READ_BY.contains(&plain(name).as_str()))
+            .any(|name| READ_BY.contains(&name_as_read(name).as_str()))
         {
             return Self::Unread;
         }
         let mut coding = None;
         for (name, value) in headers {
-            match plain(name).as_str() {
+            match name_as_read(name).as_str() {
                 "content-encoding" if coding.is_none() => coding = Some(value),
                 "content-encoding" => return Self::Unread,
-                // Under its own name the header rules drop it.
-                "transfer-encoding" if name.contains('_') => return Self::Unread,
                 "content-type" if !keeps_ascii(value) => return Self::Unread,
                 _ => {}
             }
@@ -240,14 +237,13 @@ mod tests {
 
     #[test]
     fn what_servers_read_in_two_ways_is_not_read() {
-        let unread: [Headers<'_>; 12] = [
+        let unread: [Headers<'_>; 11] = [
             &[GZIP, GZIP],
             &[("content-encoding", "identity"), ("content_encoding", "")],
             &[("content-encoding", "gzip, gzip")],
             &[("content-encoding", "gzip,")],
             &[("content-encoding", "\u{a0}gzip")],
             &[("content-encoding", "zstd")],
-            &[("transfer_encoding", "chunked")],
             &[("content-type", "application/json; charset=utf-7")],
             &[("content-type", "application/json; Charset = 'IBM037'")],
             &[("content-type", "a/b; charset=utf-8; charset=utf-7")],
@@ -257,6 +253,9 @@ mod tests {
         for headers in unread {
             assert_eq!(of(headers, &[]), BodyEncoding::Unread, "{headers:?}");
         }
+        // Never sent, so it says nothing about the body that is.
+        let dropped = [("transfer_encoding", "chunked")];
+        assert_eq!(of(&dropped, &[]), BodyEncoding::Plain);
         // What the secret writes in the caller's place is not known here.
         assert_eq!(of(&[GZIP], &["content-encoding"]), BodyEncoding::Unread);
     }

@@ -50,6 +50,14 @@ pub fn zeros_then_noise(zeros: usize) -> Vec<u8> {
     text
 }
 
+/// `text`, under 64 KiB, in Brotli that holds it uncompressed (RFC 7932, section 9.2), as an
+/// encoder writes what it cannot make smaller.
+pub fn stored_brotli(text: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(text.len() - 1).unwrap();
+    let head = (1 << 23 | length << 7 | 0x0b).to_le_bytes();
+    [&head[..3], text, b"\x03"].concat()
+}
+
 /// `text`, under 256 bytes, as one zstd frame that holds it uncompressed.
 pub fn zstd_frame(text: &[u8]) -> Vec<u8> {
     let size = u8::try_from(text.len()).unwrap();

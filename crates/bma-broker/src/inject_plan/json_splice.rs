@@ -92,7 +92,7 @@ pub(crate) fn string(text: &str, out: &mut Vec<u8>) -> Result<(), Code> {
     serde_json::to_writer(out, text).map_err(|_| Code::BrokerRequestInvalid)
 }
 
-fn names_of(pointer: &str) -> Vec<String> {
+pub(crate) fn names_of(pointer: &str) -> Vec<String> {
     let names = pointer.split('/').skip(1);
     names
         .map(|name| name.replace("~1", "/").replace("~0", "~"))

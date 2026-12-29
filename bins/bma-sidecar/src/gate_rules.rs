@@ -25,8 +25,8 @@ use bma_vault::managed::SignedGates;
 
 /// The rule that stands in for a sealed class no built-in rule has: every call needs a proof.
 pub const UNKNOWN_CLASS: &str = "sealed.unknown-class";
-/// The request headers servers take the method from instead of the request line. The gate is
-/// handed header names in lower case with `_` read as `-` ([`crate::gate::facts_of`]).
+/// The request headers servers take the method from instead of the request line, in every
+/// spelling that reads the same (`bma_types::name_as_read`).
 pub const METHOD_OVERRIDE_HEADERS: [&str; 3] = [
     "x-http-method-override",
     "x-http-method",

@@ -1,7 +1,7 @@
 //! Header rules. A caller's request headers pass a deny list before injection; an upstream's
 //! response headers pass an allow list, then the redactor.
 
-use bma_types::Code;
+use bma_types::{Code, name_as_read};
 use http::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::error::Refusal;
@@ -28,9 +28,11 @@ const DENIED: &[&str] = &[
     "accept-encoding",
 ];
 
-/// True for a request header a caller never sets: the deny list, or `x-forwarded-*`.
+/// True for a request header a caller never sets, in any spelling a server takes for it: the
+/// deny list, or `x-forwarded-*`.
 pub(crate) fn is_denied(name: &str) -> bool {
-    DENIED.contains(&name) || name.starts_with("x-forwarded-")
+    let read = name_as_read(name);
+    DENIED.contains(&read.as_str()) || read.starts_with("x-forwarded-")
 }
 
 /// Response headers that may reach the caller. The body is decoded and may be redacted, so its
@@ -51,24 +53,29 @@ const ALLOWED_PREFIXES: &[&str] = &["x-ratelimit-", "ratelimit-"];
 
 /// The caller's headers, checked. A name that is not a header name, a value with a control
 /// byte, or a name given twice refuses the call with [`Code::HostUrlInvalid`] (and
-/// `meta.header`). A denied name, `x-forwarded-*`, or a header the injection writes (`reserved`) is dropped
-/// with a warning.
+/// `meta.header`). A denied name, `x-forwarded-*`, `proxy-*`, or a header the injection writes
+/// (`reserved`) is dropped with a warning. Two names are one when a server may read them as one
+/// ([`name_as_read`]).
 pub fn filter_request(
     caller: &[(String, String)],
     reserved: &[&str],
 ) -> Result<(HeaderMap, Vec<Warning>), Refusal> {
     let mut kept = HeaderMap::new();
-    let mut seen: Vec<HeaderName> = Vec::new();
+    let reserved: Vec<String> = reserved.iter().map(|name| name_as_read(name)).collect();
+    let mut seen: Vec<String> = Vec::new();
     let mut warnings = Vec::new();
     for (name, value) in caller {
         let name = HeaderName::from_bytes(name.to_ascii_lowercase().as_bytes())
             .map_err(|_| Refusal::from(Code::HostUrlInvalid))?;
-        if seen.contains(&name) {
-            return Err(Refusal::from(Code::HostUrlInvalid).with_meta("header", name.as_str()));
-        }
-        seen.push(name.clone());
         let lower = name.as_str();
-        if is_denied(lower) || reserved.contains(&lower) {
+        let read = name_as_read(lower);
+        if seen.contains(&read) {
+            return Err(Refusal::from(Code::HostUrlInvalid).with_meta("header", lower));
+        }
+        // No `proxy-*` header is in the hash an approval covers (`bma_canon::is_excluded_header`).
+        let ours = is_denied(lower) || read.starts_with("proxy-") || reserved.contains(&read);
+        seen.push(read);
+        if ours {
             warnings.push(Warning::HeaderDropped {
                 header: lower.to_owned(),
             });

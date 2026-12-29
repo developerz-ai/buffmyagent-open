@@ -7,9 +7,9 @@
 //! | kind | the connection's kind: `http`, `sql`, `mcp` (`mcp_http`) |
 //! | effect | the method (a `GET`, `HEAD` or `OPTIONS` about to send a body is a write), the SQL class; every `mcp` call writes; an `s3_presign` link is the call it allows, an overwrite a delete |
 //! | method, host, path | the canonical request (also the transport of `mcp`) |
-//! | header names | the caller's and those the secret will write, lower case, with `_` read as `-`: CGI, WSGI and PHP servers take `x_http_method_override` for `x-http-method-override` |
+//! | header names | the caller's and those the secret will write, lower case. A rule compares names as the loosest server reads them (`bma_types::name_as_read`): CGI, WSGI and PHP servers take `x_http_method_override` for `x-http-method-override` |
 //! | SQL class | the executor's own classifier |
-//! | MCP tool | [`facts_of`]: `params.name` of a `tools/call` body about to be sent, for any kind (a stdio server's line too: its canonical method is `MCP`); else none. A body that cannot be read exactly is refused for `mcp`, and for any other kind when it may be a tool call ([`crate::mcp_body`]); a rule on kind `mcp` also matches such a call relayed as `http`. For a gate with a rule on a tool, a body its headers say is encoded is read decoded too ([`crate::body_encoding`]) |
+//! | MCP tool | [`facts_of`]: `params.name` of a `tools/call` body about to be sent, for any kind (a stdio server's line too: its canonical method is `MCP`); else none. A body that cannot be read exactly is refused for `mcp`, and for any other kind when it may be a tool call and a rule asks for the tool ([`crate::mcp_body`]); a rule on kind `mcp` also matches such a call relayed as `http`. For a gate with a rule on a tool, a body its headers say is encoded is read decoded too ([`crate::body_encoding`]) |
 //! | sealed tags | the sealed item |
 //! | token kind, project, agent, taint | relayed in `ExecRequest`: may only add a match |
 //!
@@ -89,13 +89,13 @@ pub const fn token_kind(kind: TokenKind) -> &'static str {
 /// What a rule may read about the call in `input`, at `now`, the MCP tool included.
 ///
 /// `gate` holds the rules they are for: only one with a rule on a tool ([`Gate::reads_tools`])
-/// has an encoded body decoded and read.
+/// has an encoded body decoded and read, and refuses a body for what it may be.
 ///
 /// # Errors
 ///
-/// `X_BROKER_REQUEST_INVALID` for a body that cannot be read exactly, of an `mcp_http` call or
-/// one that may be a tool call ([`crate::mcp_body`]), and for an encoding that cannot
-/// ([`crate::body_encoding`]): a call is never run with an unknown tool.
+/// `X_BROKER_REQUEST_INVALID` for a body that cannot be read exactly, of an `mcp_http` call or,
+/// under a rule on a tool, one that may be a tool call ([`crate::mcp_body`]), and for an encoding
+/// that cannot ([`crate::body_encoding`]): such a rule never misses a call unseen.
 pub fn facts_of(input: &GateInput<'_>, gate: &Gate, now: u64) -> Result<Facts, Refusal> {
     // The tool is read from the bytes about to be sent, whatever kind was relayed: a call relayed
     // as `http` with a `tools/call` body is gated on its tool too.
@@ -106,13 +106,16 @@ pub fn facts_of(input: &GateInput<'_>, gate: &Gate, now: u64) -> Result<Facts, R
         method => method,
     };
     let body = input.body.unwrap_or_default();
+    let asks = gate.reads_tools();
     let read = |body: &[u8]| match input.request.connection.kind {
         Kind::McpHttp => mcp_body::tool(method, body),
-        _ => mcp_body::tool_if_any(method, body),
+        _ if asks => mcp_body::tool_if_any(method, body),
+        // No rule asks which tool it is, so a body that does not say changes nothing.
+        _ => Ok(mcp_body::tool(method, body).unwrap_or_default()),
     };
     let mut tool = read(body)?;
     if mcp_body::holds_a_message(method, body)
-        && gate.reads_tools()
+        && asks
         && let Some(decoded) = input.encoding.decode(body)?
     {
         tool = one_of(tool, read(&decoded)?)?;
@@ -148,11 +151,7 @@ pub fn facts_with(input: &GateInput<'_>, mcp_tool: Option<String>, now: u64) -> 
                 .unwrap_or_default()
                 .to_ascii_lowercase(),
             path: path.split(['?', '#']).next().unwrap_or("/").to_owned(),
-            header_names: input
-                .header_names
-                .iter()
-                .map(|name| name.replace('_', "-"))
-                .collect(),
+            header_names: input.header_names.to_vec(),
         }
     });
     let sql = (kind == "sql").then(|| SqlFacts {
