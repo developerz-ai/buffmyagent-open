@@ -115,6 +115,23 @@ fn a_rule_on_a_tool_reads_an_encoded_call() {
     }
 }
 
+/// An `mcp_http` call is sent without a `content-encoding`, so no server decodes its body: a
+/// compressed one is no message there, whatever the rules are.
+#[test]
+fn a_compressed_message_on_mcp_http_is_refused_whatever_the_rules() {
+    for coding in CODINGS {
+        for tool in ["delete_repo", "list_repos"] {
+            let body = encoded(coding, tool_call(tool).as_bytes());
+            for headers in [&[][..], &[("content-encoding", coding)]] {
+                for gate in [tool_rule(), no_tool_rule()] {
+                    let read = judge(&gate, ("mcp_http", "POST"), headers, &body);
+                    assert_eq!(read, refused("body_json"), "{coding} {tool}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_rule_on_the_kind_mcp_reads_it_too() {
     let mcp = || Some(vec!["mcp".to_owned()]);
