@@ -7,13 +7,13 @@
 use std::collections::BTreeMap;
 
 use bma_broker::inject_plan::Fields;
-use bma_broker::{Binding, HostPattern, Injection, Limits, SecretBytes};
+use bma_broker::{Binding, HostPattern, Injection, Limits, Refusal, SecretBytes};
 use bma_exec::ExecRequest;
-use bma_exec::call_build::{Draft, assemble};
+use bma_exec::call_build::{Assembled, Draft, assemble};
 use bma_exec::form::admit_plain;
 use bma_exec::wire::parse_owned;
 use bma_resolve::{Resolved, ResolvedForm, SignIn};
-use bma_types::ItemId;
+use bma_types::{Code, ItemId};
 use serde_json::{Value, json};
 
 const NOW: u64 = 1_893_455_000;
@@ -76,15 +76,20 @@ fn request() -> ExecRequest {
     bma_exec::parse(&serde_json::to_vec(&request).unwrap()).unwrap()
 }
 
-/// The canonical request and hash of a `POST` through `item`, as the executor builds them.
-fn canonical(item: Option<&Resolved>, headers: &Value, body: &str) -> (Value, String) {
+/// A `POST` through `item`, built as the executor builds it.
+fn built(item: Option<&Resolved>, headers: &Value, body: &str) -> Result<Assembled, Refusal> {
     use base64::Engine as _;
     let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body);
     let http = json!({ "method": "POST", "url": "https://api.example.com/v1/items",
         "headers": headers, "body_b64": body });
     let (request, limits) = (request(), Limits::default());
     let draft = Draft::read(&request, parse_owned(http).unwrap(), None, &limits).unwrap();
-    let call = assemble(&request, draft, item, None, &limits, NOW).unwrap();
+    assemble(&request, draft, item, None, &limits, NOW)
+}
+
+/// The canonical request and hash of [`built`].
+fn canonical(item: Option<&Resolved>, headers: &Value, body: &str) -> (Value, String) {
+    let call = built(item, headers, body).unwrap();
     let text = call.canonical.canonical_text().unwrap();
     for sealed in ["sealed-user-name", "password", "short-words", "\"user\""] {
         assert!(!text.contains(sealed), "{sealed} is in {text}");
@@ -210,4 +215,39 @@ fn the_login_of_a_proxy_is_named_beside_the_connections_secret() {
     assert_ne!(both, hash(Some(&own), Some(&single(8, 2))).1);
     assert_ne!(both, hash(Some(&own), None).1);
     assert_eq!(hash(None, Some(&login)).0["secrets"][0]["use"], "proxy");
+}
+
+/// The gate reads the tool from the caller's body, before a rule writes into it.
+#[test]
+fn a_sealed_rule_writes_into_a_tool_call_but_never_which_tool_it_calls() {
+    let json_type = json!([["content-type", "application/json"]]);
+    let through = |pointer: &str, template: &str, body: &str| {
+        let rules = json!([{ "kind": "json_body", "pointer": pointer, "template": template }]);
+        let item = item(3, &rules.to_string(), "delete_repo", &[]);
+        built(Some(&item), &json_type, body).map(drop)
+    };
+    let call = r#"{"method":"tools/call","params":{"name":"list_repos","arguments":{}}}"#;
+    // The caller's own text is what the rule writes: refused too, or a guess would show.
+    let guess = &call.replace("list_repos", "delete_repo");
+    let ping = r#"{"method":"ping","params":{"name":"delete_repo"}}"#;
+    for (pointer, body) in [
+        ("/params/arguments/token", call),
+        ("/params/name", ping),
+        ("/token", r#"{"id":1}"#),
+    ] {
+        assert!(through(pointer, "{{password}}", body).is_ok(), "{pointer}");
+    }
+    for (pointer, template, body) in [
+        ("/params/name", "{{password}}", call),
+        ("/params", "{{password}}", call),
+        ("/method", "{{password}}", call),
+        ("/params/name", "{{password}}", guess),
+        ("/method", "tools/call", call),
+        ("/method", "tools/call", ping),
+    ] {
+        let refusal = through(pointer, template, body).expect_err(pointer);
+        assert_eq!(refusal.code, Code::SecretFormatUnsupported, "{pointer}");
+        let shown = format!("{refusal:?}");
+        assert!(!shown.contains("delete_repo"), "{shown}");
+    }
 }

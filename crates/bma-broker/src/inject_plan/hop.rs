@@ -27,9 +27,9 @@ pub(crate) struct PlannedHop {
 }
 
 impl InjectPlan<'_> {
-    /// Writes the plan into the caller's request to `url` as the first hop will, and drops the
-    /// result: a request the rules cannot be written into (a body that is not JSON, a path too
-    /// short) is refused before its approval is spent.
+    /// Writes the plan into the caller's request to `url` as the first hop will: a request the
+    /// rules cannot be written into (a body that is not JSON, a path too short) is refused before
+    /// its approval is spent. Returns the body as it will be sent, sealed values in it.
     ///
     /// # Errors
     ///
@@ -41,9 +41,10 @@ impl InjectPlan<'_> {
         headers: &[(String, String)],
         body: &Bytes,
         time: SystemTime,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Bytes, Refusal> {
         let (headers, _) = filter_request(headers, &self.reserved_headers())?;
-        self.hop(method, url, &headers, body, time).map(drop)
+        let hop = self.hop(method, url, &headers, body, time)?;
+        Ok(hop.body)
     }
 
     /// Writes the plan into one hop to `url`, which the binding has admitted: `headers` are the

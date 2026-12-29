@@ -132,6 +132,68 @@ async fn the_callers_credentials_and_routing_headers_never_reach_the_wire() {
     }));
 }
 
+/// CGI, WSGI and PHP servers take `x_forwarded_for` for `x-forwarded-for`.
+#[tokio::test]
+async fn a_header_no_caller_sets_is_dropped_in_every_spelling_a_server_takes_for_it() {
+    let ok: support::Handler = Arc::new(|_| reply(200, &[], b""));
+    let key = Injection::Header {
+        name: "x-api-key".into(),
+        prefix: String::new(),
+    };
+    let theirs = [
+        "x_forwarded_for",
+        "X.Forwarded-Host",
+        "proxy_authorization",
+        "Proxy-Session",
+        "transfer_encoding",
+        "Content_Length",
+        "x_api_key",
+    ];
+    let (fetched, server) = run_with(
+        ok,
+        key,
+        SECRET.as_bytes(),
+        "https://api.example.com/",
+        |request| {
+            let named = theirs.iter().chain(&["x_trace_id"]);
+            request.headers = named.map(|n| ((*n).to_owned(), "1".to_owned())).collect();
+        },
+    )
+    .await;
+    let seen = &server.requests()[0];
+    assert_eq!(seen.header("x-api-key"), Some(SECRET));
+    assert_eq!(seen.header("x_trace_id"), Some("1"));
+    for name in theirs {
+        assert_eq!(seen.header(&name.to_ascii_lowercase()), None, "{name}");
+    }
+    let dropped = theirs.map(|name| Warning::HeaderDropped {
+        header: name.to_ascii_lowercase(),
+    });
+    assert_eq!(fetched.unwrap().warnings, dropped);
+}
+
+#[tokio::test]
+async fn two_spellings_of_one_header_are_refused_as_a_repeated_one() {
+    let ok: support::Handler = Arc::new(|_| reply(200, &[], b""));
+    let (fetched, server) = run_with(
+        ok,
+        Injection::Bearer,
+        SECRET.as_bytes(),
+        "https://api.example.com/",
+        |request| {
+            request.headers = vec![
+                ("x-tenant".into(), "a".into()),
+                ("x_tenant".into(), "b".into()),
+            ];
+        },
+    )
+    .await;
+    let refusal = fetched.err().unwrap();
+    assert_eq!(refusal.code, Code::HostUrlInvalid);
+    assert_eq!(refusal.meta, [("header", "x_tenant".to_owned())]);
+    assert_eq!(server.connections(), 0);
+}
+
 #[tokio::test]
 async fn a_repeated_header_is_refused_and_names_the_header() {
     let ok: support::Handler = Arc::new(|_| reply(200, &[], b""));

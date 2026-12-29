@@ -115,6 +115,24 @@ fn a_rule_on_a_tool_reads_an_encoded_call() {
     }
 }
 
+/// Which tool it is matters to a rule on one. Without such a rule a document that shows a tool call
+/// is an upload like any other, except on an MCP connection.
+#[test]
+fn a_body_that_only_may_be_a_tool_call_is_refused_where_a_rule_asks_for_the_tool() {
+    for body in [
+        "# Server\n\nSend {\"method\": \"tools/call\"} to it.",
+        "// client.ts\nsend({ method: 'tools/call' });",
+        "{\"error\":\"Unknown method 'tools/call'\",\"took\":NaN}",
+        "[{\"method\":\"tools/call\"}]",
+    ] {
+        let body = body.as_bytes();
+        assert!(post(&tool_rule(), &[], body).is_err());
+        assert_eq!(post(&no_tool_rule(), &[], body), Ok(false));
+        let mcp = judge(&no_tool_rule(), ("mcp_http", "POST"), &[], body);
+        assert!(mcp.is_err());
+    }
+}
+
 /// An `mcp_http` call is sent without a `content-encoding`, so no server decodes its body: a
 /// compressed one is no message there, whatever the rules are.
 #[test]

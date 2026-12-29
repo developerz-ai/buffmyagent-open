@@ -186,8 +186,9 @@ mod form_plain_swap {
             .upstream("api.example.com", BOUND_IP, |_| reply(200, &[], b"ok"))
             .await;
         let at = address(1, 7, 1);
-        // No rule reads `tenant`: the agent's own `{{tenant}}` puts it in a `proxy-` header, which
-        // is sent and which the header digest leaves out.
+        // No rule reads `tenant`: the agent's own `{{tenant}}` puts it in a `proxy-` header, which the
+        // header digest leaves out. The request names the value all the same, and the header is not
+        // sent: nothing arrives that no hash covers.
         let plain = tenant_form(&two, KEY_RULES, &approver);
         let sealed = seal_active(&two, &two.a, at, &plain).await;
         let call = |n: u64, tenant: &str| {
@@ -205,7 +206,7 @@ mod form_plain_swap {
         approved["approval"] = approval(&approved);
         let result = two.a.exec(&approved).await;
         assert_eq!(result["status"], "ok", "{result}");
-        assert_eq!(api.requests()[0].header("proxy-tenant"), Some("tenant-a"));
+        assert_eq!(api.requests()[0].header("proxy-tenant"), None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

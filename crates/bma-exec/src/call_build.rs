@@ -15,7 +15,7 @@ use http::Method;
 
 use crate::body_encoding::BodyEncoding;
 use crate::message::{ExecRequest, HttpRequest, Kind};
-use crate::{form, secret_use, wire};
+use crate::{form, mcp_body, secret_use, wire};
 
 /// The caller's request, read and admitted by the connection's scope and limits, before any
 /// secret is read.
@@ -139,6 +139,26 @@ pub fn admitted(
     Ok(binding)
 }
 
+/// Refuses a sealed rule that writes which tool a call runs, or makes a tool call of a body that
+/// was none: the gate reads the caller's body, so it would judge another call than the one sent.
+/// Refused also when the rule writes what the caller wrote already, or the answer would tell a
+/// guess at the sealed value from a hit.
+fn same_tool(plan: &InjectPlan<'_>, draft: &Draft, written: &[u8]) -> Result<(), Refusal> {
+    let read = |body| mcp_body::tool_if_any(draft.method.as_str(), body);
+    let writes_tool = || {
+        ["/method", "/params/name"]
+            .iter()
+            .any(|at| plan.writes_json(at))
+    };
+    match (read(&draft.body), read(written)) {
+        // The caller's own body cannot be read: a gate that asks for the tool refuses it.
+        (Err(_), _) | (Ok(None), Ok(None)) => Ok(()),
+        (Ok(asked), Ok(sent)) if asked == sent && !writes_tool() => Ok(()),
+        _ => Err(Refusal::from(Code::SecretFormatUnsupported)
+            .with_cause("a sealed rule may not write which tool a call runs")),
+    }
+}
+
 /// Steps 5 and 6, for a call at `now` (Unix seconds): the sealed binding admits the URL before
 /// anything is built with the secret; a sealed form's placeholders are judged and filled, and
 /// the scope, the binding and the cap judge the filled request; its rules are tried on it, so a
@@ -173,13 +193,16 @@ pub fn assemble(
                 return Err(Refusal::from(Code::SecretFormatUnsupported)
                     .with_cause("an MCP connection takes no rule that writes into the body"));
             }
-            plan.rehearse(
+            let written = plan.rehearse(
                 &draft.method,
                 &draft.url,
                 &draft.headers,
                 &draft.body,
                 UNIX_EPOCH + Duration::from_secs(now),
             )?;
+            if plan.writes_body() {
+                same_tool(&plan, &draft, &written)?;
+            }
             (draft, filled)
         }
     };

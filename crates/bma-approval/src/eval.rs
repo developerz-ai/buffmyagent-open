@@ -1,5 +1,7 @@
 //! Evaluation of a [`Match`] against [`Facts`]: every key ANDed, array members ORed.
 
+use bma_types::name_as_read;
+
 use crate::facts::{Extracted, Facts};
 use crate::glob::{has_word, host_matches, normal_host, path_matches, spellings};
 use crate::matcher::{Match, TimeMatch, minutes};
@@ -95,9 +97,10 @@ fn http(rule: &Match, facts: &Facts) -> bool {
             })
         })
         && any(want.header_name_any.as_ref(), |name| {
+            let name = name_as_read(name);
             have.header_names
                 .iter()
-                .any(|have| have.eq_ignore_ascii_case(name))
+                .any(|have| name_as_read(have) == name)
         })
 }
 

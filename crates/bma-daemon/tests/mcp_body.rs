@@ -220,7 +220,7 @@ fn a_body_on_kind_http_that_may_be_a_tool_call_is_refused() {
     let (_world, gate) = gate();
     let one = r#"{"method":"tools/call","params":{"name":"delete_repo"}}"#;
     let wide = |order: fn(u16) -> [u8; 2]| one.encode_utf16().flat_map(order).collect::<Vec<u8>>();
-    let bodies: [(Vec<u8>, &str); 12] = [
+    let bodies: [(Vec<u8>, &str); 13] = [
         (format!("[{one}]").into(), "body_batch"),
         (
             format!(r#"[1, {{"method":"ping"}}, {one}]"#).into(),
@@ -237,6 +237,7 @@ fn a_body_on_kind_http_that_may_be_a_tool_call_is_refused() {
         ),
         (r#"{"method":"tools/call"}"#.into(), "body_tool"),
         (format!("{one} {{}}").into(), "body_json"),
+        (format!("{{}}\n[1,{one}]").into(), "body_json"),
         (format!("\u{feff}{one}").into(), "body_json"),
         (r#"{"method":"\u0074ools\u002Fcall",}"#.into(), "body_json"),
         (format!("[{one},]").into(), "body_batch"),
@@ -256,7 +257,7 @@ fn a_body_on_kind_http_that_may_be_a_tool_call_is_refused() {
 #[test]
 fn an_ordinary_body_on_kind_http_adds_nothing_and_is_not_refused() {
     let (_world, gate) = gate();
-    let bodies: [&[u8]; 12] = [
+    let bodies: [&[u8]; 19] = [
         b"not json",
         &[0xff, 0xfe],
         b"[]",
@@ -270,6 +271,13 @@ fn an_ordinary_body_on_kind_http_adds_nothing_and_is_not_refused() {
         br#""tools/call""#,
         br#"the method is "tools/call""#,
         br#"method=tools%2Fcall"#,
+        b"{\"index\":{}}\n{\"text\":\"Unknown method 'tools/call'\"}",
+        br#"{"method":"GET"} [{"text":"a \"tools/call\" message"}] 1"#,
+        b"Unknown method 'tools/call'",
+        b"--b\r\ncontent-disposition: form-data; name=\"f\"\r\n\r\n{\"method\":\"tools/call\"}\r\n--b--",
+        b"\xef\xbb\xbf{\"text\":\"a 'tools/call' message\"}",
+        b"Notes: a \"tools/call\" is a message.",
+        b"{'a':'tools and call'}",
     ];
     for body in bodies {
         let shown = String::from_utf8_lossy(body);

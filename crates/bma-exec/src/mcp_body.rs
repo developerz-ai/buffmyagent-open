@@ -4,18 +4,18 @@
 //! ([`crate::body_encoding`]). A gate rule on a tool must never be skipped
 //! because the body could not be read. For an `mcp_http` call ([`tool`]) a body that cannot be
 //! read exactly is refused before the gate. For any other kind ([`tool_if_any`]) it is refused
-//! when some server could take it for a tool call, and else adds no tool: an ordinary API's
-//! arrays, text and files go through.
+//! when some server could take it for a tool call and a rule asks for the tool, and else adds no
+//! tool: an ordinary API's arrays, text and files go through.
 //!
 //! | Body of a `POST` | Answer |
 //! |---|---|
 //! | none | no tool (nothing for the upstream to call) |
 //! | over [`MAX_BODY`] (the transfer cap, at least what the executor will send) | refused, cause `body_size` |
-//! | more than [`MAX_MEMBERS`] members in the message or in `params` | refused, cause `body_size` |
-//! | not UTF-8, not JSON | refused, cause `body_json` |
-//! | an array (a batch) | refused, cause `body_batch` |
+//! | more than [`MAX_MEMBERS`] members in the message, or in the `params` of a `tools/call` | refused, cause `body_size` |
+//! | not UTF-8, not JSON, an object and more after it | refused, cause `body_json` |
+//! | what starts with `[` (a batch) | refused, cause `body_batch` |
 //! | not an object | refused, cause `body_shape` |
-//! | a key twice in the message or in `params` | refused, cause `body_duplicate_key` |
+//! | a key twice in the message, or in the `params` of a `tools/call` | refused, cause `body_duplicate_key` |
 //! | `method`, `params` or `name` in other letter case, which some servers read as the key | refused, cause `body_key` |
 //! | `tools/call` without a string `params.name` | refused, cause `body_tool` |
 //! | `tools/call` | its `params.name` |
@@ -28,12 +28,13 @@ use bma_broker::Refusal;
 use bma_broker::json_walk::{self, Member};
 use bma_types::Code;
 use serde::de::IgnoredAny;
+use serde_json::Deserializer;
 
 /// The largest body read: the transfer cap (`bma_proto::size::TRANSFER_MAX_BYTES`, held equal by
 /// the daemon's tests), which bounds anything the executor can be sent.
 pub const MAX_BODY: usize = 40 * 1024 * 1024;
 
-/// The most members a message or its `params` may have. Each is kept, to refuse a key given
+/// The most members a message, or the `params` of a `tools/call`, may have. Each is kept, to refuse a key given
 /// twice, and a list of the shortest ones takes many times the memory of the body. A message has
 /// four, and what a tool is given is one member of `params`, whatever is in it.
 pub const MAX_MEMBERS: usize = 1024;
@@ -136,66 +137,128 @@ pub fn tool_if_any(method: &str, body: &[u8]) -> Result<Option<String>, Refusal>
     }
 }
 
-/// Whether a server could read a `tools/call` from `body`: a message, or one of a batch, with
-/// that `method` in any spelling of the key and also when the key is there twice. Of a text that
-/// starts as JSON and is not (a second value after the first, a byte-order mark, UTF-16, a
-/// trailing comma), whether that string is in it at all. It walks a body of any length and keeps
-/// no list of what is in it.
+/// Whether a server could read a `tools/call` from `body`: from JSON, or from a text that starts
+/// like it in UTF-8 or UTF-16 and holds that string anywhere. Readers of such a text differ in the
+/// comments, quotes and white space they take, so nothing more is read from it.
 fn may_call_a_tool(body: &[u8]) -> bool {
-    let calls = |message: &str| {
-        let mut called = false;
-        for member in json_walk::each_member(message)? {
-            let (key, value) = member?;
-            called |= is_key(&key, "method")
-                && serde_json::from_str::<String>(value).is_ok_and(|m| m == "tools/call");
-        }
-        Some(called)
-    };
-    if let Ok(whole) = std::str::from_utf8(body) {
-        if let Some(mut batch) = json_walk::elements(whole) {
-            return batch.any(|one| calls(one) == Some(true));
-        }
-        if let Some(called) = calls(whole) {
-            return called;
-        }
+    if let Some(called) = calls_as_json(body) {
+        return called;
     }
-    let text = |b: &u8| b.is_ascii() && *b != 0;
-    let shown: Vec<u8> = body.iter().copied().filter(text).collect();
-    let starts = shown.iter().find(|b| !b.is_ascii_whitespace());
-    let needle = b"\"tools/call\"";
-    matches!(starts, Some(b'{' | b'['))
-        && unescaped(&shown)
-            .windows(needle.len())
-            .any(|at| at == needle)
+    let utf16 = |order: fn([u8; 2]) -> u16| {
+        let units = body.as_chunks().0.iter().map(move |unit| order(*unit));
+        char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+    };
+    let utf8 = || {
+        body.utf8_chunks().flat_map(|chunk| {
+            let broken = (!chunk.invalid().is_empty()).then_some(char::REPLACEMENT_CHARACTER);
+            chunk.valid().chars().chain(broken)
+        })
+    };
+    // Some readers leave out what is no ASCII, others pass over control characters too.
+    let ascii = utf8().filter(|c| c.is_ascii() && *c != '\0');
+    (starts_as_json(ascii, |c| c.is_ascii_whitespace()) || starts_as_json(utf8(), is_blank))
+        && holds_a_call(utf8())
+        || [u16::from_le_bytes, u16::from_be_bytes]
+            .into_iter()
+            .any(|order| starts_as_json(utf16(order), is_blank) && holds_a_call(utf16(order)))
 }
 
-/// `text` with JSON's `\/` and `\uXXXX` of an ASCII character resolved. Every other escape stays
-/// as written, so a quote inside a string is not taken for its end.
-fn unescaped(text: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(text.len());
-    let mut rest = text;
-    while let [first, after @ ..] = rest {
-        let code = |hex: &[u8]| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok();
-        rest = match (first, after) {
-            (b'\\', [b'/', after @ ..]) => {
-                out.push(b'/');
-                after
+/// Whether JSON calls a tool: a message, or one of a batch, with that `method` in any spelling of
+/// the key and also when the key is there twice. Values one after another, as in a bulk upload,
+/// are each read. `None` for a text that is no JSON, or holds a key that is no string. It keeps no
+/// list of what is in the body.
+fn calls_as_json(body: &[u8]) -> Option<bool> {
+    let text = std::str::from_utf8(body).ok()?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut values = Deserializer::from_str(text).into_iter::<IgnoredAny>();
+    let mut start = 0;
+    while let Some(value) = values.next() {
+        // The first error ends it: the reader would go on, and count lines from the start for each.
+        value.ok()?;
+        let one = &text[start..values.byte_offset()];
+        start = values.byte_offset();
+        let batch = json_walk::elements(one).into_iter().flatten();
+        for message in batch.chain([one]) {
+            for member in json_walk::each_member(message).into_iter().flatten() {
+                let (key, value) = member?;
+                if is_key(&key, "method")
+                    && serde_json::from_str::<String>(value).is_ok_and(|m| m == "tools/call")
+                {
+                    return Some(true);
+                }
             }
-            (b'\\', [b'u', b'0', b'0', a, b, after @ ..])
-                if code(&[*a, *b]).is_some_and(|c| c.is_ascii_graphic() && c != b'"') =>
-            {
-                out.extend(code(&[*a, *b]));
-                after
-            }
-            (b'\\', [escaped, after @ ..]) => {
-                out.extend([b'\\', *escaped]);
-                after
-            }
-            _ => {
-                out.push(*first);
-                after
-            }
-        };
+        }
     }
-    out
+    Some(false)
+}
+
+/// What the most lenient reader passes over before a value.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace() || c.is_ascii_control() || matches!(c, '\u{feff}' | '\u{180e}')
+}
+
+/// Whether the first character of `text` that is not `blank` opens a JSON object or array, or what
+/// lenient readers take before one: a comment, or `)]}'`.
+fn starts_as_json(mut text: impl Iterator<Item = char>, blank: fn(char) -> bool) -> bool {
+    let first = text.find(|c| !blank(*c));
+    matches!(first, Some('{' | '[' | '/' | '#' | ')'))
+}
+
+/// Whether `text` holds the string `tools/call` in quotes of either kind. Left out are the
+/// characters that are no ASCII, and resolved every escape some reader takes: JSON's, and those of
+/// JSON5, `\xXX`, a letter that stands for itself and a line that goes on. An escaped quote stays
+/// escaped. Java's readers take a sign and the digits of any script after `\u`: the sign is read,
+/// and any character there that is no ASCII counts as a call. So does a `u` behind a backslash and
+/// one of Unicode's line ends, which is an escape to a reader that leaves those out.
+fn holds_a_call(text: impl Iterator<Item = char> + Clone) -> bool {
+    let ends_line = |c: char| matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}');
+    let mut rest = text.filter(|c| *c != '\0');
+    let mut shown: Vec<u8> = Vec::new();
+    let show = |shown: &mut Vec<u8>, c: char| shown.extend(u8::try_from(c).ok());
+    while let Some(c) = rest.find(char::is_ascii) {
+        if c != '\\' {
+            show(&mut shown, c);
+            continue;
+        }
+        let Some(escaped) = rest.find(|c| c.is_ascii() || ends_line(*c)) else {
+            break;
+        };
+        let digits = match escaped {
+            'u' => 4,
+            'x' => 2,
+            _ => 0,
+        };
+        if digits > 0 {
+            let code: String = rest.clone().take(digits).collect();
+            if !code.is_ascii() {
+                return true;
+            }
+            let code = u8::from_str_radix(&code, 16).map(char::from);
+            match code
+                .ok()
+                .filter(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\''))
+            {
+                Some(c) => {
+                    show(&mut shown, c);
+                    rest.nth(digits - 1);
+                }
+                None => shown.extend([b'\\', if digits == 4 { b'u' } else { b'x' }]),
+            }
+        } else if ends_line(escaped) {
+            if escaped == '\r' && rest.clone().next() == Some('\n') {
+                rest.next();
+            }
+            if !escaped.is_ascii() && rest.clone().find(char::is_ascii) == Some('u') {
+                return true;
+            }
+        } else if escaped == '/' || (escaped.is_ascii_alphabetic() && !"bfnrtv".contains(escaped)) {
+            show(&mut shown, escaped);
+        } else {
+            shown.push(b'\\');
+            show(&mut shown, escaped);
+        }
+    }
+    let calls = [b"\"tools/call\"", b"'tools/call'"];
+    let mut places = shown.windows(calls[0].len());
+    places.any(|at| calls.iter().any(|call| at == *call))
 }

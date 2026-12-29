@@ -54,6 +54,23 @@ fn an_ordinary_object_of_any_length_goes_through() {
     assert_eq!(cause(tool_if_any("POST", batch.as_bytes())), "body_batch");
 }
 
+/// Each of these has an error at every other character. A reader that goes on after one, and looks
+/// for its line from the start of the text, takes minutes for them.
+#[test]
+fn a_text_that_is_wrong_everywhere_is_read_in_one_pass() {
+    let start = std::time::Instant::now();
+    let pieces = ["-1", "[1-", "\"\\u", "\\", "\\\r", "*/", "\\ud800", "\0\\"];
+    for piece in pieces {
+        for opening in ["1", "{"] {
+            let body = opening.to_owned() + &piece.repeat(4 * 1024 * 1024 / piece.len());
+            let read = tool_if_any("POST", body.as_bytes()).unwrap();
+            assert_eq!(read, None, "{opening}{piece}");
+        }
+    }
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(60), "{took:?}");
+}
+
 /// The peak of this process's memory is read from `/proc`, and started again before each body.
 /// Memory a body before gave back may be used again unseen, so the longest list comes first.
 #[cfg(target_os = "linux")]

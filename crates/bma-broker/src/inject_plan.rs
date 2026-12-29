@@ -234,6 +234,15 @@ impl<'f> InjectPlan<'f> {
         self.writes.iter().any(|(position, _)| position.in_body())
     }
 
+    /// True when a rule writes the JSON value at `pointer`, a part of it or what it is part of.
+    #[must_use]
+    pub fn writes_json(&self, pointer: &str) -> bool {
+        let at = Position::Json(pointer.to_owned());
+        self.writes
+            .iter()
+            .any(|(position, _)| position.overlaps(&at))
+    }
+
     /// The headers the plan writes, lowercase (SigV4's included): the caller's copies are
     /// dropped by the header rules.
     #[must_use]

@@ -145,8 +145,6 @@ mod tool_rule_encoded_body {
         }
         let two = two_deflate_readings(plain.as_bytes());
         attacks.push((vec![(coding, "deflate")], two));
-        let framed = format!("{:x}\r\n{plain}\r\n0\r\n\r\n", plain.len());
-        attacks.push((vec![("transfer_encoding", "chunked")], framed.into()));
         let utf7 = plain.replace('"', "+ACI-");
         let json = "application/json; charset=utf-7";
         attacks.push((vec![("content-type", json)], utf7.into()));
@@ -161,6 +159,24 @@ mod tool_rule_encoded_body {
         }
         assert!(through.is_empty(), "ran with no proof: {through:#?}");
         assert_eq!(server.connections(), 0, "the server was reached");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_framed_message_arrives_as_text_and_nothing_tells_the_server_to_unframe_it() {
+        let answer = Arc::new(|_: &Recorded| reply(200, &[], b"{}"));
+        let (net, pki, server) = single(answer).await;
+        let dir = tempfile::tempdir().unwrap();
+        let exec = helper(broker(&net, &pki), dir.path());
+
+        let plain = tool_call(DELETE);
+        let framed = format!("{:x}\r\n{plain}\r\n0\r\n\r\n", plain.len());
+        for name in ["Transfer-Encoding", "transfer_encoding"] {
+            let result = run(&exec, &post(&[(name, "chunked")], framed.as_bytes())).await;
+            assert_eq!(result["status"], "ok", "{result}");
+            let seen = server.requests().pop().unwrap();
+            assert_eq!(seen.body, framed.as_bytes(), "{name}");
+            assert_eq!(seen.header(&name.to_ascii_lowercase()), None);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
