@@ -148,36 +148,35 @@ impl Injection {
         }
     }
 
-    /// What the redactor looks for because of `secret`: the secret itself, what this injection writes
-    /// around it (the `basic` pair), and the keys that stand inside it (the halves of a `basic_pair`,
-    /// the AWS keys).
+    /// What the redactor looks for because of `secret`: the secret, and what this injection writes
+    /// around it (the `basic` pair). A value that holds keys (a `basic_pair`, the AWS JSON) is itself
+    /// the text around them: what else stands in it counts nothing against the redactor's limit.
     pub(crate) fn forms<'a>(&self, secret: &'a SecretBytes) -> Result<Forms<'a>, Code> {
-        let mut forms = Forms::default();
-        match self {
-            // The keys are the secrets here, and the pair is a text around them: a password that is
-            // no key counts as little as any other text a rule writes.
+        let value = secret.expose();
+        let (keys, around) = match self {
             Injection::BasicPair { key } => {
-                let pair = secret.expose();
-                let keys = key.halves(pair).ok_or(Code::SecretValueInvalid)?;
-                forms.keys = keys.iter().map(|key| owned(key)).collect();
-                forms.around = vec![owned(pair)];
-                return Ok(forms);
+                let keys = key.halves(value).ok_or(Code::SecretValueInvalid)?;
+                (keys.into_iter().map(owned).collect(), owned(value))
+            }
+            Injection::AwsSigv4 { .. } => {
+                let aws = aws_value(secret)?;
+                let token = aws.session_token.iter().filter(|token| !token.is_empty());
+                let keys = [&aws.secret_access_key].into_iter().chain(token);
+                let keys = keys.map(|key| owned(key.as_bytes())).collect();
+                (keys, owned(value))
             }
             Injection::Basic { username } => {
                 let mut pair = owned(format!("{username}:").as_bytes());
-                pair.extend_from_slice(secret.expose());
-                forms.around = vec![pair];
+                pair.extend_from_slice(value);
+                return Ok(Forms::of(secret, vec![pair]));
             }
-            Injection::AwsSigv4 { .. } => {
-                let value = aws_value(secret)?;
-                let token = value.session_token.iter().filter(|token| !token.is_empty());
-                let keys = [&value.secret_access_key].into_iter().chain(token);
-                forms.keys = keys.map(|key| owned(key.as_bytes())).collect();
-            }
-            _ => {}
-        }
-        forms.secrets = vec![secret];
-        Ok(forms)
+            _ => return Ok(Forms::of(secret, Vec::new())),
+        };
+        Ok(Forms {
+            secrets: Vec::new(),
+            keys,
+            around: vec![around],
+        })
     }
 
     /// Writes the secret into `request`. A value that cannot be a header is

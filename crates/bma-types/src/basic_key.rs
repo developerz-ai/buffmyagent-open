@@ -28,13 +28,13 @@ impl BasicKey {
     pub const MAX_USERNAME: usize = 256;
 
     /// The halves of `pair` that are keys, parted at the first colon as a server does it. `None`
-    /// when there is no colon, when such a half is shorter than [`Self::MIN_LEN`], or when the user
-    /// name is longer than [`Self::MAX_USERNAME`] or has a control character.
+    /// when there is no colon, when such a half is shorter than [`Self::MIN_LEN`], when the user name
+    /// is longer than [`Self::MAX_USERNAME`], or for a control character in either half (RFC 7617).
     #[must_use]
     pub fn halves(self, pair: &[u8]) -> Option<Vec<&[u8]>> {
         let colon = pair.iter().position(|byte| *byte == b':')?;
         let (username, password) = (&pair[..colon], &pair[colon + 1..]);
-        if username.len() > Self::MAX_USERNAME || username.iter().any(u8::is_ascii_control) {
+        if username.len() > Self::MAX_USERNAME || pair.iter().any(u8::is_ascii_control) {
             return None;
         }
         let keys = match self {
@@ -74,6 +74,8 @@ mod tests {
             (both, "token:abc"),
             (username, "tok\nen:"),
             (both, "token\0:password"),
+            (username, "token:x\n"),
+            (both, "token:pass\tword"),
         ] {
             assert_eq!(halves(key, pair), None, "{pair}");
         }

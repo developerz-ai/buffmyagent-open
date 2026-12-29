@@ -188,13 +188,21 @@ impl Needles {
 #[derive(Default)]
 pub(crate) struct Forms<'a> {
     pub(crate) secrets: Vec<&'a SecretBytes>,
-    /// Secrets that stand inside another text: a half of a `basic_pair`, the keys of an AWS value.
+    /// Secrets that are a part of a value: a half of a `basic_pair`, the keys of an AWS one.
     pub(crate) keys: Vec<Zeroizing<Vec<u8>>>,
-    /// Texts with a secret in them: a `basic` pair, a rendered value.
+    /// Texts with a secret in them: a `basic` pair, an AWS value, what a rule renders.
     pub(crate) around: Vec<Zeroizing<Vec<u8>>>,
 }
 
-impl Forms<'_> {
+impl<'a> Forms<'a> {
+    pub(crate) fn of(secret: &'a SecretBytes, around: Vec<Zeroizing<Vec<u8>>>) -> Self {
+        Self {
+            secrets: vec![secret],
+            keys: Vec::new(),
+            around,
+        }
+    }
+
     /// What is a secret by itself.
     fn whole(&self) -> impl Iterator<Item = &[u8]> {
         let secrets = self.secrets.iter().map(|secret| secret.expose());

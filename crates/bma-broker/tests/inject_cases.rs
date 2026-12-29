@@ -147,6 +147,44 @@ async fn a_user_name_that_is_the_key_is_sent_in_its_pair_and_scrubbed_alone() {
     }
 }
 
+/// The needles of a long value are built on another thread. What stands beside a key counts nothing
+/// against the limit of the page and URL spellings, there as here.
+#[tokio::test]
+async fn a_key_beside_a_long_text_is_scrubbed_in_every_spelling() {
+    let token = format!("canary<user>&token{}", "k".repeat(9 * 1024));
+    let aws = Injection::AwsSigv4 {
+        region: "us-east-1".into(),
+        service: "execute-api".into(),
+    };
+    let json = format!(
+        r#"{{"access_key_id":"PLAINKEYID","secret_access_key":"plainsecretkeyword","session_token":"{token}"}}"#
+    );
+    let pair = Injection::BasicPair {
+        key: BasicKey::Username,
+    };
+    let short = "canary<user>&token".to_owned();
+    let long = format!("{short}:{}", "x".repeat(17 * 1024));
+    for (inject, value, key) in [(aws, json, token), (pair, long, short)] {
+        let page = key
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let url = key
+            .replace('&', "%26")
+            .replace('<', "%3C")
+            .replace('>', "%3E");
+        let echo: support::Handler =
+            Arc::new(move |_| reply(200, &[], format!("{key}|{page}|{url}").as_bytes()));
+        let host = "https://api.example.com/";
+        let (fetched, _) = run_with(echo, inject, value.as_bytes(), host, |_| {}).await;
+        let body = fetched.unwrap().body.collect().await.unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&body),
+            "[redacted]|[redacted]|[redacted]"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_short_key_in_a_pair_warns_as_it_does_alone() {
     for (pair, key, warns) in [
