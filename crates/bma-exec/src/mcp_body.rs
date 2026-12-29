@@ -137,6 +137,23 @@ pub fn tool_if_any(method: &str, body: &[u8]) -> Result<Option<String>, Refusal>
     }
 }
 
+/// Whether `value`, written into a message at `path`, decides which tool is called: in a tool call
+/// (`called`) its `method`, its `params` or their `name`, and in any other message a `method` that
+/// makes it one. Each name counts in any letter case; a message of a batch is behind its index.
+pub(crate) fn decides_the_tool(path: &[String], value: &[u8], called: bool) -> bool {
+    let path = match path {
+        [index, message @ ..] if index.bytes().all(|b| b.is_ascii_digit()) => message,
+        message => message,
+    };
+    match path {
+        [method] if is_key(method, "method") => called || value == b"tools/call",
+        [method, ..] if is_key(method, "method") => called,
+        [params] => called && is_key(params, "params"),
+        [params, name, ..] => called && is_key(params, "params") && is_key(name, "name"),
+        [] => false,
+    }
+}
+
 /// Whether a server could read a `tools/call` from `body`: from JSON, or from a text that starts
 /// like it in UTF-8 or UTF-16 and holds that string anywhere. Readers of such a text differ in the
 /// comments, quotes and white space they take, so nothing more is read from it.

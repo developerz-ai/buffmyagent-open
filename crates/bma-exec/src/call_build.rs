@@ -141,22 +141,18 @@ pub fn admitted(
 
 /// Refuses a sealed rule that writes which tool a call runs, or makes a tool call of a body that
 /// was none: the gate reads the caller's body, so it would judge another call than the one sent.
-/// Refused also when the rule writes what the caller wrote already, or the answer would tell a
-/// guess at the sealed value from a hit.
-fn same_tool(plan: &InjectPlan<'_>, draft: &Draft, written: &[u8]) -> Result<(), Refusal> {
-    let read = |body| mcp_body::tool_if_any(draft.method.as_str(), body);
-    let writes_tool = || {
-        ["/method", "/params/name"]
-            .iter()
-            .any(|at| plan.writes_json(at))
+/// Judged by where the rule writes, so the body with the sealed value in it is not read, and the
+/// answer is the same whether the caller guessed the value or not.
+fn same_tool(plan: &InjectPlan<'_>, draft: &Draft) -> Result<(), Refusal> {
+    // The caller's own body cannot be read: a gate that asks for the tool refuses it.
+    let Ok(asked) = mcp_body::tool_if_any(draft.method.as_str(), &draft.body) else {
+        return Ok(());
     };
-    match (read(&draft.body), read(written)) {
-        // The caller's own body cannot be read: a gate that asks for the tool refuses it.
-        (Err(_), _) | (Ok(None), Ok(None)) => Ok(()),
-        (Ok(asked), Ok(sent)) if asked == sent && !writes_tool() => Ok(()),
-        _ => Err(Refusal::from(Code::SecretFormatUnsupported)
-            .with_cause("a sealed rule may not write which tool a call runs")),
+    if plan.any_json(|path, value| mcp_body::decides_the_tool(path, value, asked.is_some())) {
+        return Err(Refusal::from(Code::SecretFormatUnsupported)
+            .with_cause("a sealed rule may not write which tool a call runs"));
     }
+    Ok(())
 }
 
 /// Steps 5 and 6, for a call at `now` (Unix seconds): the sealed binding admits the URL before
@@ -193,7 +189,7 @@ pub fn assemble(
                 return Err(Refusal::from(Code::SecretFormatUnsupported)
                     .with_cause("an MCP connection takes no rule that writes into the body"));
             }
-            let written = plan.rehearse(
+            plan.rehearse(
                 &draft.method,
                 &draft.url,
                 &draft.headers,
@@ -201,7 +197,7 @@ pub fn assemble(
                 UNIX_EPOCH + Duration::from_secs(now),
             )?;
             if plan.writes_body() {
-                same_tool(&plan, &draft, &written)?;
+                same_tool(&plan, &draft)?;
             }
             (draft, filled)
         }

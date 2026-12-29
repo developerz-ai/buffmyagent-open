@@ -233,6 +233,11 @@ fn a_sealed_rule_writes_into_a_tool_call_but_never_which_tool_it_calls() {
     for (pointer, body) in [
         ("/params/arguments/token", call),
         ("/params/name", ping),
+        ("/method", ping),
+        (
+            "/0/params/name",
+            r#"[{"method":"ping","params":{"name":""}}]"#,
+        ),
         ("/token", r#"{"id":1}"#),
     ] {
         assert!(through(pointer, "{{password}}", body).is_ok(), "{pointer}");
@@ -243,6 +248,9 @@ fn a_sealed_rule_writes_into_a_tool_call_but_never_which_tool_it_calls() {
         ("/method", "{{password}}", call),
         ("/params/name", "{{password}}", guess),
         ("/method", "tools/call", call),
+        ("/params/Name", "{{password}}", call),
+        ("/Method", "tools/call", ping),
+        ("/0/method", "tools/call", r#"[{"method":"ping"}]"#),
         ("/method", "tools/call", ping),
     ] {
         let refusal = through(pointer, template, body).expect_err(pointer);
