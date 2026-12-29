@@ -4,9 +4,9 @@
 
 mod common;
 
-use bma_types::Code;
+use bma_types::{BasicKey, Code};
 use bma_vault::{Injection, ItemKey, ItemPlain, open_item, seal_item};
-use common::{ITEM, ORG, VALUE, address, stream, value_plain};
+use common::{ITEM, ORG, VALUE, address, pair_plain, stream, value_of, value_plain};
 
 fn seal(plain: &ItemPlain) -> Result<Vec<u8>, Code> {
     seal_item(
@@ -66,6 +66,37 @@ fn every_injection_kind_round_trips() {
         )
         .unwrap();
         assert_eq!(opened.inject, inject);
+    }
+}
+
+#[test]
+fn a_pair_is_sealed_whole_and_only_with_a_key_that_can_be_found_again() {
+    let (username, both) = (BasicKey::Username, BasicKey::Both);
+    let longest = format!("{}:", "k".repeat(256));
+    for (pair, key) in [
+        ("token:", username),
+        ("token:x", username),
+        ("token:pass:word", both),
+        (longest.as_str(), username),
+    ] {
+        let sealed = seal(&pair_plain(pair, key)).unwrap();
+        let item_key = ItemKey::from_bytes(&[3; 32]).unwrap();
+        let opened = open_item(&address(ORG, ITEM, 1), &sealed, &item_key).unwrap();
+        assert_eq!(opened.inject, Injection::BasicPair { key });
+        assert_eq!(value_of(&opened), pair.as_bytes());
+    }
+    let too_long = format!("{}:", "k".repeat(257));
+    for (pair, key) in [
+        ("no-colon", username),
+        (":password", username),
+        ("abc:password", username),
+        ("tok\nen:", username),
+        (too_long.as_str(), username),
+        ("token:", both),
+        ("token:abc", both),
+    ] {
+        let refused = seal(&pair_plain(pair, key)).unwrap_err();
+        assert_eq!(refused, Code::SecretValueInvalid, "{pair:?}");
     }
 }
 

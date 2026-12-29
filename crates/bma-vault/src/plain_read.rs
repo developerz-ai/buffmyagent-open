@@ -4,7 +4,7 @@
 use std::str::FromStr;
 
 use bma_canon::{Json, parse_json_text};
-use bma_types::{Code, ItemId};
+use bma_types::{BasicKey, Code, ItemId};
 
 use crate::b64;
 use crate::format::MAX_INTEGER;
@@ -101,11 +101,12 @@ fn read_inject(json: &Json) -> Option<Injection> {
         members(
             json,
             &["kind"],
-            &["name", "prefix", "region", "service", "username"],
+            &["key", "name", "prefix", "region", "service", "username"],
         )?[0],
     )?;
     let fields: &[&str] = match kind.as_str() {
         "basic" | "proxy_basic" | "socks5_userpass" => &["username"],
+        "basic_pair" => &["key"],
         "header" => &["name", "prefix"],
         "query" | "env" => &["name"],
         "aws_sigv4" => &["region", "service"],
@@ -117,6 +118,11 @@ fn read_inject(json: &Json) -> Option<Injection> {
         "bearer" => Injection::Bearer,
         "basic" => Injection::Basic {
             username: field(1)?,
+        },
+        "basic_pair" => Injection::BasicPair {
+            key: [BasicKey::Username, BasicKey::Both]
+                .into_iter()
+                .find(|key| Some(key.as_str()) == field(1).as_deref())?,
         },
         "header" => Injection::Header {
             name: field(1)?,

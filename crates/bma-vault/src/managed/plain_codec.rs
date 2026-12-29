@@ -15,7 +15,7 @@ use super::gates::SignedGates;
 use super::json::{
     canonical, integer, members, number, object, parse, string, strings, text, texts,
 };
-use super::plain::{ManagedContent, ManagedPlain, check, item_parts, member};
+use super::plain::{ManagedContent, ManagedPlain, STAND_IN, check, item_parts, member};
 use crate::format::MAX_INTEGER;
 use crate::plain::{Injection, SecretValue};
 use crate::plain_json::scrub;
@@ -23,8 +23,6 @@ use crate::{b64, plain_read};
 
 /// Room for the largest plaintext, so the text never grows and leaves a copy in freed memory.
 const PLAIN_CAPACITY: usize = 192 * 1024;
-/// The item codec's stand-in for the value: four zero bytes.
-const STAND_IN: &str = "AAAAAA";
 const SHARED: [&str; 7] = [
     "binding",
     "entered_at",
@@ -137,7 +135,7 @@ fn read(tree: &Json) -> Result<ManagedPlain, Code> {
         ),
         ("kind", text("value")),
         ("tags", m[6].clone()),
-        ("value", text(STAND_IN)),
+        ("value", text(&b64::encode(STAND_IN))),
     ]);
     let item = canonical(&stand_in, refused).and_then(|text| plain_read::decode(&text));
     scrub(&mut stand_in);

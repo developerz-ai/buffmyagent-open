@@ -5,7 +5,8 @@
 mod common;
 mod managed_support;
 
-use bma_types::Code;
+use bma_types::{BasicKey, Code};
+use bma_vault::Injection;
 use bma_vault::hpke::{Decapsulator, KeyPair};
 use bma_vault::managed::names::entry_key_object;
 use bma_vault::managed::{
@@ -75,6 +76,49 @@ fn managed_entry_seal_refuses_an_info_for_another_key() {
         &mut stream(0, 32),
     );
     assert_eq!(refused.err(), Some(Code::SecretEntryKeyStale));
+}
+
+#[test]
+fn managed_entry_holds_a_pair_whose_user_name_is_the_key() {
+    let here = info(here(), KEY_ID);
+    let entry = |value: &[u8], key: BasicKey| {
+        let mut plain = managed_support::plain(value);
+        plain.inject = Injection::BasicPair { key };
+        seal_entry(&entry_public(), &here, &plain, &mut stream(1, 64))
+    };
+    let sealed = entry(b"token:", BasicKey::Username).unwrap();
+    let opened = open_entry(&entry_key(), &here, &sealed).unwrap();
+    let key = BasicKey::Username;
+    assert_eq!(opened.inject, Injection::BasicPair { key });
+    assert_eq!(managed_support::value(&opened), b"token:");
+    for (value, key) in [
+        (&b"no-colon"[..], BasicKey::Username),
+        (b"token:", BasicKey::Both),
+    ] {
+        assert_eq!(entry(value, key).unwrap_err(), Code::SecretValueInvalid);
+    }
+    // Sealed by a client that checks nothing: refused when it is opened.
+    let text = managed_support::envelope_text(&managed_support::fixed::released_envelope());
+    let inject = r#""inject":{"kind":"header","name":"x-api-key","prefix":""}"#;
+    for (forged, code) in [
+        (
+            r#""inject":{"key":"username","kind":"basic_pair"}"#,
+            Code::SecretValueInvalid,
+        ),
+        (
+            r#""inject":{"key":"password","kind":"basic_pair"}"#,
+            Code::SecretFormatUnsupported,
+        ),
+        (
+            r#""inject":{"kind":"basic_pair"}"#,
+            Code::SecretFormatUnsupported,
+        ),
+    ] {
+        let hostile = text.replacen(inject, forged, 1);
+        assert_ne!(hostile, text);
+        let opened = open_entry(&entry_key(), &here, &raw_entry(&here, hostile.as_bytes()));
+        assert_eq!(opened.err(), Some(code), "{forged}");
+    }
 }
 
 #[test]

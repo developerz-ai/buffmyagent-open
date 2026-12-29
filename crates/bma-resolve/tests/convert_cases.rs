@@ -4,7 +4,7 @@
 
 use bma_broker::{BoundUrl, Injection as Broker};
 use bma_resolve::convert::{binding, injection};
-use bma_types::Code;
+use bma_types::{BasicKey, Code};
 use bma_vault::{Injection, ItemBinding};
 
 fn sealed(hosts: &[&str], ports: &[u16]) -> ItemBinding {
@@ -62,6 +62,10 @@ fn every_injection_kind_maps_and_the_brokers_rules_apply() {
         },
     ] {
         assert!(injection(&kind).is_ok(), "{kind:?}");
+    }
+    for key in [BasicKey::Username, BasicKey::Both] {
+        let sent = injection(&Injection::BasicPair { key });
+        assert_eq!(sent, Ok(Broker::BasicPair { key }));
     }
     // The vault checks the shape; the broker refuses a header the caller may not set either.
     assert!(

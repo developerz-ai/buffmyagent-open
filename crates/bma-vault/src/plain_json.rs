@@ -71,6 +71,7 @@ fn inject_json(inject: &Injection) -> Json {
     let (kind, extra): (&str, Vec<(&str, Json)>) = match inject {
         Injection::Bearer => ("bearer", vec![]),
         Injection::Basic { username } => ("basic", vec![("username", text(username))]),
+        Injection::BasicPair { key } => ("basic_pair", vec![("key", text(key.as_str()))]),
         Injection::Header { name, prefix } => (
             "header",
             vec![("name", text(name)), ("prefix", text(prefix))],
@@ -98,7 +99,7 @@ fn inject_json(inject: &Injection) -> Json {
 
 pub(crate) fn check(plain: &ItemPlain) -> Result<(), Code> {
     let external = match &plain.content {
-        Content::Value(_) => true,
+        Content::Value(value) => rules::value(&plain.inject, value),
         Content::External(external) => rules::external_path(&external.path),
         // A sealed form is the managed vault's: no item of this codec holds one.
         Content::Fields(_) => false,

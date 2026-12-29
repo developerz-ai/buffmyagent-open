@@ -7,12 +7,9 @@ use zeroize::Zeroizing;
 use crate::call::Credential;
 use crate::error::Refusal;
 use crate::inject_plan::InjectPlan;
-use crate::redact::Needles;
+use crate::redact::{Forms, Needles};
 use crate::secret::SecretBytes;
 use crate::warning::Warning;
-
-/// The secrets of a call and the forms its injections derive from them.
-pub(crate) type Forms<'a> = (Vec<&'a SecretBytes>, Vec<Zeroizing<Vec<u8>>>);
 
 /// A login besides the target's credential (the proxy's): its secret and its `user:password`
 /// pair.
@@ -25,21 +22,20 @@ pub(crate) fn forms_for<'a>(
     plan: Option<&'a InjectPlan<'a>>,
     login: Option<Login<'a>>,
 ) -> Result<Forms<'a>, Refusal> {
-    let (mut secrets, mut derived) = (Vec::new(), Vec::new());
+    let mut forms = match credential {
+        Some(credential) => credential.injection.forms(credential.secret)?,
+        None => Forms::default(),
+    };
     if let Some(plan) = plan {
-        let (sealed, forms) = plan.scrub_forms();
-        secrets.extend(sealed);
-        derived.extend(forms);
-    }
-    if let Some(credential) = credential {
-        secrets.push(credential.secret);
-        derived.extend(credential.injection.derived_forms(credential.secret)?);
+        let (sealed, rendered) = plan.scrub_forms();
+        forms.secrets.extend(sealed);
+        forms.around.extend(rendered);
     }
     if let Some((secret, pair)) = login {
-        secrets.push(secret);
-        derived.push(pair);
+        forms.secrets.push(secret);
+        forms.around.push(pair);
     }
-    Ok((secrets, derived))
+    Ok(forms)
 }
 
 /// Every form of the target's credential, of every sealed field of its plan (104/27: each line
@@ -48,16 +44,11 @@ pub(crate) fn forms_for<'a>(
 ///
 /// # Errors
 ///
-/// A credential whose derived forms cannot be read (`aws_sigv4` value), or a short secret.
+/// A credential whose keys cannot be read (an `aws_sigv4` value, a `basic_pair`), or a short secret.
 pub fn needles_for(
     credential: Option<Credential<'_>>,
     plan: Option<&InjectPlan<'_>>,
     login: Option<Login<'_>>,
 ) -> Result<(Needles, Vec<Warning>), Refusal> {
-    let (secrets, derived) = forms_for(credential, plan, login)?;
-    if secrets.is_empty() {
-        return Ok((Needles::none(), Vec::new()));
-    }
-    let extra: Vec<&[u8]> = derived.iter().map(|form| form.as_slice()).collect();
-    Ok(Needles::build(&secrets, &extra)?)
+    Ok(forms_for(credential, plan, login)?.needles()?)
 }

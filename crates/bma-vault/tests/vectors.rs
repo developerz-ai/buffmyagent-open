@@ -76,7 +76,7 @@ fn hpke_vector_opens_and_uses_a3_keys() {
 #[test]
 fn item_vectors_decrypt_under_the_written_aad() {
     let items = file()["items"].as_array().unwrap().clone();
-    assert_eq!(items.len(), 2);
+    assert_eq!(items.len(), 3);
     for vector in items {
         let sealed = unhex(text(&vector, "sealed"));
         assert_eq!(&sealed[..2], [0x01, 0x01], "format and suite bytes");

@@ -6,8 +6,12 @@
 
 mod spellings;
 
-use bma_broker::{Needles, Redactor, SecretBytes, WEB_FORMS_MAX};
+use bma_broker::{
+    Credential, Injection, Needles, Redactor, SecretBytes, WEB_FORMS_MAX, Warning, needles_for,
+};
+use bma_types::BasicKey;
 use spellings::{GO, GSON, LINE_SEPARATORS, all, escaped, html_safe, web};
+use zeroize::Zeroizing;
 
 const VALUES: &[&str] = &[
     // A base64 token: its padding is what Gson escapes.
@@ -130,4 +134,53 @@ fn plain_text_beside_a_secret_leaves_every_spelling_looked_for() {
         let page = format!("{}{echoed}", "plain ".repeat(WEB_FORMS_MAX / 6));
         assert!(!needles.scrub_str(&page).0.contains(echoed));
     }
+}
+
+/// A user name that is the key of a Basic login is looked for in every spelling: also when another
+/// secret of the call (a proxy's password) stands inside it, and however long the word beside it is.
+#[test]
+fn a_key_inside_a_pair_is_looked_for_as_any_other_secret() {
+    let key = "ab<made>up&token/key+1";
+    let injection = Injection::BasicPair {
+        key: BasicKey::Username,
+    };
+    let proxy = SecretBytes::new(b"made".to_vec());
+    for word in [String::new(), "x".repeat(WEB_FORMS_MAX + 1)] {
+        let pair = SecretBytes::new(format!("{key}:{word}").into_bytes());
+        let credential = Credential {
+            injection: &injection,
+            secret: &pair,
+        };
+        let login = (&proxy, Zeroizing::new(b"agent:made".to_vec()));
+        let (needles, warnings) = needles_for(Some(credential), None, Some(login)).unwrap();
+        assert_eq!(warnings, [Warning::ShortSecret], "the proxy's password");
+        let whole = format!("{key}:{word}");
+        for echoed in [
+            "ab&lt;made&gt;up&amp;token/key+1",
+            "ab%3Cmade%3Eup%26token%2Fkey%2B1",
+            key,
+            &whole,
+        ] {
+            assert_eq!(needles.scrub_str(echoed).0, "[redacted]", "{echoed:.40}");
+        }
+    }
+}
+
+/// The keys of an AWS value are written in its JSON with escapes, and are secrets as they are.
+#[test]
+fn a_short_aws_key_warns_also_when_the_value_escapes_it() {
+    let injection = Injection::AwsSigv4 {
+        region: "eu-west-1".into(),
+        service: "s3".into(),
+    };
+    let value =
+        br#"{"access_key_id":"AKIDEXAMPLE","secret_access_key":"a\"bc","session_token":""}"#;
+    let secret = SecretBytes::new(value.to_vec());
+    let credential = Credential {
+        injection: &injection,
+        secret: &secret,
+    };
+    let (needles, warnings) = needles_for(Some(credential), None, None).unwrap();
+    assert_eq!(warnings, [Warning::ShortSecret]);
+    assert_eq!(needles.scrub_str("key a\"bc!").0, "key [redacted]!");
 }

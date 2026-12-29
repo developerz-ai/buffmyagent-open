@@ -2,13 +2,16 @@
 //! file against this, and checks the bytes against the format's text by hand-written AAD, info
 //! and statement strings, so a change to either side is caught.
 
+use bma_types::BasicKey;
 use bma_vault::envelope::{self, KdfCost};
 use bma_vault::hpke::{self, Decapsulator, KeyPair};
 use bma_vault::item::seal_item_with_nonce;
 use bma_vault::{ItemKey, RecipientKind, RecoveryKey, UserVaultKey, attest, wrap_item_key};
 use serde_json::{Value, json};
 
-use super::{ADAPTER, ITEM, ORG, address, external_plain, hex, stream, unhex, value_plain};
+use super::{
+    ADAPTER, ITEM, ORG, address, external_plain, hex, pair_plain, stream, unhex, value_plain,
+};
 
 /// RFC 9180 A.3 key inputs, reused for the format suite's own HPKE vector.
 pub const A3_IKM_E: &str = "4270e54ffd08d79d5928020af4686d8f6b7d35dbe470265f1f5aa22816ce860e";
@@ -186,6 +189,11 @@ pub fn vectors() -> Value {
         "items": [
             item_vector("value-item", &value_plain(super::VALUE), [0x21; 12]),
             item_vector("external-item", &external_plain(), [0x22; 12]),
+            item_vector(
+                "pair-item",
+                &pair_plain("made-up-token:x-oauth-basic", BasicKey::Username),
+                [0x23; 12],
+            ),
         ],
         "wraps": [wrap_vector()],
         "envelopes": envelope_vectors(&uvk),

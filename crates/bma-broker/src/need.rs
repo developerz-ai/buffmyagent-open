@@ -154,12 +154,12 @@ pub fn browser_forbidden(name: &str) -> bool {
 }
 
 impl Injection {
-    /// The `kind` tag, as the sealed item and the capability table spell it.
+    /// The kind, as the capability table spells it: who can send one Basic login can send the other.
     #[must_use]
     pub const fn kind(&self) -> &'static str {
         match self {
             Injection::Bearer => "bearer",
-            Injection::Basic { .. } => "basic",
+            Injection::Basic { .. } | Injection::BasicPair { .. } => "basic",
             Injection::Header { .. } => "header",
             Injection::Query { .. } => "query",
             Injection::AwsSigv4 { .. } => "aws_sigv4",
