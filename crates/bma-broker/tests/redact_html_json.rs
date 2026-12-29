@@ -131,3 +131,20 @@ fn plain_text_beside_a_secret_leaves_every_spelling_looked_for() {
         assert!(!needles.scrub_str(&page).0.contains(echoed));
     }
 }
+
+/// A half of a Basic pair is a part of the secret, and a key by itself: it is looked for in every
+/// spelling, also when another secret of the call (a proxy's password) stands inside it.
+#[test]
+fn a_part_of_a_secret_is_looked_for_as_a_secret() {
+    let key = "ab<made>up&token/key+1";
+    let pair = SecretBytes::new(format!("{key}:").into_bytes());
+    let proxy = SecretBytes::new(b"made".to_vec());
+    let (needles, _) = Needles::build(&[&pair, &proxy], &[key.as_bytes()]).unwrap();
+    for echoed in [
+        "ab&lt;made&gt;up&amp;token/key+1",
+        "ab%3Cmade%3Eup%26token%2Fkey%2B1",
+        key,
+    ] {
+        assert_eq!(needles.scrub_str(echoed).0, "[redacted]", "{echoed}");
+    }
+}

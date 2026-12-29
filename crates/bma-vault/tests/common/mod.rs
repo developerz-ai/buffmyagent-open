@@ -8,7 +8,7 @@ pub mod fixed;
 
 use std::str::FromStr;
 
-use bma_types::{Code, ItemId, OrgId};
+use bma_types::{BasicKey, Code, ItemId, OrgId};
 use bma_vault::{
     Content, ExternalRef, ExternalSource, Injection, ItemAddress, ItemBinding, ItemPlain, Random,
     SecretValue,
@@ -100,6 +100,13 @@ pub fn external_plain() -> ItemPlain {
         created_by: USER.into(),
         created_at: 1_893_456_000,
     }
+}
+
+/// A Basic login whose user name is the key: the value is the pair as it is sent.
+pub fn pair_plain(pair: &str, key: BasicKey) -> ItemPlain {
+    let mut plain = value_plain(pair.as_bytes());
+    plain.inject = Injection::BasicPair { key };
+    plain
 }
 
 pub fn value_of(plain: &ItemPlain) -> &[u8] {

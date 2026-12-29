@@ -35,12 +35,14 @@ use super::names::segment;
 use crate::format::MAX_INTEGER;
 use crate::plain::{Content, Injection, ItemBinding, ItemPlain, SecretValue};
 use crate::random::{Random, array};
-use crate::{b64, plain_json};
+use crate::{b64, plain_json, plain_rules};
 
 pub(crate) use super::plain_codec::{decode, encode};
 
 /// The fewest characters of an entry nonce: 16 bytes in base64url.
 pub const MIN_NONCE_LEN: usize = 22;
+/// What the item codec is given in place of the value: it fits every injection.
+pub(super) const STAND_IN: &[u8] = b"user:pass";
 /// The most extension keys.
 pub const MAX_EXTENSION_KEYS: usize = 16;
 /// Tags whose secrets can never be released to a browser extension (step 17): the one list both
@@ -175,7 +177,7 @@ pub(crate) fn item_parts(plain: &ManagedPlain) -> Result<Json, Code> {
         ManagedContent::Fields(_) => Injection::Bearer,
     };
     let stand_in = ItemPlain {
-        content: Content::Value(SecretValue::new(Zeroizing::new(vec![0; 4]))?),
+        content: Content::Value(SecretValue::new(Zeroizing::new(STAND_IN.to_vec()))?),
         binding: plain.binding.clone(),
         inject,
         tags: plain.tags.clone(),
@@ -194,7 +196,9 @@ pub(crate) fn check(plain: &ManagedPlain) -> Result<(), Code> {
         .any(|tag| NO_RELEASE_TAGS.contains(&tag.as_str()));
     // A form's injection is its rule list, and only a form's.
     let content = match &plain.content {
-        ManagedContent::Value(_) => plain.inject != Injection::Rules,
+        ManagedContent::Value(value) => {
+            plain.inject != Injection::Rules && plain_rules::value(&plain.inject, value)
+        }
         ManagedContent::Fields(sealed) => {
             plain.inject == Injection::Rules && fields::check(sealed).is_ok()
         }

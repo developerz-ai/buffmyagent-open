@@ -57,21 +57,15 @@ impl Needles {
 
     /// The needles for `secrets` and for `extra` forms an injection builds (the `basic` pair).
     /// A secret under [`MIN_SECRET`] bytes is [`Code::SecretValueInvalid`], the code a seal refuses it with; one under
-    /// [`SHORT_SECRET`] adds a warning.
+    /// [`SHORT_SECRET`] adds a warning. An `extra` text that is a part of a secret is a key of its own
+    /// (a half of a pair, an AWS key), and is looked for as one.
     pub fn build<'s>(
         secrets: &[&'s SecretBytes],
         extra: &[&'s [u8]],
     ) -> Result<(Self, Vec<Warning>), Code> {
         let mut forms: Vec<crate::escape_forms::Form> = Vec::new();
-        let mut warnings = Vec::new();
-        for secret in secrets {
-            let value = secret.expose();
-            if value.len() < MIN_SECRET {
-                return Err(Code::SecretValueInvalid);
-            }
-            if value.len() < SHORT_SECRET && !warnings.contains(&Warning::ShortSecret) {
-                warnings.push(Warning::ShortSecret);
-            }
+        if secrets.iter().any(|one| one.expose().len() < MIN_SECRET) {
+            return Err(Code::SecretValueInvalid);
         }
         // One text of many rules is encoded once.
         let distinct = |mut texts: Vec<&'s [u8]>| {
@@ -82,6 +76,11 @@ impl Needles {
         let secrets = distinct(secrets.iter().map(|secret| secret.expose()).collect());
         let extra = extra.iter().copied();
         let extra = distinct(extra.filter(|value| value.len() >= MIN_SECRET).collect());
+        let is_key = |text: &[u8]| secrets.iter().any(|one| memmem::find(one, text).is_some());
+        let is_short = |text: &&[u8]| text.len() < SHORT_SECRET;
+        let warns =
+            secrets.iter().any(is_short) || extra.iter().any(|text| is_short(text) && is_key(text));
+        let warnings = Vec::from_iter(warns.then_some(Warning::ShortSecret));
         let web = secrets.iter().map(|text| text.len()).sum::<usize>() <= WEB_FORMS_MAX;
         for text in &secrets {
             forms.extend(encodings(text));
@@ -94,7 +93,7 @@ impl Needles {
             // A page and a URL are written character by character: a text with a secret in it is
             // shown with that secret in the same spelling, which is looked for already.
             let holds = |secret: &&[u8]| memmem::find(text, secret).is_some();
-            if web && !secrets.iter().any(holds) {
+            if web && (!secrets.iter().any(holds) || is_key(text)) {
                 forms.extend(web_forms(text));
             }
         }

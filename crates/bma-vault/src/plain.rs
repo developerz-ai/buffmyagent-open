@@ -11,14 +11,14 @@
 //!   "kind": "value" | "external", "tags": ["prod"], "value": "<base64url>" }
 //! ```
 //!
-//! `inject.kind` is one of `bearer`, `basic` (`username`), `header` (`name`, `prefix`), `query`
-//! (`name`), `aws_sigv4` (`region`, `service`), `sql_password`, `oauth_access_token`, `xoauth2`,
+//! `inject.kind` is one of `bearer`, `basic` (`username`), `basic_pair` (`key`: `username` or
+//! `both`), `header` (`name`, `prefix`), `query` (`name`), `aws_sigv4` (`region`, `service`), `sql_password`, `oauth_access_token`, `xoauth2`,
 //! `env` (`name`): the same tag and fields as `bma_broker::Injection`, which `bma-resolve` builds
 //! from it and validates.
 
 use std::fmt;
 
-use bma_types::{Code, ItemId};
+use bma_types::{BasicKey, Code, ItemId};
 use zeroize::Zeroizing;
 
 /// A secret value: 4 bytes to 64 KiB, zeroized on drop. No `Debug`, `Clone` or `Display`.
@@ -136,6 +136,12 @@ pub enum Injection {
     Basic {
         /// The user name.
         username: String,
+    },
+    /// `authorization: Basic base64(value)`: the value is the whole `user:password`, because the
+    /// user name is a key too, or the only one.
+    BasicPair {
+        /// Which half is the key.
+        key: BasicKey,
     },
     /// `<name>: <prefix><value>`.
     Header {

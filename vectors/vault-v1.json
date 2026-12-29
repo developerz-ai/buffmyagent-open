@@ -83,6 +83,17 @@
       "plain": "{\"binding\":{\"allow_private\":false,\"database\":\"app\",\"hosts\":[\"db.example.com\"],\"ports\":[5432]},\"created_at\":1893456000,\"created_by\":\"0192f0c0-4444-7000-8000-000000000004\",\"external\":{\"adapter_item\":\"0192f0c0-8888-7000-8000-000000000008\",\"path\":\"agents/example-api/credential\",\"source\":\"op\"},\"inject\":{\"kind\":\"sql_password\"},\"kind\":\"external\",\"tags\":[]}",
       "sealed": "01012222222222222222222222226cd56520aeabf631821de4476ac785b970e4929218e8da2a262a28d26f8009702053896632dc98bc2f2b880fdc7a2845c3f0b240fd1d098ac756d0a2c00f8d9c1df47d5521e9343c880e5bb34ac5dc7c8acfd74d21d480666d32e3f7438e23b7fa24326a1c33d42f28bed7264c62ac11562fda976003e55ef15e065a748b4bba3dbadadda93011417a7061e5d47b5a283c283ad7aac2103b3ca5556c5b22043d2b406b3768820bb9d708502d7589fa0bdb23ff802dad5070dc47908aeb129c039ce4afe36e126c38a1fa10275edff944c253286e7ed6d754a83e41ad66ee370b455ce3dee25b1f985bf4a90272511f6a151e16526769302f6b0239c4e9b36393b9b4068ec8bcc56303dd49389a829d7f1904d31804db956b4e279bdd443c0c740804210f9e0f0058b54dc337cfaed77cc874d001beae260fa43057234bbacbcbddd345e6ded08537e5e01407afe90158c676582e66d003b3508bffad08ea94341d93b3a0ca3b4fe649187983303d84",
       "version": 3
+    },
+    {
+      "aad": "{\"ctx\":\"bma-vault/v1/item\",\"item\":\"0192f0c0-7777-7000-8000-000000000007\",\"org\":\"0192f0c0-1111-7000-8000-000000000001\",\"version\":3}",
+      "item": "0192f0c0-7777-7000-8000-000000000007",
+      "item_key": "1111111111111111111111111111111111111111111111111111111111111111",
+      "name": "pair-item",
+      "nonce": "232323232323232323232323",
+      "org": "0192f0c0-1111-7000-8000-000000000001",
+      "plain": "{\"binding\":{\"allow_private\":false,\"hosts\":[\"api.example.com\"],\"ports\":[443]},\"created_at\":1893456000,\"created_by\":\"0192f0c0-4444-7000-8000-000000000004\",\"inject\":{\"key\":\"username\",\"kind\":\"basic_pair\"},\"kind\":\"value\",\"tags\":[\"prod\",\"billing-api\"],\"value\":\"bWFkZS11cC10b2tlbjp4LW9hdXRoLWJhc2lj\"}",
+      "sealed": "01012323232323232323232323232f2e0a77a0b4c9f78093f6d8ac39a2e379b8b13f39de238119e79cdb7ec0e74b60707d89ee9518b21a7b3128705e791ca2363fe2ce85f27ca6b7703c4ac9b3bf63eb06309a1c02ddb9a68b5364a40b64815f833de0fabbf187bda684d8ca1c19da26c7c00924db12cf7c3fd7e4c19b098fd7c314b74b740b757d8c31e8c1f7accd0d1c0958a1a2bbe72a8086bb52cae4e2d0d3c1c0f48c11a3468dd83ae52b09a9178f02c550e2618df68f7800b0388d402b273761ee0b94f078d1d24fc92d7a3ef1f0f860c94e7ca94e1d09bc14c44eb58775e502d12f784beae1b466c2c8996d864ca74c29416f6d3fcc55a5dbc311032a0235a785685912c0257db6744918a6cd563327543088b401d4dc1868e0a8daa6fa7a8ddeb2eb1f7b7fc973ba98598083719db34b4c81591946fe46e9e5e146f3179f70",
+      "version": 3
     }
   ],
   "note": "Every value here is made up. `random` is the byte stream the operation drew, in order.",

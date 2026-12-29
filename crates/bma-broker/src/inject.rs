@@ -8,15 +8,16 @@ use std::time::SystemTime;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use bma_types::Code;
+use bma_types::{BasicKey, Code};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use crate::forms::percent_encode;
 use crate::secret::SecretBytes;
-use crate::sigv4;
 use crate::url::BoundUrl;
+
+mod aws;
 
 /// How a secret enters a request.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -28,6 +29,11 @@ pub enum Injection {
     Basic {
         /// The user name, not secret.
         username: String,
+    },
+    /// `authorization: Basic base64(value)`: the value is the whole `user:password`.
+    BasicPair {
+        /// Which half is the key, so it is scrubbed alone as well.
+        key: BasicKey,
     },
     /// `<name>: <prefix><value>`.
     Header {
@@ -97,13 +103,6 @@ pub struct Outgoing<'a> {
     pub time: SystemTime,
 }
 
-#[derive(Deserialize)]
-pub(crate) struct AwsValue {
-    pub(crate) access_key_id: Zeroizing<String>,
-    pub(crate) secret_access_key: Zeroizing<String>,
-    pub(crate) session_token: Option<Zeroizing<String>>,
-}
-
 impl Injection {
     /// Refuses a `header` injection with a bad name ([`Code::SecretFormatUnsupported`]).
     pub fn validate(&self) -> Result<(), Code> {
@@ -131,9 +130,10 @@ impl Injection {
     #[must_use]
     pub fn reserved_headers(&self) -> Vec<String> {
         match self {
-            Injection::Bearer | Injection::Basic { .. } | Injection::OauthAccessToken => {
-                vec!["authorization".into()]
-            }
+            Injection::Bearer
+            | Injection::Basic { .. }
+            | Injection::BasicPair { .. }
+            | Injection::OauthAccessToken => vec!["authorization".into()],
             Injection::Header { name, .. } => vec![name.clone()],
             Injection::AwsSigv4 { .. } => [
                 "authorization",
@@ -148,13 +148,21 @@ impl Injection {
     }
 
     /// Forms of the secret, other than its own bytes, that the redactor must also know: the
-    /// `basic` pair, the AWS keys.
+    /// `basic` pair or the halves of one that are keys, the AWS keys.
     pub fn derived_forms(&self, secret: &SecretBytes) -> Result<Vec<Zeroizing<Vec<u8>>>, Code> {
         match self {
             Injection::Basic { username } => {
                 let mut pair = Zeroizing::new(format!("{username}:").into_bytes());
                 pair.extend_from_slice(secret.expose());
                 Ok(vec![pair])
+            }
+            Injection::BasicPair { key } => {
+                let keys = key.halves(secret.expose());
+                let keys = keys.ok_or(Code::SecretValueInvalid)?;
+                Ok(keys
+                    .iter()
+                    .map(|key| Zeroizing::new(key.to_vec()))
+                    .collect())
             }
             Injection::AwsSigv4 { .. } => {
                 let value = aws_value(secret)?;
@@ -183,12 +191,11 @@ impl Injection {
             Injection::Basic { username } => {
                 let mut pair = Zeroizing::new(format!("{username}:").into_bytes());
                 pair.extend_from_slice(value);
-                let encoded = Zeroizing::new(STANDARD.encode(&*pair));
-                set(
-                    &mut request.headers,
-                    "authorization",
-                    Zeroizing::new(format!("Basic {}", *encoded)).as_bytes(),
-                )
+                set_basic(&mut request.headers, &pair)
+            }
+            Injection::BasicPair { key } => {
+                key.halves(value).ok_or(Code::SecretValueInvalid)?;
+                set_basic(&mut request.headers, value)
             }
             Injection::Header { name, prefix } => set(
                 &mut request.headers,
@@ -216,7 +223,9 @@ impl Injection {
                 request.target.push_str(&pair);
                 Ok(())
             }
-            Injection::AwsSigv4 { region, service } => sign_aws(secret, region, service, request),
+            Injection::AwsSigv4 { region, service } => {
+                aws::sign(&aws_value(secret)?, region, service, request)
+            }
             // Never written into a request: a proxy login goes to the proxy only.
             Injection::SqlPassword
             | Injection::Xoauth2
@@ -228,54 +237,14 @@ impl Injection {
     }
 }
 
-pub(crate) fn aws_value(secret: &SecretBytes) -> Result<AwsValue, Code> {
+pub(crate) fn aws_value(secret: &SecretBytes) -> Result<aws::AwsValue, Code> {
     serde_json::from_slice(secret.expose()).map_err(|_| Code::SecretFormatUnsupported)
 }
 
-fn sign_aws(
-    secret: &SecretBytes,
-    region: &str,
-    service: &str,
-    request: &mut Outgoing<'_>,
-) -> Result<(), Code> {
-    let value = aws_value(secret)?;
-    let headers: Vec<(String, String)> = request
-        .headers
-        .iter()
-        .map(|(name, value)| {
-            Ok((
-                name.as_str().to_owned(),
-                value.to_str().map_err(|_| Code::HostUrlInvalid)?.to_owned(),
-            ))
-        })
-        .collect::<Result<_, Code>>()?;
-    let (path, query) = match request.target.split_once('?') {
-        Some((path, query)) => (path, Some(query)),
-        None => (request.target.as_str(), None),
-    };
-    let authority = request.url.authority();
-    let signed = sigv4::sign(
-        &sigv4::Request {
-            method: request.method.as_str(),
-            authority: &authority,
-            path,
-            query,
-            headers: &headers,
-            payload: sigv4::Payload::for_body(request.body),
-            region,
-            service,
-            time: request.time,
-        },
-        &sigv4::Keys {
-            access_key_id: &value.access_key_id,
-            secret_access_key: value.secret_access_key.as_bytes(),
-            session_token: value.session_token.as_deref().map(String::as_str),
-        },
-    )?;
-    for (name, value) in signed {
-        set(&mut request.headers, &name, value.as_bytes())?;
-    }
-    Ok(())
+fn set_basic(headers: &mut HeaderMap, pair: &[u8]) -> Result<(), Code> {
+    let encoded = Zeroizing::new(STANDARD.encode(pair));
+    let value = Zeroizing::new(format!("Basic {}", *encoded));
+    set(headers, "authorization", value.as_bytes())
 }
 
 /// Sets a header marked sensitive, so HTTP/2 never indexes it in its header table.

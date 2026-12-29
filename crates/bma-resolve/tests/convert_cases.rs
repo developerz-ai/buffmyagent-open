@@ -4,7 +4,7 @@
 
 use bma_broker::{BoundUrl, Injection as Broker};
 use bma_resolve::convert::{binding, injection};
-use bma_types::Code;
+use bma_types::{BasicKey, Code};
 use bma_vault::{Injection, ItemBinding};
 
 fn sealed(hosts: &[&str], ports: &[u16]) -> ItemBinding {
@@ -48,6 +48,9 @@ fn every_injection_kind_maps_and_the_brokers_rules_apply() {
     for kind in [
         Injection::Basic {
             username: "agent".into(),
+        },
+        Injection::BasicPair {
+            key: BasicKey::Both,
         },
         Injection::Query { name: "key".into() },
         Injection::AwsSigv4 {

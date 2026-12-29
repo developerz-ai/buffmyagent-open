@@ -41,6 +41,7 @@ pub fn injection(sealed: &Injection) -> Result<Broker, Code> {
     let inject = match sealed.clone() {
         Injection::Bearer => Broker::Bearer,
         Injection::Basic { username } => Broker::Basic { username },
+        Injection::BasicPair { key } => Broker::BasicPair { key },
         Injection::Header { name, prefix } => Broker::Header { name, prefix },
         Injection::Query { name } => Broker::Query { name },
         Injection::AwsSigv4 { region, service } => Broker::AwsSigv4 { region, service },

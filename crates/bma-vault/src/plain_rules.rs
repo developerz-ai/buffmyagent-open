@@ -7,7 +7,7 @@ use std::str::FromStr;
 use bma_types::OrgId;
 
 use crate::format::MAX_INTEGER;
-use crate::plain::{Injection, ItemBinding};
+use crate::plain::{Injection, ItemBinding, SecretValue};
 
 const MAX_HOSTS: usize = 32;
 const MAX_PORTS: usize = 16;
@@ -73,6 +73,7 @@ pub(crate) fn binding(binding: &ItemBinding) -> bool {
 pub(crate) fn injection(inject: &Injection) -> bool {
     match inject {
         Injection::Bearer
+        | Injection::BasicPair { .. }
         | Injection::SqlPassword
         | Injection::OauthAccessToken
         | Injection::Xoauth2 => true,
@@ -103,6 +104,14 @@ pub(crate) fn injection(inject: &Injection) -> bool {
                 byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'
             }) && !name.starts_with(|c: char| c.is_ascii_digit())
         }
+    }
+}
+
+/// Whether `value` can be sent as `inject` says: only a pair has a shape of its own.
+pub(crate) fn value(inject: &Injection, value: &SecretValue) -> bool {
+    match inject {
+        Injection::BasicPair { key } => key.halves(value.expose()).is_some(),
+        _ => true,
     }
 }
 
