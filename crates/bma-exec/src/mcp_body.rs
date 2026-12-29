@@ -11,6 +11,7 @@
 //! |---|---|
 //! | none | no tool (nothing for the upstream to call) |
 //! | over [`MAX_BODY`] (the transfer cap, at least what the executor will send) | refused, cause `body_size` |
+//! | more than [`MAX_MEMBERS`] members in the message or in `params` | refused, cause `body_size` |
 //! | not UTF-8, not JSON | refused, cause `body_json` |
 //! | an array (a batch) | refused, cause `body_batch` |
 //! | not an object | refused, cause `body_shape` |
@@ -32,14 +33,22 @@ use serde::de::IgnoredAny;
 /// the daemon's tests), which bounds anything the executor can be sent.
 pub const MAX_BODY: usize = 40 * 1024 * 1024;
 
+/// The most members a message or its `params` may have. Each is kept, to refuse a key given
+/// twice, and a list of the shortest ones takes many times the memory of the body. A message has
+/// four, and what a tool is given is one member of `params`, whatever is in it.
+pub const MAX_MEMBERS: usize = 1024;
+
 pub(crate) fn refused(cause: &'static str) -> Refusal {
     Refusal::from(Code::BrokerRequestInvalid).with_cause(cause)
 }
 
 /// Whether `key` is `name` to a server that ignores letter case, as Go's `encoding/json` does
-/// (`paramſ` is `params` to it too).
+/// (`paramſ` is `params` to it too). Compared letter by letter: a body can have millions of keys.
 fn is_key(key: &str, name: &str) -> bool {
-    key.to_uppercase() == name.to_uppercase()
+    fn upper(text: &str) -> impl Iterator<Item = char> {
+        text.chars().flat_map(char::to_uppercase)
+    }
+    upper(key).eq(upper(name))
 }
 
 /// The members of the object `text`, each key once, and each of `names` spelled exactly.
@@ -53,7 +62,13 @@ fn members<'a>(text: &'a str, names: &[&str]) -> Result<Vec<Member<'a>>, Refusal
         }
         _ => return Err(refused("body_json")),
     }
-    let members = json_walk::members(text).ok_or_else(|| refused("body_json"))?;
+    let mut members: Vec<Member<'a>> = Vec::new();
+    for member in json_walk::each_member(text).ok_or_else(|| refused("body_json"))? {
+        if members.len() == MAX_MEMBERS {
+            return Err(refused("body_size"));
+        }
+        members.push(member.ok_or_else(|| refused("body_json"))?);
+    }
     let mut seen = std::collections::HashSet::with_capacity(members.len());
     if !members.iter().all(|(key, _)| seen.insert(key.as_ref())) {
         return Err(refused("body_duplicate_key"));
@@ -100,7 +115,7 @@ pub fn tool(method: &str, body: &[u8]) -> Result<Option<String>, Refusal> {
     }
     let params = member(&message, "params").ok_or_else(|| refused("body_tool"))?;
     let params = members(params, &["name"]).map_err(|refusal| match refusal.cause.as_deref() {
-        Some("body_duplicate_key" | "body_key") => refusal,
+        Some("body_duplicate_key" | "body_key" | "body_size") => refusal,
         _ => refused("body_tool"),
     })?;
     let name = member(&params, "name").ok_or_else(|| refused("body_tool"))?;
@@ -124,18 +139,21 @@ pub fn tool_if_any(method: &str, body: &[u8]) -> Result<Option<String>, Refusal>
 /// Whether a server could read a `tools/call` from `body`: a message, or one of a batch, with
 /// that `method` in any spelling of the key and also when the key is there twice. Of a text that
 /// starts as JSON and is not (a second value after the first, a byte-order mark, UTF-16, a
-/// trailing comma), whether that string is in it at all.
+/// trailing comma), whether that string is in it at all. It walks a body of any length and keeps
+/// no list of what is in it.
 fn may_call_a_tool(body: &[u8]) -> bool {
     let calls = |message: &str| {
-        let members = json_walk::members(message)?;
-        Some(members.iter().any(|(key, value)| {
-            is_key(key, "method")
-                && serde_json::from_str::<String>(value).is_ok_and(|m| m == "tools/call")
-        }))
+        let mut called = false;
+        for member in json_walk::each_member(message)? {
+            let (key, value) = member?;
+            called |= is_key(&key, "method")
+                && serde_json::from_str::<String>(value).is_ok_and(|m| m == "tools/call");
+        }
+        Some(called)
     };
     if let Ok(whole) = std::str::from_utf8(body) {
-        if let Some(batch) = json_walk::elements(whole) {
-            return batch.into_iter().any(|one| calls(one) == Some(true));
+        if let Some(mut batch) = json_walk::elements(whole) {
+            return batch.any(|one| calls(one) == Some(true));
         }
         if let Some(called) = calls(whole) {
             return called;

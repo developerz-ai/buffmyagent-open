@@ -2,7 +2,7 @@
 //! a slice of the text and never read into anything. For what must stay as it was written: a body
 //! about to be sent, the id of a client's message.
 //!
-//! The syntax is `serde_json`'s to judge, on the whole text and first. The walk after it only
+//! The syntax is `serde_json`'s to judge, on the whole text and before the walk, which only
 //! finds where a value starts and ends.
 
 use std::borrow::Cow;
@@ -17,37 +17,45 @@ pub type Member<'t> = (Cow<'t, str>, &'t str);
 /// not JSON or not an object.
 #[must_use]
 pub fn members(text: &str) -> Option<Vec<Member<'_>>> {
+    each_member(text)?.collect()
+}
+
+/// [`members`] one at a time, for a text whose list would be many times its size. `None` for a
+/// member whose key is no string (half a surrogate pair): `text` is then no JSON either.
+pub fn each_member(text: &str) -> Option<impl Iterator<Item = Option<Member<'_>>>> {
     let mut reader = opened(text, b'{')?;
-    let mut members = Vec::new();
-    while reader.peek() == Some(b'"') {
-        let key = key_of(&text[reader.string()])?;
-        reader.take(b':');
-        members.push((key, reader.value(text)));
-        reader.take(b',');
-    }
-    Some(members)
+    Some(std::iter::from_fn(move || {
+        (reader.peek() == Some(b'"')).then(|| {
+            let key = key_of(&text[reader.string()])?;
+            reader.take(b':');
+            let value = reader.value(text);
+            reader.take(b',');
+            Some((key, value))
+        })
+    }))
 }
 
-/// The elements of the array `text`, in order. `None` when `text` is not JSON or not an array.
-#[must_use]
-pub fn elements(text: &str) -> Option<Vec<&str>> {
+/// The elements of the array `text`, in order and one at a time. `None` when `text` is not JSON or
+/// not an array.
+pub fn elements(text: &str) -> Option<impl Iterator<Item = &str>> {
     let mut reader = opened(text, b'[')?;
-    let mut elements = Vec::new();
-    while !matches!(reader.peek(), None | Some(b']')) {
-        elements.push(reader.value(text));
-        reader.take(b',');
-    }
-    Some(elements)
+    Some(std::iter::from_fn(move || {
+        (!matches!(reader.peek(), None | Some(b']'))).then(|| {
+            let element = reader.value(text);
+            reader.take(b',');
+            element
+        })
+    }))
 }
 
-/// A reader inside the value `text`, when that is JSON and starts with `bracket`.
+/// A reader inside the value `text`, when that starts with `bracket` and is JSON.
 fn opened(text: &str, bracket: u8) -> Option<Reader<'_>> {
-    serde_json::from_str::<IgnoredAny>(text).ok()?;
     let mut reader = Reader {
         text: text.as_bytes(),
         at: 0,
     };
-    reader.take(bracket).then_some(reader)
+    let json = reader.take(bracket) && serde_json::from_str::<IgnoredAny>(text).is_ok();
+    json.then_some(reader)
 }
 
 /// The key written as `quoted`, borrowed unless it holds an escape. `None` for half a surrogate
@@ -157,11 +165,9 @@ mod tests {
         ];
         let expected = expected.map(|(key, value)| (key.to_owned(), value));
         assert_eq!(read(text).unwrap(), expected);
-        assert_eq!(
-            elements("[ 1e2 , [ ] ,\"é,\"]").unwrap(),
-            ["1e2", "[ ]", "\"é,\""]
-        );
-        assert!(read("{}").unwrap().is_empty() && elements("[ ]").unwrap().is_empty());
+        let listed: Vec<&str> = elements("[ 1e2 , [ ] ,\"é,\"]").unwrap().collect();
+        assert_eq!(listed, ["1e2", "[ ]", "\"é,\""]);
+        assert!(read("{}").unwrap().is_empty() && elements("[ ]").unwrap().next().is_none());
     }
 
     #[test]
@@ -180,7 +186,7 @@ mod tests {
             assert_eq!(read(text), None, "{text}");
         }
         for text in ["", "[", "{}", "[1,]", "[1][", "\"[]\""] {
-            assert_eq!(elements(text), None, "{text}");
+            assert!(elements(text).is_none(), "{text}");
         }
     }
 }
