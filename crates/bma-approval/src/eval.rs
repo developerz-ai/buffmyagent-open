@@ -22,6 +22,14 @@ fn kind_holds(list: Option<&Vec<String>>, kind: &str, facts: &Facts) -> bool {
     has(list, Some(kind)) || (facts.mcp_tool.is_some() && has(list, Some("mcp")))
 }
 
+/// Whether the tool of a call decides `rule`: it names tools, or the kind `mcp`, which a call
+/// relayed as another kind takes on with its tool ([`kind_holds`]).
+pub(crate) fn reads_tool(rule: &Match) -> bool {
+    let types = rule.connection.as_ref().and_then(|c| c.types.as_ref());
+    let mut kinds = rule.kind.iter().chain(types).flatten();
+    rule.mcp.is_some() || kinds.any(|kind| kind == "mcp")
+}
+
 pub(crate) fn holds(rule: &Match, facts: &Facts) -> bool {
     kind_holds(rule.kind.as_ref(), &facts.kind, facts)
         && has(rule.effect.as_ref(), Some(&facts.effect))

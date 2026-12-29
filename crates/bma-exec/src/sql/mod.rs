@@ -68,6 +68,7 @@ pub use probe::{UNSEEN_WARNING, WRITE_WARNING};
 pub use rows::{BYTES_HINT, DEFAULT_ROWS, MAX_ROWS, NEXT_HINT, PREVIEW_ROWS};
 pub use target::Tls;
 
+use crate::body_encoding::BodyEncoding;
 use crate::executor::{Executor, elapsed_ms};
 use crate::hooks::GateInput;
 use crate::message::{Dialect, ExecRequest, SqlRequest};
@@ -242,6 +243,7 @@ async fn prepare(
             body: None,
             signed_gates: resolved.signed_gates.as_ref(),
             header_names: &[],
+            encoding: BodyEncoding::Plain,
         })
         .map_err(with_hash)?;
     crate::hooks::spend_approval(exec, request, Code::SqlTimeout)

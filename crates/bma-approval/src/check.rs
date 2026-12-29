@@ -13,6 +13,7 @@
 
 use bma_canon::CanonicalRequest;
 
+use crate::eval::reads_tool;
 use crate::facts::Facts;
 use crate::gates::{ConsentFromCloud, GateRule, GateSet, Level, Requirement};
 use crate::ledger::Ledger;
@@ -100,6 +101,14 @@ impl Gate {
     #[must_use]
     pub const fn gates(&self) -> Option<&GateSet> {
         self.gates.as_ref()
+    }
+
+    /// Whether a rule asks which tool a call runs. A set that cannot be read may hold one.
+    #[must_use]
+    pub fn reads_tools(&self) -> bool {
+        self.gates
+            .as_ref()
+            .is_none_or(|gates| gates.rules.iter().any(|rule| reads_tool(&rule.matches)))
     }
 
     /// What the call needs, or `None` for an ungated call.

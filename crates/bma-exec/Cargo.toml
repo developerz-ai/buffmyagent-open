@@ -50,6 +50,7 @@ rustls = { workspace = true }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 rcgen = { workspace = true }
 brotli = { workspace = true }
+flate2 = { workspace = true }
 jsonschema = { workspace = true }
 proptest = { workspace = true }
 # presign: the log capture of a link (104/28).

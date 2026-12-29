@@ -18,6 +18,7 @@
 
 use bma_broker::{Refusal, Scope};
 use bma_canon::{CanonicalRequest, RequestContext, SecretUse, mcp_request, parse_json_text};
+use bma_exec::body_encoding::BodyEncoding;
 use bma_exec::check::{canonical_actor, is_nonce, is_uuid};
 use bma_exec::message::{Connection, ExecRequest, Kind};
 use bma_exec::stdio_env::marker;
@@ -176,6 +177,7 @@ pub fn gate_input<'a>(
         // The helper's secrets are private items: its gate reads its own trust files (104/25).
         signed_gates: None,
         header_names: &[],
+        encoding: BodyEncoding::Plain,
     }
 }
 

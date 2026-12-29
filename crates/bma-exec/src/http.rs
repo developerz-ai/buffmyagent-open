@@ -130,6 +130,7 @@ where
             body: Some(&draft.body),
             signed_gates: resolved.as_ref().and_then(|r| r.signed_gates.as_ref()),
             header_names: &header_names,
+            encoding: draft.body_encoding(&reserved),
         })
         .map_err(with_hash)?;
     let Draft {

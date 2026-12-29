@@ -9,6 +9,7 @@
 use bma_approval::GateSet;
 use bma_canon::{RequestContext, http_request};
 use bma_exec::GateInput;
+use bma_exec::body_encoding::BodyEncoding;
 use bma_sidecar::gate::{
     METHOD_OVERRIDE_HEADERS, UNKNOWN_CLASS, facts_of, gate_set, not_read_rule, override_rule,
 };
@@ -86,6 +87,7 @@ fn gated_on(
         body,
         signed_gates: None,
         header_names,
+        encoding: BodyEncoding::Plain,
     };
     set.requirement(&facts_of(&input, 42))
         .map(|needed| needed.rules)

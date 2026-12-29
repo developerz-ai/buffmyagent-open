@@ -9,7 +9,7 @@
 //! | method, host, path | the canonical request (also the transport of `mcp`) |
 //! | header names | the caller's and those the secret will write, lower case, with `_` read as `-`: CGI, WSGI and PHP servers take `x_http_method_override` for `x-http-method-override` |
 //! | SQL class | the executor's own classifier |
-//! | MCP tool | [`facts_of`]: `params.name` of a `tools/call` body about to be sent, for any kind (a stdio server's line too: its canonical method is `MCP`); else none. A body that cannot be read exactly is refused for `mcp`, and for any other kind when it may be a tool call ([`crate::mcp_body`]); a rule on kind `mcp` also matches such a call relayed as `http` |
+//! | MCP tool | [`facts_of`]: `params.name` of a `tools/call` body about to be sent, for any kind (a stdio server's line too: its canonical method is `MCP`); else none. A body that cannot be read exactly is refused for `mcp`, and for any other kind when it may be a tool call ([`crate::mcp_body`]); a rule on kind `mcp` also matches such a call relayed as `http`. For a gate with a rule on a tool, a body its headers say is encoded is read decoded too ([`crate::body_encoding`]) |
 //! | sealed tags | the sealed item |
 //! | token kind, project, agent, taint | relayed in `ExecRequest`: may only add a match |
 //!
@@ -23,14 +23,15 @@
 //! unseen fact is never counted as matched: that would gate every call. An SQL statement counts
 //! as unbounded.
 
-use bma_approval::Facts;
 use bma_approval::facts::{ConnectionFacts, HttpFacts, SqlFacts};
 use bma_approval::proof::host_of;
+use bma_approval::{Facts, Gate};
 use bma_broker::Refusal;
 use bma_canon::CanonicalRequest;
 use bma_vault::managed::SignedGates;
 use serde_json::Value;
 
+use crate::body_encoding::{BodyEncoding, one_of};
 use crate::mcp_body;
 use crate::message::{Consent, ExecRequest, Kind, TokenKind};
 use crate::presign_message::gate_effect;
@@ -70,6 +71,9 @@ pub struct GateInput<'a> {
     /// `mcp_http`; empty for SQL). A gate reads them for what a header can change about a call:
     /// `x-http-method-override` turns a `POST` into a `DELETE` on many servers.
     pub header_names: &'a [String],
+    /// How the caller's headers say `body` is written (`http`, `mcp_http`; plain for a call whose
+    /// body this executor writes). All a gate learns of a header's value.
+    pub encoding: BodyEncoding,
 }
 
 /// The token kind's name, as a rule and a proof read it.
@@ -84,11 +88,15 @@ pub const fn token_kind(kind: TokenKind) -> &'static str {
 
 /// What a rule may read about the call in `input`, at `now`, the MCP tool included.
 ///
+/// `gate` holds the rules they are for: only one with a rule on a tool ([`Gate::reads_tools`])
+/// has an encoded body decoded and read.
+///
 /// # Errors
 ///
 /// `X_BROKER_REQUEST_INVALID` for a body that cannot be read exactly, of an `mcp_http` call or
-/// one that may be a tool call ([`crate::mcp_body`]): it is never run with an unknown tool.
-pub fn facts_of(input: &GateInput<'_>, now: u64) -> Result<Facts, Refusal> {
+/// one that may be a tool call ([`crate::mcp_body`]), and for an encoding that cannot
+/// ([`crate::body_encoding`]): a call is never run with an unknown tool.
+pub fn facts_of(input: &GateInput<'_>, gate: &Gate, now: u64) -> Result<Facts, Refusal> {
     // The tool is read from the bytes about to be sent, whatever kind was relayed: a call relayed
     // as `http` with a `tools/call` body is gated on its tool too.
     // A stdio server's call (`bma-mcphost`) is canonical method `MCP`; its body is the JSON-RPC
@@ -98,10 +106,17 @@ pub fn facts_of(input: &GateInput<'_>, now: u64) -> Result<Facts, Refusal> {
         method => method,
     };
     let body = input.body.unwrap_or_default();
-    let tool = match input.request.connection.kind {
-        Kind::McpHttp => mcp_body::tool(method, body)?,
-        _ => mcp_body::tool_if_any(method, body)?,
+    let read = |body: &[u8]| match input.request.connection.kind {
+        Kind::McpHttp => mcp_body::tool(method, body),
+        _ => mcp_body::tool_if_any(method, body),
     };
+    let mut tool = read(body)?;
+    if mcp_body::holds_a_message(method, body)
+        && gate.reads_tools()
+        && let Some(decoded) = input.encoding.decode(body)?
+    {
+        tool = one_of(tool, read(&decoded)?)?;
+    }
     Ok(facts_with(input, tool, now))
 }
 
