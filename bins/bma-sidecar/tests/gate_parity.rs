@@ -6,8 +6,11 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use bma_approval::Gate;
+use bma_approval::sealed::Opened;
 use bma_canon::{RequestContext, http_request};
 use bma_exec::GateInput;
+use bma_exec::body_encoding::BodyEncoding;
 use bma_sidecar::testing::{AGENT, CONNECTION, PROJECT};
 use serde_json::json;
 
@@ -26,6 +29,7 @@ fn the_sidecar_and_the_helper_read_the_same_facts() {
         "https://API.example.com",
         "https://api.example.com:8443/a%2Fb/",
     ];
+    let gate = Gate::new(Opened::Missing, Opened::Missing);
     let mut compared = 0;
     for kind in ["http", "mcp_http", "sql", "s3_presign"] {
         for method in ["GET", "POST", "DELETE", "PATCH"] {
@@ -76,9 +80,10 @@ fn the_sidecar_and_the_helper_read_the_same_facts() {
                             body: Some(BODY),
                             signed_gates: None,
                             header_names: &[],
+                            encoding: BodyEncoding::Plain,
                         };
                         let ours = bma_sidecar::gate::facts_of(&input, 42);
-                        let mut theirs = bma_daemon::gate::facts_of(&input, 42).unwrap();
+                        let mut theirs = bma_daemon::gate::facts_of(&input, &gate, 42).unwrap();
                         theirs.mcp_tool = None;
                         if kind == "s3_presign" && method == "GET" {
                             assert_eq!(theirs.effect, "read");

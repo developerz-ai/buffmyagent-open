@@ -95,6 +95,9 @@ zeroize = { workspace = true }
 # (bma-daemon's LocalGate over a trust directory in a temporary folder; bma-daemon is a
 # [dependencies] entry above, as the helper's).
 bma-canon = { workspace = true }
+# Bodies as a client encodes them (`tool_rule_encoded_body`).
+brotli = { workspace = true }
+flate2 = { workspace = true }
 tempfile = { workspace = true }
 # managed_no_read_route scrapes the sidecar's metrics router as a tower Service. Not in the
 # workspace list, so pinned here as bins/bma-sidecar pins it.

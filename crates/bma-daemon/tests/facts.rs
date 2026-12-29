@@ -7,9 +7,12 @@ mod support;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use bma_approval::Gate;
+use bma_approval::sealed::Opened;
 use bma_canon::{RequestContext, http_request};
 use bma_daemon::gate::facts_of;
 use bma_exec::GateInput;
+use bma_exec::body_encoding::BodyEncoding;
 use serde_json::{Value, json};
 use support::ORG_A;
 use support::exec::{CONNECTION, PERSON, PROJECT, nonce, now, ulid};
@@ -56,8 +59,10 @@ fn facts_for(request: &bma_exec::ExecRequest, method: &str) -> bma_approval::Fac
         body: Some(body),
         signed_gates: None,
         header_names: &[],
+        encoding: BodyEncoding::Plain,
     };
-    facts_of(&input, 1).unwrap()
+    let gate = Gate::new(Opened::Missing, Opened::Missing);
+    facts_of(&input, &gate, 1).unwrap()
 }
 
 #[test]

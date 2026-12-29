@@ -65,7 +65,8 @@ impl GateCheck for LocalGate {
                 serde_json::from_value(value.clone()).map_err(|_| refused(Reason::BadSignature))?,
             ),
         };
-        let facts = facts_of(input, now)?;
+        let gate = self.trust.gate();
+        let facts = facts_of(input, &gate, now)?;
         let call = CallContext {
             request: input.canonical,
             exec_id: &input.request.id,
@@ -78,7 +79,6 @@ impl GateCheck for LocalGate {
             },
             approval: proof.as_ref(),
         };
-        let gate = self.trust.gate();
         let verdict = gate
             .check(&call, self.trust.ledger(), now)
             .map_err(from_approval)?;

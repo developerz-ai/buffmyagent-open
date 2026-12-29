@@ -119,7 +119,7 @@ fn check(gate: &Gate, call: &CallBody, proof: &ApprovalProof) -> Result<Verdict,
     let request = exec_request(org(), call);
     let body = wire_body(&tool_params(call).unwrap());
     let input = gate_input(&request, &canonical, body.as_bytes(), &[]);
-    let facts = facts_of(&input, now()).unwrap();
+    let facts = facts_of(&input, gate, now()).unwrap();
     let context = CallContext {
         request: &canonical,
         exec_id: &request.id,

@@ -75,7 +75,7 @@ impl Ledger for Snapshot {
 /// `X_BROKER_REQUEST_REPLAYED` when the store does not take the spent keys.
 pub(crate) async fn check(core: &Inner, input: &GateInput<'_>, now: u64) -> Result<bool, Refusal> {
     let request = input.request;
-    let facts = facts_of(input, now)?;
+    let facts = facts_of(input, &core.gate, now)?;
     let proof: Option<ApprovalProof> = match input.approval {
         None => None,
         Some(value) => {

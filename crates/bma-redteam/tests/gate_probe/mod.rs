@@ -12,6 +12,7 @@ use bma_approval::{ConsentFromCloud, GateSet, Pin, PinKey, Pins, Tier};
 use bma_canon::{CanonicalRequest, RequestContext, SecretRole, SecretUse};
 use bma_daemon::gate::LocalGate;
 use bma_daemon::trust::Trust;
+use bma_exec::body_encoding::BodyEncoding;
 use bma_exec::{GateCheck, GateInput};
 use bma_redteam::testing::{AGENT, Approver, CONNECTION, PROJECT, b64};
 use bma_sidecar::gate::SignedGate;
@@ -253,6 +254,7 @@ impl Gates {
             body,
             signed_gates: signed,
             header_names: &[],
+            encoding: BodyEncoding::Plain,
         };
         let on_helper = decision(self.helper.check(&input(theirs.as_ref(), None)));
         let on_sidecar = decision(
