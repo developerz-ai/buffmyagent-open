@@ -14,6 +14,7 @@ use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use crate::forms::percent_encode;
+use crate::redact::Forms;
 use crate::secret::SecretBytes;
 use crate::url::BoundUrl;
 
@@ -147,33 +148,36 @@ impl Injection {
         }
     }
 
-    /// Forms of the secret, other than its own bytes, that the redactor must also know: the
-    /// `basic` pair or the halves of one that are keys, the AWS keys.
-    pub fn derived_forms(&self, secret: &SecretBytes) -> Result<Vec<Zeroizing<Vec<u8>>>, Code> {
+    /// What the redactor looks for because of `secret`: the secret itself, what this injection writes
+    /// around it (the `basic` pair), and the keys that stand inside it (the halves of a `basic_pair`,
+    /// the AWS keys).
+    pub(crate) fn forms<'a>(&self, secret: &'a SecretBytes) -> Result<Forms<'a>, Code> {
+        let mut forms = Forms::default();
         match self {
-            Injection::Basic { username } => {
-                let mut pair = Zeroizing::new(format!("{username}:").into_bytes());
-                pair.extend_from_slice(secret.expose());
-                Ok(vec![pair])
-            }
+            // The keys are the secrets here, and the pair is a text around them: a password that is
+            // no key counts as little as any other text a rule writes.
             Injection::BasicPair { key } => {
-                let keys = key.halves(secret.expose());
-                let keys = keys.ok_or(Code::SecretValueInvalid)?;
-                Ok(keys
-                    .iter()
-                    .map(|key| Zeroizing::new(key.to_vec()))
-                    .collect())
+                let pair = secret.expose();
+                let keys = key.halves(pair).ok_or(Code::SecretValueInvalid)?;
+                forms.keys = keys.iter().map(|key| owned(key)).collect();
+                forms.around = vec![owned(pair)];
+                return Ok(forms);
+            }
+            Injection::Basic { username } => {
+                let mut pair = owned(format!("{username}:").as_bytes());
+                pair.extend_from_slice(secret.expose());
+                forms.around = vec![pair];
             }
             Injection::AwsSigv4 { .. } => {
                 let value = aws_value(secret)?;
-                let mut forms = vec![Zeroizing::new(value.secret_access_key.as_bytes().to_vec())];
-                if let Some(token) = &value.session_token {
-                    forms.push(Zeroizing::new(token.as_bytes().to_vec()));
-                }
-                Ok(forms)
+                let token = value.session_token.iter().filter(|token| !token.is_empty());
+                let keys = [&value.secret_access_key].into_iter().chain(token);
+                forms.keys = keys.map(|key| owned(key.as_bytes())).collect();
             }
-            _ => Ok(Vec::new()),
+            _ => {}
         }
+        forms.secrets = vec![secret];
+        Ok(forms)
     }
 
     /// Writes the secret into `request`. A value that cannot be a header is
@@ -235,6 +239,10 @@ impl Injection {
             | Injection::Rules => Err(Code::SecretFormatUnsupported),
         }
     }
+}
+
+fn owned(bytes: &[u8]) -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(bytes.to_vec())
 }
 
 pub(crate) fn aws_value(secret: &SecretBytes) -> Result<aws::AwsValue, Code> {

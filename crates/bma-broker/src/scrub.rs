@@ -16,8 +16,7 @@ use crate::call_needles::{Login, forms_for, needles_for};
 use crate::error::Refusal;
 use crate::inject_plan::InjectPlan;
 use crate::proxy::ProxyHop;
-use crate::redact::{Needles, copies_of, identity};
-use crate::secret::SecretBytes;
+use crate::redact::{Forms, Needles, copies_of};
 use crate::warning::Warning;
 
 /// The most secret bytes, the forms an injection or a rule derives included, whose matcher is
@@ -41,7 +40,7 @@ impl PreparedScrub {
     ///
     /// As a call with this credential: a value too short to scrub, or one its injection refuses.
     pub fn new(credential: Credential<'_>) -> Result<Self, Refusal> {
-        let identity = identity(credential)?;
+        let identity = credential.injection.forms(credential.secret)?.identity();
         let (needles, warnings) = needles_for(Some(credential), None, None)?;
         Ok(Self {
             needles,
@@ -57,9 +56,36 @@ impl PreparedScrub {
         &self,
         credential: Option<Credential<'_>>,
     ) -> Option<(Needles, Vec<Warning>)> {
-        let theirs = identity(credential?).ok()?;
+        let credential = credential?;
+        let theirs = credential
+            .injection
+            .forms(credential.secret)
+            .ok()?
+            .identity();
         bool::from(self.identity.ct_eq(&theirs))
             .then(|| (self.needles.clone(), self.warnings.clone()))
+    }
+}
+
+impl Forms<'_> {
+    /// The bytes of all of them.
+    fn size(&self) -> usize {
+        self.texts().map(<[u8]>::len).sum()
+    }
+
+    /// Which credential these belong to: SHA-256 over how many texts are around a secret, and each
+    /// text with its length before it. Two credentials have the same needles exactly when they have
+    /// the same identity. A digest, so no copy of the value is kept.
+    fn identity(&self) -> [u8; 32] {
+        use sha2::Digest;
+        let number = |n: usize| (n as u64).to_be_bytes();
+        let mut hash = sha2::Sha256::new();
+        hash.update(number(self.around.len()));
+        for text in self.texts() {
+            hash.update(number(text.len()));
+            hash.update(text);
+        }
+        hash.finalize().into()
     }
 }
 
@@ -74,18 +100,21 @@ pub(crate) async fn needles_of_call(
     if let Some(ready) = prepared.and_then(|scrub| scrub.for_call(credential)) {
         return Ok(ready);
     }
-    let (secrets, derived) = forms_for(credential, plan, login_of(proxy))?;
-    let derived_size: usize = derived.iter().map(|form| form.len()).sum();
-    let size = secrets.iter().map(|secret| secret.len()).sum::<usize>() + derived_size;
-    if size <= INLINE_BUILD_MAX {
-        return needles_for(credential, plan, login_of(proxy));
+    let forms = forms_for(credential, plan, login_of(proxy))?;
+    if forms.size() <= INLINE_BUILD_MAX {
+        return Ok(forms.needles()?);
     }
     // Copies in buffers that wipe themselves: the blocking task cannot borrow the call.
-    let owned = copies_of(&secrets);
+    let secrets = copies_of(&forms.secrets);
+    let (keys, around) = (forms.keys, forms.around);
     let built = tokio::task::spawn_blocking(move || {
-        let secrets: Vec<&SecretBytes> = owned.iter().collect();
-        let extra: Vec<&[u8]> = derived.iter().map(|form| form.as_slice()).collect();
-        Needles::build(&secrets, &extra)
+        let secrets = secrets.iter().collect();
+        let forms = Forms {
+            secrets,
+            keys,
+            around,
+        };
+        forms.needles()
     });
     Ok(built
         .await

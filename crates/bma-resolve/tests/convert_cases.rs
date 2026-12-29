@@ -49,9 +49,6 @@ fn every_injection_kind_maps_and_the_brokers_rules_apply() {
         Injection::Basic {
             username: "agent".into(),
         },
-        Injection::BasicPair {
-            key: BasicKey::Both,
-        },
         Injection::Query { name: "key".into() },
         Injection::AwsSigv4 {
             region: "eu-west-1".into(),
@@ -65,6 +62,10 @@ fn every_injection_kind_maps_and_the_brokers_rules_apply() {
         },
     ] {
         assert!(injection(&kind).is_ok(), "{kind:?}");
+    }
+    for key in [BasicKey::Username, BasicKey::Both] {
+        let sent = injection(&Injection::BasicPair { key });
+        assert_eq!(sent, Ok(Broker::BasicPair { key }));
     }
     // The vault checks the shape; the broker refuses a header the caller may not set either.
     assert!(

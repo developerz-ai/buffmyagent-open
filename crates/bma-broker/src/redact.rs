@@ -17,6 +17,7 @@ use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use bma_types::Code;
 use bytes::Bytes;
 use memchr::memmem;
+use zeroize::Zeroizing;
 
 use crate::forms::encodings;
 use crate::secret::SecretBytes;
@@ -57,15 +58,26 @@ impl Needles {
 
     /// The needles for `secrets` and for `extra` forms an injection builds (the `basic` pair).
     /// A secret under [`MIN_SECRET`] bytes is [`Code::SecretValueInvalid`], the code a seal refuses it with; one under
-    /// [`SHORT_SECRET`] adds a warning. An `extra` text that is a part of a secret is a key of its own
-    /// (a half of a pair, an AWS key), and is looked for as one.
+    /// [`SHORT_SECRET`] adds a warning.
     pub fn build<'s>(
         secrets: &[&'s SecretBytes],
         extra: &[&'s [u8]],
     ) -> Result<(Self, Vec<Warning>), Code> {
+        let secrets = secrets.iter().map(|secret| secret.expose()).collect();
+        Self::of(secrets, extra)
+    }
+
+    /// [`Self::build`] over the bytes of each secret.
+    fn of<'s>(secrets: Vec<&'s [u8]>, extra: &[&'s [u8]]) -> Result<(Self, Vec<Warning>), Code> {
         let mut forms: Vec<crate::escape_forms::Form> = Vec::new();
-        if secrets.iter().any(|one| one.expose().len() < MIN_SECRET) {
-            return Err(Code::SecretValueInvalid);
+        let mut warnings = Vec::new();
+        for value in &secrets {
+            if value.len() < MIN_SECRET {
+                return Err(Code::SecretValueInvalid);
+            }
+            if value.len() < SHORT_SECRET && !warnings.contains(&Warning::ShortSecret) {
+                warnings.push(Warning::ShortSecret);
+            }
         }
         // One text of many rules is encoded once.
         let distinct = |mut texts: Vec<&'s [u8]>| {
@@ -73,14 +85,9 @@ impl Needles {
             texts.dedup();
             texts
         };
-        let secrets = distinct(secrets.iter().map(|secret| secret.expose()).collect());
+        let secrets = distinct(secrets);
         let extra = extra.iter().copied();
         let extra = distinct(extra.filter(|value| value.len() >= MIN_SECRET).collect());
-        let is_key = |text: &[u8]| secrets.iter().any(|one| memmem::find(one, text).is_some());
-        let is_short = |text: &&[u8]| text.len() < SHORT_SECRET;
-        let warns =
-            secrets.iter().any(is_short) || extra.iter().any(|text| is_short(text) && is_key(text));
-        let warnings = Vec::from_iter(warns.then_some(Warning::ShortSecret));
         let web = secrets.iter().map(|text| text.len()).sum::<usize>() <= WEB_FORMS_MAX;
         for text in &secrets {
             forms.extend(encodings(text));
@@ -93,7 +100,7 @@ impl Needles {
             // A page and a URL are written character by character: a text with a secret in it is
             // shown with that secret in the same spelling, which is looked for already.
             let holds = |secret: &&[u8]| memmem::find(text, secret).is_some();
-            if web && (!secrets.iter().any(holds) || is_key(text)) {
+            if web && !secrets.iter().any(holds) {
                 forms.extend(web_forms(text));
             }
         }
@@ -177,22 +184,40 @@ impl Needles {
     }
 }
 
-/// Which credential a set of needles belongs to: SHA-256 over the exact secret and every form
-/// its injection derives from it (the `basic` pair, the AWS keys), each with its length before
-/// it. Two credentials have the same needles exactly when they have the same identity. A
-/// digest, so no copy of the value is kept.
+/// What a call's needles are built from.
+#[derive(Default)]
+pub(crate) struct Forms<'a> {
+    pub(crate) secrets: Vec<&'a SecretBytes>,
+    /// Secrets that stand inside another text: a half of a `basic_pair`, the keys of an AWS value.
+    pub(crate) keys: Vec<Zeroizing<Vec<u8>>>,
+    /// Texts with a secret in them: a `basic` pair, a rendered value.
+    pub(crate) around: Vec<Zeroizing<Vec<u8>>>,
+}
+
+impl Forms<'_> {
+    /// What is a secret by itself.
+    fn whole(&self) -> impl Iterator<Item = &[u8]> {
+        let secrets = self.secrets.iter().map(|secret| secret.expose());
+        secrets.chain(self.keys.iter().map(|key| key.as_slice()))
+    }
+
+    pub(crate) fn needles(&self) -> Result<(Needles, Vec<Warning>), Code> {
+        let secrets: Vec<&[u8]> = self.whole().collect();
+        if secrets.is_empty() {
+            return Ok((Needles::none(), Vec::new()));
+        }
+        let around: Vec<&[u8]> = self.around.iter().map(|text| text.as_slice()).collect();
+        Needles::of(secrets, &around)
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn identity(credential: crate::call::Credential<'_>) -> Result<[u8; 32], Code> {
-    use sha2::Digest;
-    let derived = credential.injection.derived_forms(credential.secret)?;
-    let mut hash = sha2::Sha256::new();
-    let mut part = |bytes: &[u8]| {
-        hash.update((bytes.len() as u64).to_be_bytes());
-        hash.update(bytes);
-    };
-    part(credential.secret.expose());
-    derived.iter().for_each(|form| part(form));
-    Ok(hash.finalize().into())
+impl Forms<'_> {
+    /// All of them, the secrets first.
+    pub(crate) fn texts(&self) -> impl Iterator<Item = &[u8]> {
+        self.whole()
+            .chain(self.around.iter().map(|text| text.as_slice()))
+    }
 }
 
 /// Copies of `secrets` that wipe themselves, for a matcher built on another thread (`scrub.rs`).
