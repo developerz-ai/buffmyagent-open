@@ -103,7 +103,9 @@ async fn answer(mut stream: UnixStream, line: &Value) -> Result<Value, Unanswere
         .await
         .map_err(|_| Unanswered::Unconfirmed)?
         .map_err(|_| Unanswered::Unconfirmed)?;
-    serde_json::from_str(&answer).map_err(|_| Unanswered::Unconfirmed)
+    // One that does not end was cut, by the limit or by who sent it.
+    let whole = answer.strip_suffix('\n').ok_or(Unanswered::Unconfirmed)?;
+    serde_json::from_str(whole).map_err(|_| Unanswered::Unconfirmed)
 }
 
 /// As [`ask_control`], of the daemon of `layout`'s state directory and no other. The usual socket is
@@ -114,11 +116,28 @@ async fn answer(mut stream: UnixStream, line: &Value) -> Result<Value, Unanswere
 /// One from before that says nothing, and refuses a line that does. It is asked what it runs while
 /// somebody holds our lock, and to change something only when it is the one that holds it.
 ///
+/// A daemon that runs and does not listen at `socket` may listen in the state directory: every
+/// version does without `XDG_RUNTIME_DIR`, and an earlier one also where the path it was given is
+/// short and the one it leads to is not.
+///
 /// # Errors
 ///
 /// [`Unanswered`], [`Unanswered::Elsewhere`] told apart.
 #[cfg(unix)]
 pub async fn ask_own(layout: &Layout, socket: &Path, cmd: &str) -> Result<Value, Unanswered> {
+    let told = ask_ours(layout, socket, cmd).await;
+    if told != Err(Unanswered::Elsewhere) {
+        return told;
+    }
+    match ask_ours(layout, &layout.state_dir.join("daemon.sock"), cmd).await {
+        // Nor there: what is said is about the socket that was named.
+        Err(Unanswered::NotRunning | Unanswered::NotOurs) => Err(Unanswered::Elsewhere),
+        told => told,
+    }
+}
+
+#[cfg(unix)]
+async fn ask_ours(layout: &Layout, socket: &Path, cmd: &str) -> Result<Value, Unanswered> {
     let mark = super::state_mark(&layout.state_dir);
     let is_other = |answer: &Value| answer["state"].as_str().is_some_and(|state| state != mark);
     let asked = async {
@@ -133,7 +152,7 @@ pub async fn ask_own(layout: &Layout, socket: &Path, cmd: &str) -> Result<Value,
         let stream = reach(socket).await?;
         let line = if !is_earlier {
             json!({ "cmd": cmd, "state": mark })
-        } else if cmd == "doctor" || serves(layout, socket, &stream) {
+        } else if cmd == "doctor" || is_ours(layout, socket, &stream) {
             json!({ "cmd": cmd })
         } else {
             return Err(Unanswered::NotRunning);
@@ -148,14 +167,18 @@ pub async fn ask_own(layout: &Layout, socket: &Path, cmd: &str) -> Result<Value,
 }
 
 /// Whether who listens at the other end of `stream` is the daemon of `layout`'s state directory,
-/// without its word for it: its socket lies in that directory, or it holds the lock.
+/// without its word for it: it holds the lock. Where the system does not say who does (macOS), its
+/// socket lies in that directory, the one place an earlier version listens at there unless somebody
+/// names another. Without that a person could stop nothing between an update and the next start.
 #[cfg(unix)]
-fn serves(layout: &Layout, socket: &Path, stream: &UnixStream) -> bool {
-    let is_inside = socket
-        .parent()
-        .is_some_and(|folder| super::state_mark(folder) == super::state_mark(&layout.state_dir));
+fn is_ours(layout: &Layout, socket: &Path, stream: &UnixStream) -> bool {
     let listener = stream.peer_cred().ok().and_then(|peer| peer.pid());
-    is_inside || listener.is_some_and(|pid| layout.is_held_by(pid))
+    let holds = listener.and_then(|pid| layout.is_held_by(pid));
+    holds.unwrap_or_else(|| {
+        socket
+            .parent()
+            .is_some_and(|folder| super::state_mark(folder) == super::state_mark(&layout.state_dir))
+    })
 }
 
 /// Whether the process asking is inside a helper run, as the daemon at `socket` sees it: inside is
@@ -178,11 +201,12 @@ pub fn in_a_run_blocking(layout: &Layout, socket: &Path) -> Result<bool, Unanswe
                 let inside = answer["in_run"].as_bool().filter(|_| answer["ok"] == true);
                 inside.ok_or(Unanswered::Unconfirmed)
             };
-            let asked = ask_control(socket, IN_A_RUN).await;
-            if said(asked.map_err(|why| why.or_elsewhere(layout))?)? {
-                return Ok(true);
+            match ask_control(socket, IN_A_RUN).await.and_then(said) {
+                Ok(false) | Err(Unanswered::NotRunning) => {
+                    said(ask_own(layout, socket, IN_A_RUN).await?)
+                }
+                told => told,
             }
-            said(ask_own(layout, socket, IN_A_RUN).await?)
         })
     };
     std::thread::scope(|scope| scope.spawn(ask).join()).unwrap_or(Err(Unanswered::Unconfirmed))

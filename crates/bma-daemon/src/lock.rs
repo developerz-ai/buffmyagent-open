@@ -45,29 +45,18 @@ impl Layout {
         Err(Code::HelperBusy)
     }
 
-    /// Whether the process `pid` holds the lock, as the system's own list of locks says. False where
-    /// there is no such list.
+    /// Whether the process `pid` holds the lock, for one that is held ([`Layout::daemon_holds`]), as
+    /// the system's own list of locks says. `None` where there is no such list, or it is not in it.
     #[cfg(target_os = "linux")]
-    pub(crate) fn is_held_by(&self, pid: i32) -> bool {
+    pub(crate) fn is_held_by(&self, pid: i32) -> Option<bool> {
         use std::os::unix::fs::MetadataExt;
-        let Ok(lock) = fs::metadata(self.state_dir.join(LOCK_FILE)) else {
-            return false;
-        };
-        // `1: FLOCK  ADVISORY  WRITE 4242 08:01:1234567 0 EOF`; one that waits has `->` after its
-        // number. The device is left out: some file systems show another one here.
-        let (pid, inode) = (pid.to_string(), lock.ino().to_string());
-        fs::read_to_string("/proc/locks").is_ok_and(|locks| {
-            locks.lines().any(|line| {
-                let words: Vec<&str> = line.split_whitespace().collect();
-                matches!(words[..], [_, "FLOCK", _, "WRITE", holder, file, ..]
-                    if holder == pid && file.rsplit(':').next() == Some(&inode))
-            })
-        })
+        let lock = fs::metadata(self.state_dir.join(LOCK_FILE)).ok()?;
+        holds(&fs::read_to_string("/proc/locks").ok()?, lock.ino(), pid)
     }
 
     #[cfg(all(unix, not(target_os = "linux")))]
-    pub(crate) fn is_held_by(&self, _pid: i32) -> bool {
-        false
+    pub(crate) fn is_held_by(&self, _pid: i32) -> Option<bool> {
+        None
     }
 
     /// Whether a daemon holds the lock now; `None` when that cannot be told. Makes no file.
@@ -88,3 +77,30 @@ impl Layout {
         }
     }
 }
+
+/// Whether `pid` holds the lock on the file numbered `inode`, which somebody holds, by the lines of
+/// `/proc/locks`: `1: FLOCK  ADVISORY  WRITE 4242 08:01:1234567 0 EOF`, with `->` after the number for
+/// one that waits. Two disks may each have a file of this number, and the device in the list is not
+/// always the one a program is told. So every lock on that number has to be this process's: ours is
+/// among them.
+#[cfg(target_os = "linux")]
+fn holds(locks: &str, inode: u64, pid: i32) -> Option<bool> {
+    let (inode, pid) = (inode.to_string(), pid.to_string());
+    let mut holders = locks.lines().filter_map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words[..] {
+            [_, "FLOCK", _, "WRITE", holder, file, ..]
+                if file.rsplit(':').next() == Some(&inode) =>
+            {
+                Some(holder == pid)
+            }
+            _ => None,
+        }
+    });
+    let first = holders.next()?;
+    Some(first && holders.all(|is_it| is_it))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "lock_tests.rs"]
+mod tests;

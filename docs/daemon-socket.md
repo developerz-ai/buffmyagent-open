@@ -16,11 +16,11 @@ A system allows a socket's path 107 bytes on Linux and 103 on macOS. A long home
 
 The socket's folder is made for your user alone (mode 0700). The daemon does not listen, and no command asks, in a folder that is a link, that belongs to another user, or that others can change. In `/tmp`, where anybody may make a folder first, that is said and nothing is sent: set `BMA_DAEMON_SOCKET` to a path in a folder of your own. A command also asks the system which user listens, and sends nothing to another one.
 
-`$XDG_RUNTIME_DIR` is one for each user, so two helpers with two state directories share that socket: the second one started does not run until it gets a `BMA_DAEMON_SOCKET` of its own. A command asks who it speaks to first (`status` names the state directory by `<name>`), and says for which one it is, so it never stops or resumes the runs of another state directory. A daemon of an older version does not say. It is told to stop or resume only when it is known to be the right one: its socket lies in the state directory, or, on Linux, the system says that it holds `daemon.lock` there.
+`$XDG_RUNTIME_DIR` is one for each user, so two helpers with two state directories share that socket: the second one started does not run until it gets a `BMA_DAEMON_SOCKET` of its own. A command asks who it speaks to first (`status` names the state directory by `<name>`), and says for which one it is, so it never stops or resumes the runs of another state directory. A daemon of an older version does not say. It is told to stop or resume only when it is known to be the right one: on Linux, when the system says that it holds `daemon.lock` in the state directory; on macOS, which does not say, when its socket lies there.
 
 ## When a command does not find the daemon
 
-A daemon holds the lock `daemon.lock` in its state directory for as long as it runs, in every version of the helper. So a command that finds nobody at its socket can still tell:
+A daemon holds the lock `daemon.lock` in its state directory for as long as it runs, in every version of the helper. So a command that finds nobody at its socket can still tell. When it is held, the command also looks for `daemon.sock` in the state directory, where a daemon listens that was started without `XDG_RUNTIME_DIR`. After that:
 
 | The lock | What the command says |
 |---|---|

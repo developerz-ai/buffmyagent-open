@@ -140,10 +140,8 @@ pub(crate) fn write(dir: &Path, name: &str, body: &[u8]) -> Result<(), WriteErro
         .ledger()
         .anchor(name)
         .map_err(|_| WriteError::Unreadable)?;
-    // A file with no anchor (a plain one from before) is tampered: never overwritten.
-    if anchor.is_none() && path.exists() {
-        return Err(WriteError::Unreadable);
-    }
+    // A file with no anchor (a plain one from before) is tampered: `replace_anchored` never
+    // overwrites it.
     let ledger = seal.ledger();
     match ledger.replace_anchored(name, &path, anchor.as_deref(), write) {
         Ok(true) => Ok(()),

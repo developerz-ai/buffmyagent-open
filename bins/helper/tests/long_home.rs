@@ -149,16 +149,26 @@ fn an_earlier_daemon_of_another_state_directory_is_not_stopped_in_place_of_ours(
         std::thread::sleep(Duration::from_millis(50));
     }
     // It answers `status`, and one line more if one is sent.
-    let _earlier = earlier_daemon(&ben, shared.join("daemon.sock"), 2);
+    let earlier = earlier_daemon(&ben, shared.join("daemon.sock"), 2);
     let vars = [("XDG_RUNTIME_DIR", runtime.as_path())];
     let (code, told) = ask(&ana, &vars, &["stop-all"]);
     assert_eq!(code, Some(1), "{told}");
     assert!(told.contains("BMA_DAEMON_SOCKET"), "{told}");
+    earlier.answers.join().unwrap();
+    let heard: Vec<String> = earlier.heard.iter().collect();
+    // Connected to once more, to see who listens, and told nothing.
+    assert_eq!(heard, ["{\"cmd\":\"status\"}\n", ""]);
     daemon.stop();
 }
 
-/// The lock it holds while it runs, and what answers.
-type Earlier = (std::fs::File, std::thread::JoinHandle<()>);
+/// What stands in for a daemon of an earlier version.
+struct Earlier {
+    /// Held while it runs.
+    _lock: std::fs::File,
+    answers: std::thread::JoinHandle<()>,
+    /// Every line it got.
+    heard: std::sync::mpsc::Receiver<String>,
+}
 
 /// A daemon as every version before this one ran: the lock of its state directory, and its socket
 /// at `socket`. It answers `asked` control lines.
@@ -168,17 +178,22 @@ fn earlier_daemon(state: &Path, socket: PathBuf, asked: usize) -> Earlier {
         .unwrap();
     let listener = UnixListener::bind(&socket).unwrap();
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (tell, heard) = std::sync::mpsc::channel();
     let answers = std::thread::spawn(move || {
         for _ in 0..asked {
             let (mut stream, _) = listener.accept().unwrap();
             let mut line = String::new();
             BufReader::new(&stream).read_line(&mut line).unwrap();
-            stream
-                .write_all(b"{\"ok\":true,\"enrolments\":[]}\n")
-                .unwrap();
+            let _ = tell.send(line);
+            // Nobody is there any more when nothing was asked.
+            let _ = stream.write_all(b"{\"ok\":true,\"enrolments\":[]}\n");
         }
     });
-    (lock, answers)
+    Earlier {
+        _lock: lock,
+        answers,
+        heard,
+    }
 }
 
 #[test]
@@ -186,7 +201,7 @@ fn a_daemon_of_an_earlier_version_is_found_where_it_always_listened() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("s");
     let vars = [("BMA_STATE_DIR", state.as_path())];
-    let (_lock, daemon) = earlier_daemon(
+    let daemon = earlier_daemon(
         &state,
         {
             std::fs::create_dir(&state).unwrap();
@@ -209,7 +224,7 @@ fn a_daemon_of_an_earlier_version_is_found_where_it_always_listened() {
         (Some(0), false),
         "{stopped}"
     );
-    daemon.join().unwrap();
+    daemon.answers.join().unwrap();
 }
 
 /// The daemon was given a short socket, as an earlier version needs in a long home; the commands
@@ -222,7 +237,7 @@ fn a_daemon_that_was_given_a_socket_is_not_called_stopped_without_it() {
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = dir.path().join("d.sock");
-    let (_lock, daemon) = earlier_daemon(&state, socket.clone(), 1);
+    let daemon = earlier_daemon(&state, socket.clone(), 1);
     let (_, run) = ask(dir.path(), &vars, &["run"]);
     assert!(run.contains("X_HELPER_BUSY"), "{run}");
     for command in ["status", "stop-all", "doctor"] {
@@ -233,5 +248,5 @@ fn a_daemon_that_was_given_a_socket_is_not_called_stopped_without_it() {
     let named = [vars[0], ("BMA_DAEMON_SOCKET", socket.as_path())];
     let (_, status) = ask(dir.path(), &named, &["status"]);
     assert!(status.contains("no enrolment"), "{status}");
-    daemon.join().unwrap();
+    daemon.answers.join().unwrap();
 }

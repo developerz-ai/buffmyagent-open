@@ -103,7 +103,9 @@ async fn an_earlier_daemon_is_ours_when_it_holds_our_lock() {
     let inside = layout.state_dir.join("daemon.sock");
     let own = answering(bind(&inside).await.unwrap(), None);
     assert_eq!(stop(inside).await, Ok(()));
-    assert_eq!(*own.lock().unwrap(), ["stop-all"]);
+    // Also by a command that looks at another place, where nobody listens.
+    assert_eq!(stop(dir.path().join("run/nobody.sock")).await, Ok(()));
+    assert_eq!(*own.lock().unwrap(), ["stop-all", "stop-all"]);
     drop(held);
 }
 
@@ -161,6 +163,8 @@ async fn an_answer_without_an_end_is_no_answer() {
     let sent = tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut sent = 0_usize;
+        // An answer by itself, and nothing says that it is all of it.
+        stream.write_all(b"{\"ok\":true}").await.unwrap();
         while stream.write_all(&[b' '; 64 * 1024]).await.is_ok() {
             sent += 64 * 1024;
         }
