@@ -154,10 +154,10 @@ fn an_earlier_daemon_of_another_state_directory_is_not_stopped_in_place_of_ours(
     let (code, told) = ask(&ana, &vars, &["stop-all"]);
     assert_eq!(code, Some(1), "{told}");
     assert!(told.contains("BMA_DAEMON_SOCKET"), "{told}");
-    earlier.answers.join().unwrap();
-    let heard: Vec<String> = earlier.heard.iter().collect();
+    let next = || earlier.heard.recv_timeout(Duration::from_secs(10));
+    assert_eq!(next().as_deref(), Ok("{\"cmd\":\"status\"}\n"));
     // Connected to once more, to see who listens, and told nothing.
-    assert_eq!(heard, ["{\"cmd\":\"status\"}\n", ""]);
+    assert_eq!(next().as_deref(), Ok(""));
     daemon.stop();
 }
 

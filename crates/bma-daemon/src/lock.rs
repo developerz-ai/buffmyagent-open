@@ -51,7 +51,14 @@ impl Layout {
     pub(crate) fn is_held_by(&self, pid: i32) -> Option<bool> {
         use std::os::unix::fs::MetadataExt;
         let lock = fs::metadata(self.state_dir.join(LOCK_FILE)).ok()?;
-        holds(&fs::read_to_string("/proc/locks").ok()?, lock.ino(), pid)
+        let (major, minor) = (rustix::fs::major(lock.dev()), rustix::fs::minor(lock.dev()));
+        let device = format!("{major:02x}:{minor:02x}");
+        holds(
+            &fs::read_to_string("/proc/locks").ok()?,
+            &device,
+            lock.ino(),
+            pid,
+        )
     }
 
     #[cfg(all(unix, not(target_os = "linux")))]
@@ -78,27 +85,29 @@ impl Layout {
     }
 }
 
-/// Whether `pid` holds the lock on the file numbered `inode`, which somebody holds, by the lines of
-/// `/proc/locks`: `1: FLOCK  ADVISORY  WRITE 4242 08:01:1234567 0 EOF`, with `->` after the number for
-/// one that waits. Two disks may each have a file of this number, and the device in the list is not
-/// always the one a program is told. So every lock on that number has to be this process's: ours is
-/// among them.
+/// Whether `pid` holds the lock on the file numbered `inode` of `device`, which somebody holds, by
+/// the lines of `/proc/locks`: `1: FLOCK  ADVISORY  WRITE 4242 08:01:1234567 0 EOF`, with `->` after
+/// the number for one that waits. Some file systems (btrfs) are listed with another device than a
+/// program is told. Then every lock on that number, on whatever disk, has to be this process's: ours
+/// is among them.
 #[cfg(target_os = "linux")]
-fn holds(locks: &str, inode: u64, pid: i32) -> Option<bool> {
+fn holds(locks: &str, device: &str, inode: u64, pid: i32) -> Option<bool> {
     let (inode, pid) = (inode.to_string(), pid.to_string());
-    let mut holders = locks.lines().filter_map(|line| {
-        let words: Vec<&str> = line.split_whitespace().collect();
-        match words[..] {
-            [_, "FLOCK", _, "WRITE", holder, file, ..]
-                if file.rsplit(':').next() == Some(&inode) =>
-            {
-                Some(holder == pid)
-            }
-            _ => None,
-        }
-    });
-    let first = holders.next()?;
-    Some(first && holders.all(|is_it| is_it))
+    let on_number: Vec<(&str, bool)> = locks
+        .lines()
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let [_, "FLOCK", _, "WRITE", holder, file, ..] = words[..] else {
+                return None;
+            };
+            let (on, number) = file.rsplit_once(':')?;
+            (number == inode).then_some((on, holder == pid))
+        })
+        .collect();
+    if let Some((_, is_it)) = on_number.iter().find(|(on, _)| *on == device) {
+        return Some(*is_it);
+    }
+    (!on_number.is_empty()).then(|| on_number.iter().all(|(_, is_it)| *is_it))
 }
 
 #[cfg(all(test, target_os = "linux"))]
