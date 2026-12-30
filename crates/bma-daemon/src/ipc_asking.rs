@@ -6,6 +6,8 @@ use std::path::Path;
 
 use bma_types::Code;
 use serde_json::Value;
+#[cfg(unix)]
+use {serde_json::json, tokio::net::UnixStream};
 
 #[cfg(unix)]
 use super::IN_A_RUN;
@@ -63,28 +65,39 @@ pub async fn ask(socket: &Path, cmd: &str) -> Result<Value, Code> {
 /// [`Unanswered`].
 #[cfg(unix)]
 pub async fn ask_control(socket: &Path, cmd: &str) -> Result<Value, Unanswered> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    answer(reach(socket).await?, &json!({ "cmd": cmd })).await
+}
+
+/// The longest answer read: a row for each enrolment is far below it.
+#[cfg(unix)]
+const MAX_ANSWER: u64 = 1024 * 1024;
+
+/// A connection to who listens at `socket`, once the folder and the listener are this user's own.
+#[cfg(unix)]
+async fn reach(socket: &Path) -> Result<UnixStream, Unanswered> {
+    use std::io::ErrorKind;
     super::check_place(socket)?;
-    let mut stream = match bma_shim::run_mode::dial(socket).await {
-        Ok(stream) => stream,
-        Err(error) => {
-            return Err(match error.kind() {
-                std::io::ErrorKind::NotFound
-                | std::io::ErrorKind::ConnectionRefused
-                // A path no socket can have (too long): nothing ever listened there.
-                | std::io::ErrorKind::InvalidInput => Unanswered::NotRunning,
-                std::io::ErrorKind::PermissionDenied => Unanswered::NotOurs,
-                _ => Unanswered::Unconfirmed,
-            });
+    let dialled = bma_shim::run_mode::dial(socket).await;
+    dialled.map_err(|error| match error.kind() {
+        // A path no socket can have (too long) is `InvalidInput`: nothing ever listened there.
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::InvalidInput => {
+            Unanswered::NotRunning
         }
-    };
-    let line = serde_json::json!({ "cmd": cmd }).to_string();
+        ErrorKind::PermissionDenied => Unanswered::NotOurs,
+        _ => Unanswered::Unconfirmed,
+    })
+}
+
+/// Sends `line` and reads the one line that answers it.
+#[cfg(unix)]
+async fn answer(mut stream: UnixStream, line: &Value) -> Result<Value, Unanswered> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     stream
         .write_all(format!("{line}\n").as_bytes())
         .await
         .map_err(|_| Unanswered::Unconfirmed)?;
     let mut answer = String::new();
-    let mut reader = BufReader::new(stream);
+    let mut reader = BufReader::new(stream.take(MAX_ANSWER));
     let read = reader.read_line(&mut answer);
     tokio::time::timeout(std::time::Duration::from_secs(10), read)
         .await
@@ -95,28 +108,54 @@ pub async fn ask_control(socket: &Path, cmd: &str) -> Result<Value, Unanswered> 
 
 /// As [`ask_control`], of the daemon of `layout`'s state directory and no other. The usual socket is
 /// one for each user, so another state directory's daemon may listen there, and would stop its own
-/// runs. Each says in its `status` which one it serves. One from before that is ours while somebody
-/// holds our lock: every version holds it.
+/// runs. Each says in its `status` which one it serves, and the line that follows names the one it
+/// is for: whoever listens by then refuses another's.
+///
+/// One from before that says nothing, and refuses a line that does. It is asked what it runs while
+/// somebody holds our lock, and to change something only when it is the one that holds it.
 ///
 /// # Errors
 ///
 /// [`Unanswered`], [`Unanswered::Elsewhere`] told apart.
+#[cfg(unix)]
 pub async fn ask_own(layout: &Layout, socket: &Path, cmd: &str) -> Result<Value, Unanswered> {
+    let mark = super::state_mark(&layout.state_dir);
+    let is_other = |answer: &Value| answer["state"].as_str().is_some_and(|state| state != mark);
     let asked = async {
         let status = ask_control(socket, "status").await?;
-        let ours = match status["state"].as_str() {
-            Some(state) => state == super::state_mark(&layout.state_dir),
-            None => layout.daemon_holds() != Some(false),
-        };
-        if !ours {
+        let is_earlier = status["state"].as_str().is_none();
+        if is_other(&status) || (is_earlier && layout.daemon_holds() == Some(false)) {
             return Err(Unanswered::NotRunning);
         }
         if cmd == "status" {
             return Ok(status);
         }
-        ask_control(socket, cmd).await
+        let stream = reach(socket).await?;
+        let line = if !is_earlier {
+            json!({ "cmd": cmd, "state": mark })
+        } else if cmd == "doctor" || serves(layout, socket, &stream) {
+            json!({ "cmd": cmd })
+        } else {
+            return Err(Unanswered::NotRunning);
+        };
+        let answer = answer(stream, &line).await?;
+        if is_other(&answer) {
+            return Err(Unanswered::NotRunning);
+        }
+        Ok(answer)
     };
     asked.await.map_err(|why| why.or_elsewhere(layout))
+}
+
+/// Whether who listens at the other end of `stream` is the daemon of `layout`'s state directory,
+/// without its word for it: its socket lies in that directory, or it holds the lock.
+#[cfg(unix)]
+fn serves(layout: &Layout, socket: &Path, stream: &UnixStream) -> bool {
+    let is_inside = socket
+        .parent()
+        .is_some_and(|folder| super::state_mark(folder) == super::state_mark(&layout.state_dir));
+    let listener = stream.peer_cred().ok().and_then(|peer| peer.pid());
+    is_inside || listener.is_some_and(|pid| layout.is_held_by(pid))
 }
 
 /// Whether the process asking is inside a helper run, as the daemon at `socket` sees it: inside is
@@ -135,14 +174,15 @@ pub fn in_a_run_blocking(layout: &Layout, socket: &Path) -> Result<bool, Unanswe
             .build()
             .map_err(|_| Unanswered::Unconfirmed)?;
         runtime.block_on(async {
+            let said = |answer: Value| {
+                let inside = answer["in_run"].as_bool().filter(|_| answer["ok"] == true);
+                inside.ok_or(Unanswered::Unconfirmed)
+            };
             let asked = ask_control(socket, IN_A_RUN).await;
-            let answer = asked.map_err(|why| why.or_elsewhere(layout))?;
-            let inside = answer["in_run"].as_bool().filter(|_| answer["ok"] == true);
-            if !inside.ok_or(Unanswered::Unconfirmed)? {
-                ask_own(layout, socket, "status").await?;
-                return Ok(false);
+            if said(asked.map_err(|why| why.or_elsewhere(layout))?)? {
+                return Ok(true);
             }
-            Ok(true)
+            said(ask_own(layout, socket, IN_A_RUN).await?)
         })
     };
     std::thread::scope(|scope| scope.spawn(ask).join()).unwrap_or(Err(Unanswered::Unconfirmed))
@@ -167,6 +207,16 @@ pub fn in_a_run_blocking(_layout: &Layout, _socket: &Path) -> Result<bool, Unans
 #[cfg(not(unix))]
 pub async fn ask_control(_socket: &Path, _cmd: &str) -> Result<Value, Unanswered> {
     Err(Unanswered::Unconfirmed)
+}
+
+/// Windows: not built, as [`ask_control`].
+///
+/// # Errors
+///
+/// Always [`Unanswered::Unconfirmed`].
+#[cfg(not(unix))]
+pub async fn ask_own(_layout: &Layout, socket: &Path, cmd: &str) -> Result<Value, Unanswered> {
+    ask_control(socket, cmd).await
 }
 
 /// Windows: not built.

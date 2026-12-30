@@ -45,6 +45,31 @@ impl Layout {
         Err(Code::HelperBusy)
     }
 
+    /// Whether the process `pid` holds the lock, as the system's own list of locks says. False where
+    /// there is no such list.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_held_by(&self, pid: i32) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(lock) = fs::metadata(self.state_dir.join(LOCK_FILE)) else {
+            return false;
+        };
+        // `1: FLOCK  ADVISORY  WRITE 4242 08:01:1234567 0 EOF`; one that waits has `->` after its
+        // number. The device is left out: some file systems show another one here.
+        let (pid, inode) = (pid.to_string(), lock.ino().to_string());
+        fs::read_to_string("/proc/locks").is_ok_and(|locks| {
+            locks.lines().any(|line| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                matches!(words[..], [_, "FLOCK", _, "WRITE", holder, file, ..]
+                    if holder == pid && file.rsplit(':').next() == Some(&inode))
+            })
+        })
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    pub(crate) fn is_held_by(&self, _pid: i32) -> bool {
+        false
+    }
+
     /// Whether a daemon holds the lock now; `None` when that cannot be told. Makes no file.
     #[must_use]
     pub fn daemon_holds(&self) -> Option<bool> {

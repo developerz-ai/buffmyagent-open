@@ -140,22 +140,14 @@ pub(crate) fn write(dir: &Path, name: &str, body: &[u8]) -> Result<(), WriteErro
         .ledger()
         .anchor(name)
         .map_err(|_| WriteError::Unreadable)?;
-    match anchor {
-        Some(anchor) => match seal.ledger().replace_anchored(name, &anchor, write) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(WriteError::Unreadable),
-            Err(_) => Err(WriteError::Unreadable),
-        },
-        // A file with no anchor (a plain one from before) is tampered: never overwritten.
-        None if path.exists() => Err(WriteError::Unreadable),
-        None => {
-            let anchored = write().filter(|sha| seal.ledger().set_anchor(name, sha).is_ok());
-            if anchored.is_none() {
-                // The first one, and it has no anchor: left there it would refuse every later write.
-                let _ = std::fs::remove_file(&path);
-            }
-            anchored.map(|_| ()).ok_or(WriteError::Unreadable)
-        }
+    // A file with no anchor (a plain one from before) is tampered: never overwritten.
+    if anchor.is_none() && path.exists() {
+        return Err(WriteError::Unreadable);
+    }
+    let ledger = seal.ledger();
+    match ledger.replace_anchored(name, &path, anchor.as_deref(), write) {
+        Ok(true) => Ok(()),
+        Ok(false) | Err(_) => Err(WriteError::Unreadable),
     }
 }
 

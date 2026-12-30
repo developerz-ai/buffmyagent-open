@@ -13,6 +13,7 @@ use std::path::Path;
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 
+use crate::before::Before;
 use crate::ledger::{Consumption, Ledger};
 use crate::reason::{Reason, Refusal};
 
@@ -71,7 +72,9 @@ impl Consumed {
 
     /// Compare and swap: inside one write transaction (which no other writer can interleave),
     /// runs `write` only when `file`'s anchor is `expected`, then records the SHA-256 hex `write`
-    /// returns. `Ok(false)` when the anchor moved or `write` failed: nothing is recorded.
+    /// returns. `None` expects no anchor. `Ok(false)` when the anchor moved or `write` failed: nothing
+    /// is recorded, and what lay at `path` is there again ([`Before`]), so that the file and its
+    /// anchor stay a pair and the next write finds one it can replace.
     ///
     /// # Errors
     ///
@@ -79,25 +82,38 @@ impl Consumed {
     pub fn replace_anchored(
         &self,
         file: &str,
-        expected: &str,
+        path: &Path,
+        expected: Option<&str>,
         write: impl FnOnce() -> Option<String>,
     ) -> Result<bool, Refusal> {
         let txn = self.db.begin_write().map_err(unreadable)?;
-        {
+        let (before, sha256) = {
             let mut anchors = txn.open_table(ANCHORS).map_err(unreadable)?;
             let current = anchors
                 .get(file)
                 .map_err(unreadable)?
                 .map(|entry| entry.value().to_owned());
-            if current.as_deref() != Some(expected) {
+            if current.as_deref() != expected {
                 return Ok(false);
             }
+            let before = Before::of(path).map_err(unreadable)?;
             let Some(sha256) = write() else {
+                before.put_back();
                 return Ok(false);
             };
-            anchors.insert(file, sha256.as_str()).map_err(unreadable)?;
+            if let Err(error) = anchors.insert(file, sha256.as_str()) {
+                before.put_back();
+                return Err(unreadable(error));
+            }
+            (before, sha256)
+        };
+        if let Err(error) = txn.commit() {
+            // Unless it was recorded all the same.
+            if self.anchor(file).ok().flatten().as_ref() != Some(&sha256) {
+                before.put_back();
+            }
+            return Err(unreadable(error));
         }
-        txn.commit().map_err(unreadable)?;
         Ok(true)
     }
 

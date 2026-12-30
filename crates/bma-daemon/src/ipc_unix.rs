@@ -190,6 +190,18 @@ async fn peek_opening(stream: &UnixStream) -> Result<Opening, Code> {
 #[serde(deny_unknown_fields)]
 struct ControlLine {
     cmd: String,
+    /// The state directory the asker means, when it says so.
+    #[serde(default)]
+    state: Option<String>,
+}
+
+/// The refusal of a line for another state directory's daemon, which says whose this one is.
+fn not_ours(line: &ControlLine, own: Option<&str>) -> Option<serde_json::Value> {
+    let asked = line.state.as_deref()?;
+    (own != Some(asked)).then(|| {
+        tracing::warn!("a command for another state directory's daemon: refused");
+        serde_json::json!({ "ok": false, "code": Code::HelperOffline, "state": own })
+    })
 }
 
 async fn control_line(
@@ -207,9 +219,9 @@ async fn control_line(
         return Err(Code::HelperUnsupported);
     };
     let line = serde_json::from_slice::<ControlLine>(&text).ok();
-    let own = line
-        .as_ref()
-        .and_then(|line| peer_answer(&line.cmd, inside));
+    let own = line.as_ref().and_then(|line| {
+        not_ours(line, control.state()).or_else(|| peer_answer(&line.cmd, inside))
+    });
     let answered_here = own.is_some();
     let answer = match (&line, own) {
         (_, Some(answer)) => answer,

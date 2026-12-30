@@ -138,7 +138,8 @@ pub fn read<T: DeserializeOwned>(key: &MacKey, path: &Path) -> io::Result<Opened
 }
 
 /// Writes `value` sealed, mode 0600, by writing a sibling file and renaming it over `path`. On Unix
-/// both are on the disk when it returns, as far as the file system can say so ([`Folder`]). Returns the SHA-256 hex of the bytes written, which the caller anchors.
+/// both are on the disk when it returns, as far as the file system can say so ([`Folder`]). Returns
+/// the SHA-256 hex of the bytes written, which the caller anchors.
 ///
 /// # Errors
 ///
@@ -154,7 +155,7 @@ pub fn write<T: Serialize>(key: &MacKey, path: &Path, value: &T) -> Result<Strin
 // In the browser build `File` has no `Drop` (and no file is ever written): the drop is for the
 // native build, where it closes the file before the rename.
 #[cfg_attr(target_arch = "wasm32", allow(clippy::drop_non_drop))]
-fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".tmp");
     let temporary = path.with_file_name(name);

@@ -23,6 +23,10 @@ use crate::runs::Runs;
 use crate::state::Layout;
 use crate::tunnel;
 
+#[path = "daemon_socket.rs"]
+mod socket;
+use socket::{new_runs, serve_socket};
+
 /// How long in-flight requests may finish at shutdown.
 pub const DRAIN: Duration = Duration::from_secs(25);
 
@@ -77,6 +81,10 @@ impl Core {
 }
 
 impl ControlPlane for Core {
+    fn state(&self) -> Option<&str> {
+        Some(&self.state)
+    }
+
     fn answer(&self, cmd: &str) -> Value {
         match cmd {
             "status" => json!({
@@ -206,52 +214,6 @@ pub async fn run(config: Config) -> Result<(), Code> {
     tracing::info!("stopping");
     shutdown(&core).await;
     let _ = std::fs::remove_file(&config.socket);
-    Ok(())
-}
-
-#[cfg(unix)]
-fn new_runs() -> Runs {
-    use bma_shim::run_mode::{OsProcesses, own_session, own_uid};
-    Runs::new(bma_shim::RunHandles::new(
-        own_uid(),
-        own_session(),
-        Arc::new(OsProcesses),
-    ))
-}
-
-#[cfg(unix)]
-async fn serve_socket(
-    config: &Config,
-    core: &Arc<Core>,
-    runs: Arc<Runs>,
-    stopped: watch::Receiver<bool>,
-) -> Result<(), Code> {
-    let listener = crate::ipc::bind(&config.socket).await?;
-    tracing::info!("local socket ready");
-    let control: Arc<dyn ControlPlane> = Arc::clone(core) as Arc<dyn ControlPlane>;
-    tokio::spawn(crate::ipc::serve(listener, control, runs, stopped));
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn new_runs() -> Runs {
-    struct NoProcesses;
-    impl bma_shim::Processes for NoProcesses {
-        fn tree_of(&self, _pid: i32) -> Option<bma_shim::run_gate::RunTree> {
-            None
-        }
-    }
-    Runs::new(bma_shim::RunHandles::new(0, None, Arc::new(NoProcesses)))
-}
-
-#[cfg(not(unix))]
-async fn serve_socket(
-    _config: &Config,
-    _core: &Arc<Core>,
-    _runs: Arc<Runs>,
-    _stopped: watch::Receiver<bool>,
-) -> Result<(), Code> {
-    tracing::warn!("the local socket is not built on this system: status reads files only");
     Ok(())
 }
 

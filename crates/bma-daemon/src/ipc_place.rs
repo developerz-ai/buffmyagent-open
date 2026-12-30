@@ -21,8 +21,20 @@ pub fn default_socket(runtime: Option<&Path>, state: &Path) -> PathBuf {
         None => state.join("daemon.sock"),
     };
     #[cfg(unix)]
-    if usual.as_os_str().len() > super::MAX_SOCKET_PATH {
-        return short(state);
+    {
+        let fits = |path: &Path| path.as_os_str().len() <= super::MAX_SOCKET_PATH;
+        // Where the path leads decides, not how it was written: a command that comes through a link
+        // looks where the daemon listens.
+        let real = match runtime {
+            Some(_) => usual.clone(),
+            None => settled(state).join("daemon.sock"),
+        };
+        if !fits(&real) {
+            return short(state);
+        }
+        if !fits(&usual) {
+            return real;
+        }
     }
     usual
 }

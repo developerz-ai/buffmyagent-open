@@ -8,7 +8,9 @@
 use std::sync::Arc;
 
 use bma_daemon::Layout;
-use bma_daemon::ipc::{ControlPlane, IN_A_RUN, Unanswered, ask, bind, in_a_run_blocking, serve};
+use bma_daemon::ipc::{
+    ControlPlane, IN_A_RUN, Unanswered, ask, bind, in_a_run_blocking, serve, state_mark,
+};
 use bma_daemon::runs::Runs;
 use bma_shim::run_mode::{OsProcesses, own_uid};
 use bma_shim::{Processes, RunHandles};
@@ -18,11 +20,16 @@ fn layout(dir: &tempfile::TempDir) -> Layout {
     Layout::new(dir.path().join("c"), dir.path().join("s"))
 }
 
-struct Answers;
+/// The state directory it serves.
+struct Answers(String);
 
 impl ControlPlane for Answers {
+    fn state(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+
     fn answer(&self, cmd: &str) -> Value {
-        json!({ "ok": true, "cmd": cmd })
+        json!({ "ok": true, "cmd": cmd, "state": self.0 })
     }
 }
 
@@ -44,7 +51,7 @@ async fn resume_is_refused_from_inside_a_run_and_the_daemon_says_who_is_inside()
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let server = tokio::spawn(serve(
         listener,
-        Arc::new(Answers),
+        Arc::new(Answers(state_mark(&layout(&dir).state_dir))),
         Arc::clone(&runs),
         stopped,
     ));

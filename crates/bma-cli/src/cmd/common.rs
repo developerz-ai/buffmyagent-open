@@ -55,8 +55,8 @@ pub fn unanswered(env: &Env, why: Unanswered) -> String {
         }
         Unanswered::Elsewhere => format!(
             "a helper daemon runs on {} and does not listen at {socket}: it is starting or \
-             stopping, or it was started with another BMA_DAEMON_SOCKET or XDG_RUNTIME_DIR. Set \
-             them as they were then, or stop it where it runs",
+             stopping, it was started with another BMA_DAEMON_SOCKET or XDG_RUNTIME_DIR, or it is \
+             too old to say what it serves. Set them as they were then, or stop it where it runs",
             env.state_dir.display()
         ),
         Unanswered::NotOurs => format!(

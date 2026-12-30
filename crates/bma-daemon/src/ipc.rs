@@ -7,7 +7,7 @@
 //! | First line | Served by |
 //! |---|---|
 //! | `{"run_handle": …}` (a shim in a headless run) | `bma_shim::run_mode::serve_run` with that run's forwarder |
-//! | `{"cmd": "status" \| "doctor" \| "stop" \| "stop-all [--pause] [<slug>]" \| "resume [<slug>]"}` | one JSON line from [`ControlPlane`], then close |
+//! | `{"cmd": "status" \| "doctor" \| "stop" \| "stop-all [--pause] [<slug>]" \| "resume [<slug>]"}` | one JSON line from [`ControlPlane`], then close. With `"state"` beside it ([`state_mark`]), only by the daemon of that state directory |
 //! | anything else, nothing within 5 s, another user | closed |
 //!
 //! The daemon binds no TCP or UDP listener. On Windows the spec's named pipe with an owner-only
@@ -22,6 +22,11 @@ pub const MAX_LINE: usize = 512;
 
 /// What the socket answers to a control line.
 pub trait ControlPlane: Send + Sync + 'static {
+    /// Which state directory it serves ([`state_mark`]). A line for another one is refused.
+    fn state(&self) -> Option<&str> {
+        None
+    }
+
     /// The one JSON line answering `cmd`.
     fn answer(&self, cmd: &str) -> serde_json::Value;
 

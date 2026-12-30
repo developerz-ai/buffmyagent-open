@@ -158,7 +158,7 @@ impl TrustDir {
             return Err(WriteError::Stale);
         }
         let write = || sealed::write(key, &self.pins_path(), next).ok();
-        match ledger.replace_anchored(PINS, &sha256_hex(&file), write) {
+        match ledger.replace_anchored(PINS, &self.pins_path(), Some(&sha256_hex(&file)), write) {
             Ok(true) => Ok(()),
             Ok(false) => Err(WriteError::Stale),
             Err(_) => Err(WriteError::Anchor),
@@ -192,7 +192,7 @@ impl TrustDir {
             return Err(WriteError::Stale);
         }
         let write = || sealed::write(key, &self.gates_path(), next).ok();
-        match ledger.replace_anchored(GATES, &sha256_hex(&file), write) {
+        match ledger.replace_anchored(GATES, &self.gates_path(), Some(&sha256_hex(&file)), write) {
             Ok(true) => Ok(()),
             Ok(false) => Err(WriteError::Stale),
             Err(_) => Err(WriteError::Anchor),

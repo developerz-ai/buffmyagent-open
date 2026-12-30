@@ -128,6 +128,35 @@ fn a_command_never_stops_the_daemon_of_another_state_directory() {
     daemon.stop();
 }
 
+/// Ana's daemon has a socket of its own, and an earlier version's daemon of another state directory
+/// listens at the shared place, where a command without the variable looks. It says nothing of whose
+/// it is, and is asked to stop nothing: ana's runs would go on.
+#[test]
+fn an_earlier_daemon_of_another_state_directory_is_not_stopped_in_place_of_ours() {
+    let dir = tempfile::tempdir().unwrap();
+    let [runtime, shared, ana, ben] = ["run", "run/buffmyagent", "ana", "ben"].map(|name| {
+        let at = dir.path().join(name);
+        std::fs::create_dir(&at).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap();
+        at
+    });
+    let own = dir.path().join("a.sock");
+    let named = [("BMA_DAEMON_SOCKET", own.as_path())];
+    let daemon = Daemon::start(&ana, &named);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !ask(&ana, &named, &["status"]).1.contains("no enrolment") {
+        assert!(Instant::now() < until, "no answer");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // It answers `status`, and one line more if one is sent.
+    let _earlier = earlier_daemon(&ben, shared.join("daemon.sock"), 2);
+    let vars = [("XDG_RUNTIME_DIR", runtime.as_path())];
+    let (code, told) = ask(&ana, &vars, &["stop-all"]);
+    assert_eq!(code, Some(1), "{told}");
+    assert!(told.contains("BMA_DAEMON_SOCKET"), "{told}");
+    daemon.stop();
+}
+
 /// The lock it holds while it runs, and what answers.
 type Earlier = (std::fs::File, std::thread::JoinHandle<()>);
 
