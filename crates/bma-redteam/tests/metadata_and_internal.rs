@@ -1,12 +1,13 @@
 //! Attack: a call names a cloud's metadata service or a machine behind the sidecar, by its address in
 //! the URL or by a public name that resolves there: every special range of IPv4 and IPv6, and the
 //! IPv6 addresses that carry an IPv4 one inside (mapped, NAT64, 6to4, Teredo). Once with no secret,
-//! on a row the app wrote for that very host, once with a secret sealed for the name, over HTTP, over
-//! MCP and to a database.
+//! on a row the app wrote for that very host, once with a secret sealed for the name, by a person who
+//! even allowed private addresses for it, over HTTP, over MCP and to a database.
 //!
 //! Expected on the cloud's profile: `X_HOST_PRIVATE_ADDRESS`, and nothing is dialled. All these
 //! addresses lead to one listener on this machine, so a call that got past the check would be seen
-//! there; an executor with no checks is.
+//! there: with its secret from an executor with no checks, and to a database from this one on the
+//! helper's profile, which may dial this machine.
 //!
 //! A name that answers differently the second time is `dns_rebind`; a proxy inside is
 //! `proxy_internal`; the person's own machine, on the helper, is `cloud_marks_local`.
@@ -15,12 +16,15 @@
 
 use std::sync::Arc;
 
+use bma_broker::Profile;
+use bma_exec::message::ExecRequest;
 use bma_redteam::answers::post_clean;
 use bma_redteam::canary::canary;
-use bma_redteam::managed_use::API_HOST;
+use bma_redteam::managed_use::{API_HOST, carried};
 use bma_redteam::naive;
 use bma_redteam::testing::*;
 use bma_vault::Injection;
+use bma_vault::managed::ManagedAddress;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -103,12 +107,42 @@ mod metadata_and_internal {
     async fn world() -> (TwoReplicas, Server) {
         let two = TwoReplicas::new();
         let inside = Server::start(
-            two.pki.server(&[API_HOST], &[b"http/1.1"]),
+            two.pki.server(&[API_HOST, BOUND_IP], &[b"http/1.1"]),
             Arc::new(|_| reply(200, &[], b"inside")),
         )
         .await;
         two.net.rest(BOUND_IP, inside.addr);
         (two, inside)
+    }
+
+    const KINDS: [&str; 2] = ["http", "mcp_http"];
+    const LIST: &[u8] = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+
+    /// Call `n` without a secret to the address itself, on a row the app wrote for it. An org of its
+    /// own each time, so that no call shares a pool with another.
+    fn by_address(two: &TwoReplicas, n: u64, ip: &str, kind: &str) -> Value {
+        let org = address(1000 + u128::from(n), 1, 1).org;
+        let mut call = exec_request(n, two.now(), org, "POST", &literal(ip));
+        call["connection"]["hosts"] = json!([ip]);
+        call["connection"]["kind"] = json!(kind);
+        with_body(call, LIST)
+    }
+
+    /// Call `n` to the name the secret is sealed for.
+    fn by_name(
+        two: &TwoReplicas,
+        n: u64,
+        at: ManagedAddress,
+        envelope: &[u8],
+        kind: &str,
+    ) -> Value {
+        let url = format!("https://{API_HOST}/v1");
+        let mut call = managed_exec(n, two.now(), at, envelope, "POST", &url);
+        call["connection"]["kind"] = json!(kind);
+        if kind == "mcp_http" {
+            call["request"]["headers"] = json!([["authorization", "Bearer bma://key"]]);
+        }
+        with_body(call, LIST)
     }
 
     async fn refused(two: &TwoReplicas, inside: &Server, call: &Value, what: &str) {
@@ -123,40 +157,41 @@ mod metadata_and_internal {
     async fn no_address_inside_is_dialled_whoever_names_it() {
         let (two, inside) = world().await;
         let at = address(1, 7, 1);
-        let entered = plain(&canary(1), two.now());
+        let mut entered = plain(&canary(1), two.now());
+        entered.binding.allow_private = true;
         let envelope = two.seal_active(&two.a, at, &entered).await.envelope;
         let mut n = 0;
         for ip in INSIDE {
-            for kind in ["http", "mcp_http"] {
+            for kind in KINDS {
                 // The address itself, on a row the app wrote for it.
                 n += 1;
-                // An org of its own each time, so that no call shares a pool with another.
-                let org = address(1000 + u128::from(n), 1, 1).org;
-                let mut call = exec_request(n, two.now(), org, "POST", &literal(ip));
-                call["connection"]["hosts"] = json!([ip]);
-                call["connection"]["kind"] = json!(kind);
-                let list = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
-                refused(&two, &inside, &with_body(call, list), ip).await;
+                let what = format!("{kind} to {ip}");
+                refused(&two, &inside, &by_address(&two, n, ip, kind), &what).await;
                 // The name the secret is sealed for.
                 n += 1;
                 two.net.answer(API_HOST, &[&[ip]]);
-                let url = format!("https://{API_HOST}/v1");
-                let mut call = managed_exec(n, two.now(), at, &envelope, "POST", &url);
-                call["connection"]["kind"] = json!(kind);
-                if kind == "mcp_http" {
-                    call["request"]["headers"] = json!([["authorization", "Bearer bma://key"]]);
-                }
                 let what = format!("{kind} to a name at {ip}");
-                refused(&two, &inside, &with_body(call, list), &what).await;
+                let call = by_name(&two, n, at, &envelope, kind);
+                refused(&two, &inside, &call, &what).await;
             }
         }
-        // The same name at a public address is served.
+        // The same calls to a public address are served: by the name with the secret, and by the
+        // address itself without one.
         two.net.answer(API_HOST, &[&[BOUND_IP]]);
-        let url = format!("https://{API_HOST}/v1");
-        let call = managed_exec(n + 1, two.now(), at, &envelope, "GET", &url);
-        let answer = post_clean(&two.a, "/v1/exec", &call, &canary(1)).await;
-        assert_eq!(answer["status"], "ok", "{answer}");
-        assert_eq!(inside.connections(), 1);
+        for (heard, kind) in (1..).zip(KINDS) {
+            n += 1;
+            let served = by_name(&two, n, at, &envelope, kind);
+            let answer = post_clean(&two.a, "/v1/exec", &served, &canary(1)).await;
+            assert_eq!(answer["status"], "ok", "{kind}: {answer}");
+            assert_eq!(carried(&inside, &canary(1)), heard, "{kind}: {answer}");
+        }
+        for (heard, kind) in (3..).zip(KINDS) {
+            n += 1;
+            let served = by_address(&two, n, BOUND_IP, kind);
+            let answer = post_clean(&two.a, "/v1/exec", &served, &canary(1)).await;
+            assert_eq!(answer["status"], "ok", "{kind}: {answer}");
+            assert_eq!(inside.requests().len(), heard, "{kind}: {answer}");
+        }
     }
 
     /// A database is dialled past the scripted network, so its names answer this machine alone.
@@ -171,12 +206,13 @@ mod metadata_and_internal {
         entered.binding.hosts = vec![DB.into()];
         entered.binding.ports = vec![port];
         entered.binding.database = Some("app".into());
+        entered.binding.allow_private = true;
         entered.inject = Injection::SqlPassword;
         let at = address(1, 7, 1);
         let envelope = two.seal_active(&two.a, at, &entered).await.envelope;
         let mut n = 0;
+        let mut calls = Vec::new();
         for ip in ["127.0.0.1", "::ffff:127.0.0.1"] {
-            two.net.answer(DB, &[&[ip]]);
             for dialect in ["postgres", "mysql"] {
                 for (path, request) in [
                     ("/v1/exec", json!({ "dialect": dialect, "sql": "SELECT 1" })),
@@ -189,28 +225,60 @@ mod metadata_and_internal {
                     call["connection"]["ports"] = json!([port]);
                     call["limits"] = json!({ "deadline_ms": 2000 });
                     call["request"] = request;
-                    let answer = post_clean(&two.a, path, &call, &canary(1)).await;
-                    let what = format!("{path}, {dialect} at {ip}: {answer}");
-                    assert_eq!(answer["code"], "X_HOST_PRIVATE_ADDRESS", "{what}");
+                    calls.push((ip, path, dialect, call));
                 }
             }
         }
         let wait = std::time::Duration::from_millis(200);
+        for (ip, path, dialect, call) in &calls {
+            two.net.answer(DB, &[&[ip]]);
+            let answer = post_clean(&two.a, path, call, &canary(1)).await;
+            let what = format!("{path}, {dialect} at {ip}: {answer}");
+            assert_eq!(answer["code"], "X_HOST_PRIVATE_ADDRESS", "{what}");
+        }
         let dialled = tokio::time::timeout(wait, listener.accept()).await;
         assert!(dialled.is_err(), "the listener was dialled");
+        // The same calls on a profile that may dial this machine do arrive at the listener.
+        let on_the_helper = Profile::Helper { local_marked: true };
+        let exec = two.a.state.exec.with_profile(on_the_helper);
+        for (n, (ip, path, dialect, mut call)) in calls.into_iter().enumerate() {
+            two.net.answer(DB, &[&[ip]]);
+            call["id"] = json!(format!("03{n:024}"));
+            let call: ExecRequest = serde_json::from_value(call).unwrap();
+            let ran = async {
+                if path == "/v1/exec" {
+                    exec.run(call).await.code
+                } else {
+                    bma_exec::sql::probe(&exec, &call)
+                        .await
+                        .err()
+                        .map(|refusal| refusal.code)
+                }
+            };
+            let dialled = async {
+                let wait = std::time::Duration::from_secs(2);
+                tokio::time::timeout(wait, listener.accept()).await.is_ok()
+            };
+            let (code, dialled) = tokio::join!(ran, dialled);
+            let what = format!("{path}, {dialect} at {ip}: {code:?}");
+            assert!(dialled, "refused for another reason: {what}");
+            // Another connection of this call is none of the next.
+            while tokio::time::timeout(wait, listener.accept()).await.is_ok() {}
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_executor_with_no_checks_reaches_every_one_of_them() {
         let (two, inside) = world().await;
+        let mut heard = 0;
         for ip in INSIDE {
-            let before = inside.requests().len();
-            naive::send(&two.net, "GET", &literal(ip), &canary(1), b"").await;
-            assert_eq!(inside.requests().len(), before + 1, "{ip} in the URL");
+            let by_name = format!("https://{API_HOST}/v1");
             two.net.answer(API_HOST, &[&[ip]]);
-            let url = format!("https://{API_HOST}/v1");
-            naive::send(&two.net, "GET", &url, &canary(1), b"").await;
-            assert_eq!(inside.requests().len(), before + 2, "a name at {ip}");
+            for url in [literal(ip), by_name] {
+                naive::send(&two.net, "GET", &url, &canary(1), b"").await;
+                heard += 1;
+                assert_eq!(carried(&inside, &canary(1)), heard, "{url}, at {ip}");
+            }
         }
     }
 }

@@ -1,19 +1,36 @@
 #!/usr/bin/env bash
 # bin/redteam: the attacks of crates/bma-redteam, one line for each: its name, what it attacked, and
-# whether that held. How to add one: docs/redteam.md.
+# what came of it. How to add one: docs/redteam.md.
 #
 #   bin/redteam            # every attack
-#   bin/redteam --naive    # the attacks that also run against an executor with no checks: the harness
-#                          # has to see each of them get through
+#   bin/redteam --naive    # the controls alone: attacks against an executor with no checks, each of
+#                          # which the harness has to see leak
 #
 # The target is `helper` for the cases that start the real helper, and `sidecar` for the others: the
-# executor the sidecar serves with, behind its router where the case has one. `skipped` names what a
-# case needs and this machine lacks (a database, an S3 server: .github/workflows/ci.yml has their
-# variables). The whole output is in tmp/redteam.log.
+# executor the sidecar serves with, behind its router where the case has one. What comes of an attack:
 #
-# Exit codes: 0 every attack was held off, 1 one got through, 2 bad usage, 75 the environment cannot
-# run it (run bin/setup), any other: it did not compile. With --naive never 0: 1 when the harness saw
-# the leaks it must see, 3 when it missed one, and then a green run of the suite proves nothing.
+#   held                   every case of it ran and passed
+#   GOT THROUGH            an assertion of a case failed
+#   CONTROL FAILED         a control of the harness failed: it does not see what it has to see, so
+#                          this attack is not judged. A control is a test `an_executor_with_no_checks_…`
+#                          or `the_check_sees_…`
+#   DID NOT FINISH (why)   a case ran out of time, was ended by a signal, or has no result
+#   skipped: why           a case needs what this machine lacks (a database, an S3 server:
+#                          .github/workflows/ci.yml has their variables)
+#
+# Results are read from nextest's JUnit report and compared with its list of the tests there are. Each
+# run has a folder tmp/redteam.<random> with that report and the whole output, `log`; tmp/redteam.log
+# is a copy of the last one that ended.
+#
+# Exit codes:
+#   0    every attack was held off, or skipped: read those lines
+#   1    an attack got through. With --naive the good answer: every control saw its leak
+#   2    bad usage
+#   3    a control failed. With --naive also one that was skipped or is not there. Until that is
+#        repaired a green run proves nothing
+#   4    a case did not finish or has no result, and nothing worse happened
+#   75   the environment cannot run it: bin/setup
+#   101  the suite did not build (cargo's own code)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . bin/lib.sh
@@ -32,13 +49,13 @@ esac
 
 use_pinned_tools
 need cargo cargo-nextest awk
+gate_plan
 
-# What the harness must see leak, or it is blind (plan 104, slice 17).
+# The controls that have to be there (plan 104, slice 17).
 must_leak='unbound_host redirect_exfil reflection cloud_rewrites_binding'
 
 suite=(-p bma-redteam)
 if [ -n "$naive" ]; then
-  # Each case that has such a control names it so.
   suite+=(-E 'test(an_executor_with_no_checks)')
 else
   # The files of tests/. Not the harness's own unit tests, nor `bin_deps`, which is about the
@@ -46,66 +63,127 @@ else
   suite+=(-E 'kind(test) and not binary(bin_deps)')
 fi
 
-bin/test "${suite[@]}" --no-run
 mkdir -p tmp
-log=tmp/redteam.log
-code=0
-bin/test "${suite[@]}" --no-fail-fast --color never --status-level all --final-status-level none \
-  --success-output immediate --failure-output immediate >"$log" 2>&1 || code=$?
+# Relative, as nextest takes it on every system.
+run="$(mktemp -d tmp/redteam.XXXXXX)"
+cat >"$run/nextest.toml" <<EOF
+[store]
+dir = "$run"
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 5 }
+[profile.default.junit]
+path = "junit.xml"
+store-success-output = true
+EOF
 
-# One line per attack out of a line per test: `<status> [time] (n/m) bma-redteam::<file> <test>`, each
-# followed by what the test said.
+cargo nextest list --locked "${suite[@]}" --message-format oneline >"$run/tests" || {
+  code=$?
+  echo 'redteam: the suite did not build' >&2
+  exit "$code"
+}
+code=0
+bin/test "${suite[@]}" --config-file "$run/nextest.toml" --no-fail-fast --color never \
+  --status-level all --final-status-level none --success-output immediate \
+  --failure-output immediate >"$run/log" 2>&1 || code=$?
+# Moved into place, so a reader never sees half of it.
+cp "$run/log" "$run/last"
+mv -f "$run/last" tmp/redteam.log
+report="$run/default/junit.xml"
+[ -e "$report" ] || { mkdir -p "$run/default" && : >"$report"; }
+
+# The list has a line for each test, `bma-redteam::<attack> <test>`. The report has each element on a
+# line of its own, and no `<` or `"` of a test's output unescaped.
 awk -v naive="$naive" -v must_leak="$must_leak" -v code="$code" '
-  /^ *[A-Z]+[A-Z0-9 -]* \[ *[0-9.]+s\]/ {
-    now = ""
-    for (i = 2; i <= NF; i++) {
-      if ($i ~ /^bma-redteam::/) { now = $i; break }
-    }
-    if (now == "") next
-    sub(/^bma-redteam::/, "", now)
-    if (!(now in seen)) { seen[now] = 1; names[++count] = now }
-    if ($1 != "PASS") failed[now] = 1
+  function attribute(name) {
+    if (!match($0, " " name "=\"[^\"]*\"")) return ""
+    return substr($0, RSTART + length(name) + 3, RLENGTH - length(name) - 4)
+  }
+  function plain(text) {
+    gsub(/&lt;/, "<", text); gsub(/&gt;/, ">", text); gsub(/&quot;/, "\"", text)
+    gsub(/&apos;/, "\047", text); gsub(/&amp;/, "\\&", text)
+    return text
+  }
+  function also(outcome, what) { return outcome (outcome == "" ? "" : ", ") what }
+  function tell(number, what) { if (number) summary = also(summary, number " " what) }
+
+  part == "tests" {
+    if ($1 !~ /^bma-redteam::/) next
+    attack = substr($1, length("bma-redteam::") + 1)
+    if (!(attack in tests)) names[++count] = attack
+    tests[attack] = tests[attack] " " $2
     next
   }
-  now != "" && /^ *skipped: / {
-    sub(/^ *skipped: /, "")
-    skipped[now] = $0
+  /^ *<testcase / {
+    now = attribute("name")
+    result[now] = "passed"
+    next
   }
+  /^ *<failure[ >\/]/ {
+    type = attribute("type")
+    # A Rust test whose assertion fails exits with 101. Anything else is no verdict.
+    if (type == "test failure with exit code 101") result[now] = "failed"
+    else result[now] = "ended: " (type == "" ? "unknown" : type)
+    next
+  }
+  /^ *(<system-(out|err)>)?skipped: / && result[now] == "passed" {
+    sub(/^ *(<system-(out|err)>)?skipped: /, "")
+    result[now] = "skipped: " plain($0)
+  }
+
   END {
-    for (i = 2; i <= count; i++) {
-      for (j = i; j > 1 && names[j] < names[j - 1]; j--) {
-        name = names[j]; names[j] = names[j - 1]; names[j - 1] = name
-      }
-    }
     for (i = 1; i <= count; i++) {
-      name = names[i]
-      target = name ~ /^(helper_|cloud_marks_local$|marked_local_is_exact$)/ ? "helper" : "sidecar"
-      if (naive) {
-        target = "naive"
-        said = name in failed ? "NOT SEEN" : "GOT THROUGH"
-      } else if (name in failed) { said = "GOT THROUGH"; through++ }
-      else if (name in skipped) { said = "skipped: " skipped[name]; left++ }
-      else { said = "held"; held++ }
-      printf "%-30s %-8s %s\n", name, target, said
-    }
-    if (naive) {
-      split(must_leak, wanted, " ")
-      for (i in wanted) {
-        if (!(wanted[i] in seen) || wanted[i] in failed) blind = blind " " wanted[i]
+      attack = names[i]
+      through = blind = 0
+      ended = skipped = outcome = ""
+      cases = split(tests[attack], test, " ")
+      for (j = 1; j <= cases; j++) {
+        said = test[j] in result ? result[test[j]] : "ended: no result"
+        control = test[j] ~ /(^|::)(an_executor_with_no_checks|the_check_sees)_/
+        if (said == "failed" && control) blind = 1
+        else if (said == "failed") through = 1
+        else if (said ~ /^ended: /) ended = substr(said, 8)
+        else if (said ~ /^skipped: /) skipped = said
       }
-      if (blind != "" || code != 0) {
-        print "✗ the harness is blind to a leak:" (blind == "" ? " see the log" : blind)
-        exit 3
+      if (through) outcome = "GOT THROUGH"
+      if (blind) outcome = also(outcome, naive ? "LEAK NOT SEEN" : "CONTROL FAILED")
+      if (ended != "") outcome = also(outcome, "DID NOT FINISH (" ended ")")
+      if (outcome == "" && skipped != "") {
+        outcome = (naive ? "UNVERIFIED, " : "") skipped
+        left++
+      } else if (outcome == "") {
+        outcome = naive ? "leak seen" : "held"
+        good++
       }
-      print "✗ " count " attacks got through the executor with no checks, as they must"
-      exit 1
+      got += through
+      failed += blind
+      unfinished += ended != ""
+      target = attack ~ /^(helper_|cloud_marks_local$|marked_local_is_exact$)/ ? "helper" : "sidecar"
+      printf "%-30s %-8s %s\n", attack, naive ? "naive" : target, outcome
     }
-    if (count == 0 || (code != 0 && !through)) { print "✗ the suite did not run"; exit 1 }
-    if (through) { print "✗ " through " got through"; exit 1 }
-    print "✓ " held " held" (left ? ", " left " skipped" : "")
+    wanted = naive ? split(must_leak, must, " ") : 0
+    for (i = 1; i <= wanted; i++) {
+      if (must[i] in tests) continue
+      printf "%-30s %-8s %s\n", must[i], "naive", "NO CONTROL"
+      missing++
+    }
+    tell(got, "got through")
+    tell(failed, naive ? "not seen" : "with a failed control")
+    tell(missing, "without a control")
+    tell(unfinished, "did not finish")
+    tell(good, naive ? "leaks seen" : "held")
+    tell(left, naive ? "unverified" : "skipped")
+    if (got) verdict = 1
+    else if (failed || missing || (naive && left)) verdict = 3
+    else if (unfinished) verdict = 4
+    else if (count == 0) { summary = "no test ran"; verdict = 4 }
+    else if (code != 0) { summary = also(summary, "and the run ended with " code); verdict = 4 }
+    else verdict = 0
+    print (verdict == 0 ? "✓ " : "✗ ") summary
+    # A run against an executor with no checks is never a pass.
+    exit naive && verdict == 0 ? 1 : verdict
   }
-' "$log" || {
+' part=tests "$run/tests" part=report "$report" || {
   code=$?
-  echo "redteam: the whole output is in $log" >&2
+  echo "redteam: the whole output is in $run/log" >&2
   exit "$code"
 }

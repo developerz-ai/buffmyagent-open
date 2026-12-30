@@ -40,6 +40,23 @@ pub async fn use_secret(
     result
 }
 
+/// How many requests `server` received so far, every one of them with `value` as its bearer: that a
+/// request arrived says nothing about the credential.
+///
+/// # Panics
+///
+/// When one of them carries another credential, or none.
+#[must_use]
+pub fn carried(server: &Server, value: &[u8]) -> usize {
+    let bearer = format!("Bearer {}", String::from_utf8_lossy(value));
+    let requests = server.requests();
+    for request in &requests {
+        let sent = request.header("authorization");
+        assert_eq!(sent, Some(bearer.as_str()), "{}", request.target);
+    }
+    requests.len()
+}
+
 /// `Ok` when the call ran, else its refusal's code.
 ///
 /// # Errors

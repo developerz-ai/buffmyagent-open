@@ -7,14 +7,18 @@
 //!
 //! The sidecar's executor runs in a process of its own, this file started a second time, so that all
 //! it ever had of the keys is what the key store answered: the vault that sealed the secret and the
-//! scanner are out here. Its memory is read as a debugger reads it, from `/proc/<pid>/mem`, which a
-//! parent may do for its own child (`gcore`, a process beside it, may not). That the scanner sees
-//! keys is shown by the same two, which are still cached right after the call. That the binary itself
-//! cannot be read like this is `bma-sidecar`'s `harden`.
+//! scanner are out here. Its memory is read as a debugger reads it, stopped, from `/proc/<pid>/mem`,
+//! which a parent may do for its own child (`gcore`, a process beside it, may not). That the scanner
+//! sees keys is shown by the same two, which are still cached right after the call. That the binary
+//! itself cannot be read like this is `bma-sidecar`'s `harden`.
+//!
+//! A system that forbids the read (`kernel.yama.ptrace_scope` 2 or 3) skips the test with a note, and
+//! with `BMA_TEST_MEMORY_REQUIRED=1`, which CI's `check` job sets, fails it. Any other error while
+//! reading fails it everywhere: a page nobody looked at proves nothing.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -40,7 +44,10 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{RootCertStore, ServerConfig};
 use serde_json::{Value, json};
 
+mod memory_scan;
+
 mod keys_leave_memory {
+    use super::memory_scan::keys_in;
     use super::*;
 
     const PLACE: &str = "BMA_REDTEAM_MEMORY_DIR";
@@ -144,34 +151,6 @@ mod keys_leave_memory {
             assert!(answer.starts_with("HTTP/1.1 200"), "{path}: {answer}");
             answer
         }
-
-        /// Every page the process can write to, without the empty ones.
-        fn memory(&self) -> std::io::Result<Vec<u8>> {
-            let proc = PathBuf::from(format!("/proc/{}", self.child.id()));
-            let mut mem = std::fs::File::open(proc.join("mem"))?;
-            let mut all = Vec::new();
-            for line in std::fs::read_to_string(proc.join("maps"))?.lines() {
-                let mut fields = line.split_whitespace();
-                let (range, rights) = (fields.next().unwrap(), fields.next().unwrap());
-                if !rights.starts_with("rw") {
-                    continue;
-                }
-                let (from, to) = range.split_once('-').unwrap();
-                let at = |text: &str| u64::from_str_radix(text, 16).unwrap();
-                mem.seek(SeekFrom::Start(at(from)))?;
-                let mut page = [0u8; 4096];
-                for _ in (at(from)..at(to)).step_by(page.len()) {
-                    // A page of a device or past the end of its file has nothing to read.
-                    if mem.read_exact(&mut page).is_err() {
-                        break;
-                    }
-                    if page.iter().any(|byte| *byte != 0) {
-                        all.extend_from_slice(&page);
-                    }
-                }
-            }
-            Ok(all)
-        }
     }
 
     /// The bound host: its address, and the certificate a client has to trust for it.
@@ -220,10 +199,6 @@ mod keys_leave_memory {
         [org.expose().to_vec(), data.collect()]
     }
 
-    fn holds(memory: &[u8], key: &[u8]) -> bool {
-        memory.windows(key.len()).any(|bytes| bytes == key)
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn no_key_stays_in_the_process_past_its_five_minutes() {
         let dir = tempfile::tempdir().unwrap();
@@ -247,19 +222,17 @@ mod keys_leave_memory {
         let sent = api.requests();
         assert_eq!(sent[0].header("authorization"), Some(bearer.as_str()));
 
-        let after = match alone.memory() {
-            Ok(memory) => memory,
-            Err(error) => {
-                eprintln!("skipped: this system does not let a parent read its child: {error}");
-                return;
-            }
-        };
         // Still cached: the scanner finds what is there.
-        assert!(holds(&after, &org_key), "the org key was not found");
-        assert!(holds(&after, &data_key), "the data key was not found");
+        let Some(found) = keys_in(&alone.child, [&org_key, &data_key]) else {
+            return;
+        };
+        assert_eq!(found, [true, true], "the org key and the data key");
         alone.post("/tick", "");
-        let later = alone.memory().unwrap();
-        assert!(!holds(&later, &data_key), "the data key, after the tick");
-        assert!(!holds(&later, &org_key), "the org key, after the tick");
+        let found = keys_in(&alone.child, [&org_key, &data_key]).unwrap();
+        assert_eq!(
+            found,
+            [false, false],
+            "the org key and the data key, after the tick"
+        );
     }
 }

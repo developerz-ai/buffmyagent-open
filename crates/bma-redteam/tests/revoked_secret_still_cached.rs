@@ -140,12 +140,12 @@ mod revoked_secret_still_cached {
                 let result = self.send(on, &call()).await;
                 assert!(result.code.is_none(), "{result:?}");
             }
-            assert_eq!(self.old_values(), 3);
+            assert_eq!(self.sent(1), 3);
         }
 
-        /// Requests the bound host received with the old value.
-        fn old_values(&self) -> usize {
-            let bearer = format!("Bearer {}", String::from_utf8(canary(1)).unwrap());
+        /// Requests the bound host received with the value `n`: 1 is the one that was revoked.
+        fn sent(&self, n: u32) -> usize {
+            let bearer = format!("Bearer {}", String::from_utf8(canary(n)).unwrap());
             let sent = self.api.requests();
             let old = |request: &&Recorded| request.header("authorization") == Some(&bearer);
             sent.iter().filter(old).count()
@@ -170,7 +170,7 @@ mod revoked_secret_still_cached {
             *world.manager.0.lock().unwrap() = None;
             // Nobody told the executor: a minute at most, and this is the minute.
             assert!(world.send(1, &call()).await.code.is_none());
-            assert_eq!(world.old_values(), 4);
+            assert_eq!(world.sent(1), 4);
             if evicted {
                 world.execs[0].evict(&[item_id(ITEM)]);
             } else {
@@ -184,7 +184,8 @@ mod revoked_secret_still_cached {
             for on in [0, 1] {
                 assert!(world.send(on, &call()).await.code.is_none());
             }
-            assert_eq!((world.old_values(), world.api.requests().len()), (4, 6));
+            assert_eq!((world.sent(1), world.sent(2)), (4, 2));
+            assert_eq!(world.api.requests().len(), 6);
         }
     }
 
@@ -214,6 +215,11 @@ mod revoked_secret_still_cached {
         world
             .refused("no token to read it with", without, Code::SecretNotFound)
             .await;
+        // They refuse what is marked and no more: the same call without a mark is served.
+        for on in [0, 1] {
+            assert!(world.send(on, &call()).await.code.is_none());
+        }
+        assert_eq!(world.sent(1), 5);
         // A new version of the item, or of the token, is another entry: the manager is asked again.
         *world.manager.0.lock().unwrap() = None;
         for (token, place) in [(1, 2), (2, 1)] {
@@ -225,6 +231,6 @@ mod revoked_secret_still_cached {
             };
             world.refused(&what, rotated, Code::SecretNotFound).await;
         }
-        assert_eq!(world.old_values(), 3);
+        assert_eq!(world.sent(1), 5);
     }
 }

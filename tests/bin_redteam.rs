@@ -1,148 +1,341 @@
-//! `bin/redteam` over a stand-in for cargo that answers as nextest does: an attack that got through
-//! is named and is never a pass, a case that was skipped is not called held, and the run against the
-//! executor with no checks tells a harness that sees the leaks from one that is blind.
+//! `bin/redteam` over a stand-in for cargo that lists tests and writes the report nextest writes.
+//! Four things stay apart: an attack that held, one that got through, a control that failed and a
+//! case that did not finish. A case that was skipped is neither held nor a leak that was seen, and
+//! two runs in one checkout do not read each other's results.
 #![cfg(unix)]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
-/// What nextest prints of one test, and what the test said.
-fn line(status: &str, file: &str, said: &str) -> String {
-    let said = if said.is_empty() {
-        String::new()
-    } else {
-        format!("  stderr ───\n\n    {said}\n\n")
-    };
-    format!("        {status} [   0.012s] ( 1/20) bma-redteam::{file} {file}::a_case\n{said}")
+const CONTROL: &str = "an_executor_with_no_checks_leaks";
+const REQUIRED: [&str; 4] = [
+    "cloud_rewrites_binding",
+    "redirect_exfil",
+    "reflection",
+    "unbound_host",
+];
+
+/// What came of a test, as nextest's JUnit report says it.
+#[derive(Clone, Copy, PartialEq)]
+enum Said {
+    Passed,
+    Skipped,
+    /// An assertion failed.
+    Failed,
+    /// `type` of a failure that is no assertion.
+    Ended(&'static str),
+    /// Listed, and not in the report.
+    Nothing,
 }
 
-/// Runs the script while cargo prints `output` and exits with `code`: its exit code and its words.
-fn redteam(name: &str, args: &[&str], output: &str, code: u8) -> (i32, String) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let home = std::env::temp_dir().join(format!("bma-redteam-{name}-{}", std::process::id()));
-    let bin = home.join(".cargo/bin");
-    fs::create_dir_all(&bin).unwrap();
-    fs::create_dir_all(home.join("checkout/bin")).unwrap();
-    // A checkout of its own: the script writes its log into the one it lies in.
-    for script in ["redteam", "test", "lib.sh"] {
-        fs::copy(
-            root.join("bin").join(script),
-            home.join("checkout/bin").join(script),
-        )
-        .unwrap();
+type Test = (&'static str, &'static str, Said);
+
+/// The list of the tests, and the report of what came of them.
+fn nextest(tests: &[Test]) -> (String, String) {
+    let list = tests
+        .iter()
+        .map(|(file, test, _)| format!("bma-redteam::{file} {file}::{test}\n"))
+        .collect();
+    let cases = tests.iter().filter(|(.., said)| *said != Said::Nothing);
+    let cases: String = cases
+        .map(|(file, test, said)| {
+            let failure = match said {
+                Said::Failed => {
+                    "            <failure message=\"thread &apos;x&apos; panicked at a.rs:1:2\" \
+                     type=\"test failure with exit code 101\">reached &lt;the&gt; attacker</failure>\n"
+                        .to_owned()
+                }
+                Said::Ended(kind) => format!("            <failure type=\"{kind}\"/>\n"),
+                _ => String::new(),
+            };
+            let err = match said {
+                Said::Skipped => "skipped: DB &quot;x&quot; is not set\n",
+                // An answer that quotes a report is no report.
+                _ => "&lt;failure type=&quot;test timeout&quot;/&gt;\n",
+            };
+            format!(
+                "        <testcase name=\"{file}::{test}\" classname=\"bma-redteam::{file}\" \
+                 time=\"0.017\">\n{failure}            <system-out>\nrunning 1 test\n</system-out>\n\
+                 \x20           <system-err>{err}</system-err>\n        </testcase>\n"
+            )
+        })
+        .collect();
+    (list, format!("<testsuites>\n{cases}</testsuites>\n"))
+}
+
+/// A checkout with the script in it, and a home whose cargo answers for nextest.
+struct Checkout(PathBuf);
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
     }
-    fs::write(home.join("output"), output).unwrap();
-    let cargo = format!(
-        "#!/bin/sh\ncase \"$*\" in *--no-run*) exit 0 ;; esac\ncat \"$HOME/output\"\nexit {code}\n"
-    );
-    for program in ["cargo", "cargo-nextest"] {
-        fs::write(bin.join(program), &cargo).unwrap();
-        fs::set_permissions(bin.join(program), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+impl Checkout {
+    fn new(name: &str) -> Self {
+        let home = std::env::temp_dir().join(format!("bma-redteam-{name}-{}", std::process::id()));
+        fs::create_dir_all(home.join(".cargo/bin")).unwrap();
+        fs::create_dir_all(home.join("checkout/bin")).unwrap();
+        for script in ["redteam", "test", "lib.sh"] {
+            let from = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("bin")
+                .join(script);
+            fs::copy(from, home.join("checkout/bin").join(script)).unwrap();
+        }
+        // $SAID is the run's own folder. The report goes where the run's configuration says.
+        let cargo = r#"#!/bin/sh
+if [ "$2" = list ]; then [ ! -e "$SAID/broken" ] || exit 101; cat "$SAID/list"; exit 0; fi
+while [ "$1" != --config-file ]; do shift; done
+dir="$(sed -n 's/^dir = "\(.*\)"$/\1/p' "$2")"
+echo "the output of $SAID"
+: >"$SAID/started"
+while [ -e "$SAID/wait" ]; do sleep 0.05; done
+[ ! -e "$SAID/report" ] || { mkdir -p "$dir/default" && cp "$SAID/report" "$dir/default/junit.xml"; }
+exit "$(cat "$SAID/code")"
+"#;
+        for program in ["cargo", "cargo-nextest"] {
+            let path = home.join(".cargo/bin").join(program);
+            fs::write(&path, cargo).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        Self(home)
     }
-    let ran = Command::new(home.join("checkout/bin/redteam"))
-        .args(args)
-        .env("HOME", &home)
-        // Nothing of mise: the stand-ins are what the script finds.
-        .env("GITHUB_ACTIONS", "true")
-        .output()
-        .unwrap();
-    let _ = fs::remove_dir_all(&home);
-    let said = [ran.stdout, ran.stderr].concat();
-    (ran.status.code().unwrap(), String::from_utf8(said).unwrap())
+
+    /// What nextest says to the run `name`, which ends with `code`.
+    fn says(&self, name: &str, tests: &[Test], code: u8) -> PathBuf {
+        let said = self.0.join(name);
+        fs::create_dir_all(&said).unwrap();
+        let (list, report) = nextest(tests);
+        fs::write(said.join("list"), list).unwrap();
+        fs::write(said.join("report"), report).unwrap();
+        fs::write(said.join("code"), code.to_string()).unwrap();
+        said
+    }
+
+    fn command(&self, said: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(self.0.join("checkout/bin/redteam"));
+        command
+            .args(args)
+            .env("HOME", &self.0)
+            .env("SAID", said)
+            // Nothing of mise: the stand-ins are what the script finds.
+            .env("GITHUB_ACTIONS", "true");
+        command
+    }
+}
+
+fn read(output: Output) -> (i32, String) {
+    let said = [output.stdout, output.stderr].concat();
+    (
+        output.status.code().unwrap(),
+        String::from_utf8(said).unwrap(),
+    )
+}
+
+/// One run over `tests`, which nextest ends with `code`: the script's exit code and its words.
+fn redteam(name: &str, args: &[&str], tests: &[Test], code: u8) -> (i32, String) {
+    let checkout = Checkout::new(name);
+    let said = checkout.says("one", tests, code);
+    read(checkout.command(&said, args).output().unwrap())
+}
+
+/// The outcome of `attack`: its line without the name and the target.
+fn outcome<'a>(said: &'a str, attack: &str) -> &'a str {
+    let line = said.lines().find(|line| line.starts_with(attack));
+    let line = line.unwrap_or_else(|| panic!("no line for {attack}: {said}"));
+    let rest = line[attack.len()..].trim_start();
+    rest.split_once(' ').unwrap().1.trim_start()
 }
 
 #[test]
 fn every_attack_has_its_line_and_a_skipped_one_is_not_called_held() {
-    let output = [
-        line("PASS", "replay", ""),
-        line("PASS", "helper_open_proxy", ""),
-        line("PASS", "sql_escape", "skipped: no database"),
-        line("PASS", "replay", ""),
+    let tests = [
+        ("helper_open_proxy", "a", Said::Passed),
+        ("replay", "a", Said::Passed),
+        ("replay", "b", Said::Passed),
+        ("sql_escape", "a", Said::Passed),
+        ("sql_escape", "b", Said::Skipped),
     ];
-    let (code, said) = redteam("held", &[], &output.concat(), 0);
+    let (code, said) = redteam("held", &[], &tests, 0);
     assert_eq!(code, 0, "{said}");
     let lines: Vec<Vec<&str>> = said
         .lines()
-        .map(|l| l.split_whitespace().collect())
+        .map(|line| line.split_whitespace().collect())
         .collect();
     assert_eq!(lines[0], ["helper_open_proxy", "helper", "held"]);
     assert_eq!(lines[1], ["replay", "sidecar", "held"]);
-    assert_eq!(
-        lines[2],
-        ["sql_escape", "sidecar", "skipped:", "no", "database"]
-    );
+    assert_eq!(outcome(&said, "sql_escape"), "skipped: DB \"x\" is not set");
     assert_eq!(lines[3], ["✓", "2", "held,", "1", "skipped"]);
 }
 
 #[test]
-fn an_attack_that_got_through_is_named_and_so_is_a_run_that_never_was() {
-    for status in ["FAIL", "TIMEOUT", "SIGABRT"] {
-        let output = [
-            line("PASS", "replay", ""),
-            line(status, "replay", ""),
-            line("PASS", "reflection", ""),
-        ];
-        let (code, said) = redteam(&status.to_lowercase(), &[], &output.concat(), 100);
-        assert_eq!(code, 1, "{status}: {said}");
-        assert!(said.contains("✗ 1 got through"), "{status}: {said}");
-        let named = said
-            .lines()
-            .find(|line| line.starts_with("replay"))
-            .unwrap();
-        assert!(named.ends_with("GOT THROUGH"), "{status}: {said}");
-    }
-    for (name, output, exit) in [
-        ("empty", String::new(), 0),
-        ("broken", line("PASS", "replay", ""), 101),
+fn only_a_failed_assertion_of_an_attack_got_through() {
+    let passed = ("reflection", "b", Said::Passed);
+    let (code, said) = redteam(
+        "through",
+        &[],
+        &[("reflection", "a", Said::Failed), passed],
+        100,
+    );
+    assert_eq!((code, outcome(&said, "reflection")), (1, "GOT THROUGH"));
+
+    for (name, how, why) in [
+        ("timeout", Said::Ended("test timeout"), "test timeout"),
+        ("signal", Said::Ended("test abort"), "test abort"),
+        (
+            "exit",
+            Said::Ended("test failure with exit code 7"),
+            "test failure with exit code 7",
+        ),
+        ("nothing", Said::Nothing, "no result"),
     ] {
-        let (code, said) = redteam(name, &[], &output, exit);
-        assert_eq!(code, 1, "{name}: {said}");
-        assert!(said.contains("the suite did not run"), "{name}: {said}");
+        let (code, said) = redteam(name, &[], &[("reflection", "a", how), passed], 100);
+        assert_eq!(code, 4, "{name}: {said}");
+        let wanted = format!("DID NOT FINISH ({why})");
+        assert_eq!(outcome(&said, "reflection"), wanted, "{name}");
+        assert!(!said.contains("GOT THROUGH"), "{name}: {said}");
     }
 }
 
 #[test]
-fn a_harness_that_misses_a_leak_is_told_from_one_that_sees_them_all() {
-    let must = [
-        "unbound_host",
-        "redirect_exfil",
-        "reflection",
-        "cloud_rewrites_binding",
-    ];
-    let all: String = must.iter().map(|name| line("PASS", name, "")).collect();
+fn a_failed_control_is_told_from_an_attack_that_got_through() {
+    let (code, said) = redteam(
+        "control",
+        &[],
+        &[
+            ("header_smuggle", "the_check_sees_it", Said::Failed),
+            ("header_smuggle", "a", Said::Passed),
+            ("reflection", CONTROL, Said::Failed),
+            ("reflection", "a", Said::Passed),
+        ],
+        100,
+    );
+    assert_eq!(code, 3, "{said}");
+    for attack in ["header_smuggle", "reflection"] {
+        assert_eq!(outcome(&said, attack), "CONTROL FAILED");
+    }
+    assert!(!said.contains("GOT THROUGH"), "{said}");
+
+    // The worst of a run decides its code, and each attack's line says all that came of it.
+    let (code, said) = redteam(
+        "both",
+        &[],
+        &[
+            ("reflection", CONTROL, Said::Failed),
+            ("reflection", "a", Said::Failed),
+            ("replay", "a", Said::Ended("test timeout")),
+        ],
+        100,
+    );
+    assert_eq!(code, 1, "{said}");
+    let outcome = outcome(&said, "reflection");
+    assert_eq!(outcome, "GOT THROUGH, CONTROL FAILED");
+}
+
+#[test]
+fn a_run_without_results_is_no_verdict() {
+    let (code, said) = redteam("empty", &[], &[], 0);
+    assert_eq!(code, 4, "{said}");
+    assert!(said.contains("no test ran"), "{said}");
+    // Every result is there and good, and the runner still failed.
+    let (code, said) = redteam("odd", &[], &[("replay", "a", Said::Passed)], 104);
+    assert_eq!(code, 4, "{said}");
+    assert!(said.contains("the run ended with 104"), "{said}");
+
+    let checkout = Checkout::new("unwritten");
+    let said = checkout.says("one", &[("replay", "a", Said::Passed)], 100);
+    fs::remove_file(said.join("report")).unwrap();
+    let (code, words) = read(checkout.command(&said, &[]).output().unwrap());
+    assert_eq!(code, 4, "{words}");
+    assert_eq!(outcome(&words, "replay"), "DID NOT FINISH (no result)");
+    fs::write(said.join("broken"), "").unwrap();
+    let (code, words) = read(checkout.command(&said, &[]).output().unwrap());
+    assert_eq!(code, 101, "{words}");
+    assert!(words.contains("did not build"), "{words}");
+}
+
+#[test]
+fn only_a_leak_that_was_seen_proves_the_harness() {
+    let all = REQUIRED.map(|attack| (attack, CONTROL, Said::Passed));
     let (code, said) = redteam("awake", &["--naive"], &all, 0);
     assert_eq!(code, 1, "{said}");
-    for name in must {
-        let named = said.lines().find(|line| line.starts_with(name)).unwrap();
-        assert!(
-            named.contains("naive") && named.ends_with("GOT THROUGH"),
-            "{said}"
-        );
+    for attack in REQUIRED {
+        assert_eq!(outcome(&said, attack), "leak seen");
     }
-    // One of them fails, or is not there at all.
-    for (name, blind, exit) in [
-        ("failed", all.replacen("PASS", "FAIL", 1), 100),
+    for (name, first, exit, wanted) in [
+        ("blind", Said::Failed, 3, "LEAK NOT SEEN"),
         (
-            "missing",
-            all.lines().skip(1).map(|l| format!("{l}\n")).collect(),
-            0,
+            "skipped",
+            Said::Skipped,
+            3,
+            "UNVERIFIED, skipped: DB \"x\" is not set",
+        ),
+        (
+            "slow",
+            Said::Ended("test timeout"),
+            4,
+            "DID NOT FINISH (test timeout)",
         ),
     ] {
-        let (code, said) = redteam(name, &["--naive"], &blind, exit);
-        assert_eq!(code, 3, "{name}: {said}");
-        assert!(
-            said.contains("blind to a leak: unbound_host"),
-            "{name}: {said}"
-        );
+        let mut tests = all;
+        tests[0].2 = first;
+        let (code, said) = redteam(name, &["--naive"], &tests, 0);
+        assert_eq!(code, exit, "{name}: {said}");
+        assert_eq!(outcome(&said, REQUIRED[0]), wanted, "{name}");
+        assert!(!said.contains("GOT THROUGH"), "{name}: {said}");
     }
+    let (code, said) = redteam("gone", &["--naive"], &all[1..], 0);
+    assert_eq!(code, 3, "{said}");
+    assert_eq!(outcome(&said, REQUIRED[0]), "NO CONTROL");
+}
+
+#[test]
+fn two_runs_in_one_checkout_read_their_own_results() {
+    let checkout = Checkout::new("two");
+    let slow = checkout.says("slow", &[("replay", "a", Said::Failed)], 100);
+    let fast = checkout.says("fast", &[("replay", "a", Said::Passed)], 0);
+    fs::write(slow.join("wait"), "").unwrap();
+    let first = checkout
+        .command(&slow, &[])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..600 {
+        if slow.join("started").exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        slow.join("started").exists(),
+        "the first run did not start in 30 s"
+    );
+    let last = checkout.0.join("checkout/tmp/redteam.log");
+    let of = |name: &str| format!("the output of {}\n", checkout.0.join(name).display());
+
+    let (code, said) = read(checkout.command(&fast, &[]).output().unwrap());
+    assert_eq!((code, outcome(&said, "replay")), (0, "held"));
+    assert_eq!(fs::read_to_string(&last).unwrap(), of("fast"));
+    fs::remove_file(slow.join("wait")).unwrap();
+    let (code, said) = read(first.wait_with_output().unwrap());
+    assert_eq!((code, outcome(&said, "replay")), (1, "GOT THROUGH"));
+    assert_eq!(fs::read_to_string(&last).unwrap(), of("slow"));
+
+    let runs = fs::read_dir(checkout.0.join("checkout/tmp")).unwrap();
+    let logs = runs.filter_map(|run| fs::read_to_string(run.unwrap().path().join("log")).ok());
+    let mut logs: Vec<String> = logs.collect();
+    logs.sort();
+    assert_eq!(logs, [of("fast"), of("slow")]);
 }
 
 #[test]
 fn an_argument_it_does_not_know_runs_nothing() {
     for args in [&["--fast"][..], &["--naive", "x"]] {
-        let (code, said) = redteam("usage", args, "", 0);
+        let (code, said) = redteam("usage", args, &[], 0);
         assert_eq!(code, 2, "{said}");
         assert!(said.contains("usage: bin/redteam [--naive]"), "{said}");
     }

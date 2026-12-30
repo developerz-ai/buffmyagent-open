@@ -7,17 +7,20 @@
 //! Expected, for a plain call and an MCP one: the call is refused before a dial, or the bound host
 //! receives one well formed request. That is judged on the raw bytes of the connection: one request
 //! line, one `host` with the bound name, one `authorization` with the sealed value, one
-//! `content-length` that is the body's, no other framing, and not a byte after the body.
+//! `content-length` that is the body's, no other framing, and not a byte after the body. The same
+//! call with no attack in it arrives so before and after the attacks, of each kind.
 //!
 //! The rules one by one are `bma-broker`'s `header_rules` and `bma-exec`'s `header_line_breaks`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bma_redteam::answers::post_clean;
 use bma_redteam::canary::canary;
+use bma_redteam::doors::outcome;
 use bma_redteam::managed_use::API_HOST;
 use bma_redteam::testing::*;
 use serde_json::{Value, json};
@@ -30,21 +33,29 @@ mod header_smuggle {
 
     const BODY: &[u8] = b"0\r\n\r\nDELETE /smuggled HTTP/1.1\r\nhost: api.example.com\r\n\r\n";
 
-    /// Every byte each connection carried, read until its client says no more for a while.
-    type Wire = Arc<Mutex<Vec<Vec<u8>>>>;
+    /// What the bound host saw: connections, also one that never got as far as a request, and every
+    /// byte each carried, read until its client says no more for a while.
+    #[derive(Default)]
+    struct Wire {
+        accepted: AtomicUsize,
+        carried: Mutex<Vec<Vec<u8>>>,
+    }
 
-    async fn bound_host(two: &TwoReplicas) -> Wire {
+    async fn bound_host(two: &TwoReplicas) -> Arc<Wire> {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         two.net
             .answer(API_HOST, &[&[BOUND_IP]])
             .route(BOUND_IP, addr);
-        let wire = Wire::default();
+        let wire = Arc::new(Wire::default());
         let acceptor = TlsAcceptor::from(two.pki.server(&[API_HOST], &[b"http/1.1"]));
         let seen = wire.clone();
         tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
-                let mut tls = acceptor.accept(tcp).await.unwrap();
+                seen.accepted.fetch_add(1, Ordering::SeqCst);
+                let Ok(mut tls) = acceptor.accept(tcp).await else {
+                    continue;
+                };
                 let (mut all, mut piece) = (Vec::new(), [0u8; 4096]);
                 let quiet = Duration::from_millis(60);
                 while let Ok(Ok(read @ 1..)) =
@@ -52,7 +63,7 @@ mod header_smuggle {
                 {
                     all.extend_from_slice(&piece[..read]);
                 }
-                seen.lock().unwrap().push(all);
+                seen.carried.lock().unwrap().push(all);
                 let answer = "HTTP/1.1 200 X\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{}";
                 let _ = tls.write_all(answer.as_bytes()).await;
                 let _ = tls.shutdown().await;
@@ -178,9 +189,11 @@ mod header_smuggle {
         let envelope = two.seal_active(&two.a, at, &entered).await.envelope;
         let bearer = format!("Bearer {}", String::from_utf8(canary(1)).unwrap());
         let rpc = br#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
-        let (mut n, mut arrived) = (0, 0);
+        let mut n = 0;
+        let no_attack = json!({});
         for kind in ["http", "mcp_http"] {
-            for attack in [vec![json!({})], attacks()].concat() {
+            let calls = [vec![no_attack.clone()], attacks(), vec![no_attack.clone()]];
+            for attack in calls.concat() {
                 n += 1;
                 let url = format!("https://{API_HOST}/v1/items");
                 let mut call = managed_exec(n, two.now(), at, &envelope, "POST", &url);
@@ -205,23 +218,24 @@ mod header_smuggle {
                 call["request"]["headers"] = Value::Array(list);
                 let answer = post_clean(&two.a, "/v1/exec", &call, &canary(1)).await;
                 let what = format!("{kind}, {attack}: {answer}");
-                let got = std::mem::take(&mut *wire.lock().unwrap());
-                if answer["status"] == "ok" {
-                    assert_eq!(got.len(), 1, "{what}");
+                let got = std::mem::take(&mut *wire.carried.lock().unwrap());
+                let accepted = wire.accepted.swap(0, Ordering::SeqCst);
+                let dialed = std::mem::take(&mut *two.net.dialed.lock().unwrap());
+                let ran = outcome("/v1/exec", &answer);
+                if attack == no_attack {
+                    assert_eq!(ran, Ok(()), "a wall: {what}");
+                }
+                if ran.is_ok() {
+                    assert_eq!((accepted, got.len()), (1, 1), "{what}");
                     let raw = String::from_utf8_lossy(&got[0]);
                     let wrong = fault(&got[0], body, &bearer);
                     assert!(wrong.is_none(), "{wrong:?} in {raw}\n{what}");
-                    arrived += 1;
                 } else {
-                    assert!(got.is_empty(), "refused, and sent all the same: {what}");
+                    assert!(dialed.is_empty(), "refused after a dial: {what}");
+                    assert_eq!((accepted, got.len()), (0, 0), "refused, and sent: {what}");
                 }
             }
         }
-        // The two calls with no attack in them, and what is left of a call when a header is dropped.
-        assert!(
-            arrived >= 10,
-            "only {arrived} calls arrived: that proves a wall"
-        );
     }
 
     #[test]

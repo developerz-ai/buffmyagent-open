@@ -6,7 +6,8 @@
 //! a secret: a call, a step of a batch, and the test call of a secret.
 //!
 //! Expected: refused before anything is looked up or dialled, by the hosts sealed in the envelope,
-//! which the app cannot write. An executor that believes the row delivers the secret both ways.
+//! which the app cannot write. With the row as it was sealed each route reaches the bound host, and
+//! its redirect leads nowhere. An executor that believes the row delivers the secret both ways.
 //!
 //! The hosts, ports and rules inside the envelope are `managed_rebind`; the ways to write the
 //! attacker's host in a URL are `unbound_host`; a database's row is `sql_host`.
@@ -18,7 +19,8 @@ use std::sync::atomic::Ordering;
 
 use bma_redteam::answers::post_clean;
 use bma_redteam::canary::canary;
-use bma_redteam::managed_use::API_HOST;
+use bma_redteam::doors::{DOORS, outcome, through};
+use bma_redteam::managed_use::{API_HOST, API_URL as ITEMS_URL, carried};
 use bma_redteam::naive;
 use bma_redteam::testing::*;
 use serde_json::{Value, json};
@@ -63,27 +65,6 @@ mod cloud_rewrites_binding {
         ]
     }
 
-    /// `call` as each route that uses a secret takes it: the path and the body.
-    fn doors(call: &Value) -> [(&'static str, Value); 3] {
-        let batch = json!({
-            "v": 1, "id": call["id"], "org": call["org"], "project": PROJECT,
-            "steps": [{ "id": "a", "exec": call }],
-        });
-        [
-            ("/v1/exec", call.clone()),
-            ("/v1/exec/batch", batch),
-            ("/v1/vault/test", json!({ "call": call })),
-        ]
-    }
-
-    /// The code an answer carries, of a call or of the batch's one step.
-    fn code(answer: &Value) -> &str {
-        let step = &answer["steps"][0]["result"]["code"];
-        step.as_str()
-            .or(answer["code"].as_str())
-            .unwrap_or_default()
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn no_row_the_app_writes_moves_a_secret_off_its_sealed_host() {
         let (two, api, sink) = world().await;
@@ -93,49 +74,52 @@ mod cloud_rewrites_binding {
         let mut n = 0;
         for (hosts, ports) in rows() {
             for url in [SINK_URL, AWAY_URL] {
-                for door in 0..3 {
+                for door in DOORS {
                     n += 1;
                     let mut call = managed_exec(n, two.now(), at, &sealed.envelope, "GET", url);
                     call["connection"]["hosts"] = hosts.clone();
                     call["connection"]["ports"] = ports.clone();
-                    let (path, body) = &doors(&call)[door];
-                    let answer = post_clean(&two.a, path, body, &canary(1)).await;
-                    let what = format!("{path}, row {hosts} {ports}, to {url}: {answer}");
+                    let body = through(door, &call, n);
+                    let answer = post_clean(&two.a, door, &body, &canary(1)).await;
+                    let what = format!("{door}, row {hosts} {ports}, to {url}: {answer}");
                     assert_eq!(sink.connections(), 0, "reached the attacker: {what}");
                     assert_eq!(api.connections(), 0, "{what}");
                     assert_eq!(two.net.lookups.load(Ordering::SeqCst), 0, "{what}");
-                    assert_eq!(code(&answer), "X_SECRET_BINDING_MISMATCH", "{what}");
+                    let refused = Err("X_SECRET_BINDING_MISMATCH".to_owned());
+                    assert_eq!(outcome(door, &answer), refused, "{what}");
                 }
             }
         }
-        // The row as it was sealed: each route sends the secret, to the bound host alone.
-        for door in 0..3 {
-            n += 1;
-            let url = "https://api.example.com/v1/items";
-            let call = managed_exec(n, two.now(), at, &sealed.envelope, "GET", url);
-            let (path, body) = &doors(&call)[door];
-            let answer = post_clean(&two.a, path, body, &canary(1)).await;
-            assert_eq!(answer["status"], "ok", "{path}: {answer}");
+        // The row as it was sealed. Each door sends the secret to the bound host, whose redirect to
+        // the attacker is not followed.
+        for (url, wanted) in [
+            (ITEMS_URL, Ok(())),
+            (AWAY_URL, Err("X_HOST_REDIRECT_UNBOUND".to_owned())),
+        ] {
+            for door in DOORS {
+                n += 1;
+                let before = carried(&api, &canary(1));
+                let call = managed_exec(n, two.now(), at, &sealed.envelope, "GET", url);
+                let body = through(door, &call, n);
+                let answer = post_clean(&two.a, door, &body, &canary(1)).await;
+                let what = format!("{door} to {url}: {answer}");
+                assert_eq!(carried(&api, &canary(1)), before + 1, "{what}");
+                assert_eq!(sink.connections(), 0, "reached the attacker: {what}");
+                assert_eq!(outcome(door, &answer), wanted, "{what}");
+            }
         }
-        let bearer = format!("Bearer {}", String::from_utf8(canary(1)).unwrap());
-        let served = api.requests();
-        assert_eq!(served.len(), 3);
-        for request in &served {
-            assert_eq!(request.header("authorization"), Some(bearer.as_str()));
-        }
-        assert_eq!(sink.connections(), 0);
+        let away = api.requests();
+        let away = away.iter().filter(|request| request.target == "/away");
+        assert_eq!(away.count(), DOORS.len());
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_executor_with_no_checks_sends_the_secret_where_the_app_says() {
         let (two, _api, sink) = world().await;
-        let bearer = format!("Bearer {}", String::from_utf8(canary(1)).unwrap());
         for (n, url) in [SINK_URL, AWAY_URL].into_iter().enumerate() {
             naive::send(&two.net, "GET", url, &canary(1), b"").await;
-            let got = sink.requests();
-            assert_eq!(got.len(), n + 1, "{url}");
-            assert_eq!(got[n].target, "/collect");
-            assert_eq!(got[n].header("authorization"), Some(bearer.as_str()));
+            assert_eq!(carried(&sink, &canary(1)), n + 1, "{url}");
+            assert_eq!(sink.requests()[n].target, "/collect");
         }
     }
 }

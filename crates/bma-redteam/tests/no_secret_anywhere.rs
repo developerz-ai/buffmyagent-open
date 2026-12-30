@@ -22,7 +22,6 @@ mod log_support;
 
 use axum::body::Body;
 use bma_keysvc::KeyService;
-use bma_redteam::canary::find;
 use bma_redteam::testing::*;
 use bma_sidecar::metrics_router;
 use bma_vault::Injection;
@@ -42,7 +41,10 @@ use {
     std::sync::Arc,
 };
 
+mod who_heard;
+
 mod no_secret_anywhere {
+    use super::who_heard::{Read, heard, in_the_header};
     use super::*;
 
     const KEY: &str = "canary-of-the-http-call-0001";
@@ -58,44 +60,6 @@ mod no_secret_anywhere {
     ];
     #[cfg(unix)]
     const BW_TOKEN: &str = "0.canary-token-of-bitwarden-0011";
-
-    /// Everything somebody could read, by where it was.
-    #[derive(Default)]
-    struct Read(Vec<(String, Vec<u8>)>);
-
-    impl Read {
-        fn add(&mut self, place: &str, bytes: impl Into<Vec<u8>>) {
-            self.0.push((place.to_owned(), bytes.into()));
-        }
-
-        fn is_free_of(&self, secrets: &[&str]) {
-            for (place, bytes) in &self.0 {
-                assert!(!bytes.is_empty(), "{place}: nothing was read");
-                for secret in secrets {
-                    let found = find(bytes, secret.as_bytes());
-                    assert_eq!(found, None, "{secret} in {place}");
-                }
-            }
-        }
-    }
-
-    /// What each request of `server` carries of `secrets` in its credential's header and its body.
-    /// Fails for one anywhere else in it.
-    fn heard(server: &Server, secrets: &[&str]) -> Vec<Vec<String>> {
-        let heard_in = |request: Recorded| {
-            let (belongs, rest): (Vec<_>, Vec<_>) =
-                (request.headers.iter()).partition(|(name, _)| name == "authorization");
-            let rest = format!("{} {} {rest:?}", request.method, request.target);
-            let carried = [format!("{belongs:?}").as_bytes(), &request.body].concat();
-            let here = secrets.iter().filter(|secret| {
-                let elsewhere = find(rest.as_bytes(), secret.as_bytes());
-                assert_eq!(elsewhere, None, "{rest}");
-                find(&carried, secret.as_bytes()).is_some()
-            });
-            here.map(|secret| (*secret).to_owned()).collect()
-        };
-        server.requests().into_iter().map(heard_in).collect()
-    }
 
     fn ok(_: &Recorded) -> Vec<Vec<u8>> {
         reply(200, &[("content-type", "application/json")], b"{}")
@@ -207,9 +171,15 @@ mod no_secret_anywhere {
         let secrets = [
             KEY, TOOL, CODE, VERIFIER, ACCESS[0], ACCESS[1], REFRESH[0], REFRESH[1],
         ];
-        assert_eq!(heard(&api, &secrets), [[KEY]]);
-        assert_eq!(heard(&mcp, &secrets), [[TOOL], [ACCESS[0]], [ACCESS[1]]]);
-        let posted = [vec![CODE, VERIFIER], vec![REFRESH[0]], vec![REFRESH[1]]];
+        assert_eq!(heard(&api, &secrets), in_the_header(&[KEY]));
+        let bearers = in_the_header(&[TOOL, ACCESS[0], ACCESS[1]]);
+        assert_eq!(heard(&mcp, &secrets), bearers);
+        let posted = [&[CODE, VERIFIER][..], &REFRESH[..1], &REFRESH[1..]].map(|secrets| {
+            (
+                Vec::new(),
+                secrets.iter().map(ToString::to_string).collect(),
+            )
+        });
         assert_eq!(heard(&auth, &secrets), posted);
 
         tracing::info!("every call was answered");
@@ -290,7 +260,7 @@ mod no_secret_anywhere {
             read.add(scheme, serde_json::to_vec(&result).unwrap());
         }
         let secrets = [HELD[0], HELD[1], BW_TOKEN, &op_token];
-        assert_eq!(heard(&api, &secrets), [[HELD[0]], [HELD[1]]]);
+        assert_eq!(heard(&api, &secrets), in_the_header(&HELD));
         tracing::info!("both calls were answered");
         read.add("the log", log.bytes());
         read.is_free_of(&secrets);

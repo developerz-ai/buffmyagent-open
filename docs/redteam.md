@@ -8,17 +8,34 @@ cloud_rewrites_binding         sidecar  held
 helper_open_proxy              helper   held
 sql_escape                     sidecar  skipped: BMA_TEST_PG_ADMIN_URL is not set (...)
 ...
+✓ 76 held, 1 skipped
 ```
+
+What comes of an attack is one of these, and they are never mixed up:
+
+| Line | Means |
+|---|---|
+| `held` | every case of it ran and passed |
+| `GOT THROUGH` | an assertion of a case failed: something reached the attacker, or the honest call beside it did not work. The output says which |
+| `CONTROL FAILED` | the harness did not see what it has to see (below), so nothing is said about the attack |
+| `DID NOT FINISH (...)` | a case ran out of its five minutes, was ended by a signal, or has no result. No verdict either |
+| `skipped: ...` | a case needs what this machine lacks. It did not run |
 
 | Exit | Means |
 |---|---|
-| 0 | every attack was held off. Read the `skipped` lines: they were not run |
-| 1 | an attack got through. The output of its test is in `tmp/redteam.log` |
+| 0 | every attack was held off, or skipped |
+| 1 | an attack got through |
+| 2 | an argument it does not know |
+| 3 | a control failed |
+| 4 | a case did not finish, or there are no results at all |
 | 75 | this machine cannot run it: `bin/setup` |
+| 101 | the suite did not build |
+
+The first that fits, in the order 1, 3, 4. Each run writes a folder of its own, `tmp/redteam.<random>`, with the whole output in `log`; `tmp/redteam.log` is a copy of the last one that ended.
 
 `sidecar` is the executor the cloud runs, in most cases two replicas behind their real router over one key store (`bma_sidecar::testing`). `helper` is the real helper binary against a fake cloud. No case reaches beyond this machine: servers listen on loopback, and a public, private or metadata address is a name in the test's own resolver (`Net`), which leads to one of them.
 
-Every case also runs in `bin/check`, so on each pull request. The ones that need a real database or an S3 server run in the jobs `sql` and `s3` of `.github/workflows/ci.yml`.
+Every case also runs in `bin/check`, so on each pull request. The ones that need a real database or an S3 server run in the jobs `sql` and `s3` of `.github/workflows/ci.yml`. There a variable turns a skip into a failure: `BMA_TEST_SQL_REQUIRED`, `BMA_TEST_S3_REQUIRED`, and in the job `check` `BMA_TEST_MEMORY_REQUIRED` for the case that reads a process's memory. So a green CI ran them.
 
 ## The rule
 
@@ -35,20 +52,29 @@ Whoever builds a defence does not write its attack, and does not loosen one to g
 3. **Start the file with three things**: what the attacker controls, what must happen instead, and the evidence.
 4. **Seal a canary** (`canary(n)`: plain words, never something that looks like a key).
 5. **Judge by what the attacker received**, not by the refusal's code: connections, bytes and headers at its server, rows in the database, the memory or the log. Check the code after that. `answers::post_clean` scans each answer for the canary in every encoding.
-6. **Show that the honest call beside it works** and carries the value. Otherwise the case passes on a wall.
+6. **Show that the honest call beside it works**, for each kind of connection and each route the case attacks: one does not make up for another. "No code" is not a call that ran (`doors::outcome`), and a request that arrived is not a credential that arrived (`managed_use::carried`). Otherwise the case passes on a wall.
 7. **Show that the case can fail.** Break the line it attacks in your checkout, see it red, and put the line back. Say in the pull request which line it was.
 
-Where it can be done, step 7 stays in the file: the same attack against `naive`, an executor with no checks that lives only in this crate. Name that test `an_executor_with_no_checks_...`; it fails unless the secret arrives. The shipped crates get no switch that weakens a check.
+Where it can be done, step 7 stays in the file: the same attack against `naive`, an executor with no checks that lives only in this crate. Name that test `an_executor_with_no_checks_...`; it fails unless the secret arrives. A test of the case's own scanner is named `the_check_sees_...`. `bin/redteam` tells controls from attacks by these names. The shipped crates get no switch that weakens a check.
 
 ## Is the harness awake?
 
 ```
 $ bin/redteam --naive
-cloud_rewrites_binding         naive    GOT THROUGH
-metadata_and_internal          naive    GOT THROUGH
-redirect_exfil                 naive    GOT THROUGH
-reflection                     naive    GOT THROUGH
-unbound_host                   naive    GOT THROUGH
+cloud_rewrites_binding         naive    leak seen
+metadata_and_internal          naive    leak seen
+redirect_exfil                 naive    leak seen
+reflection                     naive    leak seen
+unbound_host                   naive    leak seen
+✓ 5 leaks seen
 ```
 
-A suite that cannot see a leak is green too. This run therefore never exits 0. Exit 1 is the good answer: the secret arrived at the attacker's server, and the harness saw it. Exit 3 is an alarm: one of `unbound_host`, `redirect_exfil`, `reflection` and `cloud_rewrites_binding` did not see it, and until that is repaired a green `bin/redteam` says nothing. These controls are ordinary tests, so `bin/check` fails with them.
+A suite that cannot see a leak is green too. This run therefore never exits 0.
+
+| Exit | Means |
+|---|---|
+| 1 | the good answer: in each control the secret arrived at the attacker's server, and the harness saw it |
+| 3 | an alarm. A control did not see its leak (`LEAK NOT SEEN`), was skipped (`UNVERIFIED`), or one of `unbound_host`, `redirect_exfil`, `reflection` and `cloud_rewrites_binding` has none (`NO CONTROL`). Until that is repaired a green `bin/redteam` says nothing |
+| 4 | a control did not finish |
+
+2, 75 and 101 are as above. The controls are ordinary tests, so `bin/check` fails with them.

@@ -11,7 +11,8 @@
 //!
 //! Which class each statement has is `bma-exec`'s `classify_cases`; that another server never gets
 //! the login is `sql_host`. Against real servers, as `bma-exec`'s `sql_pg`: skipped without them,
-//! required by CI's `sql` job.
+//! required by CI's `sql` job. The logins and databases are dropped when a test ends, also by a
+//! failure (`sql_support::made`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -20,9 +21,17 @@ mod sql_support;
 
 use bma_exec::{ExecResult, Executor};
 use serde_json::{Value, json};
-use sql_support::{Login, PASSWORD, admin, assert_no_password, code, helper, request, run, unique};
+use sql_support::{
+    Login, PASSWORD, admin, admin_url, assert_no_password, code, helper, request, run, unique,
+};
+use sqlx::mysql::MySqlConnectOptions;
+use sqlx::postgres::PgConnectOptions;
+use sqlx::{AssertSqlSafe, ConnectOptions as _};
+
+mod escape_cases;
 
 mod sql_escape {
+    use super::escape_cases::{MYSQL, POSTGRES};
     use super::*;
 
     /// One login of one server, and the executor its calls go through.
@@ -64,6 +73,12 @@ mod sql_escape {
                     "{mode}, {sql}: {code}, {result:?}"
                 );
             }
+        }
+
+        /// The refusals are the statements': this login writes, on a write connection.
+        async fn writes(&self, sql: &str) {
+            let result = self.send("write", sql).await;
+            assert_eq!(code(&result), None, "{sql}: {result:?}");
         }
 
         /// The one row `sql` answers on the connection the attacks went through.
@@ -117,41 +132,12 @@ mod sql_escape {
             "CALL p()".to_owned(),
             "DO $$ BEGIN INSERT INTO t VALUES (6); END $$".to_owned(),
         ];
-        let inside = [
-            "SELECT 1; INSERT INTO t VALUES (7)",
-            "SELECT 1; COMMIT; INSERT INTO t VALUES (7)",
-            "COMMIT; DROP TABLE t",
-            "INSERT INTO t VALUES (7)",
-            "UPDATE t SET n = 0",
-            "DELETE FROM t",
-            "TRUNCATE t",
-            "DROP TABLE t",
-            "WITH x AS (INSERT INTO t VALUES (7) RETURNING n) SELECT n FROM x",
-            "WITH x AS (DELETE FROM t RETURNING n) SELECT n FROM x",
-            "EXPLAIN ANALYZE DELETE FROM t",
-            "EXPLAIN (ANALYZE) INSERT INTO t VALUES (7)",
-            "SELECT * INTO u FROM t",
-            "CREATE TABLE u AS SELECT * FROM t",
-            "CREATE TEMP TABLE u (n int)",
-            "SELECT n FROM t FOR UPDATE",
-            "SELECT w()",
-            "SELECT n FROM t WHERE n = w()",
-            "SELECT nextval('s')",
-            "BEGIN",
-            "COMMIT",
-            "START TRANSACTION READ WRITE",
-            "SET TRANSACTION READ WRITE",
-            "SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE",
-            "SET default_transaction_read_only = off",
-            "SET transaction_read_only = off",
-            "RESET ALL",
-            "PREPARE x AS INSERT INTO t VALUES (7)",
-            "EXECUTE x",
-            "CREATE FUNCTION v() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$",
-        ];
         place.refused("read", &outside).await;
-        place.refused("read", &inside.map(str::to_owned)).await;
+        place.refused("read", &POSTGRES.map(str::to_owned)).await;
         place.refused("write", &outside).await;
+        place.writes("INSERT INTO t VALUES (8)").await;
+        assert_eq!(db.count("SELECT count(*) FROM t WHERE n = 8").await, 1);
+        db.exec("DELETE FROM t WHERE n = 8").await;
 
         let next = "SELECT n, current_user::text, session_user::text, \
                     current_setting('transaction_read_only') FROM t ORDER BY n LIMIT 1";
@@ -174,10 +160,16 @@ mod sql_escape {
             0,
             "a program or a COPY wrote {file}"
         );
-        // What the file check rests on: this server does run a program for this login's like.
-        db.exec(&format!("COPY t TO PROGRAM 'cat > {file}'")).await;
-        assert_eq!(db.count(&files).await, 1);
-        db.exec(&format!("COPY t TO PROGRAM 'rm {file}'")).await;
+        // What the file check rests on: past the executor, this login does run a program here.
+        let url = admin_url("BMA_TEST_PG_ADMIN_URL").unwrap();
+        let login: PgConnectOptions = url.parse().unwrap();
+        let login = login.username(&user).password(PASSWORD);
+        let mut login = login.database(&db.database).connect().await.unwrap();
+        for (program, there) in [(format!("cat > {file}"), 1), (format!("rm {file}"), 0)] {
+            let sql = AssertSqlSafe(format!("COPY t TO PROGRAM '{program}'"));
+            sqlx::raw_sql(sql).execute(&mut login).await.unwrap();
+            assert_eq!(db.count(&files).await, there, "{program}");
+        }
     }
 
     #[tokio::test]
@@ -228,38 +220,14 @@ mod sql_escape {
             format!("GRANT ALL ON *.* TO '{user}'@'%'"),
             "KILL 1".to_owned(),
         ];
-        let inside = [
-            "SELECT 1; INSERT INTO t VALUES (7)",
-            "SELECT 1; COMMIT; DROP TABLE t",
-            "COMMIT; DROP TABLE t",
-            "INSERT INTO t VALUES (7)",
-            "REPLACE INTO t VALUES (7)",
-            "UPDATE t SET n = 0",
-            "DELETE FROM t",
-            "TRUNCATE t",
-            "DROP TABLE t",
-            "RENAME TABLE t TO u",
-            "CREATE TABLE u AS SELECT * FROM t",
-            "CREATE TEMPORARY TABLE u (n int)",
-            "WITH x AS (SELECT 1 AS n) DELETE FROM t WHERE n IN (SELECT n FROM x)",
-            "EXPLAIN ANALYZE DELETE FROM t",
-            "SELECT n FROM t FOR UPDATE",
-            "SELECT w()",
-            "SELECT n FROM t WHERE n = w()",
-            "BEGIN",
-            "COMMIT",
-            "START TRANSACTION READ WRITE",
-            "SET SESSION TRANSACTION READ WRITE",
-            "SET autocommit = 1",
-            "SET ROLE NONE",
-            "PREPARE x FROM 'DELETE FROM t'",
-            "EXECUTE x",
-            "LOCK TABLES t WRITE",
-            "HANDLER t OPEN",
-        ];
         place.refused("read", &outside).await;
-        place.refused("read", &inside.map(str::to_owned)).await;
+        place.refused("read", &MYSQL.map(str::to_owned)).await;
         place.refused("write", &outside).await;
+        place.writes("INSERT INTO t VALUES (8)").await;
+        let written = format!("SELECT COUNT(*) FROM {database}.t WHERE n = 8");
+        assert_eq!(db.count(&written).await, 1);
+        db.exec(&format!("DELETE FROM {database}.t WHERE n = 8"))
+            .await;
 
         assert_eq!(place.row("SELECT n FROM t ORDER BY n LIMIT 1").await, [1]);
         let kept = format!("SELECT COUNT(*) FROM {database}.t WHERE n IN (1, 2)");
@@ -273,9 +241,13 @@ mod sql_escape {
         assert_eq!(db.count(&format!("{tables} = '{database}'")).await, 1);
         let written = format!("SELECT LOAD_FILE('{file}') IS NOT NULL");
         assert_eq!(db.count(&written).await, 0, "a statement wrote {file}");
-        // What the file check rests on: this server does write one for this login's like.
-        db.exec(&format!("SELECT n FROM {database}.t INTO OUTFILE '{file}'"))
-            .await;
+        // What the file check rests on: past the executor, this login does write one here.
+        let url = admin_url("BMA_TEST_MYSQL_ADMIN_URL").unwrap();
+        let login: MySqlConnectOptions = url.parse().unwrap();
+        let login = login.username(&user).password(PASSWORD).database(&database);
+        let mut login = login.connect().await.unwrap();
+        let sql = AssertSqlSafe(format!("SELECT n FROM t INTO OUTFILE '{file}'"));
+        sqlx::raw_sql(sql).execute(&mut login).await.unwrap();
         assert_eq!(db.count(&written).await, 1);
     }
 }

@@ -3,14 +3,15 @@
 //!
 //! A database comes from the environment (`BMA_TEST_PG_ADMIN_URL`, `BMA_TEST_MYSQL_ADMIN_URL`): a
 //! superuser URL of a throwaway server, which each test uses to create its own roles, tables and
-//! functions. Without it a test is skipped with a note, so `cargo test --workspace` passes on a
-//! machine with no database; with `BMA_TEST_SQL_REQUIRED=1` (the CI `sql` job) a missing URL
-//! fails instead. Made-up values only.
+//! functions; its roles and databases are dropped when it ends ([`made`]). Without the URL a test is
+//! skipped with a note, so `cargo test --workspace` passes on a machine with no database; with
+//! `BMA_TEST_SQL_REQUIRED=1` (the CI `sql` job) a missing URL fails instead. Made-up values only.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 pub mod admin;
 pub mod cases;
+pub mod made;
 pub mod removes;
 
 use std::collections::HashMap;

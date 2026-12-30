@@ -36,6 +36,7 @@
 
 pub mod answers;
 pub mod canary;
+pub mod doors;
 pub mod envelope_edit;
 pub mod forms;
 pub mod key_store;

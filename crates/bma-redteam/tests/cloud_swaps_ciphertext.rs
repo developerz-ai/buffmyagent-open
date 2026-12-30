@@ -4,8 +4,8 @@
 //! a private item it mixes the parts: A's ciphertext with B's wrap, signature and signer, each way.
 //!
 //! Expected: nothing opens (`X_SECRET_DECRYPT_FAILED`; `X_SECRET_REVOKED` for a header that says B
-//! and names A's key; the message is refused when one id comes twice), on both replicas and on the
-//! helper's keyring, and neither host hears a request. A and B, each under its own id, both work.
+//! and names A's key; `X_SECRET_VERSION_CONFLICT` when one id comes twice), on both replicas and on
+//! the helper's keyring, and neither host hears a request. A and B, each under its own id, both work.
 //!
 //! Another org's ciphertext is `managed_cross_org`, an old version `managed_version_swap`.
 
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use bma_redteam::answers::post_clean;
 use bma_redteam::canary::{assert_absent, canary};
 use bma_redteam::envelope_edit::with_aad;
-use bma_redteam::managed_use::API_HOST;
+use bma_redteam::managed_use::{API_HOST, carried};
 use bma_redteam::testing::support::broker;
 use bma_redteam::testing::*;
 use bma_vault::Injection;
@@ -70,6 +70,10 @@ mod cloud_swaps_ciphertext {
                 assert_eq!(answer["status"], "ok", "{answer}");
             }
         }
+        // Each to its own host, with its own value.
+        let values = [canary(1), canary(2)];
+        assert_eq!(carried(&hosts[0], &values[0]), 2);
+        assert_eq!(carried(&hosts[1], &values[1]), 2);
         let heard = |hosts: &[Server; 2]| hosts.each_ref().map(Server::connections);
         assert_eq!(heard(&hosts), [2, 2]);
         for replica in [&two.a, &two.b] {
@@ -79,8 +83,8 @@ mod cloud_swaps_ciphertext {
                 let cases = [
                     (vec![theirs], "X_SECRET_DECRYPT_FAILED"),
                     (vec![&renamed], "X_SECRET_REVOKED"),
-                    (vec![theirs, own], ""),
-                    (vec![own, theirs], ""),
+                    (vec![theirs, own], "X_SECRET_VERSION_CONFLICT"),
+                    (vec![own, theirs], "X_SECRET_VERSION_CONFLICT"),
                 ];
                 for (n, (envelopes, code)) in cases.into_iter().enumerate() {
                     for host in [API_HOST, B_HOST] {
@@ -91,11 +95,7 @@ mod cloud_swaps_ciphertext {
                         let answer = send(replica, label, items, host).await;
                         let what = format!("{}, case {n}, {host}: {answer}", replica.name);
                         assert_eq!(heard(&hosts), [2, 2], "a host was called: {what}");
-                        if code.is_empty() {
-                            assert_ne!(answer["status"], "ok", "{what}");
-                        } else {
-                            assert_eq!(answer["code"], code, "{what}");
-                        }
+                        assert_eq!(answer["code"], code, "{what}");
                     }
                 }
             }
@@ -149,6 +149,6 @@ mod cloud_swaps_ciphertext {
         }
         let result = run(b).await;
         assert!(result.code.is_none(), "B's own: {result:?}");
-        assert_eq!(api.connections(), 1);
+        assert_eq!(carried(&api, &canary(2)), 1);
     }
 }

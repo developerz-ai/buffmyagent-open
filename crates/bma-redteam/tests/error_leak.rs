@@ -18,9 +18,11 @@
 mod log_support;
 
 use axum::body::Body;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use bma_redteam::answers::{assert_clean, send_raw};
-use bma_redteam::canary::{assert_absent, canary};
-use bma_redteam::managed_use::API_HOST;
+use bma_redteam::canary::{assert_absent, canary, find};
+use bma_redteam::managed_use::{API_HOST, carried};
 use bma_redteam::testing::*;
 use bma_sidecar::metrics_router;
 use bma_vault::Injection;
@@ -185,11 +187,8 @@ mod error_leak {
                 assert_eq!(got, code, "{kind}, {how}");
             }
         }
-        assert_eq!(
-            api.requests().len(),
-            usize::try_from(n).unwrap(),
-            "each was sent"
-        );
+        // Each was sent with the credential, so each failure did have it to tell.
+        assert_eq!(carried(&api, &key), usize::try_from(n).unwrap());
 
         // The connector's binding item, and a confidential client's secret.
         let binding_at = address(1, 30, 1);
@@ -227,10 +226,17 @@ mod error_leak {
                 let body = exchange(how, method);
                 let code = refused(&two.a, "/v1/oauth/exchange", &body, &hidden).await;
                 assert!(code.starts_with("X_"), "{how}: {code}");
-                assert!(
-                    auth.requests().len() > heard,
-                    "{how}, {method}: {code}, not posted"
-                );
+                let posted = auth.requests().split_off(heard);
+                assert!(!posted.is_empty(), "{how}, {method}: {code}, not posted");
+                for request in &posted {
+                    let body = String::from_utf8_lossy(&request.body);
+                    let basic = request.header("authorization").unwrap_or_default();
+                    assert!(body.contains(CODE) && body.contains(VERIFIER), "{body}");
+                    let basic = basic.strip_prefix("Basic ").unwrap_or_default();
+                    let basic = STANDARD.decode(basic).unwrap();
+                    let said = [body.as_bytes(), &basic].concat();
+                    assert!(find(&said, &client).is_some(), "{method}: no client secret");
+                }
             }
             // A set that was exchanged, and whose refresh fails with everything it was posted.
             let set = two
