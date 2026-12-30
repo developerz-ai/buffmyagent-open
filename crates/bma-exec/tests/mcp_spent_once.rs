@@ -83,7 +83,9 @@ fn calls_sent(server: &Server) -> usize {
     sent.iter().filter(|request| request.body == CALL).count()
 }
 
-fn spent(result: &ExecResult) {
+/// The refusal, and the status the upstream turned the approved exchange away with: not that of
+/// the handshake or the refresh that came after it.
+fn spent(result: &ExecResult, status: u16) {
     assert_eq!(result.status, Status::Refused, "{result:?}");
     assert_eq!(result.code, Some(Code::HelperApprovalRefused), "{result:?}");
     assert_eq!(
@@ -96,6 +98,10 @@ fn spent(result: &ExecResult) {
         Some("approval_spent"),
         "{result:?}"
     );
+    let answered = result.http.as_ref().map(|head| head.status);
+    assert_eq!(answered, Some(status), "{result:?}");
+    let meta = serde_json::to_value(&result.meta).unwrap();
+    assert_eq!(meta["sent"], true, "{result:?}");
 }
 
 async fn world() -> (bma_exec::Executor, Server, Arc<Sessions>) {
@@ -110,7 +116,7 @@ async fn an_approved_exchange_is_not_sent_again_after_its_session_expired() {
     let (exec, server, sessions) = world().await;
     assert_eq!(run(&exec, &exchange(INITIALIZE, None)).await.code, None);
     sessions.expire();
-    spent(&run(&exec, &exchange(CALL, Some(1))).await);
+    spent(&run(&exec, &exchange(CALL, Some(1))).await, 404);
     assert_eq!(calls_sent(&server), 1, "the approved bytes went out twice");
     // The executor opened a new session all the same: the next approval is not wasted.
     assert_eq!(*sessions.opened.lock().unwrap(), 2);
@@ -124,7 +130,7 @@ async fn an_approved_exchange_is_not_sent_again_after_its_session_expired() {
 #[tokio::test]
 async fn an_approved_exchange_on_an_entry_without_a_session_is_sent_once() {
     let (exec, server, sessions) = world().await;
-    spent(&run(&exec, &exchange(CALL, Some(1))).await);
+    spent(&run(&exec, &exchange(CALL, Some(1))).await, 400);
     assert_eq!(calls_sent(&server), 1, "the approved bytes went out twice");
     assert_eq!(*sessions.opened.lock().unwrap(), 1);
     let next = run(&exec, &exchange(CALL, Some(2))).await;
@@ -172,7 +178,7 @@ async fn an_approved_exchange_is_not_sent_again_after_a_401() {
         let rpc = |request: &&Recorded| request.body == oauth_provider::RPC;
         requests.iter().filter(rpc).count()
     };
-    spent(&run(&world.exec, &approved(1)).await);
+    spent(&run(&world.exec, &approved(1)).await, 401);
     assert_eq!(sent(&world), 1, "the approved bytes went out twice");
     assert_eq!(world.provider.refreshes.load(Ordering::SeqCst), 1);
     let next = run(&world.exec, &approved(2)).await;

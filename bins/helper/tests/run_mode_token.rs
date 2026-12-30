@@ -62,8 +62,9 @@ async fn the_shim_in_a_run_never_holds_the_runs_token() {
     let handle = handles.issue("run-a").unwrap();
     let (attached, accept) = tokio::sync::oneshot::channel::<()>();
 
-    let socket = std::env::temp_dir().join(format!("bma-helper-{}.sock", std::process::id()));
-    let _ = std::fs::remove_file(&socket);
+    // In a folder of this user alone, as a daemon makes it: a handle is sent nowhere else.
+    let folder = tempfile::tempdir().unwrap();
+    let socket = folder.path().join("d.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let daemon = handles.clone();
     tokio::spawn(async move {
@@ -157,5 +158,4 @@ async fn the_shim_in_a_run_never_holds_the_runs_token() {
         stderr.contains("joining the run"),
         "TRACE logs went to stderr: {stderr}"
     );
-    let _ = std::fs::remove_file(&socket);
 }

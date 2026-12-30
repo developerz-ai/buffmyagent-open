@@ -6,6 +6,7 @@ use std::time::Instant;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use bma_broker::sent::Trace;
 use bma_broker::{Fetched, Limits, Refusal};
 use bytes::{Bytes, BytesMut};
 
@@ -24,6 +25,16 @@ pub fn refused(request: &ExecRequest, refusal: &Refusal, hash: Option<String>) -
     let mut result = ExecResult::refusal(&request.id, refusal);
     result.request_hash = hash;
     result
+}
+
+/// Says on a refused `result` of an admitted call what the call did by then, as `trace` has it:
+/// whether it wrote anything upstream, and the status its last request was answered with, alone.
+pub(crate) fn tell_sent(result: &mut ExecResult, trace: Trace) {
+    if result.code.is_none() {
+        return;
+    }
+    result.meta.sent = Some(trace.wrote);
+    result.http = trace.status.map(HttpResult::status_alone);
 }
 
 /// The owner of the handles a request makes: its org, project, and run or client session.

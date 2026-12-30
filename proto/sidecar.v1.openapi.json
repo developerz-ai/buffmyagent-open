@@ -304,7 +304,7 @@
     },
     "/v1/exec": {
       "post": {
-        "summary": "Runs one call. A v other than 1, or an approval without a key service, is an ExecResult with X_HELPER_UNSUPPORTED. A body on a GET, HEAD or OPTIONS of the http kind is X_BROKER_REQUEST_INVALID (body_shape). An approved mcp_http message is sent at most once: turned away for its session or its token, it is X_HELPER_APPROVAL_REFUSED with meta.reason approval_spent.",
+        "summary": "Runs one call. A v other than 1, or an approval without a key service, is an ExecResult with X_HELPER_UNSUPPORTED. A body on a GET, HEAD or OPTIONS of the http kind is X_BROKER_REQUEST_INVALID (body_shape). An approved mcp_http message is sent at most once: turned away for its session or its token, it is X_HELPER_APPROVAL_REFUSED with meta.reason approval_spent. A refused call that was admitted says in meta.sent whether anything of it was written upstream, and has the status its last request was answered with in http, with no headers and an empty final_url; without meta.sent it may have run.",
         "security": [{ "app": [] }],
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ExecRequest" } } } },
         "responses": {

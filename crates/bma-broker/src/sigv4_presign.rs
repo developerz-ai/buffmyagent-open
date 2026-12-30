@@ -11,6 +11,7 @@
 //! supported.
 
 mod disposition;
+mod form;
 mod limits;
 
 use std::fmt;
@@ -19,6 +20,7 @@ use zeroize::Zeroizing;
 
 use crate::sigv4::{ALGORITHM, Keys, UNSIGNED, encode, hmac, timestamp};
 pub use disposition::asked_query;
+pub use form::{admit_login, presign_login};
 pub use limits::{MAX_KEY_BYTES, MAX_PUT_BYTES, MAX_SHARE_SECONDS, MAX_TRANSFER_SECONDS};
 
 use bma_types::Code;

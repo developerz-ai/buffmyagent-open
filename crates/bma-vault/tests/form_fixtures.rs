@@ -230,6 +230,20 @@ fn each_form_fixture_seals_with_its_rules_and_only_with_its_forced_fields_sealed
     }
 }
 
+/// The one sealed value a presigned link may show: the key id of the app's own S3 form, and no other
+/// field of any fixture.
+#[test]
+fn only_the_s3_forms_access_key_id_is_the_id_of_a_key() {
+    let mut found = Vec::new();
+    for name in ["api-key-header", "mail", "postgres", "s3", "web-login"] {
+        let form = fixture(&format!("forms/{name}.json"));
+        let fields = form["fields"].as_array().unwrap().iter().map(field);
+        let ids = fields.filter(FormField::is_key_id);
+        found.extend(ids.map(|id| format!("{name}.{}", id.name)));
+    }
+    assert_eq!(found, ["s3.access_key_id"]);
+}
+
 #[test]
 fn a_rule_list_that_does_not_read_is_refused_and_one_that_reads_keeps_its_text() {
     let rejects = fixture("inject/rejects.json");

@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use crate::check::Gate;
 use crate::consumed::Consumed;
 use crate::encoding::sha256_hex;
-use crate::gates::GateSet;
+use crate::gates::{GateSet, MAX_SAFE_INTEGER};
 use crate::pins::Pins;
 use crate::reason::Refusal;
 use crate::sealed::{self, MacKey, Opened, WriteError};
@@ -167,10 +167,12 @@ impl TrustDir {
 
     /// Replaces the gate set the caller read (`previous`) with `next`, only if `gates.json` still
     /// holds `previous` and `next.rev` is greater: two changes computed from one set cannot both
-    /// land, and `rev` never goes back. Use it for every change after enrolment.
+    /// land, and `rev` never goes back, nor past what JSON holds exactly. Use it for every change
+    /// after enrolment.
     ///
     /// # Errors
     ///
+    /// [`WriteError::Spent`] when `rev` is at its end ([`GateSet::validate`]);
     /// [`WriteError::Stale`] when the file moved or `rev` does not increase; the disk or the ledger
     /// refused.
     pub fn replace_gates(
@@ -180,6 +182,9 @@ impl TrustDir {
         previous: &GateSet,
         next: &GateSet,
     ) -> Result<(), WriteError> {
+        if next.rev >= MAX_SAFE_INTEGER {
+            return Err(WriteError::Spent);
+        }
         let file = sealed::read_bytes(&self.gates_path())?.ok_or(WriteError::Stale)?;
         let holds_previous =
             matches!(sealed::parse::<GateSet>(key, &file), Opened::Ok(held) if held == *previous);

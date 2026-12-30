@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use bma_proto::messages::MAX_GATE_COUNTER;
 use bma_proto::{Envelope, Reply, schema};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -99,6 +100,21 @@ fn every_example_validates_and_round_trips() {
                 "{name}: body is not {reference}"
             );
         }
+    }
+}
+
+/// The node reads frames as JSON numbers, exact up to 2^53 - 1: a larger counter arrives as
+/// another one.
+#[test]
+fn a_gate_set_counter_stays_where_json_is_exact() {
+    let document = schema::generate();
+    let gate_set = def_validator(&document, "#/$defs/GateSet").unwrap();
+    let of = |counter: u64| json!({"counter": counter, "sha256": "0".repeat(64)});
+    for counter in [0, 3, MAX_GATE_COUNTER] {
+        assert!(gate_set.is_valid(&of(counter)), "{counter}");
+    }
+    for counter in [MAX_GATE_COUNTER + 1, u64::MAX] {
+        assert!(!gate_set.is_valid(&of(counter)), "{counter}");
     }
 }
 

@@ -57,6 +57,7 @@ fn change(dir: &Path, edit: impl FnOnce(&mut File) -> bool) -> Result<bool, Writ
     let mut bytes = serde_json::to_vec_pretty(&file).map_err(|_| WriteError::Invalid)?;
     bytes.push(b'\n');
     write_atomic(dir, &bma_approval::sealed::seal(&key, &bytes))?;
+    bma_approval::sealed::sync_folder_of(&dir.join(STDIO_FILE))?;
     Ok(true)
 }
 

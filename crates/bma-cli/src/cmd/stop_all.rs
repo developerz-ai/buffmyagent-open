@@ -4,11 +4,13 @@
 //! capability stops every run, stdio server, query and request of each enrolment (or the one
 //! named) and answers with counts per capability, survivors included. `--pause` also pauses the
 //! enrolment until `buffmyagent resume`. With the daemon down nothing is running; `--pause`
-//! still stores the pause, so the next start is paused.
+//! still stores the pause, so the next start is paused. A daemon that runs and could not be asked
+//! is not down: that is refused, in words, and nothing is written.
 
+use bma_daemon::ipc::Unanswered;
 use serde_json::Value;
 
-use crate::cmd::common::{layout, out, refused};
+use crate::cmd::common::{ask_daemon, layout, out, refused, unanswered};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -85,7 +87,7 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
         cmd.push(' ');
         cmd.push_str(org);
     }
-    match bma_daemon::ipc::ask_control(&env.daemon_socket, &cmd).await {
+    match ask_daemon(env, &cmd).await {
         Ok(answer) => {
             let (lines, done) = lines(&answer);
             for line in lines {
@@ -93,11 +95,7 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             }
             if done { exit::OK } else { exit::REFUSED }
         }
-        Err(bma_daemon::ipc::Unanswered::Unconfirmed) => refused(
-            "the helper daemon took the request and did not answer: not confirmed",
-            bma_types::Code::HelperOffline,
-        ),
-        Err(bma_daemon::ipc::Unanswered::NotRunning) => {
+        Err(Unanswered::NotRunning) => {
             out("the helper daemon is not running: nothing is running to stop");
             if !pause {
                 return exit::OK;
@@ -119,6 +117,7 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             }
             exit::OK
         }
+        Err(why) => refused(&unanswered(env, why), bma_types::Code::HelperOffline),
     }
 }
 

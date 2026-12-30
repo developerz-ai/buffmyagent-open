@@ -166,3 +166,20 @@ fn concurrent_edits_lose_nothing() {
     let marks = LocalMarks::load(dir.path());
     assert_eq!(marks.entries()[0].hosts.len(), 100);
 }
+
+/// The anchor follows the file: not one that may still be undone by a power loss.
+#[cfg(unix)]
+#[test]
+fn a_mark_whose_folder_cannot_be_synced_is_not_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, _seal) = crate::seal::test_dir();
+    let rights = |mode| std::fs::Permissions::from_mode(mode);
+    // Files can be made and renamed in it, and it cannot be opened.
+    std::fs::set_permissions(dir.path(), rights(0o300)).unwrap();
+    let readable = std::fs::File::open(dir.path()).is_ok();
+    let added = add(dir.path(), id(A), &[]);
+    std::fs::set_permissions(dir.path(), rights(0o700)).unwrap();
+    // Root opens every folder: nothing to refuse there.
+    assert_eq!(added.is_ok(), readable);
+    assert_eq!(LocalMarks::load(dir.path()).is_marked(id(A)), readable);
+}

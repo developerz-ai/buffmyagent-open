@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use bma_daemon::ipc::{ControlPlane, IN_A_RUN, ask, bind, in_a_run_blocking, serve};
+use bma_daemon::ipc::{ControlPlane, IN_A_RUN, Unanswered, ask, bind, in_a_run_blocking, serve};
 use bma_daemon::runs::Runs;
 use bma_shim::run_mode::{OsProcesses, own_uid};
 use bma_shim::{Processes, RunHandles};
@@ -25,7 +25,11 @@ impl ControlPlane for Answers {
 async fn resume_is_refused_from_inside_a_run_and_the_daemon_says_who_is_inside() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("run/daemon.sock");
-    assert_eq!(in_a_run_blocking(&path), Some(false), "no daemon, no run");
+    assert_eq!(
+        in_a_run_blocking(&path),
+        Err(Unanswered::NotRunning),
+        "no daemon, no run"
+    );
     let listener = bind(&path).await.unwrap();
     let runs = Arc::new(Runs::new(RunHandles::new(
         own_uid(),
@@ -45,7 +49,7 @@ async fn resume_is_refused_from_inside_a_run_and_the_daemon_says_who_is_inside()
     assert_eq!(ask(&path, "resume").await.unwrap()["cmd"], "resume");
     let blocking = path.clone();
     let outside = tokio::task::spawn_blocking(move || in_a_run_blocking(&blocking));
-    assert_eq!(outside.await.unwrap(), Some(false));
+    assert_eq!(outside.await.unwrap(), Ok(false));
 
     // This test process becomes a run's session, as a run's shell would be.
     let me = OsProcesses
@@ -66,7 +70,7 @@ async fn resume_is_refused_from_inside_a_run_and_the_daemon_says_who_is_inside()
     assert_eq!(ask(&path, "status").await.unwrap()["cmd"], "status");
     let blocking = path.clone();
     let inside = tokio::task::spawn_blocking(move || in_a_run_blocking(&blocking));
-    assert_eq!(inside.await.unwrap(), Some(true));
+    assert_eq!(inside.await.unwrap(), Ok(true));
 
     runs.handles().end("acme/run-1");
     assert_eq!(ask(&path, "resume").await.unwrap()["cmd"], "resume");

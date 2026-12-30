@@ -26,9 +26,14 @@ pub struct Capabilities {
     pub db: Vec<String>,
 }
 
+/// 2^53 - 1: the largest counter every JSON reader reads exactly (RFC 7493), and the maximum the
+/// schema names.
+pub const MAX_GATE_COUNTER: u64 = 9_007_199_254_740_991;
+
 /// The local gate set: its counter and the SHA-256 of its bytes (slice 05).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GateSet {
+    #[schemars(range(max = 9_007_199_254_740_991_u64))]
     pub counter: u64,
     #[schemars(regex(pattern = r"^[0-9a-f]{64}$"))]
     pub sha256: String,

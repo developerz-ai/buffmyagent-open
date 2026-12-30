@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use bma_broker::{
     BoundUrl, Call, Credential, Flag, Injection, Limits, LimitsInput, ProxyHop, Refusal, Scope,
-    SecretBytes,
+    SecretBytes, sent,
 };
 use bma_types::Code;
 use bytes::Bytes;
@@ -74,36 +74,33 @@ pub(crate) async fn post(
         max_response_bytes: Some(MAX_ANSWER),
         ..LimitsInput::default()
     });
-    let fetched = exec
-        .parts
-        .broker
-        .fetch_via(
-            Call {
-                method: Method::POST,
-                url: url.clone(),
-                headers: vec![
-                    (
-                        "content-type".into(),
-                        "application/x-www-form-urlencoded".into(),
-                    ),
-                    ("accept".into(), "application/json".into()),
-                ],
-                // Zeroed when the last reference to the body is dropped.
-                body: Bytes::from_owner(form),
-                binding: &binding,
-                scope: &scope,
-                credential,
-                // Pinned: a redirect is never re-sent anywhere.
-                approval: true,
-                plan: None,
-                gate_matched: false,
-                limits,
-                session_tainted: false,
-                time: SystemTime::now(),
-            },
-            proxy,
-        )
-        .await?;
+    let call = Call {
+        method: Method::POST,
+        url: url.clone(),
+        headers: vec![
+            (
+                "content-type".into(),
+                "application/x-www-form-urlencoded".into(),
+            ),
+            ("accept".into(), "application/json".into()),
+        ],
+        // Zeroed when the last reference to the body is dropped.
+        body: Bytes::from_owner(form),
+        binding: &binding,
+        scope: &scope,
+        credential,
+        // Pinned: a redirect is never re-sent anywhere.
+        approval: true,
+        plan: None,
+        gate_matched: false,
+        limits,
+        session_tainted: false,
+        time: SystemTime::now(),
+    };
+    // Watched on its own: a token refreshed for a call is not the call, which has not been sent by
+    // that and has not been answered with the token endpoint's status.
+    let (fetched, _) = sent::watch(Box::pin(exec.parts.broker.fetch_via(call, proxy))).await;
+    let fetched = fetched?;
     let status = fetched.status;
     let fallback = fetched.flags().contains(&Flag::ProxyFallbackUsed);
     if (300..400).contains(&status) {

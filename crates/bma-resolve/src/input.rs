@@ -90,6 +90,9 @@ pub struct ResolvedForm {
     pub rules: Vec<InjectRule>,
     /// The form fields a plain value may be handed in for: listed in the form and not sealed.
     pub plain_names: Vec<String>,
+    /// The sealed fields that hold the id of a key, as the person who typed them read
+    /// (`FormField::is_key_id`): the only sealed values a presigned link may show.
+    pub key_ids: Vec<String>,
 }
 
 /// A resolved secret. `Debug` leaves out the value.

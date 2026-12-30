@@ -90,6 +90,11 @@ pub fn form(sealed: SealedFields) -> Result<ResolvedForm, Code> {
         .filter(|field| !values.contains_key(&field.name))
         .map(|field| field.name.clone())
         .collect();
+    let key_ids = listed
+        .iter()
+        .filter(|field| field.is_key_id() && values.contains_key(&field.name))
+        .map(|field| field.name.clone())
+        .collect();
     let mut fields = Fields::new();
     for (name, value) in values {
         let bytes = SecretBytes::new(std::mem::take(&mut *value.into_bytes()));
@@ -101,6 +106,7 @@ pub fn form(sealed: SealedFields) -> Result<ResolvedForm, Code> {
         fields,
         rules,
         plain_names,
+        key_ids,
     })
 }
 

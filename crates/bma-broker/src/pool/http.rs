@@ -187,6 +187,7 @@ impl HttpPool {
         };
         crate::sent::mark();
         let response = held.sender.send(wire).await?;
+        crate::sent::answered(response.status().as_u16());
         Ok((response, held, facts))
     }
 

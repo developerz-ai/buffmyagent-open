@@ -131,6 +131,7 @@ pub(crate) fn write(dir: &Path, name: &str, body: &[u8]) -> Result<(), WriteErro
     let bytes = sealed::seal(seal.key(), body);
     let write = || {
         crate::store::write_atomic(dir, name, &bytes)
+            .and_then(|()| sealed::sync_folder_of(&path))
             .ok()
             .map(|()| sha256_hex(&bytes))
     };

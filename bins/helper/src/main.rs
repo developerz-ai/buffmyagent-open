@@ -7,7 +7,7 @@
 //! | `BMA_ORIGIN` | `https://buffmyagent.com` |
 //! | `BMA_CONFIG_DIR` | `$XDG_CONFIG_HOME/buffmyagent`, `~/.config/buffmyagent`; `~/Library/Application Support/BuffMyAgent` on macOS; `%APPDATA%\BuffMyAgent` on Windows |
 //! | `BMA_STATE_DIR` | `$XDG_STATE_HOME/buffmyagent`, `~/.local/state/buffmyagent`; `<config dir>/state` on macOS; `%LOCALAPPDATA%\buffmyagent` on Windows |
-//! | `BMA_DAEMON_SOCKET` | `$XDG_RUNTIME_DIR/buffmyagent/daemon.sock`, else `daemon.sock` in the state directory |
+//! | `BMA_DAEMON_SOCKET` | `$XDG_RUNTIME_DIR/buffmyagent/daemon.sock`, else `daemon.sock` in the state directory; where that path is too long for a socket, one in `/tmp/buffmyagent-<uid>` (`bma_daemon::ipc::default_socket`, `docs/daemon-socket.md`) |
 //! | `BMA_LOG` | `warn`; one of `error`, `warn`, `info`, `debug`, `trace` |
 //! | `PATH` | where `op` and `bws` are looked for, and the runners of a stdio MCP server (`node`, `npm`, `uv`, `docker`); also the `PATH` such a server starts with |
 //! | `LANG` | handed to a stdio MCP server when set |
@@ -79,10 +79,8 @@ fn daemon_socket(state: &std::path::Path) -> PathBuf {
     if let Some(path) = var("BMA_DAEMON_SOCKET") {
         return PathBuf::from(path);
     }
-    match var("XDG_RUNTIME_DIR") {
-        Some(dir) => PathBuf::from(dir).join("buffmyagent/daemon.sock"),
-        None => state.join("daemon.sock"),
-    }
+    let runtime = var("XDG_RUNTIME_DIR").map(PathBuf::from);
+    bma_daemon::ipc::default_socket(runtime.as_deref(), state)
 }
 
 fn level() -> Level {
@@ -120,19 +118,21 @@ fn cli_dirs() -> Vec<PathBuf> {
 
 /// Whose machine this is, for the rules a local server starts under (`105/12`). Without a home
 /// nothing can be kept from a server, and none starts.
-fn person(
-    config_dir: &std::path::Path,
-    state_dir: &std::path::Path,
-) -> Option<bma_mcphost::Person> {
+fn person(env: &Env) -> Option<bma_mcphost::Person> {
     #[cfg(unix)]
     let runtime = Some(format!("/run/user/{}", rustix::process::getuid().as_raw()).into());
     #[cfg(not(unix))]
     let runtime = None;
+    let mut helper = vec![env.config_dir.clone(), env.state_dir.clone()];
+    // The folder the helper makes for its socket. One the person named may be any folder of theirs.
+    if var("BMA_DAEMON_SOCKET").is_none() {
+        helper.extend(env.daemon_socket.parent().map(PathBuf::from));
+    }
     Some(bma_mcphost::Person {
-        home: var("HOME")?.into(),
+        home: env.home.clone()?,
         runtime,
-        helper: vec![config_dir.to_owned(), state_dir.to_owned()],
-        keys: vec![config_dir.to_owned()],
+        helper,
+        keys: vec![env.config_dir.clone()],
     })
 }
 
@@ -269,16 +269,15 @@ async fn serve() {
         std::process::exit(bma_cli::exit::REFUSED);
     };
     bma_daemon::settings::install(options);
-    let config_dir = config_dir();
-    configure_mcphost(person(&config_dir, &state_dir));
     let env = Env {
         origin: var("BMA_ORIGIN").unwrap_or_else(|| DEFAULT_ORIGIN.to_owned()),
-        config_dir,
+        config_dir: config_dir(),
         daemon_socket: daemon_socket(&state_dir),
         state_dir,
         home: var("HOME").map(PathBuf::from),
         in_run: var("BMA_RUN_HANDLE").is_some(),
     };
+    configure_mcphost(person(&env));
     tracing::debug!(origin = %env.origin, "starting");
     let status = bma_cli::run(&args, &env).await;
     if let Some(logs) = logs {

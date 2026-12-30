@@ -5,10 +5,12 @@ use std::io::Write;
 
 use bma_daemon::Layout;
 use bma_daemon::install::open_keys;
+use bma_daemon::ipc::{Unanswered, ask_control};
 use bma_daemon::keystore::{self, KeyStore};
 use bma_daemon::trust::Trust;
 use bma_pairing::files::EnrolmentRecord;
 use bma_types::Code;
+use serde_json::Value;
 use std::sync::Arc;
 
 use crate::cmd::printable::{printable_lines, say};
@@ -33,14 +35,58 @@ pub fn refused(what: &str, code: Code) -> i32 {
     exit::REFUSED
 }
 
-/// False only when no daemon can be running: no socket, or nobody listening on it. A socket that
-/// accepts and does not answer may be a busy or stuck daemon, so it counts as running and a
-/// command that must not run beside one refuses (`ipc::ask_control`).
+/// Asks the daemon one control line. Every command asks through here, so none calls a daemon "not
+/// running" that listens at another socket.
+///
+/// # Errors
+///
+/// [`Unanswered`].
+pub async fn ask_daemon(env: &Env, cmd: &str) -> Result<Value, Unanswered> {
+    ask_control(&env.daemon_socket, cmd)
+        .await
+        .map_err(|why| why.or_elsewhere(&layout(env)))
+}
+
+/// What a person reads when the daemon did not answer, and what to do.
+#[must_use]
+pub fn unanswered(env: &Env, why: Unanswered) -> String {
+    let socket = env.daemon_socket.display();
+    match why {
+        Unanswered::NotRunning => {
+            "the helper daemon is not running: start it with `buffmyagent run`".to_owned()
+        }
+        Unanswered::Elsewhere => format!(
+            "a helper daemon runs on {} and does not listen at {socket}: it is starting or \
+             stopping, or it was started with another BMA_DAEMON_SOCKET or XDG_RUNTIME_DIR. Set \
+             them as they were then, or stop it where it runs",
+            env.state_dir.display()
+        ),
+        Unanswered::NotOurs => format!(
+            "the helper daemon was not asked: {}",
+            refusal(env).unwrap_or_else(|| format!("another user's program listens at {socket}"))
+        ),
+        Unanswered::Unconfirmed => {
+            "the helper daemon did not answer: whether it runs and what it did is not confirmed"
+                .to_owned()
+        }
+    }
+}
+
+#[cfg(unix)]
+fn refusal(env: &Env) -> Option<String> {
+    bma_daemon::ipc::path_refusal(&env.daemon_socket)
+}
+
+#[cfg(not(unix))]
+fn refusal(_env: &Env) -> Option<String> {
+    None
+}
+
+/// False only when no daemon can be running: nobody listens at the socket and nobody holds the
+/// state directory. A socket that accepts and does not answer may be a busy or stuck daemon, so it
+/// counts as running and a command that must not run beside one refuses.
 pub async fn daemon_running(env: &Env) -> bool {
-    !matches!(
-        bma_daemon::ipc::ask_control(&env.daemon_socket, "status").await,
-        Err(bma_daemon::ipc::Unanswered::NotRunning)
-    )
+    !matches!(ask_daemon(env, "status").await, Err(Unanswered::NotRunning))
 }
 
 /// The keystore the daemon reads, opened off the async threads.

@@ -17,7 +17,7 @@ use crate::oauth::OAuthCustody;
 use crate::pools::{Pools, PoolsConfig, full};
 use crate::result::ExecResult;
 use crate::work::{Entered, stop_refusal};
-use crate::{check, http, mcp_http, presign, sql};
+use crate::{check, http, mcp_http, output, presign, sql};
 
 /// What an executor is built from. The sidecar and the helper differ only here.
 pub struct Parts {
@@ -222,22 +222,21 @@ impl Executor {
             entered.unwrap_or_else(|| self.pools.works.enter(crate::work::facts(&request)));
         let (id, tainted_input) = (request.id.clone(), request.tainted_input);
         let stopped = entered.stop.stopped();
-        // A stopped call may have written: only a call that ran to its answer can tell.
-        let mut sent = true;
-        let mut result = tokio::select! {
-            // Biased, the stop first: a stopped call is never polled into sending.
-            biased;
-            code = stopped => ExecResult::refusal(&id, &stop_refusal(code)),
-            // Boxed: the kind's future is large, and the watch must not double it on the stack.
-            (result, wrote) = bma_broker::sent::watch(Box::pin(self.dispatch(&mut request))) => {
-                sent = wrote;
-                result
+        // The stop inside the watch: what a stopped call had written by then is known too.
+        let (mut result, trace) = bma_broker::sent::watch(Box::pin(async {
+            tokio::select! {
+                // Biased, the stop first: a stopped call is never polled into sending.
+                biased;
+                code = stopped => ExecResult::refusal(&id, &stop_refusal(code)),
+                // Boxed: the kind's future is large, and must not be doubled on the stack.
+                result = Box::pin(self.dispatch(&mut request)) => result,
             }
-        };
+        }))
+        .await;
         // A full pool or lane, or an open breaker: with nothing written, the id is released (in
         // memory and in the admission's ledger) for a retry; else it is kept, and none offered.
         if result.meta.pool || result.meta.breaker {
-            if sent {
+            if trace.wrote || trace.spent {
                 (result.meta.pool, result.meta.breaker) = (false, false);
                 result.meta.retry_after_ms = None;
             } else {
@@ -247,6 +246,7 @@ impl Executor {
                 }
             }
         }
+        output::tell_sent(&mut result, trace);
         result.mark_tainted_input(tainted_input);
         result.timing_ms.total = elapsed_ms(started);
         result

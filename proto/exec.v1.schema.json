@@ -909,7 +909,7 @@
               "type": "null"
             }
           ],
-          "description": "The response head (`http`, `mcp_http`)."
+          "description": "The response head (`http`, `mcp_http`). On a refusal it is there when the last request the\ncall wrote was answered, and holds that status alone: an answer past the cap, one that\nbroke off, a redirect that was not followed."
         },
         "id": {
           "description": "The request's `id`, or empty when it could not be read.",
@@ -1166,7 +1166,7 @@
     },
     "HttpResult": {
       "additionalProperties": false,
-      "description": "The response head of an `http` or `mcp_http` call.",
+      "description": "The response head of an `http` or `mcp_http` call. Of a refused one the status alone: `headers`\nand `final_url` are empty.",
       "properties": {
         "final_url": {
           "description": "The URL of the last hop, scrubbed.",
@@ -1910,6 +1910,20 @@
           "minimum": 0,
           "type": [
             "integer",
+            "null"
+          ]
+        },
+        "sent": {
+          "description": "Whether anything of a refused call was written upstream. `true`: a request or a statement\nwas, or was about to be, so it may have run. `false`: none was, whatever the code; a token\nrefreshed for the call, or a login to its database, is not the call. Absent when it is not\nknown: the call was refused before it was admitted (malformed, expired, or an id that ran\nbefore), or by an executor that does not say. Read it as `true` then.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "side": {
+          "description": "Whose body passed the cap (`X_HOST_RESPONSE_TOO_LARGE`): `request`, the call's own, which\nwas not sent. Absent: the upstream's.",
+          "type": [
+            "string",
             "null"
           ]
         }

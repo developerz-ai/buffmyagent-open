@@ -102,6 +102,17 @@ async fn cancel_stops_a_step_still_waiting_for_a_worker() {
             "{id}: {refused:?}"
         );
     }
+    // The one that ran says so. The one that waited was never admitted: the step says it was not
+    // sent in this run, and its result does not speak for an earlier one.
+    let said = ["a", "b"].map(|id| {
+        let step = named(&result, id);
+        (
+            step.result.as_ref().unwrap().meta.sent,
+            step.meta.reason.as_deref(),
+        )
+    });
+    assert!(said.contains(&(Some(true), None)), "{result:?}");
+    assert!(said.contains(&(None, Some("not_sent"))), "{result:?}");
     assert_eq!(server.requests(), 1, "the waiting step never went out");
 }
 

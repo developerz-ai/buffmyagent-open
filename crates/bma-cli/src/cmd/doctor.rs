@@ -4,12 +4,13 @@
 //! |---|---|
 //! | keystore kind | the config directory (`keys.bin` means no OS keystore) |
 //! | daemon | its socket |
-//! | each enrolment: files and MACs, tunnel, last token error, clock skew, local marks, capabilities | the daemon's `doctor` answer, or the files when it is down |
+//! | each enrolment: files and MACs, tunnel, last token error, clock skew, local marks, capabilities | the daemon's `doctor` answer, or the files when it is down (not when it runs and could not be asked: it holds them) |
 //! | each enrolment: pause, sandbox mode, runners, adapters, runtimes, databases, disk used by logs and handles; update state (`105/14`) | `bma_control::doctor` |
 
+use bma_daemon::ipc::Unanswered;
 use serde_json::Value;
 
-use crate::cmd::common::{layout, out, trust};
+use crate::cmd::common::{ask_daemon, layout, out, trust, unanswered};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -102,7 +103,7 @@ pub async fn lines(env: &Env) -> Vec<String> {
         },
         "keys are in a 0600 file; install and start a Secret Service, then enroll again",
     ));
-    match bma_daemon::ipc::ask(&env.daemon_socket, "doctor").await {
+    match ask_daemon(env, "doctor").await {
         Ok(answer) => {
             lines.push(line(
                 answer["core_limit"] == 0,
@@ -124,6 +125,9 @@ pub async fn lines(env: &Env) -> Vec<String> {
                     "run `buffmyagent unenroll` and enroll again",
                 ));
             }
+        }
+        Err(why) if why != Unanswered::NotRunning => {
+            lines.push(line(false, "daemon not asked", &unanswered(env, why)))
         }
         Err(_) => {
             lines.push(line(

@@ -5,7 +5,7 @@
 
 use bma_approval::GateSet;
 use bma_approval::local::{gates_set, gates_strict};
-use bma_approval::sealed::Opened;
+use bma_approval::sealed::{Opened, WriteError};
 use bma_types::Code;
 
 use crate::cmd::common::{org_flag, out, pick_org, refused, trust};
@@ -112,6 +112,7 @@ pub async fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
             out(&format!("gate set rev {} {}", next.rev, next.sha256()));
             exit::OK
         }
+        Err(why @ WriteError::Spent) => refused(&why.to_string(), Code::HelperGateSignature),
         Err(_) => refused(
             "gates.json changed meanwhile; try again",
             Code::HelperGateSignature,

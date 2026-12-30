@@ -1,6 +1,6 @@
-//! The Unix socket itself: bind, accept, peek, serve.
+//! The Unix socket itself: where it may lie, bind, accept, peek, serve.
 
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,15 +12,16 @@ use tokio::io::{AsyncWriteExt, BufReader, Interest};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 
-use super::{ControlPlane, MAX_LINE, Opening, admit_peer, opening, peer_answer};
+use super::{ControlPlane, MAX_LINE, Opening, Unanswered, admit_peer, opening, peer_answer};
 use crate::runs::Runs;
 use crate::state::{DirError, check_private, private_dir};
 
 /// The longest path a Unix socket can have, in bytes: `sun_path` without its closing NUL.
 pub const MAX_SOCKET_PATH: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
 
-/// Why [`bind`] will refuse `path`, for a person to read: it is too long, or its folder is not
-/// theirs alone. `None` when neither is in the way. [`bind`] decides; a code cannot say this.
+/// Why [`bind`] will refuse `path`, and a command will not ask there, for a person to read: it is
+/// too long, or its folder is not theirs alone. `None` when neither is in the way. [`bind`] and
+/// [`check_place`] decide; a code cannot say this.
 #[must_use]
 pub fn path_refusal(path: &Path) -> Option<String> {
     let bytes = path.as_os_str().len();
@@ -30,18 +31,53 @@ pub fn path_refusal(path: &Path) -> Option<String> {
              {MAX_SOCKET_PATH}: set BMA_DAEMON_SOCKET to a shorter path"
         ));
     }
+    const ELSEWHERE: &str = "set BMA_DAEMON_SOCKET to a path in a folder that is yours alone, for \
+                             the daemon and for every command";
     match check_private(path.parent()?) {
         Err(DirError::Open(dir)) => {
-            let rights = std::fs::metadata(&dir).ok()?.permissions().mode() & 0o7777;
+            let meta = std::fs::metadata(&dir).ok()?;
+            if meta.uid() != own_uid() {
+                return Some(format!(
+                    "the folder of its local socket, {}, belongs to another user: {ELSEWHERE}",
+                    dir.display()
+                ));
+            }
+            let rights = meta.permissions().mode() & 0o7777;
             Some(format!(
                 "other users can change the folder of its local socket, {} (rights {rights:o}): \
-                 run `chmod 700` on it if only you use it, or set BMA_DAEMON_SOCKET to a path in \
-                 a folder that is yours alone",
+                 run `chmod 700` on it if only you use it, or {ELSEWHERE}",
                 dir.display()
             ))
         }
+        Err(DirError::NotADirectory(dir)) => Some(format!(
+            "in place of the folder of its local socket, {}, there is a link or a file: remove it \
+             if it is yours, or {ELSEWHERE}",
+            dir.display()
+        )),
         _ => None,
     }
+}
+
+/// Refuses to ask at `path` when its folder is not this user's alone, as [`bind`] refuses to
+/// listen there: what lies in it may be somebody else's.
+///
+/// # Errors
+///
+/// [`Unanswered::NotRunning`] with no folder, or a path no socket can have; [`Unanswered::NotOurs`]
+/// for a folder that is a link, another user's or open to others; [`Unanswered::Unconfirmed`] when
+/// the disk does not say.
+pub fn check_place(path: &Path) -> Result<(), Unanswered> {
+    let folder = path
+        .parent()
+        .filter(|_| path.as_os_str().len() <= MAX_SOCKET_PATH)
+        .ok_or(Unanswered::NotRunning)?;
+    check_private(folder).map_err(|why| match why {
+        DirError::Io(_, error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Unanswered::NotRunning
+        }
+        DirError::Io(..) => Unanswered::Unconfirmed,
+        _ => Unanswered::NotOurs,
+    })
 }
 
 /// Binds the socket at `path`: its directory made or checked 0700, a stale socket file removed,

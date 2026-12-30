@@ -70,6 +70,9 @@ pub enum WriteError {
     /// The file changed since the caller read it, or the new `rev` does not increase.
     #[error("the file changed since it was read")]
     Stale,
+    /// The new `rev` is past the last one a set may have.
+    #[error("the set cannot change again: its rev is at its end")]
+    Spent,
     /// The new pins would bring back a key this helper revoked.
     #[error("a key in the new pins was revoked on this helper")]
     Revoked,
@@ -134,8 +137,8 @@ pub fn read<T: DeserializeOwned>(key: &MacKey, path: &Path) -> io::Result<Opened
     Ok(read_bytes(path)?.map_or(Opened::Missing, |file| parse(key, &file)))
 }
 
-/// Writes `value` sealed, mode 0600, by writing a sibling file and renaming it over `path`.
-/// Returns the SHA-256 hex of the bytes written, which the caller anchors.
+/// Writes `value` sealed, mode 0600, by writing a sibling file and renaming it over `path`, both on
+/// the disk when it returns. Returns the SHA-256 hex of the bytes written, which the caller anchors.
 ///
 /// # Errors
 ///
@@ -170,7 +173,43 @@ fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&temporary, path)
+    fs::rename(&temporary, path)?;
+    sync_folder_of(path)
+}
+
+/// Waits until the folder of `path` is on the disk, and with it that a file was renamed to `path`.
+/// Without it a power loss can bring back the file before it, when the ledger already holds the
+/// anchor of the new one, or a rule the person took back.
+///
+/// # Errors
+///
+/// The disk refused: whether the new file stays is not known.
+#[cfg(unix)]
+pub fn sync_folder_of(path: &Path) -> io::Result<()> {
+    let folder = path.parent().filter(|at| !at.as_os_str().is_empty());
+    let synced = fs::File::open(folder.unwrap_or(Path::new(".")))?.sync_all();
+    match synced {
+        // This file system has no such call: nothing more can be asked of it.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        synced => synced,
+    }
+}
+
+/// Elsewhere a folder cannot be opened as a file: the rename is all there is.
+///
+/// # Errors
+///
+/// None.
+#[cfg(not(unix))]
+pub fn sync_folder_of(_path: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 fn split(file: &[u8]) -> Option<(&[u8], &[u8])> {

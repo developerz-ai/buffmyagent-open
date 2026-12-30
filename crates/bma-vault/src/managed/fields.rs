@@ -22,7 +22,7 @@ pub use bma_canon::{MAX_FIELD_NAME, MAX_FIELDS, is_field_name};
 use bma_types::Code;
 
 use super::field_type::FieldType;
-use super::forced::{Forced, forced_by_name};
+use super::forced::{Forced, forced_by_name, names_key_id};
 use super::form_check::check_sealing;
 use super::inject_rules::InjectRules;
 use super::json::{members, object, string, text};
@@ -59,6 +59,14 @@ impl FormField {
             return None;
         }
         forced_by_name(&self.name, &self.label).then_some(Forced::Name)
+    }
+
+    /// Whether the field holds the id of a key, as the person who typed it read: a `username`
+    /// by the label of one ([`names_key_id`]). It is sealed like any other field with a secret
+    /// word, and is the one kind of sealed value a presigned link may show.
+    #[must_use]
+    pub fn is_key_id(&self) -> bool {
+        self.kind == FieldType::Username && names_key_id(&self.name, &self.label)
     }
 }
 

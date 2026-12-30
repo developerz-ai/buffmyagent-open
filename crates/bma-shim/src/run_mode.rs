@@ -30,6 +30,26 @@ use crate::serve::serve;
 /// How long the daemon waits for a shim's handshake line.
 pub const HELLO_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Connects to the daemon's `socket`. Who listens there is asked before anything is sent: another
+/// user's program could answer in the daemon's place, and a handle is for the daemon alone.
+///
+/// # Errors
+///
+/// Nobody listens, or the disk refused; `PermissionDenied` also when another user listens.
+pub async fn dial(socket: &Path) -> std::io::Result<UnixStream> {
+    let stream = UnixStream::connect(socket).await?;
+    of_this_user(stream.peer_cred()?.uid(), own_uid())?;
+    Ok(stream)
+}
+
+fn of_this_user(listener: u32, own: u32) -> std::io::Result<()> {
+    if listener == own {
+        return Ok(());
+    }
+    tracing::warn!("another user listens on the daemon's socket: nothing was sent");
+    Err(std::io::ErrorKind::PermissionDenied.into())
+}
+
 /// Joins the run behind `handle` at the daemon's `socket`, then relays `input` and `output`
 /// until either side closes.
 pub async fn connect<R, W>(socket: &Path, handle: &str, input: R, output: W) -> Result<(), Code>
@@ -37,9 +57,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let stream = UnixStream::connect(socket)
-        .await
-        .map_err(|_| Code::HelperOffline)?;
+    let stream = dial(socket).await.map_err(|_| Code::HelperOffline)?;
     let (read, mut write) = stream.into_split();
     let hello = serde_json::to_string(&Hello {
         run_handle: handle.to_owned(),
@@ -207,4 +225,18 @@ pub fn own_session() -> Option<i32> {
 #[must_use]
 pub fn own_uid() -> u32 {
     rustix::process::getuid().as_raw()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listener_of_another_user_is_refused() {
+        assert!(of_this_user(1000, 1000).is_ok());
+        for other in [0, 1001] {
+            let refused = of_this_user(other, 1000).unwrap_err();
+            assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+    }
 }

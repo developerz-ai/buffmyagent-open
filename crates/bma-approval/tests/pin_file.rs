@@ -239,3 +239,24 @@ fn a_revoke_is_not_lost_to_a_change_computed_from_an_older_read() {
         Opened::Ok(revoked)
     );
 }
+
+/// The ledger takes a file's new anchor right after the file: were the rename not on the disk by
+/// then, a power loss would leave an anchor no file has. So a folder that cannot be synced is an
+/// error, and no anchor follows.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_folder_cannot_be_synced_is_not_anchored() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = enrolled("pin-file-folder");
+    let rights = |mode| std::fs::Permissions::from_mode(mode);
+    // Files can be made and renamed in it, and it cannot be opened.
+    std::fs::set_permissions(e.dir.path(), rights(0o300)).unwrap();
+    let readable = std::fs::File::open(e.dir.path()).is_ok();
+    let next = gates_strict(&GateSet::builtin(), true);
+    let written = e
+        .dir
+        .replace_gates(&e.key, &e.ledger, &GateSet::builtin(), &next);
+    std::fs::set_permissions(e.dir.path(), rights(0o700)).unwrap();
+    // Root opens every folder: nothing to refuse there.
+    assert_eq!(written.is_ok(), readable);
+}

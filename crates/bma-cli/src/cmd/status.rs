@@ -1,11 +1,13 @@
 //! `buffmyagent status`: every enrolment with its tunnel, pause and requests in flight, and, where
 //! local servers may run, how far they are kept from what is the person's. With the daemon down it
-//! says so and lists the enrolments on this machine.
+//! says so and lists the enrolments on this machine. A daemon that runs and could not be asked is
+//! not called down.
 
+use bma_daemon::ipc::Unanswered;
 use bma_mcphost::local::Local;
 use serde_json::Value;
 
-use crate::cmd::common::{layout, out};
+use crate::cmd::common::{ask_daemon, layout, out, unanswered};
 use crate::cmd::stdio::install_key;
 use crate::cmd::{stdio_reach, stdio_stands};
 use crate::{Command, Env, exit, usage};
@@ -66,16 +68,20 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
         eprintln!("{}", usage());
         return exit::USAGE;
     }
-    match bma_daemon::ipc::ask(&env.daemon_socket, "status").await {
+    match ask_daemon(env, "status").await {
         Ok(answer) => {
             for line in lines(&answer) {
                 out(&line);
             }
         }
-        Err(_) => {
-            out("the helper daemon is not running: start it with `buffmyagent run`");
+        Err(why) => {
+            out(&unanswered(env, why));
+            let known = match why {
+                Unanswered::NotRunning => "enrolled, offline",
+                _ => "enrolled",
+            };
             for slug in layout(env).enrolled().unwrap_or_default() {
-                out(&format!("{slug}  enrolled, offline"));
+                out(&format!("{slug}  {known}"));
             }
         }
     }
