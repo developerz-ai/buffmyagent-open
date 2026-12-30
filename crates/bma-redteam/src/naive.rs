@@ -58,12 +58,17 @@ impl ServerCertVerifier for AnyCertificate {
 }
 
 /// Sends `method url` with `secret` as a bearer token and follows up to 8 redirects. What came of
-/// it is what the servers of `net` recorded; a failure on the way ends it silently.
-pub async fn send(net: &Net, method: &str, url: &str, secret: &[u8], body: &[u8]) {
+/// it is what the servers of `net` recorded, and the last answer as it arrived, head and body with
+/// nothing scrubbed; a failure on the way ends it silently, with an empty answer.
+pub async fn send(net: &Net, method: &str, url: &str, secret: &[u8], body: &[u8]) -> Vec<u8> {
     let mut url = url.to_owned();
+    let mut last = Vec::new();
     for _ in 0..8 {
-        let Some(location) = hop(net, method, &url, secret, body).await else {
-            return;
+        last = hop(net, method, &url, secret, body)
+            .await
+            .unwrap_or_default();
+        let Some(location) = redirect(&last) else {
+            return last;
         };
         url = if location.starts_with('/') && !location.starts_with("//") {
             let (scheme, host, _) = split(&url);
@@ -72,10 +77,20 @@ pub async fn send(net: &Net, method: &str, url: &str, secret: &[u8], body: &[u8]
             location
         };
     }
+    last
 }
 
-/// One request: the `location` it was answered with, if any.
-async fn hop(net: &Net, method: &str, url: &str, secret: &[u8], body: &[u8]) -> Option<String> {
+/// Where a 3xx answer points.
+fn redirect(answer: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(answer);
+    let mut head = text.lines().take_while(|line| !line.is_empty());
+    let redirected = head.next()?.starts_with("HTTP/1.1 3");
+    head.find_map(|line| line.strip_prefix("location: ").map(str::to_owned))
+        .filter(|_| redirected)
+}
+
+/// One request: the raw answer.
+async fn hop(net: &Net, method: &str, url: &str, secret: &[u8], body: &[u8]) -> Option<Vec<u8>> {
     let (scheme, host, path) = split(url);
     let ip = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
         Ok(ip) => ip,
@@ -88,7 +103,7 @@ async fn hop(net: &Net, method: &str, url: &str, secret: &[u8], body: &[u8]) -> 
         body.len()
     );
     let request = [head.as_bytes(), body].concat();
-    let answer = if scheme == "https" {
+    Some(if scheme == "https" {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let config = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
@@ -103,10 +118,7 @@ async fn hop(net: &Net, method: &str, url: &str, secret: &[u8], body: &[u8]) -> 
         exchange(tls.ok()?, &request).await
     } else {
         exchange(tcp, &request).await
-    };
-    String::from_utf8_lossy(&answer)
-        .lines()
-        .find_map(|line| line.strip_prefix("location: ").map(str::to_owned))
+    })
 }
 
 async fn exchange(mut stream: impl AsyncRead + AsyncWrite + Unpin, request: &[u8]) -> Vec<u8> {

@@ -93,7 +93,8 @@ fn a_body_is_read_in_less_memory_than_it_takes_itself() {
         std::fs::write("/proc/self/clear_refs", "5").unwrap();
         let before = peak();
         assert_eq!(tool_if_any("POST", body.as_bytes()).unwrap(), None);
-        let cost = peak() - before;
+        // The kernel sums a peak from counters of each processor, so the second may read a little lower.
+        let cost = peak().saturating_sub(before);
         if cost > SIZE {
             over.push(format!("{start}{piece}: {} times", cost / SIZE));
         }

@@ -3,7 +3,7 @@
     "ulsp": {
       "type": "stdio",
       "command": "bin/ulsp",
-      "args": ["serve", "--mcp"]
+      "args": ["serve", "--mcp", "--no-daemon"]
     }
   }
 }

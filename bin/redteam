@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# bin/redteam: the attacks of crates/bma-redteam, one line for each: its name, what it attacked, and
+# whether that held. How to add one: docs/redteam.md.
+#
+#   bin/redteam            # every attack
+#   bin/redteam --naive    # the attacks that also run against an executor with no checks: the harness
+#                          # has to see each of them get through
+#
+# The target is `helper` for the cases that start the real helper, and `sidecar` for the others: the
+# executor the sidecar serves with, behind its router where the case has one. `skipped` names what a
+# case needs and this machine lacks (a database, an S3 server: .github/workflows/ci.yml has their
+# variables). The whole output is in tmp/redteam.log.
+#
+# Exit codes: 0 every attack was held off, 1 one got through, 2 bad usage, 75 the environment cannot
+# run it (run bin/setup), any other: it did not compile. With --naive never 0: 1 when the harness saw
+# the leaks it must see, 3 when it missed one, and then a green run of the suite proves nothing.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+
+usage() {
+  echo 'usage: bin/redteam [--naive]' >&2
+  exit 2
+}
+
+naive=
+case "$#:${1:-}" in
+  0:) ;;
+  1:--naive) naive=1 ;;
+  *) usage ;;
+esac
+
+use_pinned_tools
+need cargo cargo-nextest awk
+
+# What the harness must see leak, or it is blind (plan 104, slice 17).
+must_leak='unbound_host redirect_exfil reflection cloud_rewrites_binding'
+
+suite=(-p bma-redteam)
+if [ -n "$naive" ]; then
+  # Each case that has such a control names it so.
+  suite+=(-E 'test(an_executor_with_no_checks)')
+else
+  # The files of tests/. Not the harness's own unit tests, nor `bin_deps`, which is about the
+  # package's manifest.
+  suite+=(-E 'kind(test) and not binary(bin_deps)')
+fi
+
+bin/test "${suite[@]}" --no-run
+mkdir -p tmp
+log=tmp/redteam.log
+code=0
+bin/test "${suite[@]}" --no-fail-fast --color never --status-level all --final-status-level none \
+  --success-output immediate --failure-output immediate >"$log" 2>&1 || code=$?
+
+# One line per attack out of a line per test: `<status> [time] (n/m) bma-redteam::<file> <test>`, each
+# followed by what the test said.
+awk -v naive="$naive" -v must_leak="$must_leak" -v code="$code" '
+  /^ *[A-Z]+[A-Z0-9 -]* \[ *[0-9.]+s\]/ {
+    now = ""
+    for (i = 2; i <= NF; i++) {
+      if ($i ~ /^bma-redteam::/) { now = $i; break }
+    }
+    if (now == "") next
+    sub(/^bma-redteam::/, "", now)
+    if (!(now in seen)) { seen[now] = 1; names[++count] = now }
+    if ($1 != "PASS") failed[now] = 1
+    next
+  }
+  now != "" && /^ *skipped: / {
+    sub(/^ *skipped: /, "")
+    skipped[now] = $0
+  }
+  END {
+    for (i = 2; i <= count; i++) {
+      for (j = i; j > 1 && names[j] < names[j - 1]; j--) {
+        name = names[j]; names[j] = names[j - 1]; names[j - 1] = name
+      }
+    }
+    for (i = 1; i <= count; i++) {
+      name = names[i]
+      target = name ~ /^(helper_|cloud_marks_local$|marked_local_is_exact$)/ ? "helper" : "sidecar"
+      if (naive) {
+        target = "naive"
+        said = name in failed ? "NOT SEEN" : "GOT THROUGH"
+      } else if (name in failed) { said = "GOT THROUGH"; through++ }
+      else if (name in skipped) { said = "skipped: " skipped[name]; left++ }
+      else { said = "held"; held++ }
+      printf "%-30s %-8s %s\n", name, target, said
+    }
+    if (naive) {
+      split(must_leak, wanted, " ")
+      for (i in wanted) {
+        if (!(wanted[i] in seen) || wanted[i] in failed) blind = blind " " wanted[i]
+      }
+      if (blind != "" || code != 0) {
+        print "✗ the harness is blind to a leak:" (blind == "" ? " see the log" : blind)
+        exit 3
+      }
+      print "✗ " count " attacks got through the executor with no checks, as they must"
+      exit 1
+    }
+    if (count == 0 || (code != 0 && !through)) { print "✗ the suite did not run"; exit 1 }
+    if (through) { print "✗ " through " got through"; exit 1 }
+    print "✓ " held " held" (left ? ", " left " skipped" : "")
+  }
+' "$log" || {
+  code=$?
+  echo "redteam: the whole output is in $log" >&2
+  exit "$code"
+}
