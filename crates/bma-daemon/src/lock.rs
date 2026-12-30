@@ -48,11 +48,14 @@ impl Layout {
     /// Whether a daemon holds the lock now; `None` when that cannot be told. Makes no file.
     #[must_use]
     pub fn daemon_holds(&self) -> Option<bool> {
-        let file = match File::open(self.state_dir.join(LOCK_FILE)) {
-            Ok(file) => file,
+        let path = self.state_dir.join(LOCK_FILE);
+        // Looked at first: to open a pipe waits for whoever writes into it.
+        match fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(false),
-            Err(_) => return None,
-        };
+            _ => return None,
+        }
+        let file = File::open(&path).ok()?;
         match file.try_lock_shared() {
             Ok(()) => Some(false),
             Err(TryLockError::WouldBlock) => Some(true),

@@ -24,7 +24,11 @@ pub fn admit_login(login: &Sigv4Login<'_>) -> Result<(), Refusal> {
     }
     with_sigv4_keys(login, |keys| {
         limits::keys(&login.region, keys)?;
-        if keys.secret_access_key.len() < MIN_SIGNING_KEY {
+        // Characters, not bytes: ten of two bytes each are ten to guess. Bytes that are no text are
+        // no service's key.
+        let characters =
+            std::str::from_utf8(keys.secret_access_key).map_or(0, |key| key.chars().count());
+        if characters < MIN_SIGNING_KEY {
             return Err(Refusal::from(Code::SecretFormatUnsupported)
                 .with_cause("a link could be used to guess a signing key this short"));
         }

@@ -93,25 +93,59 @@ pub async fn ask_control(socket: &Path, cmd: &str) -> Result<Value, Unanswered> 
     serde_json::from_str(&answer).map_err(|_| Unanswered::Unconfirmed)
 }
 
-/// Whether the process asking is inside a helper run, as the daemon at `socket` sees it. Blocking,
-/// for a confirmation: on a thread with a runtime of its own, since the caller may be inside one.
+/// As [`ask_control`], of the daemon of `layout`'s state directory and no other. The usual socket is
+/// one for each user, so another state directory's daemon may listen there, and would stop its own
+/// runs. Each says in its `status` which one it serves. One from before that is ours while somebody
+/// holds our lock: every version holds it.
+///
+/// # Errors
+///
+/// [`Unanswered`], [`Unanswered::Elsewhere`] told apart.
+pub async fn ask_own(layout: &Layout, socket: &Path, cmd: &str) -> Result<Value, Unanswered> {
+    let asked = async {
+        let status = ask_control(socket, "status").await?;
+        let ours = match status["state"].as_str() {
+            Some(state) => state == super::state_mark(&layout.state_dir),
+            None => layout.daemon_holds() != Some(false),
+        };
+        if !ours {
+            return Err(Unanswered::NotRunning);
+        }
+        if cmd == "status" {
+            return Ok(status);
+        }
+        ask_control(socket, cmd).await
+    };
+    asked.await.map_err(|why| why.or_elsewhere(layout))
+}
+
+/// Whether the process asking is inside a helper run, as the daemon at `socket` sees it: inside is
+/// inside, whichever state directory's it is, and outside is the word of `layout`'s own alone.
+/// Blocking, for a confirmation: on a thread with a runtime of its own, since the caller may be
+/// inside one.
 ///
 /// # Errors
 ///
 /// [`Unanswered`]; [`Unanswered::Unconfirmed`] also for an answer that does not say.
 #[cfg(unix)]
-pub fn in_a_run_blocking(socket: &Path) -> Result<bool, Unanswered> {
+pub fn in_a_run_blocking(layout: &Layout, socket: &Path) -> Result<bool, Unanswered> {
     let ask = || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|_| Unanswered::Unconfirmed)?;
-        runtime.block_on(ask_control(socket, IN_A_RUN))
+        runtime.block_on(async {
+            let asked = ask_control(socket, IN_A_RUN).await;
+            let answer = asked.map_err(|why| why.or_elsewhere(layout))?;
+            let inside = answer["in_run"].as_bool().filter(|_| answer["ok"] == true);
+            if !inside.ok_or(Unanswered::Unconfirmed)? {
+                ask_own(layout, socket, "status").await?;
+                return Ok(false);
+            }
+            Ok(true)
+        })
     };
-    let answer = std::thread::scope(|scope| scope.spawn(ask).join())
-        .unwrap_or(Err(Unanswered::Unconfirmed))?;
-    let inside = answer["in_run"].as_bool().filter(|_| answer["ok"] == true);
-    inside.ok_or(Unanswered::Unconfirmed)
+    std::thread::scope(|scope| scope.spawn(ask).join()).unwrap_or(Err(Unanswered::Unconfirmed))
 }
 
 /// Windows: no daemon socket is built, so nothing proves the asker is outside a run.
@@ -120,7 +154,7 @@ pub fn in_a_run_blocking(socket: &Path) -> Result<bool, Unanswered> {
 ///
 /// Always [`Unanswered::Unconfirmed`].
 #[cfg(not(unix))]
-pub fn in_a_run_blocking(_socket: &Path) -> Result<bool, Unanswered> {
+pub fn in_a_run_blocking(_layout: &Layout, _socket: &Path) -> Result<bool, Unanswered> {
     Err(Unanswered::Unconfirmed)
 }
 

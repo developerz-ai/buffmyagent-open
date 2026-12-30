@@ -230,6 +230,7 @@ pub fn write_via(path: &Path, temporary: &Path, bytes: &[u8]) -> io::Result<()> 
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    let folder = bma_approval::sealed::Folder::of(path)?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -239,5 +240,5 @@ pub fn write_via(path: &Path, temporary: &Path, bytes: &[u8]) -> io::Result<()> 
     file.sync_all()?;
     drop(file);
     fs::rename(temporary, path)?;
-    bma_approval::sealed::sync_folder_of(path)
+    folder.sync()
 }

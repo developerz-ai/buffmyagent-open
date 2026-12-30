@@ -44,6 +44,8 @@ pub struct Core {
     store: Option<StoreKind>,
     runs: Arc<Runs>,
     stop: watch::Sender<bool>,
+    /// Which state directory it serves (`ipc::state_mark`).
+    state: String,
 }
 
 impl Core {
@@ -80,6 +82,7 @@ impl ControlPlane for Core {
             "status" => json!({
                 "ok": true,
                 "pid": std::process::id(),
+                "state": self.state,
                 "version": HELPER_VERSION,
                 "keystore": self.store.map(StoreKind::as_str),
                 "enrolments": self.rows(),
@@ -196,6 +199,7 @@ pub async fn run(config: Config) -> Result<(), Code> {
         store,
         runs: Arc::clone(&runs),
         stop,
+        state: crate::ipc::state_mark(&config.layout.state_dir),
     });
     serve_socket(&config, &core, runs, stopped.clone()).await?;
     wait_for_stop(stopped).await;

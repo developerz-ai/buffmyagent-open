@@ -3,16 +3,32 @@
 
 use super::{holds_secret, splits};
 
-/// What a label says that asks for the id of a key and not for the key: `Access key ID`, `keyID`,
-/// `ID de clave de acceso`.
+/// The labels that ask for the id of a key, whole and in the words they are read as. A list, and no
+/// phrase looked for in a text: "Mother's maiden name (this is no access key ID)" holds the phrase,
+/// and asks for something else. A form with another label signs no link.
+const KEY_ID_LABELS: [&str; 11] = [
+    "access key id",
+    "application key id",
+    "aws access key id",
+    "aws key id",
+    "id de clave",
+    "id de clave de acceso",
+    "id de la clave",
+    "id de la clave de acceso",
+    "key id",
+    "s3 access key id",
+    "s3 key id",
+];
+
+/// What a field's name says of the id of a key: `access_key_id`, `id_de_clave`.
 const KEY_ID_PHRASES: [&[&str]; 3] = [
     &["key", "id"],
     &["id", "de", "clave"],
     &["id", "de", "la", "clave"],
 ];
 
-/// `words` without each of [`KEY_ID_PHRASES`], and whether one was there.
-fn without_key_id(words: &[String]) -> (Vec<String>, bool) {
+/// `words` without each of [`KEY_ID_PHRASES`].
+fn without_key_id(words: &[String]) -> Vec<String> {
     let (mut left, mut rest) = (Vec::new(), words);
     while let [first, after @ ..] = rest {
         let mut phrases = KEY_ID_PHRASES.iter();
@@ -27,23 +43,17 @@ fn without_key_id(words: &[String]) -> (Vec<String>, bool) {
             }
         }
     }
-    let found = left.len() < words.len();
-    (left, found)
+    left
 }
 
-/// Whether whoever typed the field read that it is the id of a key: its label says so, and with
-/// that taken out neither the label nor the name holds a secret word. A form may call any field
-/// what it likes, so a label that says less is not enough to show a sealed value.
+/// Whether whoever typed the field read that it is the id of a key: its whole label is one of
+/// [`KEY_ID_LABELS`], and its name holds no secret word but for that. A form may call any field what
+/// it likes, so a label that says less, or more, is not enough to show a sealed value.
 #[must_use]
 pub fn names_key_id(name: &str, label: &str) -> bool {
-    let clean = |text: &str| {
-        let splits = splits(text);
-        !splits
-            .iter()
-            .any(|words| holds_secret(&without_key_id(words).0))
-    };
-    let says = splits(label).iter().any(|words| without_key_id(words).1);
-    says && clean(label) && clean(name)
+    let is_listed = |words: &Vec<String>| KEY_ID_LABELS.contains(&words.join(" ").as_str());
+    let is_clean = |words: &Vec<String>| !holds_secret(&without_key_id(words));
+    splits(label).iter().any(is_listed) && splits(name).iter().all(is_clean)
 }
 
 #[cfg(test)]
@@ -57,6 +67,8 @@ mod tests {
             "Access key ID",
             "keyID",
             "AWS KEY ID",
+            "AccessKeyId",
+            "Access key ID:",
             "ID de la clave",
             "ID de clave de acceso",
         ] {
@@ -76,6 +88,12 @@ mod tests {
             "Access key ID / access key",
             "API key",
             "Monkey ID",
+            // The phrase is there, and what is asked for is something else.
+            "Mother's maiden name (this is no access key ID)",
+            "Not an access key ID",
+            "Access key ID of your bank",
+            "Your date of birth, access key ID",
+            "Esto no es el ID de la clave",
         ] {
             assert!(!names_key_id(id, label), "{label}");
         }

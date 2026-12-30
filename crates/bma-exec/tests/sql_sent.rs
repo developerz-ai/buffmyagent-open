@@ -71,10 +71,15 @@ async fn forward(client: TcpStream, server: TcpStream) {
     let committing = Arc::new(AtomicBool::new(false));
     let seen = committing.clone();
     let asking = async move {
+        const COMMIT: &[u8] = b"COMMIT\0";
         let mut buffer = vec![0u8; 16 * 1024];
+        // The end of what came before: the command may arrive in two reads.
+        let mut read = Vec::new();
         while let Ok(n @ 1..) = from_client.read(&mut buffer).await {
-            let commit = buffer[..n].windows(7).any(|at| at == b"COMMIT\0");
+            read.extend_from_slice(&buffer[..n]);
+            let commit = read.windows(COMMIT.len()).any(|at| at == COMMIT);
             seen.fetch_or(commit, Ordering::SeqCst);
+            read.drain(..read.len().saturating_sub(COMMIT.len() - 1));
             if to_server.write_all(&buffer[..n]).await.is_err() {
                 return;
             }

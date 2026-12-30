@@ -5,7 +5,7 @@ use std::io::Write;
 
 use bma_daemon::Layout;
 use bma_daemon::install::open_keys;
-use bma_daemon::ipc::{Unanswered, ask_control};
+use bma_daemon::ipc::{Unanswered, ask_own};
 use bma_daemon::keystore::{self, KeyStore};
 use bma_daemon::trust::Trust;
 use bma_pairing::files::EnrolmentRecord;
@@ -36,15 +36,13 @@ pub fn refused(what: &str, code: Code) -> i32 {
 }
 
 /// Asks the daemon one control line. Every command asks through here, so none calls a daemon "not
-/// running" that listens at another socket.
+/// running" that listens at another socket, and none stops the runs of another state directory.
 ///
 /// # Errors
 ///
 /// [`Unanswered`].
 pub async fn ask_daemon(env: &Env, cmd: &str) -> Result<Value, Unanswered> {
-    ask_control(&env.daemon_socket, cmd)
-        .await
-        .map_err(|why| why.or_elsewhere(&layout(env)))
+    ask_own(&layout(env), &env.daemon_socket, cmd).await
 }
 
 /// What a person reads when the daemon did not answer, and what to do.

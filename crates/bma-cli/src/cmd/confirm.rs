@@ -72,8 +72,7 @@ impl Terminal {
         let inside = if self.env.in_run {
             Ok(true)
         } else {
-            in_a_run_blocking(&self.env.daemon_socket)
-                .map_err(|why| why.or_elsewhere(&layout(&self.env)))
+            in_a_run_blocking(&layout(&self.env), &self.env.daemon_socket)
         };
         let why = match inside {
             Ok(false) | Err(Unanswered::NotRunning) => return Ok(()),

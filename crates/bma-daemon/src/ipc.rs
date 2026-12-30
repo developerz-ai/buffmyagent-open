@@ -87,8 +87,8 @@ pub fn admit_peer(peer: Peer, owner: u32) -> Result<(), Code> {
     }
 }
 
-pub use asking::{Unanswered, ask, ask_control, in_a_run_blocking};
-pub use place::default_socket;
+pub use asking::{Unanswered, ask, ask_control, ask_own, in_a_run_blocking};
+pub use place::{default_socket, state_mark};
 #[cfg(unix)]
 pub use unix::{MAX_SOCKET_PATH, bind, check_place, path_refusal, serve};
 

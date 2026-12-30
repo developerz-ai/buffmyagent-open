@@ -51,13 +51,17 @@ fn change(dir: &Path, edit: impl FnOnce(&mut File) -> bool) -> Result<bool, Writ
         Read::Sealed(file) => file,
         Read::Tampered => return Err(WriteError::Unreadable),
     };
+    let folder = bma_approval::sealed::Folder::of(&dir.join(STDIO_FILE))?;
     if !edit(&mut file) {
+        // So already, perhaps by a change whose folder the disk refused to sync: not said before it
+        // stays.
+        folder.sync()?;
         return Ok(false);
     }
     let mut bytes = serde_json::to_vec_pretty(&file).map_err(|_| WriteError::Invalid)?;
     bytes.push(b'\n');
     write_atomic(dir, &bma_approval::sealed::seal(&key, &bytes))?;
-    bma_approval::sealed::sync_folder_of(&dir.join(STDIO_FILE))?;
+    folder.sync()?;
     Ok(true)
 }
 

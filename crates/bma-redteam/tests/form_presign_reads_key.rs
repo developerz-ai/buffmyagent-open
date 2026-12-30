@@ -94,6 +94,10 @@ mod form_presign_reads_key {
             ("Access key", FieldType::Username),
             ("Access key ID or password", FieldType::Username),
             ("Secret key ID", FieldType::Username),
+            (
+                "Mother's maiden name (this is no access key ID)",
+                FieldType::Username,
+            ),
             ("Contrase\u{f1}a", FieldType::Username),
             ("Clave de acceso", FieldType::Username),
             // Marked secret by the form, with a label that says nothing.
@@ -130,6 +134,10 @@ mod form_presign_reads_key {
         let rules = format!("[{RULE}]");
         let id = b"AKIDBMATESTEXAMPLE";
         let shown = ("Access key ID", FieldType::Username);
+        // Twenty bytes in ten characters.
+        let short = "\u{e9}".repeat(10);
+        let answer = ask_signing(&two, 399, shown, id, &rules, short.as_bytes()).await;
+        assert_eq!(answer["code"], "X_SECRET_FORMAT_UNSUPPORTED", "{answer}");
         for (n, (length, signs)) in (400..).zip([(8, false), (19, false), (20, true), (40, true)]) {
             let signing = b"typed-by-a-person-and-made-up-for-this-1"
                 .get(..length)

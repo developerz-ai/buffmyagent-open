@@ -33,7 +33,7 @@ Sign a `PUT` with a body of another size, and a `PUT` for an object that exists,
 
 `request`: `{ method: "GET" | "PUT" | "HEAD", bucket, key, minutes, content_type, content_length, content_sha256, download_name, overwrite, share }`, strict. `connection.s3`: `{ endpoint, bucket, prefix, path_style, create_only_enforced, size_enforced, share_links }`, required for this kind and refused on any other. The sealed item is an `aws_sigv4` value (`{access_key_id, secret_access_key}`) with service `s3`: the region and the key id are sealed, not connector fields, so the cloud cannot point a key at another region or account, and the same item serves a brokered `exec` to the store.
 
-Keys a person entered through a setup form are such an item too: the form's one rule is `sigv4` with service `s3`, its region is literal text of the rule, and every row of the tables here holds for its links. Which field a link may show as the key id: [trust.md](trust.md#sealed-credential-forms).
+Keys a person entered through a setup form are such an item too: the form's one rule is `sigv4` with service `s3`, and its region and the signing key are sealed with it. The key id may be a plain field of the form instead: then it comes with the connection, and a wrong one signs a link the store refuses. Every row of the tables here holds for its links. Which field a link may show as the key id: [trust.md](trust.md#sealed-credential-forms).
 
 The result's `presign` is `{ url, sensitive_url: true, expires_at, headers_to_send, audit: { bucket, key_sha256, method, minutes, overwrite } }`. The URL is answered once and written to no log, metric or audit row; `audit` is what those record.
 

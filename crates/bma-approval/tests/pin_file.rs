@@ -241,8 +241,8 @@ fn a_revoke_is_not_lost_to_a_change_computed_from_an_older_read() {
 }
 
 /// The ledger takes a file's new anchor right after the file: were the rename not on the disk by
-/// then, a power loss would leave an anchor no file has. So a folder that cannot be synced is an
-/// error, and no anchor follows.
+/// then, a power loss would leave an anchor no file has. So a folder that cannot be opened to be
+/// synced is an error, before anything is replaced: the old file and its anchor stay a pair.
 #[cfg(unix)]
 #[test]
 fn a_file_whose_folder_cannot_be_synced_is_not_anchored() {
@@ -259,4 +259,9 @@ fn a_file_whose_folder_cannot_be_synced_is_not_anchored() {
     std::fs::set_permissions(e.dir.path(), rights(0o700)).unwrap();
     // Root opens every folder: nothing to refuse there.
     assert_eq!(written.is_ok(), readable);
+    let held = if readable { next } else { GateSet::builtin() };
+    assert_eq!(
+        e.dir.load_gates(&e.key, &e.ledger).unwrap(),
+        Opened::Ok(held)
+    );
 }

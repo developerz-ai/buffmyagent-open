@@ -8,13 +8,15 @@
 | Linux with `XDG_RUNTIME_DIR` | `$XDG_RUNTIME_DIR/buffmyagent/daemon.sock` |
 | Linux without it (a container, cron, some remote sessions) | `~/.local/state/buffmyagent/daemon.sock` |
 | macOS | `~/Library/Application Support/BuffMyAgent/state/daemon.sock` |
-| The path by the rows above is too long for a socket | `/tmp/buffmyagent-<uid>/<name>.sock` |
+| The path by one of the last three rows is too long for a socket | `/tmp/buffmyagent-<uid>/<name>.sock` |
 
-A system allows a socket's path 107 bytes on Linux and 103 on macOS. A long home folder goes over that, and then the last row holds. `<uid>` is the number of your user (`id -u`), and `<name>` comes from the path of the state directory, so two helpers with two state directories never ask each other's daemon. Only the socket is there: settings, state and keys stay where they are, and nobody enrols again. On Windows there is no socket yet.
+A system allows a socket's path 107 bytes on Linux and 103 on macOS. A long home folder goes over that, and then the last row holds. A `BMA_DAEMON_SOCKET` that is too long is refused, by the daemon and by every command: give a shorter one. `<uid>` is the number of your user (`id -u`), and `<name>` comes from where the path of the state directory leads, so it is the same through a link. Only the socket is there: settings, state and keys stay where they are, and nobody enrols again. On Windows there is no socket yet.
 
 ## Who may be there
 
 The socket's folder is made for your user alone (mode 0700). The daemon does not listen, and no command asks, in a folder that is a link, that belongs to another user, or that others can change. In `/tmp`, where anybody may make a folder first, that is said and nothing is sent: set `BMA_DAEMON_SOCKET` to a path in a folder of your own. A command also asks the system which user listens, and sends nothing to another one.
+
+`$XDG_RUNTIME_DIR` is one for each user, so two helpers with two state directories share that socket: the second one started does not run until it gets a `BMA_DAEMON_SOCKET` of its own. A command asks who it speaks to first (`status` names the state directory by `<name>`), and never stops or resumes the runs of another state directory.
 
 ## When a command does not find the daemon
 

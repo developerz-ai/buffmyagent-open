@@ -27,13 +27,33 @@ pub fn default_socket(runtime: Option<&Path>, state: &Path) -> PathBuf {
     usual
 }
 
-/// One for each state directory, so that a command never asks the daemon of another one.
+/// One for each state directory. The usual place is one for each user: whose daemon listens there is
+/// asked before anything else ([`super::ask_own`]).
 #[cfg(unix)]
 fn short(state: &Path) -> PathBuf {
-    use sha2::Digest;
-    let state = std::path::absolute(state).unwrap_or_else(|_| state.to_owned());
-    let hash = sha2::Sha256::digest(state.as_os_str().as_encoded_bytes());
-    let name: String = hash[..8].iter().map(|byte| format!("{byte:02x}")).collect();
     let uid = bma_shim::run_mode::own_uid();
+    let name = state_mark(state);
     PathBuf::from(format!("/tmp/buffmyagent-{uid}/{name}.sock"))
+}
+
+/// What tells one state directory from another: the start of the SHA-256 of where its path leads. The
+/// same by every path to it, and before it is made.
+#[must_use]
+pub fn state_mark(state: &Path) -> String {
+    use sha2::Digest;
+    let hash = sha2::Sha256::digest(settled(state).as_os_str().as_encoded_bytes());
+    hash[..8].iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// `path` with the links followed in all of it that is there.
+fn settled(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let there = path
+        .ancestors()
+        .find_map(|there| Some((there, there.canonicalize().ok()?)));
+    let Some((there, real)) = there else {
+        return path;
+    };
+    let rest = path.strip_prefix(there).unwrap_or(Path::new(""));
+    real.components().chain(rest.components()).collect()
 }

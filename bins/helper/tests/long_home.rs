@@ -38,8 +38,8 @@ fn ask(home: &Path, vars: &[(&str, &Path)], args: &[&str]) -> (Option<i32>, Stri
 struct Daemon(Child);
 
 impl Daemon {
-    fn start(home: &Path) -> Self {
-        let mut run = helper(home, &[], &["run"]);
+    fn start(home: &Path, vars: &[(&str, &Path)]) -> Self {
+        let mut run = helper(home, vars, &["run"]);
         Self(
             run.stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -73,7 +73,7 @@ fn run_status_and_stop_all_work_in_a_long_home_with_no_variable_set() {
     let (_, down) = ask(&home, &[], &["status"]);
     assert!(down.contains(DOWN), "{down}");
 
-    let daemon = Daemon::start(&home);
+    let daemon = Daemon::start(&home, &[]);
     let until = Instant::now() + Duration::from_secs(20);
     let answered = loop {
         let (code, status) = ask(&home, &[], &["status"]);
@@ -102,15 +102,44 @@ fn run_status_and_stop_all_work_in_a_long_home_with_no_variable_set() {
     assert!(down.contains(DOWN), "{down}");
 }
 
+/// Two state directories of one user share `$XDG_RUNTIME_DIR`, and with it the usual socket.
+#[test]
+fn a_command_never_stops_the_daemon_of_another_state_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let [runtime, ana, ben] = ["run", "ana", "ben"].map(|name| {
+        let at = dir.path().join(name);
+        std::fs::create_dir(&at).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap();
+        at
+    });
+    let vars = [("XDG_RUNTIME_DIR", runtime.as_path())];
+    let daemon = Daemon::start(&ana, &vars);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !ask(&ana, &vars, &["status"]).1.contains("no enrolment") {
+        assert!(Instant::now() < until, "no answer");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for command in ["status", "stop-all"] {
+        let (_, told) = ask(&ben, &vars, &[command]);
+        assert!(told.contains(DOWN), "{command}: {told}");
+        let (_, told) = ask(&ana, &vars, &[command]);
+        assert!(!told.contains(DOWN), "{command}: {told}");
+    }
+    daemon.stop();
+}
+
+/// The lock it holds while it runs, and what answers.
+type Earlier = (std::fs::File, std::thread::JoinHandle<()>);
+
 /// A daemon as every version before this one ran: the lock of its state directory, and its socket
 /// at `socket`. It answers `asked` control lines.
-fn earlier_daemon(state: &Path, socket: PathBuf, asked: usize) -> std::thread::JoinHandle<()> {
+fn earlier_daemon(state: &Path, socket: PathBuf, asked: usize) -> Earlier {
     let lock = Layout::new(state.with_file_name("c"), state)
         .lock()
         .unwrap();
     let listener = UnixListener::bind(&socket).unwrap();
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
-    std::thread::spawn(move || {
+    let answers = std::thread::spawn(move || {
         for _ in 0..asked {
             let (mut stream, _) = listener.accept().unwrap();
             let mut line = String::new();
@@ -119,8 +148,8 @@ fn earlier_daemon(state: &Path, socket: PathBuf, asked: usize) -> std::thread::J
                 .write_all(b"{\"ok\":true,\"enrolments\":[]}\n")
                 .unwrap();
         }
-        drop(lock);
-    })
+    });
+    (lock, answers)
 }
 
 #[test]
@@ -128,14 +157,15 @@ fn a_daemon_of_an_earlier_version_is_found_where_it_always_listened() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("s");
     let vars = [("BMA_STATE_DIR", state.as_path())];
-    let daemon = earlier_daemon(
+    let (_lock, daemon) = earlier_daemon(
         &state,
         {
             std::fs::create_dir(&state).unwrap();
             std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
             state.join("daemon.sock")
         },
-        2,
+        // `status`, and `stop-all`, which asks for the status first.
+        3,
     );
     let (_, run) = ask(dir.path(), &vars, &["run"]);
     assert!(run.contains("X_HELPER_BUSY"), "{run}");
@@ -163,7 +193,7 @@ fn a_daemon_that_was_given_a_socket_is_not_called_stopped_without_it() {
     std::fs::create_dir(&state).unwrap();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = dir.path().join("d.sock");
-    let daemon = earlier_daemon(&state, socket.clone(), 1);
+    let (_lock, daemon) = earlier_daemon(&state, socket.clone(), 1);
     let (_, run) = ask(dir.path(), &vars, &["run"]);
     assert!(run.contains("X_HELPER_BUSY"), "{run}");
     for command in ["status", "stop-all", "doctor"] {

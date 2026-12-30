@@ -137,8 +137,8 @@ pub fn read<T: DeserializeOwned>(key: &MacKey, path: &Path) -> io::Result<Opened
     Ok(read_bytes(path)?.map_or(Opened::Missing, |file| parse(key, &file)))
 }
 
-/// Writes `value` sealed, mode 0600, by writing a sibling file and renaming it over `path`, both on
-/// the disk when it returns. Returns the SHA-256 hex of the bytes written, which the caller anchors.
+/// Writes `value` sealed, mode 0600, by writing a sibling file and renaming it over `path`. On Unix
+/// both are on the disk when it returns, as far as the file system can say so ([`Folder`]). Returns the SHA-256 hex of the bytes written, which the caller anchors.
 ///
 /// # Errors
 ///
@@ -158,6 +158,7 @@ fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".tmp");
     let temporary = path.with_file_name(name);
+    let folder = Folder::of(path)?;
     // A stale sibling (or a link planted there) is removed, and the new file is created fresh:
     // it never inherits another file's mode and never follows a link.
     match fs::remove_file(&temporary) {
@@ -174,42 +175,69 @@ fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.sync_all()?;
     drop(file);
     fs::rename(&temporary, path)?;
-    sync_folder_of(path)
+    folder.sync()
 }
 
-/// Waits until the folder of `path` is on the disk, and with it that a file was renamed to `path`.
-/// Without it a power loss can bring back the file before it, when the ledger already holds the
-/// anchor of the new one, or a rule the person took back.
-///
-/// # Errors
-///
-/// The disk refused: whether the new file stays is not known.
-#[cfg(unix)]
-pub fn sync_folder_of(path: &Path) -> io::Result<()> {
-    let folder = path.parent().filter(|at| !at.as_os_str().is_empty());
-    let synced = fs::File::open(folder.unwrap_or(Path::new(".")))?.sync_all();
-    match synced {
-        // This file system has no such call: nothing more can be asked of it.
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
-            ) =>
-        {
-            Ok(())
-        }
-        synced => synced,
+/// The folder a file is about to be renamed in. Opened before the rename, so that one that cannot be
+/// opened is refused with the old file still in place: a file that is there and has no anchor yet is
+/// one nobody reads.
+#[derive(Debug)]
+pub struct Folder(#[cfg(unix)] fs::File);
+
+impl Folder {
+    /// The folder of `path`.
+    ///
+    /// # Errors
+    ///
+    /// The disk refused to open it.
+    #[cfg(unix)]
+    pub fn of(path: &Path) -> io::Result<Self> {
+        let folder = path.parent().filter(|at| !at.as_os_str().is_empty());
+        fs::File::open(folder.unwrap_or(Path::new("."))).map(Self)
     }
-}
 
-/// Elsewhere a folder cannot be opened as a file: the rename is all there is.
-///
-/// # Errors
-///
-/// None.
-#[cfg(not(unix))]
-pub fn sync_folder_of(_path: &Path) -> io::Result<()> {
-    Ok(())
+    /// Waits until the folder is on the disk, and with it that a file was renamed in it. Without it
+    /// a power loss can bring back the file before it, when the ledger already holds the anchor of
+    /// the new one, or a rule the person took back.
+    ///
+    /// # Errors
+    ///
+    /// The disk refused: whether the new file stays is not known.
+    #[cfg(unix)]
+    pub fn sync(&self) -> io::Result<()> {
+        match self.0.sync_all() {
+            // This file system has no such call: nothing more can be asked of it.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+                ) =>
+            {
+                Ok(())
+            }
+            synced => synced,
+        }
+    }
+
+    /// Elsewhere a folder cannot be opened as a file: the rename is all there is.
+    ///
+    /// # Errors
+    ///
+    /// None.
+    #[cfg(not(unix))]
+    pub fn of(_path: &Path) -> io::Result<Self> {
+        Ok(Self())
+    }
+
+    /// Nothing to wait for.
+    ///
+    /// # Errors
+    ///
+    /// None.
+    #[cfg(not(unix))]
+    pub fn sync(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn split(file: &[u8]) -> Option<(&[u8], &[u8])> {

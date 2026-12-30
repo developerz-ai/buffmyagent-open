@@ -130,8 +130,9 @@ pub(crate) fn write(dir: &Path, name: &str, body: &[u8]) -> Result<(), WriteErro
     let path = dir.join(name);
     let bytes = sealed::seal(seal.key(), body);
     let write = || {
+        let folder = sealed::Folder::of(&path).ok()?;
         crate::store::write_atomic(dir, name, &bytes)
-            .and_then(|()| sealed::sync_folder_of(&path))
+            .and_then(|()| folder.sync())
             .ok()
             .map(|()| sha256_hex(&bytes))
     };
@@ -148,10 +149,12 @@ pub(crate) fn write(dir: &Path, name: &str, body: &[u8]) -> Result<(), WriteErro
         // A file with no anchor (a plain one from before) is tampered: never overwritten.
         None if path.exists() => Err(WriteError::Unreadable),
         None => {
-            let sha = write().ok_or(WriteError::Unreadable)?;
-            seal.ledger()
-                .set_anchor(name, &sha)
-                .map_err(|_| WriteError::Unreadable)
+            let anchored = write().filter(|sha| seal.ledger().set_anchor(name, sha).is_ok());
+            if anchored.is_none() {
+                // The first one, and it has no anchor: left there it would refuse every later write.
+                let _ = std::fs::remove_file(&path);
+            }
+            anchored.map(|_| ()).ok_or(WriteError::Unreadable)
         }
     }
 }

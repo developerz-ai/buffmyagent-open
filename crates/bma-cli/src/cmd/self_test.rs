@@ -12,7 +12,7 @@ use bma_types::Code;
 use bma_vault::OsRandom;
 use bma_vault::hpke::{Decapsulator, KeyPair};
 
-use crate::cmd::common::{keystore, layout, out, trust};
+use crate::cmd::common::{ask_daemon, keystore, layout, out, trust};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -86,7 +86,8 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
         row("keystore round trip", keystore_round_trip(env).await),
         row("seal and open a canary", seal_and_open()),
     ];
-    let running = bma_daemon::ipc::ask(&env.daemon_socket, "doctor").await;
+    let running = ask_daemon(env, "doctor").await;
+    let running = running.map_err(|_| Code::HelperOffline);
     rows.push(row(
         "daemon socket reachable",
         running.as_ref().map(|_| ()).map_err(|c| *c),
