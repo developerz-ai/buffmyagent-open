@@ -9,7 +9,9 @@
 //! ([`crate::cmd::confirm`]), and the daemon refuses the line from a process inside a run it
 //! holds.
 
-use crate::cmd::common::{layout, org_flag, out, refused};
+use bma_daemon::ipc::Unanswered;
+
+use crate::cmd::common::{ask_daemon, layout, org_flag, out, refused, unanswered};
 use crate::cmd::confirm::{Confirm, Terminal};
 use crate::{Command, Env, exit, usage};
 
@@ -47,7 +49,7 @@ pub async fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
         return refused("not resumed", code);
     }
     let cmd = org.map_or_else(|| "resume".to_owned(), |org| format!("resume {org}"));
-    match bma_daemon::ipc::ask_control(&env.daemon_socket, &cmd).await {
+    match ask_daemon(env, &cmd).await {
         Ok(answer) if answer["ok"] == true => {
             let resumed = answer["resumed"].as_array().cloned().unwrap_or_default();
             if resumed.is_empty() {
@@ -62,11 +64,7 @@ pub async fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
             let code = answer["code"].as_str().and_then(|code| code.parse().ok());
             refused("not resumed", code.unwrap_or(bma_types::Code::HelperBusy))
         }
-        Err(bma_daemon::ipc::Unanswered::Unconfirmed) => refused(
-            "the helper daemon took the request and did not answer: not confirmed",
-            bma_types::Code::HelperOffline,
-        ),
-        Err(bma_daemon::ipc::Unanswered::NotRunning) => {
+        Err(Unanswered::NotRunning) => {
             let mut any = false;
             for slug in enrolled
                 .iter()
@@ -92,5 +90,6 @@ pub async fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
             }
             exit::OK
         }
+        Err(why) => refused(&unanswered(env, why), bma_types::Code::HelperOffline),
     }
 }

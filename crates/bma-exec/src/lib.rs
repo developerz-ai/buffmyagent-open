@@ -14,7 +14,7 @@
 //! | [`batch`], [`batch_message`], [`batch_record`], [`pointer`] | `exec.batch`: steps, fills, resume | 19 |
 //! | [`egress`] | `egress.mode` and the connection's own proxy | 20 |
 //! | [`capability`] | The request-level check against the place's capability set | 104/23 |
-//! | [`presign`], [`presign_message`] | `s3_presign`: a signed link to one object, nothing dialled | 104/28 |
+//! | [`presign`], `presign_key`, [`presign_message`] | `s3_presign`: a signed link to one object, nothing dialled | 104/28 |
 //! | [`call_build`] | Steps 2 to 6 of an `http` call, for the native executor and the browser core | 104/23 |
 //! | [`gate_facts`], [`mcp_body`], [`body_encoding`] | What a gate rule reads about a call, in every place that gates one | 105/05 |
 //! | [`form`] | A sealed credential form at call time: plain values admitted, placeholders checked and filled | 104/27 |
@@ -103,6 +103,8 @@ mod pointer_url;
 pub mod pools;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod presign;
+#[cfg(not(target_arch = "wasm32"))]
+mod presign_key;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod secret;
 #[cfg(not(target_arch = "wasm32"))]

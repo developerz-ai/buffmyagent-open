@@ -160,11 +160,15 @@ pub(crate) fn forms<'f>(
     (sealed, forms)
 }
 
-/// The SigV4 headers of `request`, signed with the plan's key fields.
-pub(crate) fn sigv4_sign(
+/// What `sign` makes of the keys of `login`, which it is lent in buffers that wipe themselves.
+///
+/// # Errors
+///
+/// `X_SECRET_FORMAT_UNSUPPORTED` for a key id or a session token that is not text.
+pub(crate) fn with_sigv4_keys<T>(
     login: &super::Sigv4Login<'_>,
-    request: &crate::sigv4::Request<'_>,
-) -> Result<Vec<(String, String)>, Code> {
+    sign: impl FnOnce(&crate::sigv4::Keys<'_>) -> T,
+) -> Result<T, Code> {
     let bytes = |value: &FieldValue<'_>| -> Zeroizing<Vec<u8>> {
         Zeroizing::new(match value {
             FieldValue::Sealed(value) => value.expose().to_vec(),
@@ -182,12 +186,17 @@ pub(crate) fn sigv4_sign(
         .as_ref()
         .map(|token| text(&bytes(token)))
         .transpose()?;
-    crate::sigv4::sign(
-        request,
-        &crate::sigv4::Keys {
-            access_key_id: &access_key_id,
-            secret_access_key: login.secret_access_key.expose(),
-            session_token: session_token.as_deref().map(String::as_str),
-        },
-    )
+    Ok(sign(&crate::sigv4::Keys {
+        access_key_id: &access_key_id,
+        secret_access_key: login.secret_access_key.expose(),
+        session_token: session_token.as_deref().map(String::as_str),
+    }))
+}
+
+/// The SigV4 headers of `request`, signed with the plan's key fields.
+pub(crate) fn sigv4_sign(
+    login: &super::Sigv4Login<'_>,
+    request: &crate::sigv4::Request<'_>,
+) -> Result<Vec<(String, String)>, Code> {
+    with_sigv4_keys(login, |keys| crate::sigv4::sign(request, keys))?
 }

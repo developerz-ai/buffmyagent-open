@@ -78,7 +78,7 @@ pub trait Admission: Send + Sync {
 
 /// Step 7b: an approval's nonce is spent before anything is sent. An open breaker refuses first
 /// (`timeout` is the kind's code), so the retry it asks for can still use the approval. Once
-/// spent, the call counts as sent: its id is never released, and its answer offers no retry.
+/// spent, its id is never released, and its answer offers no retry.
 ///
 /// # Errors
 ///
@@ -104,7 +104,7 @@ pub(crate) async fn spend_approval(
     tokio::task::spawn_blocking(move || approvals.consume(org, &nonce, exp))
         .await
         .map_err(|_| Refusal::from(Code::HelperApprovalRefused))??;
-    bma_broker::sent::mark();
+    bma_broker::sent::spend();
     Ok(())
 }
 

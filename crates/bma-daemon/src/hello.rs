@@ -18,7 +18,7 @@ use bma_capability::{Host, Probe, Shutdown};
 use bma_proto::Envelope;
 use bma_proto::VERSION;
 use bma_proto::messages::{
-    Capabilities, GateSet, Hello, HelloResult, ProtoRange, Status, UpdatePrefs,
+    Capabilities, GateSet, Hello, HelloResult, MAX_GATE_COUNTER, ProtoRange, Status, UpdatePrefs,
 };
 use serde_json::Value;
 
@@ -76,6 +76,9 @@ pub fn probe(ctx: &EnrolmentCtx) -> Probe {
     }
     all
 }
+
+// The set's `rev` never passes what the frame may carry as its counter.
+const _: () = assert!(bma_approval::gates::MAX_SAFE_INTEGER == MAX_GATE_COUNTER);
 
 /// The `hello` body from live state.
 #[must_use]

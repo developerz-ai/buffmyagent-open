@@ -87,7 +87,7 @@ A stdio server is a program somebody else wrote, and the helper starts it with t
 
 | Place | The server |
 |---|---|
-| The helper's settings, state and keys, and the workspaces of other jobs | nothing |
+| The helper's settings, state and keys, the folder of its daemon's socket, and the workspaces of other jobs | nothing |
 | Every hidden place of the home, what a hidden link there leads to, the named keys and sign-ins in it, also where a link among them leads | nothing |
 | The folders with programs among the hidden ones (`~/.cargo/bin`, `~/.nvm/versions`, the browsers Playwright and Puppeteer download) | reads, but no token found inside (by its name, five folders deep, not among packages), and no browser profile beside them |
 | The person's terminals, their local mail, `/tmp` and `/var/tmp` | nothing: it has a folder of its own for temporary files |
@@ -210,7 +210,8 @@ Where a sealed form is used:
 |---|---|
 | `http`, `mcp_http` | `header`, `basic`, `query`, `path`, `json_body`, `form_body`, `sigv4`, `totp`, written into every hop after the binding admitted it. A rule that writes the path or the body belongs to the request the scope judged, so such a call does not follow a redirect: the redirect is its result. A rule changes the bytes of its own value in a JSON body and no other. An `mcp_http` connection takes no rule that writes into the body, because the session's own messages have none of its fields (`X_SECRET_FORMAT_UNSUPPORTED`). On the Chrome extension only `header`, `basic` and `sigv4` (its declared injection kinds, `proto/capabilities.v1.json`); a form with another rule is refused there with `X_HELPER_UNSUPPORTED` |
 | `sql` | `sql_login`. The user name and the database are plain fields, the password a sealed one, and the database must be the one the sealed binding names (`X_SECRET_BINDING_MISMATCH` otherwise) |
-| `s3_presign`, a stdio server's variable, a proxy's login, an OAuth client secret, a vendor adapter's token, a release to the extension | None: these take one sealed value, and a form in their place is refused |
+| `s3_presign` | `sigv4` for service `s3`, and no other rule beside it: a link would leave out what the other one writes. The link is signed for the rule's region, whatever the request or the row says. A link shows the id of its key to whoever holds it, and the form's author chose which field that is. So the id is a plain field, or a sealed `username` whose whole label asks for the ID of a key (`Access key ID`, `ID de clave de acceso`, and the others of `forced/key_id.rs`) and whose name holds no other secret word: a label that says more, or less, signs no link. The signature lets whoever holds the link try signing keys with nobody to count the attempts, so a signing key of fewer than 20 characters, the length of a password and not of a service's key, signs none. Any other form is refused (`X_SECRET_FORMAT_UNSUPPORTED`), and so is one with a session token, which a link would show (`X_BROKER_REQUEST_INVALID`), both before an approval is spent |
+| A stdio server's variable, a proxy's login, an OAuth client secret, a vendor adapter's token, a release to the extension | None: these take one sealed value, and a form in their place is refused |
 
 A `path` or `query` rule writes after the connection's scope judged the caller's URL: the scope sees the path the agent sent, and the rule then replaces the one segment or parameter the person sealed it for.
 

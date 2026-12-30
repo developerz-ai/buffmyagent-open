@@ -177,6 +177,7 @@ mod tests {
             fields,
             rules,
             plain_names: vec!["account".to_owned()],
+            key_ids: Vec::new(),
         }
     }
 

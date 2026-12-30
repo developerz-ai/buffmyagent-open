@@ -3,7 +3,7 @@
 //!
 //! | Module | Holds |
 //! |---|---|
-//! | [`state`], [`keystore`], [`keyfile`], [`keys`], [`trust`] | Directories and modes, the three keys per enrolment, the trust files |
+//! | [`state`], [`lock`], [`keystore`], [`keyfile`], [`keys`], [`trust`] | Directories and modes, one daemon per state directory, the three keys per enrolment, the trust files |
 //! | [`enrolment`], [`install`] | One org live; writing a new one (`enroll`) and removing it (`unenroll`) |
 //! | [`dispatch`], [`flight`], [`transfer`], [`changes`] | A node request end to end: decode, pause, 64 in flight, route, reply |
 //! | [`exec`], [`gate`], [`admit`] | The executor of `104` wired to local keys and local gates |
@@ -33,6 +33,7 @@ pub mod ipc;
 pub mod keyfile;
 pub mod keys;
 pub mod keystore;
+pub mod lock;
 pub mod net;
 mod paused;
 pub mod rest;

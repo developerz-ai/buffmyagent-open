@@ -39,6 +39,7 @@ pub use rule::{InjectRule, SIGV4_HEADERS, reserved_headers};
 pub use template::{MAX_TEMPLATE, Piece, Template};
 
 pub(crate) use parts::{essence, form_pairs, percent_decode};
+pub(crate) use render::with_sigv4_keys;
 
 use crate::error::Refusal;
 use crate::redact::Needles;

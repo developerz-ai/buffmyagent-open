@@ -88,7 +88,7 @@ fn explain(code: Code) -> String {
             "the run handle was refused: it belongs to another run, or the run ended"
         }
         Code::HelperUnsupported => "run mode is not available on this system yet",
-        Code::HelperOffline => "the helper daemon is not running",
+        Code::HelperOffline => "the helper daemon could not be reached at its socket",
         _ => "the hub could not be reached",
     };
     format!("{text} ({code})")
@@ -164,6 +164,14 @@ async fn open_keystore() -> Result<OsKeystore, Code> {
 #[cfg(unix)]
 async fn run_mode(env: &Env, handle: &str) -> Result<(), Code> {
     tracing::debug!("joining the run through the daemon's socket");
+    // The handle is for the daemon alone: not for whoever made this folder first.
+    if let Err(why) = bma_daemon::ipc::check_place(&env.daemon_socket) {
+        if why == bma_daemon::ipc::Unanswered::NotOurs {
+            let why = crate::cmd::common::unanswered(env, why);
+            crate::cmd::printable::say(&format!("buffmyagent: {why}"));
+        }
+        return Err(Code::HelperOffline);
+    }
     bma_shim::run_mode::connect(
         &env.daemon_socket,
         handle,

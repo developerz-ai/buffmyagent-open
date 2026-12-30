@@ -179,6 +179,7 @@ mod tests {
                 fields,
                 rules: serde_json::from_str(rules).unwrap(),
                 plain_names: vec!["database".to_owned(), "username".to_owned()],
+                key_ids: Vec::new(),
             }),
             adapter: None,
             sign_in: None,

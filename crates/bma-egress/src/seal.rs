@@ -130,7 +130,9 @@ pub(crate) fn write(dir: &Path, name: &str, body: &[u8]) -> Result<(), WriteErro
     let path = dir.join(name);
     let bytes = sealed::seal(seal.key(), body);
     let write = || {
+        let folder = sealed::Folder::of(&path).ok()?;
         crate::store::write_atomic(dir, name, &bytes)
+            .and_then(|()| folder.sync())
             .ok()
             .map(|()| sha256_hex(&bytes))
     };
@@ -138,20 +140,12 @@ pub(crate) fn write(dir: &Path, name: &str, body: &[u8]) -> Result<(), WriteErro
         .ledger()
         .anchor(name)
         .map_err(|_| WriteError::Unreadable)?;
-    match anchor {
-        Some(anchor) => match seal.ledger().replace_anchored(name, &anchor, write) {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(WriteError::Unreadable),
-            Err(_) => Err(WriteError::Unreadable),
-        },
-        // A file with no anchor (a plain one from before) is tampered: never overwritten.
-        None if path.exists() => Err(WriteError::Unreadable),
-        None => {
-            let sha = write().ok_or(WriteError::Unreadable)?;
-            seal.ledger()
-                .set_anchor(name, &sha)
-                .map_err(|_| WriteError::Unreadable)
-        }
+    // A file with no anchor (a plain one from before) is tampered: `replace_anchored` never
+    // overwrites it.
+    let ledger = seal.ledger();
+    match ledger.replace_anchored(name, &path, anchor.as_deref(), write) {
+        Ok(true) => Ok(()),
+        Ok(false) | Err(_) => Err(WriteError::Unreadable),
     }
 }
 

@@ -170,7 +170,9 @@ pub(crate) fn refused(env: &Env, exception: &Exception) -> Option<&'static str> 
     if !path.to_str().is_some_and(is_absolute_plain) {
         return Some("name the whole path, from / on and without `..`");
     }
-    let inside = [&env.config_dir, &env.state_dir].iter().any(|folder| {
+    // The daemon's socket too: who reaches it stops and pauses what runs here.
+    let own = [&env.config_dir, &env.state_dir, &env.daemon_socket];
+    let inside = own.iter().any(|folder| {
         let folder = leads(folder);
         leads(path).starts_with(&folder) || path.starts_with(&folder)
     });

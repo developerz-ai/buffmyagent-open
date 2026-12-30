@@ -20,12 +20,14 @@
 //! Cyrillic and Greek that resembles a Latin one. The setup page shows the label to the person
 //! who types the value.
 
+mod key_id;
 mod label;
 mod lookalike;
 mod words;
 
 use unicode_general_category::{GeneralCategory, get_general_category};
 
+pub use key_id::names_key_id;
 pub use label::is_plain_label;
 pub use lookalike::{ENCLOSED_LETTERS, LATIN_LOOKALIKES, OTHER_LOOKALIKES, SMALL_CAPITALS};
 use lookalike::{folded, unmarked};
@@ -172,18 +174,23 @@ fn is_phrase(words: &[String], phrase: &[&str]) -> bool {
     first == start && single_or_plural(last, |word| word == *end)
 }
 
-fn is_secret_text(text: &str) -> bool {
+/// The words of `text`, split in each of the three ways.
+fn splits(text: &str) -> [Vec<String>; 3] {
     let whole = runs(&folded(text));
     [words_of(text), acronym_words_of(text), whole]
-        .iter()
-        .any(|words| {
-            let phrases = FORCED_SECRET_PHRASES.iter();
-            words.iter().any(|word| is_secret_word(word))
-                || phrases.into_iter().any(|phrase| {
-                    let mut at = words.windows(phrase.len());
-                    at.any(|words| is_phrase(words, phrase))
-                })
+}
+
+fn holds_secret(words: &[String]) -> bool {
+    let phrases = FORCED_SECRET_PHRASES.iter();
+    words.iter().any(|word| is_secret_word(word))
+        || phrases.into_iter().any(|phrase| {
+            let mut at = words.windows(phrase.len());
+            at.any(|words| is_phrase(words, phrase))
         })
+}
+
+fn is_secret_text(text: &str) -> bool {
+    splits(text).iter().any(|words| holds_secret(words))
 }
 
 /// Whether a word of `name` or `label` is a secret word.

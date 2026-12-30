@@ -70,6 +70,9 @@ pub enum WriteError {
     /// The file changed since the caller read it, or the new `rev` does not increase.
     #[error("the file changed since it was read")]
     Stale,
+    /// The new `rev` is past the last one a set may have.
+    #[error("the set cannot change again: its rev is at its end")]
+    Spent,
     /// The new pins would bring back a key this helper revoked.
     #[error("a key in the new pins was revoked on this helper")]
     Revoked,
@@ -134,8 +137,9 @@ pub fn read<T: DeserializeOwned>(key: &MacKey, path: &Path) -> io::Result<Opened
     Ok(read_bytes(path)?.map_or(Opened::Missing, |file| parse(key, &file)))
 }
 
-/// Writes `value` sealed, mode 0600, by writing a sibling file and renaming it over `path`.
-/// Returns the SHA-256 hex of the bytes written, which the caller anchors.
+/// Writes `value` sealed, mode 0600, by writing a sibling file and renaming it over `path`. On Unix
+/// both are on the disk when it returns, as far as the file system can say so ([`Folder`]). Returns
+/// the SHA-256 hex of the bytes written, which the caller anchors.
 ///
 /// # Errors
 ///
@@ -151,10 +155,11 @@ pub fn write<T: Serialize>(key: &MacKey, path: &Path, value: &T) -> Result<Strin
 // In the browser build `File` has no `Drop` (and no file is ever written): the drop is for the
 // native build, where it closes the file before the rename.
 #[cfg_attr(target_arch = "wasm32", allow(clippy::drop_non_drop))]
-fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".tmp");
     let temporary = path.with_file_name(name);
+    let folder = Folder::of(path)?;
     // A stale sibling (or a link planted there) is removed, and the new file is created fresh:
     // it never inherits another file's mode and never follows a link.
     match fs::remove_file(&temporary) {
@@ -170,7 +175,70 @@ fn write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&temporary, path)
+    fs::rename(&temporary, path)?;
+    folder.sync()
+}
+
+/// The folder a file is about to be renamed in. Opened before the rename, so that one that cannot be
+/// opened is refused with the old file still in place: a file that is there and has no anchor yet is
+/// one nobody reads.
+#[derive(Debug)]
+pub struct Folder(#[cfg(unix)] fs::File);
+
+impl Folder {
+    /// The folder of `path`.
+    ///
+    /// # Errors
+    ///
+    /// The disk refused to open it.
+    #[cfg(unix)]
+    pub fn of(path: &Path) -> io::Result<Self> {
+        let folder = path.parent().filter(|at| !at.as_os_str().is_empty());
+        fs::File::open(folder.unwrap_or(Path::new("."))).map(Self)
+    }
+
+    /// Waits until the folder is on the disk, and with it that a file was renamed in it. Without it
+    /// a power loss can bring back the file before it, when the ledger already holds the anchor of
+    /// the new one, or a rule the person took back.
+    ///
+    /// # Errors
+    ///
+    /// The disk refused: whether the new file stays is not known.
+    #[cfg(unix)]
+    pub fn sync(&self) -> io::Result<()> {
+        match self.0.sync_all() {
+            // This file system has no such call: nothing more can be asked of it.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+                ) =>
+            {
+                Ok(())
+            }
+            synced => synced,
+        }
+    }
+
+    /// Elsewhere a folder cannot be opened as a file: the rename is all there is.
+    ///
+    /// # Errors
+    ///
+    /// None.
+    #[cfg(not(unix))]
+    pub fn of(_path: &Path) -> io::Result<Self> {
+        Ok(Self())
+    }
+
+    /// Nothing to wait for.
+    ///
+    /// # Errors
+    ///
+    /// None.
+    #[cfg(not(unix))]
+    pub fn sync(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn split(file: &[u8]) -> Option<(&[u8], &[u8])> {

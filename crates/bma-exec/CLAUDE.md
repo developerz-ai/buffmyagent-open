@@ -6,6 +6,8 @@
 
 - `ExecRequest`/`ExecResult` v1 and the `Executor` both binaries run: the `http` kind (104/09), `sql` (104/10, `docs/sql-roles.md`), `mcp_http`, reference placeholders, upstream OAuth custody (a connector's binding item and a client secret are items sealed with the injection `oauth_access_token`: the token endpoint routes take no other, and the call routes refuse that one; `refresh` and `forget` post a set's tokens only with the set's binding item in the message and no signed gates on it, and a forget revokes at the endpoint the exchange recorded) and stdio env (104/11).
 
+- `bma_broker::sent` is what a call did (`Trace`: written, approval spent, the last status), and `Executor::run_entered` is the one place that puts it into a refused result (`meta.sent`, `http`). `false` is a promise that the call may be sent again: anything that writes upstream for the call marks it first, in the call's own task (a spawned one is not seen), and what the executor sends on its own account (a token refresh, a session handshake) runs in a `watch` of its own. A refusal before the admission says nothing: its id may have run.
+
 ## What a write removes (`src/sql/removed.rs`, `says.rs`, `pg_look.rs`, `my_look.rs`)
 
 - Every `write` and `ddl` statement on a write connection is looked at before it commits. What went and nobody agreed to (`request.removes`) is rolled back: `X_SQL_REMOVES`, with `removed`.
@@ -22,9 +24,9 @@
 - `crates/bma-exec/src/secret_use.rs` names every secret of a call, by item and version, in the canonical request (`secrets`), with each plain value the call uses, so an approval covers them.
 - `crates/bma-exec/src/call_build.rs` builds a call for every place (body cap, binding, placeholders, a rehearsal of the rules, the canonical request) and `gate_facts.rs` is what a gate rule reads, also for the browser core. The tool of a call is `mcp_body.rs`; how a body's headers say it is written, and a decoded copy to read, is `body_encoding.rs`: a header a server reads the body by belongs in its table.
 
-## `src/presign.rs`, `presign_message.rs`
+## `src/presign.rs`, `presign_key.rs`, `presign_message.rs`
 
-- The `s3_presign` kind (104/28): a SigV4 query-string link to one object, signed with a sealed `aws_sigv4` key (service `s3`) by `bma_broker::sigv4_presign` after resolve, an exact binding check and the gate (an overwrite is not a read, so a sealed class gates it).
+- The `s3_presign` kind (104/28): a SigV4 query-string link to one object, signed with a sealed key for service `s3` (an `aws_sigv4` value, or the `sigv4` rule of a form: `presign_key.rs` says which form) by `bma_broker::sigv4_presign` after resolve, an exact binding check and the gate (an overwrite is not a read, so a sealed class gates it).
 - Nothing is dialled, the URL is answered once (`sensitive_url`) and never logged.
 - `docs/s3-providers.md` holds the provider results and the decisions.
 - Live tests need `BMA_TEST_S3_URL` (CI job `s3`, RustFS).

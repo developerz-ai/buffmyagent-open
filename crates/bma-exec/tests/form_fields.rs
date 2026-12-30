@@ -35,6 +35,7 @@ fn item(version: u64, rules: &str, password: &str, row: &[(&str, &str)]) -> Reso
         fields,
         rules: serde_json::from_str(rules).unwrap(),
         plain_names: vec!["note".to_owned(), "tenant".to_owned()],
+        key_ids: Vec::new(),
     };
     let owned = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
     let row: BTreeMap<String, String> = row.iter().map(owned).collect();

@@ -13,6 +13,7 @@ use std::path::Path;
 
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 
+use crate::before::Before;
 use crate::ledger::{Consumption, Ledger};
 use crate::reason::{Reason, Refusal};
 
@@ -70,8 +71,11 @@ impl Consumed {
     }
 
     /// Compare and swap: inside one write transaction (which no other writer can interleave),
-    /// runs `write` only when `file`'s anchor is `expected`, then records the SHA-256 hex `write`
-    /// returns. `Ok(false)` when the anchor moved or `write` failed: nothing is recorded.
+    /// runs `write` only when `file`'s anchor is `expected` and what lies at `path` is the file it was
+    /// recorded for, then records the SHA-256 hex `write` returns. `None` expects no anchor and no
+    /// file. `Ok(false)` when they are not, or when `write` failed: nothing is recorded, and what lay
+    /// at `path` is there again ([`Before`]), so that the file and its anchor stay a pair and the next
+    /// write finds one it can replace.
     ///
     /// # Errors
     ///
@@ -79,25 +83,44 @@ impl Consumed {
     pub fn replace_anchored(
         &self,
         file: &str,
-        expected: &str,
+        path: &Path,
+        expected: Option<&str>,
         write: impl FnOnce() -> Option<String>,
     ) -> Result<bool, Refusal> {
         let txn = self.db.begin_write().map_err(unreadable)?;
-        {
+        let (before, sha256) = {
             let mut anchors = txn.open_table(ANCHORS).map_err(unreadable)?;
             let current = anchors
                 .get(file)
                 .map_err(unreadable)?
                 .map(|entry| entry.value().to_owned());
-            if current.as_deref() != Some(expected) {
+            let before = Before::of(path).map_err(unreadable)?;
+            if current.as_deref() != expected || !before.has_anchor(expected) {
                 return Ok(false);
             }
             let Some(sha256) = write() else {
+                before.put_back();
                 return Ok(false);
             };
-            anchors.insert(file, sha256.as_str()).map_err(unreadable)?;
+            if let Err(error) = anchors.insert(file, sha256.as_str()) {
+                before.put_back();
+                return Err(unreadable(error));
+            }
+            (before, sha256)
+        };
+        if let Err(error) = txn.commit() {
+            // Held until the file is back, so that no other write comes in between. A ledger that takes
+            // no writer any more has no other.
+            let _writer = self.db.begin_write();
+            let is_moved = self
+                .anchor(file)
+                .is_ok_and(|now| now.as_deref() != expected);
+            let is_ours = Before::of(path).is_ok_and(|now| now.has_anchor(Some(&sha256)));
+            if is_ours && !is_moved {
+                before.put_back();
+            }
+            return Err(unreadable(error));
         }
-        txn.commit().map_err(unreadable)?;
         Ok(true)
     }
 
@@ -248,3 +271,7 @@ impl Ledger for Consumed {
         txn.commit().map_err(unreadable)
     }
 }
+
+#[cfg(test)]
+#[path = "consumed_tests.rs"]
+mod tests;

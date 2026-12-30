@@ -11,7 +11,7 @@
 //! unix, or another owner) is refused before anything in it is read: someone else could swap a
 //! trust file or a socket there.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -21,8 +21,6 @@ use bma_types::Code;
 
 /// The directory of every enrolment, under the config directory.
 pub const ENROLMENTS: &str = "enrolments";
-/// The lock file under the state directory.
-pub const LOCK_FILE: &str = "daemon.lock";
 
 /// The two roots.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,27 +141,6 @@ impl Layout {
             .collect();
         slugs.sort();
         Ok(slugs)
-    }
-
-    /// Takes the state directory's lock, so two daemons never run on one state directory. Held
-    /// until the returned file is dropped (the process exits).
-    ///
-    /// # Errors
-    ///
-    /// `X_HELPER_BUSY` when another daemon holds it; `X_HELPER_ENROLMENT_INVALID` when the
-    /// directory is refused.
-    pub fn lock(&self) -> Result<File, Code> {
-        self.check()?;
-        private_dir(&self.state_dir)?;
-        let mut options = fs::OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let file = options
-            .open(self.state_dir.join(LOCK_FILE))
-            .map_err(|_| Code::HelperEnrolmentInvalid)?;
-        file.try_lock().map_err(|_| Code::HelperBusy)?;
-        Ok(file)
     }
 }
 

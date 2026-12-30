@@ -11,7 +11,9 @@ mod status;
 mod update;
 
 pub use chunk::{ChunkBody, ChunkResult, ExecXfer, is_xfer_id};
-pub use hello::{Capabilities, GateSet, Hello, HelloResult, ProtoRange, UpdatePrefs};
+pub use hello::{
+    Capabilities, GateSet, Hello, HelloResult, MAX_GATE_COUNTER, ProtoRange, UpdatePrefs,
+};
 pub use ping::{Empty, PingResult};
 pub use secret::SecretEvict;
 pub use status::Status;

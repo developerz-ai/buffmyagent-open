@@ -6,7 +6,8 @@
 mod support;
 
 use bma_approval::change::{Enrolment, SignedGateChange, apply_signed};
-use bma_approval::gates::GateSet;
+use bma_approval::gates::{GateSet, MAX_SAFE_INTEGER};
+use bma_approval::local::gates_strict;
 use bma_approval::sealed::{MacKey, Opened, WriteError};
 use bma_approval::store::TrustDir;
 use bma_approval::{ConsentFromCloud, Refusal, Tier};
@@ -45,6 +46,28 @@ fn stricter(current: &GateSet) -> GateSet {
     set.rev += 1;
     set.consent_from_cloud = ConsentFromCloud::Refuse;
     set
+}
+
+/// Past 2^53 - 1 the server reads another `rev` than the helper wrote, so no change is written
+/// there, `gates strict` included, which checks nothing else about its set.
+#[test]
+fn a_change_never_takes_rev_past_what_json_holds_exactly() {
+    let dir = TrustDir::new(scratch("gate-change-rev-end"));
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let _ = std::fs::remove_file(dir.consumed_path());
+    let (key, anchors) = (MacKey::new([3; 32]), dir.consumed().unwrap());
+    let mut current = GateSet::builtin();
+    current.rev = MAX_SAFE_INTEGER - 2;
+    dir.save_gates(&key, &anchors, &current).unwrap();
+    let last = gates_strict(&current, true);
+    dir.replace_gates(&key, &anchors, &current, &last).unwrap();
+    assert_eq!(last.rev, MAX_SAFE_INTEGER - 1);
+    assert!(matches!(
+        dir.replace_gates(&key, &anchors, &last, &gates_strict(&last, false)),
+        Err(WriteError::Spent)
+    ));
+    let held = dir.load_gates(&key, &anchors).unwrap();
+    assert_eq!(held, Opened::Ok(last), "the set on disk is unchanged");
 }
 
 #[test]

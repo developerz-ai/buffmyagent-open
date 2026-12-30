@@ -9,6 +9,7 @@ Binds a credential to its host, makes the call, redacts the answer. The only HTT
 - `SecretBytes`, `Injection`, `Needles`/`Redactor` (the compact matcher; `forms.rs` and `escape_forms.rs` list every form scanned, each in a buffer that wipes itself; a stream is scanned in work proportional to its length), `PreparedScrub` (a credential's needles built once and used only for that exact secret and injection, `Broker::fetch_prepared`, native only), header rules, `Limits`, taint `Flag`, `SafeFields` for logs (104/05).
 - `capability.rs`/`need.rs`: `CapabilitySet` for the sidecar, the helper and the extension, `Profile::Extension`, and `CapabilitySet::check` (`X_HELPER_UNSUPPORTED`, `meta.capability`).
 - `transport.rs`: the `Transport` trait and `drive`, the hop loop both the native dialer and the browser's `fetch` run under.
+- `sent.rs`: what a call did that a retry has to know. Mark right before a request is written, note its status line right after.
 - `pipe.rs`: a body's caps and redactor, and `decode_whole`, a caller's body decoded under a cap for the gate to read.
 - Only the modules the browser needs compile for wasm32: resolve, dial, proxy, pool, tokio and TLS do not (104/23).
 - `tests/support/` holds the hostile TLS servers and the scripted network a broker test copies, and `unbound_hosts.json`, the attacker URL forms every executor (and the browser core) must refuse.

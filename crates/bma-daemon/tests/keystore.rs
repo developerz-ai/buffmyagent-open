@@ -265,3 +265,17 @@ fn a_key_written_again_to_the_os_store_is_never_read_stale_from_the_key_file() {
     );
     assert_eq!(os.get("org/h/vault").unwrap().unwrap().as_slice(), b"new");
 }
+
+/// A key or a pause that a power loss could still undo is not reported as kept.
+#[test]
+fn a_file_whose_folder_cannot_be_synced_is_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let rights = |mode| std::fs::Permissions::from_mode(mode);
+    // Files can be made and renamed in it, and it cannot be opened.
+    std::fs::set_permissions(dir.path(), rights(0o300)).unwrap();
+    let readable = std::fs::File::open(dir.path()).is_ok();
+    let written = bma_daemon::keyfile::write_private(&dir.path().join("paused"), b"local-1");
+    std::fs::set_permissions(dir.path(), rights(0o700)).unwrap();
+    // Root opens every folder: nothing to refuse there.
+    assert_eq!(written.is_ok(), readable);
+}

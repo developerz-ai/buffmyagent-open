@@ -32,7 +32,13 @@ fn outside(cause: &'static str) -> Refusal {
 }
 
 /// Runs every limit. Nothing here reads the secret.
-pub(super) fn check(spec: &PresignSpec<'_>, keys: &Keys<'_>) -> Result<Checked, Refusal> {
+pub(super) fn check(spec: &PresignSpec<'_>, with: &Keys<'_>) -> Result<Checked, Refusal> {
+    keys(spec.region, with)?;
+    object(spec)
+}
+
+/// What the keys and the region must be for a link to name them.
+pub(super) fn keys(region: &str, keys: &Keys<'_>) -> Result<(), Refusal> {
     let printable = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic());
     if keys.session_token.is_some() {
         return Err(invalid("session tokens are not signed"));
@@ -40,12 +46,12 @@ pub(super) fn check(spec: &PresignSpec<'_>, keys: &Keys<'_>) -> Result<Checked, 
     if !printable(keys.access_key_id)
         || keys.access_key_id.contains('/')
         || keys.secret_access_key.is_empty()
-        || !printable(spec.region)
-        || spec.region.contains('/')
+        || !printable(region)
+        || region.contains('/')
     {
         return Err(Code::SecretFormatUnsupported.into());
     }
-    object(spec)
+    Ok(())
 }
 
 /// Every limit that reads only the spec (its region aside): the object's host and path.

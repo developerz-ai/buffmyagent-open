@@ -49,6 +49,22 @@ async fn every_runner_is_off_until_a_person_turns_it_on_here() {
     );
 }
 
+/// What a person took back must not return with a power loss after they were told it is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_whose_folder_cannot_be_synced_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::strict();
+    let dir = &world.scope.dirs.enrolment;
+    let rights = |mode| std::fs::Permissions::from_mode(mode);
+    // Files can be made and renamed in it, and it cannot be opened.
+    std::fs::set_permissions(dir, rights(0o300)).unwrap();
+    let readable = std::fs::File::open(dir).is_ok();
+    let written = local::set_runner(dir, Runner::Npx, true);
+    std::fs::set_permissions(dir, rights(0o700)).unwrap();
+    // Root opens every folder: nothing to refuse there.
+    assert_eq!(written.is_ok(), readable);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pin_the_cloud_sends_that_no_person_approved_here_starts_nothing() {
     let mut world = World::strict();

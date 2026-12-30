@@ -146,5 +146,6 @@ pub(crate) async fn exchange(
     let mut sender = handshake(routed.dialed).await?;
     crate::sent::mark();
     let response = sender.send(wire).await?;
+    crate::sent::answered(response.status().as_u16());
     Ok((response, None, facts))
 }

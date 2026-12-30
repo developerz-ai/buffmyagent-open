@@ -21,6 +21,8 @@
 //! statements and QR pairing are `108/01`'s, and `108/08` adds them to this crate.
 
 pub mod approvers;
+#[cfg(not(target_arch = "wasm32"))]
+mod before;
 pub mod change;
 pub mod check;
 #[cfg(not(target_arch = "wasm32"))]

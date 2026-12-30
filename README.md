@@ -95,7 +95,7 @@ bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 | `proto/` | The JSON Schemas and the sidecar's OpenAPI document, each pinned by its hash |
 | `vectors/` | The canonical request vectors every implementation must reproduce, and the vault format's known answers |
 | `fuzz/` | cargo-fuzz targets, run with `bin/fuzz` |
-| `docs/` | What the helper trusts and why, the key service, SQL roles, adapters |
+| `docs/` | What the helper trusts and why, where its daemon listens, the key service, SQL roles, adapters |
 
 ## Contributing
 

@@ -226,6 +226,21 @@ async fn an_exception_is_the_persons_and_none_opens_the_helpers_own_files() {
     assert!(kept().is_empty() && no.shown.lock().unwrap().is_empty());
 }
 
+/// Wherever it lies: in a long home that is not the state directory.
+#[tokio::test]
+async fn no_exception_opens_the_daemons_socket() {
+    let (dir, env) = env();
+    let link = dir.path().join("link.sock");
+    std::os::unix::fs::symlink(&env.daemon_socket, &link).unwrap();
+    let asked = person(true);
+    for socket in [&env.daemon_socket, &link] {
+        let socket = socket.to_str().unwrap();
+        let words = ["reach", "allow", CONNECTION, socket, "--socket"];
+        assert_eq!(run_with(&words, &env, &asked), exit::REFUSED, "{socket}");
+    }
+    assert!(asked.shown.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn agreeing_is_asked_and_only_for_what_this_machine_leaves_open() {
     let (_dir, env) = env();

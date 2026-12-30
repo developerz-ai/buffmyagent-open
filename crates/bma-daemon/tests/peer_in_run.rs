@@ -7,17 +7,29 @@
 
 use std::sync::Arc;
 
-use bma_daemon::ipc::{ControlPlane, IN_A_RUN, ask, bind, in_a_run_blocking, serve};
+use bma_daemon::Layout;
+use bma_daemon::ipc::{
+    ControlPlane, IN_A_RUN, Unanswered, ask, bind, in_a_run_blocking, serve, state_mark,
+};
 use bma_daemon::runs::Runs;
 use bma_shim::run_mode::{OsProcesses, own_uid};
 use bma_shim::{Processes, RunHandles};
 use serde_json::{Value, json};
 
-struct Answers;
+fn layout(dir: &tempfile::TempDir) -> Layout {
+    Layout::new(dir.path().join("c"), dir.path().join("s"))
+}
+
+/// The state directory it serves.
+struct Answers(String);
 
 impl ControlPlane for Answers {
+    fn state(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+
     fn answer(&self, cmd: &str) -> Value {
-        json!({ "ok": true, "cmd": cmd })
+        json!({ "ok": true, "cmd": cmd, "state": self.0 })
     }
 }
 
@@ -25,7 +37,11 @@ impl ControlPlane for Answers {
 async fn resume_is_refused_from_inside_a_run_and_the_daemon_says_who_is_inside() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("run/daemon.sock");
-    assert_eq!(in_a_run_blocking(&path), Some(false), "no daemon, no run");
+    assert_eq!(
+        in_a_run_blocking(&layout(&dir), &path),
+        Err(Unanswered::NotRunning),
+        "no daemon, no run"
+    );
     let listener = bind(&path).await.unwrap();
     let runs = Arc::new(Runs::new(RunHandles::new(
         own_uid(),
@@ -35,7 +51,7 @@ async fn resume_is_refused_from_inside_a_run_and_the_daemon_says_who_is_inside()
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let server = tokio::spawn(serve(
         listener,
-        Arc::new(Answers),
+        Arc::new(Answers(state_mark(&layout(&dir).state_dir))),
         Arc::clone(&runs),
         stopped,
     ));
@@ -43,9 +59,11 @@ async fn resume_is_refused_from_inside_a_run_and_the_daemon_says_who_is_inside()
     // Outside every run: the control plane answers resume.
     assert_eq!(ask(&path, IN_A_RUN).await.unwrap()["in_run"], false);
     assert_eq!(ask(&path, "resume").await.unwrap()["cmd"], "resume");
-    let blocking = path.clone();
-    let outside = tokio::task::spawn_blocking(move || in_a_run_blocking(&blocking));
-    assert_eq!(outside.await.unwrap(), Some(false));
+    // A daemon holds the lock of its state directory while it runs.
+    let _held = layout(&dir).lock().unwrap();
+    let (blocking, own) = (path.clone(), layout(&dir));
+    let outside = tokio::task::spawn_blocking(move || in_a_run_blocking(&own, &blocking));
+    assert_eq!(outside.await.unwrap(), Ok(false));
 
     // This test process becomes a run's session, as a run's shell would be.
     let me = OsProcesses
@@ -64,9 +82,11 @@ async fn resume_is_refused_from_inside_a_run_and_the_daemon_says_who_is_inside()
     }
     // What does not widen still answers.
     assert_eq!(ask(&path, "status").await.unwrap()["cmd"], "status");
+    // Inside is inside, also for a command that acts on another state directory.
+    let other = Layout::new(dir.path().join("c"), dir.path().join("other"));
     let blocking = path.clone();
-    let inside = tokio::task::spawn_blocking(move || in_a_run_blocking(&blocking));
-    assert_eq!(inside.await.unwrap(), Some(true));
+    let inside = tokio::task::spawn_blocking(move || in_a_run_blocking(&other, &blocking));
+    assert_eq!(inside.await.unwrap(), Ok(true));
 
     runs.handles().end("acme/run-1");
     assert_eq!(ask(&path, "resume").await.unwrap()["cmd"], "resume");

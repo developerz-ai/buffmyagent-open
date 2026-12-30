@@ -1,6 +1,7 @@
 //! The `s3_presign` kind (104/28): a query-string SigV4 link to one object of an S3 compatible
-//! store, signed with the connection's sealed `aws_sigv4` credential (service `s3`). Nothing is
-//! dialled: whoever holds the link moves the bytes.
+//! store, signed with the connection's sealed key for service `s3`: an `aws_sigv4` value, or the
+//! `sigv4` rule of a sealed form (`presign_key.rs`). Nothing is dialled: whoever
+//! holds the link moves the bytes.
 //!
 //! After the executor's step 1 (admission, the capability check), in this fixed order, a later
 //! step never running once an earlier one refused:
@@ -9,9 +10,9 @@
 //! |---|---|
 //! | 2 | The kind request, strictly. The bucket is the connection's; a share link needs `share_links`; a `PUT` needs `create_only_enforced` (else it is a brokered `exec` upload) |
 //! | 3 | Every limit that reads only the request (`object_url`), the object URL parsed once and equal to the text that is signed, the connection's scope |
-//! | 4 | The sealed secret, refused unless it is `aws_sigv4` with service `s3`; its region is the one signed |
+//! | 4 | The sealed secret, refused unless it signs for service `s3`; its region is the one signed |
 //! | 5 | The sealed binding names the object's host exactly: the endpoint (path style) or `<bucket>.<endpoint>` |
-//! | 6 | The canonical request: the method, the object URL with the link's `X-Amz-Expires`, an upload's `content-length` and a download's `response-content-disposition`, the other headers the link signs, the S3 key by item and version, no body. So an approval holds for one lifetime, one size, one name and one key |
+//! | 6 | The canonical request: the method, the object URL with the link's `X-Amz-Expires`, an upload's `content-length` and a download's `response-content-disposition`, the other headers the link signs, the S3 key by item and version (of a form also each plain value its rule reads), no body. So an approval holds for one lifetime, one size, one name and one key |
 //! | 7 | The gate: a `PUT` with `overwrite` reads as `delete` ([`gate_effect`]), so the destroying-data gate matches it. 7b: an approval is spent |
 //! | 8 | Signing, with the executor's clock. An overwrite is signed without `if-none-match: *` only here, after the gate |
 //!
@@ -19,13 +20,13 @@
 //!
 //! [`gate_effect`]: crate::presign_message::gate_effect
 
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 use bma_broker::sigv4_presign::{
-    AddressStyle, PresignMethod, PresignSpec, Upload, asked_query, object_url, presign_sealed,
+    AddressStyle, PresignMethod, PresignSpec, Upload, asked_query, object_url,
 };
-use bma_broker::{BoundUrl, Injection, Refusal};
-use bma_canon::SecretRole;
+use bma_broker::{BoundUrl, Refusal};
 use bma_types::Code;
 use sha2::{Digest, Sha256};
 
@@ -35,7 +36,7 @@ use crate::hooks::GateInput;
 use crate::message::ExecRequest;
 use crate::presign_message::{PresignAudit, PresignRequest, PresignResult, S3Connection};
 use crate::result::ExecResult;
-use crate::{check, output, secret, secret_use};
+use crate::{check, output, presign_key, secret, secret_use};
 
 type Refused = (Refusal, Option<String>);
 
@@ -151,7 +152,7 @@ async fn sign(exec: &Executor, request: &ExecRequest) -> Result<ExecResult, Refu
         bucket: &asked.bucket,
         key: &asked.key,
         prefix: &store.prefix,
-        // The sealed region is signed (`presign_sealed`): this is never read.
+        // The sealed region is signed (`presign_key`): this is never read.
         region: "",
         seconds,
         share: asked.share,
@@ -177,10 +178,7 @@ async fn sign(exec: &Executor, request: &ExecRequest) -> Result<ExecResult, Refu
             bare(Refusal::from(Code::SecretFormatUnsupported).with_cause("no secret"))
         })?;
     let resolve_ms = elapsed_ms(started);
-    let s3_key = matches!(&resolved.inject, Injection::AwsSigv4 { service, .. } if service == "s3");
-    if !s3_key {
-        return Err(bare(Code::SecretFormatUnsupported));
-    }
+    presign_key::admit(&resolved).map_err(bare)?;
     // 5. The sealed binding names this host, exactly.
     if !resolved.binding.names_exactly(&url) {
         return Err(bare(Code::HostNotBound));
@@ -192,9 +190,9 @@ async fn sign(exec: &Executor, request: &ExecRequest) -> Result<ExecResult, Refu
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect();
-    // Keys from a sealed form are refused above. The connection's proxy is not used, so its login
-    // is not named.
-    let key = secret_use::named(SecretRole::Connection, &resolved);
+    // No placeholder is filled in a link, and the connection's proxy is not used: its login is not
+    // named.
+    let key = secret_use::connection(&resolved, BTreeSet::new()).map_err(bare)?;
     let context = check::context(request, vec![key]).map_err(bare)?;
     let canon = |fault: bma_canon::Fault| {
         bare(Refusal::from(Code::CanonicalInvalid).with_cause(fault.field()))
@@ -230,8 +228,7 @@ async fn sign(exec: &Executor, request: &ExecRequest) -> Result<ExecResult, Refu
         .await
         .map_err(with_hash)?;
     // 8. Signed with the executor's clock.
-    let presigned =
-        presign_sealed(&spec, &resolved.inject, &resolved.secret, exec.now()).map_err(with_hash)?;
+    let presigned = presign_key::sign(&spec, &resolved, exec.now()).map_err(with_hash)?;
     let mut result = ExecResult::ok(&request.id);
     result.request_hash = Some(hash);
     result.timing_ms.resolve = resolve_ms;

@@ -14,7 +14,8 @@ pub use crate::result_removed::{Removed, RemovedTable};
 use crate::schema::{B64Url, code_schema};
 pub use crate::status::Status;
 
-/// The response head of an `http` or `mcp_http` call.
+/// The response head of an `http` or `mcp_http` call. Of a refused one the status alone: `headers`
+/// and `final_url` are empty.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HttpResult {
@@ -24,6 +25,18 @@ pub struct HttpResult {
     pub headers: Vec<(String, String)>,
     /// The URL of the last hop, scrubbed.
     pub final_url: String,
+}
+
+impl HttpResult {
+    /// The head of a refused call: the status its last request was answered with, no more.
+    #[must_use]
+    pub fn status_alone(status: u16) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            final_url: String::new(),
+        }
+    }
 }
 
 /// The response body: inline, or a handle with a preview.
@@ -134,7 +147,9 @@ pub struct ExecResult {
     pub code: Option<Code>,
     /// Short text in domain terms.
     pub cause: Option<String>,
-    /// The response head (`http`, `mcp_http`).
+    /// The response head (`http`, `mcp_http`). On a refusal it is there when the last request the
+    /// call wrote was answered, and holds that status alone: an answer past the cap, one that
+    /// broke off, a redirect that was not followed.
     pub http: Option<HttpResult>,
     /// The response body.
     pub body: Option<BodyResult>,

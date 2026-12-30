@@ -6,6 +6,7 @@
 //! | Situation | Answer |
 //! |---|---|
 //! | inside a helper run (`BMA_RUN_HANDLE` set, [`crate::Env::in_run`]) | refused: an agent never approves for itself |
+//! | a daemon runs that listens at another socket, or who listens here is not this user | refused, saying which |
 //! | the running daemon says this process is in the session of a run it holds or, on Linux, below that run or the daemon itself (`am-i-in-a-run`), or a daemon runs and does not say | refused |
 //! | no controlling terminal (`/dev/tty` does not open: a pipe, a service, a headless agent) | refused |
 //! | the lines shown on the terminal, input typed before the question discarded (`tcflush`), then `y` or `yes` typed there within 10 minutes | confirmed |
@@ -26,12 +27,13 @@
 //! follow the rules, not a boundary against code running as this user.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
 use std::time::Duration;
 
+use bma_daemon::ipc::{Unanswered, in_a_run_blocking};
 use bma_types::Code;
 
 use crate::Env;
+use crate::cmd::common::{layout, unanswered};
 use crate::cmd::printable::{printable, say};
 
 /// How long the question waits.
@@ -51,33 +53,44 @@ pub trait Confirm: Send + Sync {
 /// The controlling terminal of this process.
 #[derive(Clone, Debug)]
 pub struct Terminal {
-    in_run: bool,
-    daemon_socket: PathBuf,
+    env: Env,
 }
 
 impl Terminal {
     /// The terminal of the command `env` describes.
     #[must_use]
     pub fn of(env: &Env) -> Self {
-        Self {
-            in_run: env.in_run,
-            daemon_socket: env.daemon_socket.clone(),
-        }
+        Self { env: env.clone() }
+    }
+}
+
+impl Terminal {
+    /// `Ok` when nothing says that this process is inside a helper run. The daemon knows its runs'
+    /// sessions, which an environment variable a run may unset does not; one that listens
+    /// elsewhere could not be asked, so it is not known.
+    fn outside_a_run(&self) -> Result<(), Code> {
+        let inside = if self.env.in_run {
+            Ok(true)
+        } else {
+            in_a_run_blocking(&layout(&self.env), &self.env.daemon_socket)
+        };
+        let why = match inside {
+            Ok(false) | Err(Unanswered::NotRunning) => return Ok(()),
+            Err(why @ (Unanswered::Elsewhere | Unanswered::NotOurs)) => unanswered(&self.env, why),
+            Ok(true) | Err(Unanswered::Unconfirmed) => {
+                "this changes what the helper may do: run it yourself, outside a helper run"
+                    .to_owned()
+            }
+        };
+        say(&format!("buffmyagent: {why}"));
+        Err(Code::HelperApprovalRefused)
     }
 }
 
 impl Confirm for Terminal {
     fn confirm(&self, what: &[String]) -> Result<(), Code> {
-        // The daemon is asked only when there is something to confirm: it knows its runs'
-        // sessions, which an environment variable a run may unset does not.
-        let inside =
-            self.in_run || bma_daemon::ipc::in_a_run_blocking(&self.daemon_socket) != Some(false);
-        if inside {
-            say(
-                "buffmyagent: this changes what the helper may do: run it yourself, outside a helper run",
-            );
-            return Err(Code::HelperApprovalRefused);
-        }
+        // Asked only when there is something to confirm.
+        self.outside_a_run()?;
         at_the_machine(what)
     }
 }
@@ -131,15 +144,35 @@ pub fn at_the_machine(what: &[String]) -> Result<(), Code> {
 mod tests {
     use super::*;
 
+    fn terminal(dir: &std::path::Path, in_run: bool) -> Terminal {
+        Terminal::of(&Env {
+            origin: "https://app.example.com".into(),
+            config_dir: dir.join("c"),
+            state_dir: dir.join("s"),
+            daemon_socket: dir.join("no-daemon.sock"),
+            home: None,
+            in_run,
+        })
+    }
+
     #[test]
     fn inside_a_run_nothing_is_asked_and_the_write_is_refused() {
-        let terminal = Terminal {
-            in_run: true,
-            daemon_socket: PathBuf::from("/nonexistent/no-daemon.sock"),
-        };
+        let terminal = terminal(std::path::Path::new("/nonexistent"), true);
         assert_eq!(
             terminal.confirm(&["turn on runner npx".to_owned()]),
             Err(Code::HelperApprovalRefused)
         );
+    }
+
+    /// The daemon that could say whether the asker is inside a run listens somewhere else. Asked of
+    /// the decision alone: with nobody in the way, the next step is a terminal.
+    #[cfg(unix)]
+    #[test]
+    fn a_daemon_that_listens_elsewhere_is_no_leave_to_ask() {
+        let dir = tempfile::tempdir().unwrap();
+        let terminal = terminal(dir.path(), false);
+        assert_eq!(terminal.outside_a_run(), Ok(()));
+        let _held = layout(&terminal.env).lock().unwrap();
+        assert_eq!(terminal.outside_a_run(), Err(Code::HelperApprovalRefused));
     }
 }

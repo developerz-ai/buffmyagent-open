@@ -28,7 +28,7 @@
 
 use ::http::Method;
 use bma_broker::pool::{Pooled, ProxyKey, Scoped, SecretVersion};
-use bma_broker::{BoundUrl, Fetched, ProxyHop, Refusal, SESSION_HEADER};
+use bma_broker::{BoundUrl, Fetched, ProxyHop, Refusal, SESSION_HEADER, sent};
 use bma_types::{ConnectionId, ItemId, OrgId};
 use bytes::Bytes;
 use serde_json::{Value, json};
@@ -146,12 +146,12 @@ pub async fn send(
         return fetched;
     }
     // A new `initialize` starts a new session: it carries no id.
-    let sent = if initialize { None } else { session.id.clone() };
-    let fetched = via.with_id(prepared, sent.clone()).await?;
+    let known = if initialize { None } else { session.id.clone() };
+    let fetched = via.with_id(prepared, known.clone()).await?;
     remember(session, &fetched, &prepared.url, initialize);
-    let expired = fetched.status == 404 && sent.is_some();
+    let expired = fetched.status == 404 && known.is_some();
     let missing = fetched.status == 400
-        && sent.is_none()
+        && known.is_none()
         && !session.stateless
         && prepared.method == Method::POST;
     if initialize || !(expired || missing) {
@@ -159,7 +159,8 @@ pub async fn send(
     }
     drop(fetched);
     session.id = None;
-    let opened = handshake(&via, prepared, session).await;
+    // Watched on its own: what the upstream answered the caller's exchange stays the call's status.
+    let (opened, _) = sent::watch(Box::pin(handshake(&via, prepared, session))).await;
     // Step 7b ran: with an approval, it is spent, and it covered the exchange just refused.
     if request.approval.is_some() {
         return Err(crate::hooks::spent());

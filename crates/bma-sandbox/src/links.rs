@@ -1,87 +1,19 @@
-//! Second names of a closed file: the links in the way of a path and where it ends ([`way`]), what
-//! the links inside a folder with keys point at, and a hard link, which no rule by folder can hold.
+//! Second names of a closed file: what the links inside a folder with keys point at, and a hard link,
+//! which no rule by folder can hold. The links in the way of one path: [`crate::way`].
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::Metadata;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::Why;
+use crate::way::{Way, way};
 
 /// The most entries looked at below one folder with keys.
 const MOST: usize = 20_000;
-
-/// The most links followed on one way, as many as the kernel follows.
-const LINKS: usize = 40;
-
-/// How a path is reached.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Way {
-    /// Every link that stands in it, in the order they are met. Whoever replaces one decides what
-    /// the path leads to.
-    pub(crate) links: Vec<PathBuf>,
-    /// Where it ends, also while nothing is there: so that is closed before it is made.
-    pub(crate) end: PathBuf,
-}
-
-impl Way {
-    /// The links, and at last the end.
-    pub(crate) fn places(self) -> impl Iterator<Item = PathBuf> {
-        self.links.into_iter().chain([self.end])
-    }
-}
-
-/// The names of `path`, the last one first.
-fn names(path: &Path) -> Vec<OsString> {
-    let mut names: Vec<OsString> = path
-        .components()
-        .filter_map(|part| match part {
-            Component::Normal(name) => Some(name.to_owned()),
-            Component::ParentDir => Some("..".into()),
-            Component::RootDir | Component::CurDir | Component::Prefix(_) => None,
-        })
-        .collect();
-    names.reverse();
-    names
-}
-
-/// Follows the absolute `path` name by name.
-pub(crate) fn way(path: &Path) -> Way {
-    let mut at = PathBuf::from("/");
-    let mut links = Vec::new();
-    let mut rest = names(path);
-    let mut followed = 0;
-    while let Some(name) = rest.pop() {
-        if name == ".." {
-            at.pop();
-            continue;
-        }
-        let next = at.join(name);
-        match std::fs::read_link(&next) {
-            Ok(to) if followed < LINKS => {
-                followed += 1;
-                if to.is_absolute() {
-                    at = "/".into();
-                }
-                rest.extend(names(&to));
-                if !links.contains(&next) {
-                    links.push(next);
-                }
-            }
-            _ => at = next,
-        }
-    }
-    Way { links, end: at }
-}
-
-/// Where `path` leads, with every link in its way followed: the one place an exception for it opens.
-#[must_use]
-pub fn leads(path: &Path) -> PathBuf {
-    way(path).end
-}
 
 fn one_name(path: &Path, meta: &Metadata) -> Result<(), Why> {
     if meta.is_file() && meta.nlink() > 1 {
