@@ -16,11 +16,11 @@ use landlock::{
 use rustix::fs::{CWD, FileType, Mode, OFlags, ResolveFlags, fstat, openat2};
 
 use crate::filter::{Closing, programs};
-use crate::links::leads;
 use crate::mounts::{Mount, drives, parse};
 use crate::rules::{Access, Rules};
 use crate::version::{Open, Version};
 use crate::walk::walk;
+use crate::way::leads;
 use crate::{Reach, Why};
 
 fn abi(version: Version) -> ABI {

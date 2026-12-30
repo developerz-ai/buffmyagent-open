@@ -47,14 +47,16 @@ mod rules;
 pub mod version;
 #[cfg(target_os = "linux")]
 mod walk;
+#[cfg(unix)]
+mod way;
 mod why;
 
-#[cfg(target_os = "linux")]
-pub use links::leads;
 #[cfg(target_os = "linux")]
 pub use linux::{check, enter, enter_as, here, on_windows, sockets_one_by_one};
 pub use reach::{Exception, Reach};
 pub use version::Open;
+#[cfg(unix)]
+pub use way::leads;
 pub use why::Why;
 
 /// Puts this process under the rules: not on this system yet.
@@ -88,7 +90,7 @@ pub fn here() -> Result<Vec<Open>, Why> {
 }
 
 /// Where `path` leads, with every link in its way followed; `path` itself while nothing is there.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 #[must_use]
 pub fn leads(path: &std::path::Path) -> std::path::PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_owned())

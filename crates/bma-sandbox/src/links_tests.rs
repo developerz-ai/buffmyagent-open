@@ -11,41 +11,6 @@ fn home() -> (tempfile::TempDir, PathBuf) {
 }
 
 #[test]
-fn every_link_on_the_way_is_named_and_where_it_ends() {
-    let (_dir, home) = home();
-    std::fs::create_dir_all(home.join("real")).unwrap();
-    for (link, to) in [
-        (".ssh", "dots/ssh"),
-        // Two links in a row, and one that is a folder on the way.
-        (".bashrc", "dots/bashrc"),
-        ("dots/bashrc", "../real/bashrc"),
-        (".inputrc", "dots/bash/inputrc"),
-        ("dots/bash", "../real"),
-        // Round in a circle.
-        ("one", "two"),
-        ("two", "one"),
-    ] {
-        symlink(to, home.join(link)).unwrap();
-    }
-    // Nothing is there yet: a disk that is not plugged in.
-    symlink(home.join("usb/keys"), home.join(".gnupg")).unwrap();
-    for (path, links, end) in [
-        (".ssh/id", vec![".ssh"], "dots/ssh/id"),
-        (".bashrc", vec![".bashrc", "dots/bashrc"], "real/bashrc"),
-        (".inputrc", vec![".inputrc", "dots/bash"], "real/inputrc"),
-        (".gnupg", vec![".gnupg"], "usb/keys"),
-        (".aws/x", vec![], ".aws/x"),
-        ("dots/../.aws", vec![], ".aws"),
-    ] {
-        let links = links.into_iter().map(|link| home.join(link)).collect();
-        let end = home.join(end);
-        assert_eq!(way(&home.join(path)), Way { links, end }, "{path}");
-    }
-    assert_eq!(way(&home.join("one")).links.len(), 2);
-    assert_eq!(leads(&home.join(".ssh/id")), home.join("dots/ssh/id"));
-}
-
-#[test]
 fn a_link_between_a_key_and_its_name_is_told_too() {
     let (_dir, home) = home();
     std::fs::create_dir_all(home.join(".ssh")).unwrap();

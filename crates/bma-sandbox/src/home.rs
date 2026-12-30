@@ -5,10 +5,11 @@ use std::ffi::OsStr;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use crate::links::{directly_in, inside, way};
+use crate::links::{directly_in, inside};
 use crate::opened::{counts, programs};
 use crate::places::{COMMANDS, DEVICES, KEYS, LINKED_FROM, SESSIONS};
 use crate::rules::{Access, Rules};
+use crate::way::way;
 use crate::{Exception, Reach, Why};
 
 /// Whose `path` is; `None` while nothing is there.

@@ -7,9 +7,10 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use crate::home::hidden;
-use crate::links::{inside, way};
+use crate::links::inside;
 use crate::mounts::{Mount, again, drives, views};
 use crate::places::{DEVICES, MAIL, TEMPORARY, WRITABLE};
+use crate::way::way;
 use crate::{Exception, Reach, Why};
 
 /// What a program may do with a file or folder and all below it.

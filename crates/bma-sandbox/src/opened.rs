@@ -4,8 +4,8 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use crate::links::way;
 use crate::places::{BROWSERS, PROGRAMS, TOKENS};
+use crate::way::way;
 
 /// How far below an opened folder a token is looked for: far enough for
 /// `.nvm/versions/node/v22.1.0/etc/npmrc`.
