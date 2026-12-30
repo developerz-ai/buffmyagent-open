@@ -156,8 +156,9 @@ fn the_question_says_what_an_exception_costs() {
             !bma_sandbox::sockets_one_by_one()
         );
     }
+    // Not in `/home`, which is a link on macOS: the question would say where it leads.
     assert_eq!(
-        ask(Exception::Read("/home/ana/code".into()))
+        ask(Exception::Read("/Users/ana/code".into()))
             .lines()
             .count(),
         1
