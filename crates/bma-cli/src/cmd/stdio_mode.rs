@@ -92,15 +92,18 @@ fn in_the_way(
         paths.any(|path| place.starts_with(path))
     };
     let agreed = |open: &Vec<Open>| open.iter().all(|each| settings.agreed().contains(each));
+    let every_socket = || (socket && !here.one_by_one).then(|| Why::EverySocket.to_string());
     match &here.holds {
+        // An exception reads the linked folder, so that is no longer in the way; a socket the kernel
+        // cannot open one by one still is.
         Err(Why::Unread {
             folder,
             link: Some(_),
             ..
-        }) if opened(folder) => None,
+        }) if opened(folder) => every_socket(),
         Err(why) => Some(why.to_string()),
         Ok(open) if !agreed(open) => Some(AGREE.to_owned()),
-        Ok(_) => (socket && !here.one_by_one).then(|| Why::EverySocket.to_string()),
+        Ok(_) => every_socket(),
     }
 }
 
@@ -204,5 +207,39 @@ mod tests {
         all(said(&partly), "is kept to the mode fs");
         // Who agreed to servers without the rules agreed to none in a mode.
         all(said(&Err(Why::Kernel)), "DOES NOT START in the mode fs");
+    }
+
+    /// A read exception for the linked folder clears that error, but an `--own-sockets` exception the
+    /// kernel cannot honour one by one is still in the way: the socket check is not skipped.
+    #[test]
+    fn an_opened_linked_folder_does_not_skip_the_socket_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = bma_approval::sealed::MacKey::new([5; 32]);
+        bma_approval::file_keys::install(dir.path(), std::sync::Arc::new(key));
+        let connection: ConnectionId = "0192f0c0-3333-7000-8000-000000000000".parse().unwrap();
+        let folder = dir.path().join("linked");
+        for what in [Exception::Read(folder.clone()), Exception::OwnSockets] {
+            local::allow(dir.path(), local::Allowed::new(connection, what)).unwrap();
+        }
+        let settings = Local::load(dir.path()).unwrap();
+        let unread = |one_by_one| Here {
+            system: false,
+            holds: Err(Why::Unread {
+                folder: folder.clone(),
+                link: Some(folder.join("key")),
+                full: false,
+            }),
+            one_by_one,
+        };
+        // Where single sockets can be closed, the opened folder is all that was in the way.
+        assert_eq!(
+            in_the_way(&unread(true), &settings, connection, Mode::Fs),
+            None
+        );
+        // Where they cannot, the own-sockets exception opens every socket: it does not start.
+        assert_eq!(
+            in_the_way(&unread(false), &settings, connection, Mode::Fs),
+            Some(Why::EverySocket.to_string())
+        );
     }
 }

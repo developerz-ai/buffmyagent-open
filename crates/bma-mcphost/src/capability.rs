@@ -127,8 +127,8 @@ impl McpHost {
         .server()
         .await?;
         server.served(&body.project.id, body.actor.run.as_deref());
-        crate::gate::spend(&exec, self.scope.org, &body)?;
         let left = limits.deadline.saturating_sub(started.elapsed());
+        crate::gate::spend(&exec, self.scope.org, &body, left)?;
         server.in_flight.fetch_add(1, Ordering::SeqCst);
         let call = (server.rpc).call("tools/call", params.as_str(), left, ctx.cancel.clone());
         let reply = server.while_running(call).await;

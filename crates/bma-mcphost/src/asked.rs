@@ -63,12 +63,24 @@ impl Asked {
         if of(&noted, connection) == mode {
             return;
         }
-        noted.retain(|each| each.connection != connection && approved(local, each.connection));
-        noted.extend((mode != Mode::None).then_some(Chosen { connection, mode }));
-        let over = noted.len().saturating_sub(MOST);
-        noted.drain(..over);
-        if let Err(error) = self.write(&noted) {
-            tracing::warn!(kind = ?error.kind(), "the mode a server was asked to be kept to was not noted");
+        // One pass over the pins, not one for every note: the connections the person approves.
+        let pinned: std::collections::HashSet<ConnectionId> =
+            local.pins().iter().map(|pin| pin.connection).collect();
+        let mut next: Vec<Chosen> = noted
+            .iter()
+            .filter(|each| each.connection != connection && pinned.contains(&each.connection))
+            .copied()
+            .collect();
+        next.extend((mode != Mode::None).then_some(Chosen { connection, mode }));
+        let over = next.len().saturating_sub(MOST);
+        next.drain(..over);
+        // Only once it is on disk is it in memory: a write that failed is tried by the next call,
+        // and `status` is never shown a mode that was not saved.
+        match self.write(&next) {
+            Ok(()) => *noted = next,
+            Err(error) => {
+                tracing::warn!(kind = ?error.kind(), "the mode a server was asked to be kept to was not noted");
+            }
         }
     }
 
@@ -117,5 +129,37 @@ mod tests {
         let next = Asked::new(dir.path());
         next.note(&local, connection(MOST - 1), Mode::None);
         assert_eq!(read(dir.path()).len(), MOST - 11);
+    }
+
+    /// A write that fails changes neither the disk nor memory, so `status` never shows an unsaved mode
+    /// and the next call tries the write again rather than skip it as already done.
+    #[test]
+    fn a_mode_reaches_memory_only_once_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        // A file where the note's folder would be: every write fails on it.
+        std::fs::write(dir.path().join("mcp"), b"x").unwrap();
+        let connection: ConnectionId = "0192f0c0-5555-7000-8000-000000000000".parse().unwrap();
+        let mut local = Local::default();
+        local.file.pins = vec![Approval::new(
+            connection,
+            Runner::Binary,
+            "/opt/server",
+            "1.0.0",
+            "x",
+        )];
+        let asked = Asked::new(dir.path());
+        asked.note(&local, connection, Mode::Fs);
+        assert!(
+            read(dir.path()).is_empty(),
+            "a failed write left bytes on disk"
+        );
+        assert_eq!(
+            of(&asked.noted.lock().unwrap(), connection),
+            Mode::None,
+            "a failed write changed memory"
+        );
+        std::fs::remove_file(dir.path().join("mcp")).unwrap();
+        asked.note(&local, connection, Mode::Fs);
+        assert_eq!(of(&read(dir.path()), connection), Mode::Fs);
     }
 }

@@ -76,7 +76,6 @@ fn grant(world: &World, on: bool) {
 /// Starts a package that runs scripts, and does `change` at `at`. Answers the cause of the refusal,
 /// whether its scripts ran, and whether its server did.
 async fn start(at: At, change: impl AsyncFn(&World, &Value)) -> (Option<String>, bool, bool) {
-    set_exec_now(NOW);
     let mut world = World::new();
     grant(&world, true);
     let mut package = NpmFixture::new(&world);
@@ -215,55 +214,14 @@ async fn a_secret_or_a_call_that_is_good_no_more_runs_no_script_and_starts_no_se
         world.mcp.shutdown(&gone).await;
     };
     refuses(evicted, "SecretRevoked").await;
-    let expired = async |_: &World, _: &Value| set_exec_now(EXPIRES + 1);
+    let expired = async |world: &World, _: &Value| world.set_now(EXPIRES + 1);
     refuses(expired, "SecretExpired").await;
     // The call itself expires later. After its scripts the secret is opened first, and says so.
-    let late = async |_: &World, _: &Value| set_exec_now(EXPIRES + 100);
+    let late = async |world: &World, _: &Value| world.set_now(EXPIRES + 100);
     for at in [At::Queued, At::LooksUp] {
         let ended = (Some("BrokerRequestExpired".into()), false, false);
         assert_eq!(start(at, late).await, ended, "{at:?}");
     }
-    set_exec_now(NOW);
-}
-
-/// The kill switch ends a request that waits in the queue. Its turn comes, and nothing of it runs.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_request_that_was_stopped_in_the_queue_runs_nothing() {
-    let mut world = World::new();
-    let package = NpmFixture::new(&world);
-    let (ours, other) = (
-        list_body(CONNECTION, package.server(true)),
-        list_body(OTHER, package.server(false)),
-    );
-    for body in [&ours, &other] {
-        world.approve_sent("mcp.list", body).await;
-    }
-    std::fs::remove_file(&package.log).unwrap();
-    let paused = pausing(&world, "npm", "ci*--ignore-scripts*");
-    let ctx = |cancel| Ctx {
-        scope: &world.scope,
-        cancel,
-    };
-    let (source, cancel) = Cancel::pair();
-    let (first, second) = (ctx(Cancel::never()), ctx(cancel));
-    let ours = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        world.mcp.handle(&second, "mcp.list", obj(ours)).await
-    };
-    let stop = paused.during(async {
-        tokio::time::sleep(Duration::from_millis(600)).await;
-        source.cancel();
-    });
-    let (other, ours, ()) =
-        tokio::join!(world.mcp.handle(&first, "mcp.list", obj(other)), ours, stop);
-    for server in world.mcp.servers() {
-        world.cleanup.session(server.pid());
-    }
-    other.unwrap();
-    assert_eq!(ours.unwrap_err().cause.as_deref(), Some("cancelled"));
-    let ran = package.calls();
-    let looked_up = ran.iter().filter(|call| call.starts_with("install"));
-    assert_eq!(looked_up.count(), 1, "{ran:?}");
 }
 
 /// `uv` runs the code of a package in up to three commands, and any of them can take minutes.

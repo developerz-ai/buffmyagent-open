@@ -64,6 +64,18 @@ pub(crate) struct Slot {
     pub(crate) retired: AtomicBool,
 }
 
+/// Why a start gave no server.
+pub(crate) enum NoServer {
+    /// It never began: the request ended, or was refused, before anything of the server ran. That
+    /// says nothing of the server.
+    NeverBegan(Refusal),
+    /// It failed, or was ended, once it had begun.
+    Failed(Refusal),
+}
+
+/// A server, with the fingerprint and the opening it was spawned with.
+pub(crate) type Started = (Arc<Server>, [u8; 32], [u8; 32]);
+
 /// The servers of one enrolment.
 pub struct Pool {
     pub(crate) limits: PoolLimits,
@@ -147,25 +159,26 @@ impl Pool {
         Err(busy("full", soonest))
     }
 
-    /// The warm server of `key`, or a new one from `start`. `allowed` tells what the person opened
-    /// to it at this machine: with that changed, a start waits for no earlier one that failed.
+    /// The warm server of `slot`, or a new one from `start`. The caller holds the slot's `state`, and
+    /// admitted the start since it does: `fingerprint` is what a warm server is reused only on, and
+    /// `allowed` what the person opened to it at this machine by now (with that changed, a start
+    /// waits for no earlier one that failed). Kept for the next call is what `start` says the server
+    /// was spawned with. Only a start that began counts as a failed one ([`NoServer`]).
     ///
     /// # Errors
     ///
-    /// `X_HELPER_BUSY` (full, backoff, breaker) or the start's own refusal.
-    pub async fn acquire<F, Fut>(
+    /// `X_HELPER_BUSY` (full, backoff, breaker), or the start's own.
+    pub(crate) async fn acquire<F, Fut>(
         &self,
-        key: &Key,
-        fingerprint: [u8; 32],
-        allowed: [u8; 32],
+        slot: &Slot,
+        mut state: tokio::sync::MutexGuard<'_, State>,
+        (fingerprint, allowed): ([u8; 32], [u8; 32]),
         start: F,
     ) -> Result<Arc<Server>, Refusal>
     where
         F: FnOnce(Place, Register) -> Fut,
-        Fut: Future<Output = Result<Arc<Server>, Refusal>>,
+        Fut: Future<Output = Result<Started, NoServer>>,
     {
-        let slot = self.slot(key)?;
-        let mut state = slot.state.lock().await;
         let now = self.clock.now();
         if state.allowed != allowed {
             state.allowed = allowed;
@@ -197,22 +210,23 @@ impl Pool {
                 list.push(Arc::downgrade(server));
             }
         });
-        let started = start(place, register).await;
-        match started {
-            Ok(server) if slot.retired.load(Ordering::SeqCst) => {
+        match start(place, register).await {
+            Ok((server, ..)) if slot.retired.load(Ordering::SeqCst) => {
                 let stopped = server.stop(StopMode::Kill).await;
                 self.keep_if_survived(&server, stopped);
                 Err(Refusal::from(Code::HelperTimeout).with_cause("stopped"))
             }
-            Ok(server) => {
+            Ok((server, fingerprint, allowed)) => {
                 state.server = Some(Arc::clone(&server));
                 state.fingerprint = fingerprint;
+                state.allowed = allowed;
                 state.failures = 0;
                 state.retry_at = None;
                 state.last_used = self.clock.now();
                 Ok(server)
             }
-            Err(refusal) => {
+            Err(NoServer::NeverBegan(refusal)) => Err(refusal),
+            Err(NoServer::Failed(refusal)) => {
                 state.failures = state.failures.saturating_add(1);
                 let wait = if state.failures >= self.limits.breaker_after {
                     tracing::warn!("a stdio server failed to start 5 times: its breaker is open");

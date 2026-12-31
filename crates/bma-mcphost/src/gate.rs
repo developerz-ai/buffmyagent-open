@@ -16,6 +16,8 @@
 //! text then written to the server (`Rpc::request` adds only the id), so the tool the gate reads
 //! is the tool the server is asked to run.
 
+use std::time::Duration;
+
 use bma_broker::{Refusal, Scope};
 use bma_canon::{CanonicalRequest, RequestContext, SecretUse, mcp_request, parse_json_text};
 use bma_exec::body_encoding::BodyEncoding;
@@ -27,6 +29,7 @@ use bma_types::{Code, OrgId};
 use serde_json::Value;
 
 use crate::message::CallBody;
+use crate::rpc::Fault;
 use crate::secret_env::EnvInput;
 
 fn invalid(cause: &'static str) -> Refusal {
@@ -225,12 +228,17 @@ pub async fn check(
 }
 
 /// Spends `call`'s approval nonce, if it carries one: after [`check`] and the server's start,
-/// before anything is written to it.
+/// before anything is written to it. `left` is what its deadline leaves of its time: an install can
+/// take longer than all of it, and a call nobody waits for any more is not written.
 ///
 /// # Errors
 ///
-/// `X_HELPER_APPROVAL_REFUSED` for a spent nonce.
-pub fn spend(exec: &Executor, org: OrgId, call: &CallBody) -> Result<(), Refusal> {
+/// `X_HELPER_TIMEOUT`, cause `deadline`, with no time left; `X_HELPER_APPROVAL_REFUSED` for a spent
+/// nonce.
+pub fn spend(exec: &Executor, org: OrgId, call: &CallBody, left: Duration) -> Result<(), Refusal> {
+    if left.is_zero() {
+        return Err(Fault::Timeout.into());
+    }
     if call.approval.is_some() {
         exec.parts().approvals.consume(org, &call.nonce, call.exp)?;
     }

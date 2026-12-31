@@ -2,7 +2,7 @@
 //! that writes a marker) and the fake `npm` and `node` that serve it, in a world's `fakebin`. The
 //! marker lies in the private home of the install, the one place such a script may write.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -35,12 +35,18 @@ pub struct Paused {
 }
 
 impl Paused {
+    /// It goes on once this file is there.
+    pub fn go(&self) -> &Path {
+        &self.go
+    }
+
     /// Does `meanwhile` once it waits, and lets it go on.
-    pub async fn during(&self, meanwhile: impl Future<Output = ()>) {
+    pub async fn during<T>(&self, meanwhile: impl Future<Output = T>) -> T {
         let reached = || self.reached.exists();
         assert!(super::procs::until(Duration::from_secs(20), reached).await);
-        meanwhile.await;
+        let done = meanwhile.await;
         std::fs::write(&self.go, "").unwrap();
+        done
     }
 }
 

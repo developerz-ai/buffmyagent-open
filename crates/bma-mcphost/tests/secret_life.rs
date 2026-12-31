@@ -37,18 +37,17 @@ fn with_expiring_secret(world: &World, expires_at: u64) -> Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_warm_server_is_stopped_once_its_secret_expired() {
-    set_exec_now(NOW);
     let mut world = World::new();
     world
         .send("mcp.call", with_expiring_secret(&world, NOW + 600))
         .await
         .unwrap();
     let pid = world.mcp.servers()[0].pid();
-    set_exec_now(NOW + 700);
+    world.set_now(NOW + 700);
     let mut late = with_expiring_secret(&world, NOW + 600);
     late["exp"] = json!(NOW + 1000);
     let refused = world.send("mcp.call", late).await.unwrap_err();
-    set_exec_now(NOW);
+    world.set_now(NOW);
     assert_eq!(refused.code, Code::SecretExpired);
     assert!(
         in_session(pid).is_empty(),
