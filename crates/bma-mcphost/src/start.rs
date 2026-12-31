@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::command::{fresh_dir, private_dir};
 use crate::host::Inner;
-use crate::local::Local;
+use crate::local::{Local, LockRule};
 use crate::message::ServerSpec;
 use crate::pin::{Pin, Runner};
 use crate::pool::Key;
@@ -73,8 +73,23 @@ pub(crate) struct Start<'a> {
 }
 
 impl Start<'_> {
+    /// What `local` says of this server: the lock its install must have, and what it is kept to.
+    fn admitted<'a>(&'a self, local: &'a Local) -> Result<(LockRule, Held<'a>), Refusal> {
+        let lock = local.admit(self.connection, self.spec, self.pin)?;
+        let mode = self.spec.mode()?.max(local.mode(self.connection));
+        reach::agreed(local, self.pin, mode)?;
+        let held = Held {
+            mode,
+            config: &self.inner.config,
+            local,
+            enrolment: &self.scope.dirs.enrolment,
+            connection: self.connection,
+        };
+        Ok((lock, held))
+    }
+
     /// The warm server of the key, or a new one: install, environment, spawn, `initialize`.
-    pub(crate) async fn server(self) -> Result<Arc<Server>, Refusal> {
+    pub(crate) async fn server(&self) -> Result<Arc<Server>, Refusal> {
         crate::env::check(&self.spec.env)?;
         let inner = self.inner;
         let key = Key {
@@ -85,19 +100,11 @@ impl Start<'_> {
         inner
             .retire_spent(self.connection, self.pin, self.spec, exec.now())
             .await?;
-        let lock = self.local.admit(self.connection, self.spec, self.pin)?;
-        let mode = self.spec.mode()?.max(self.local.mode(self.connection));
-        reach::agreed(self.local, self.pin, mode)?;
-        let held = &Held {
-            mode,
-            config: &inner.config,
-            local: self.local,
-            enrolment: &self.scope.dirs.enrolment,
-            connection: self.connection,
-        };
+        inner.asked.note(self.connection, self.spec.mode()?);
+        let (lock, held) = self.admitted(self.local)?;
         let evictions = inner.pool.eviction_generation();
         let allowed = self.local.allowed_mark(self.connection);
-        let fingerprint = fingerprint(self.spec, self.items, allowed, mode);
+        let fingerprint = fingerprint(self.spec, self.items, allowed, held.mode);
         inner.sweep();
         let server = inner
             .pool
@@ -108,10 +115,13 @@ impl Start<'_> {
                         &inner.ctx(self.local, &self.cancel, &self.tag),
                         self.pin,
                         &lock,
-                        held,
+                        &held,
                     )
                     .await?
                 };
+                // An install takes minutes. What the person said meanwhile counts for this start.
+                let local = &Local::load(&self.scope.dirs.enrolment)?;
+                let (_, held) = self.admitted(local)?;
                 let cwd = fresh_dir(&inner.work, "srv")?;
                 let slug = cwd
                     .path()
@@ -130,7 +140,7 @@ impl Start<'_> {
                     };
                     let env = secret_env::build(&exec, &inner.config, &home, &input).await?;
                     let launch = runners::launch(
-                        &inner.ctx(self.local, &self.cancel, &self.tag),
+                        &inner.ctx(local, &self.cancel, &self.tag),
                         self.pin,
                         &dir,
                         &env.names,

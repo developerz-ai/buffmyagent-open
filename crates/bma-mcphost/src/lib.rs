@@ -26,6 +26,7 @@
 
 mod allowed;
 pub mod approval;
+pub mod asked;
 mod browser;
 pub mod capability;
 pub mod command;

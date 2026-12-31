@@ -46,7 +46,7 @@ pub(crate) fn standing(
         Err(why @ Why::Unread { link: Some(_), .. }) => {
             format!("servers: only one that may read the place named here starts. {why}")
         }
-        Err(why) if why.is_the_persons() => format!("servers: none starts. {why}"),
+        Err(why) if !why.holds_nothing() => format!("servers: none starts. {why}"),
         Err(why) if unprotected => {
             format!("servers: NOT PROTECTED, each can read your keys: {why}. You agreed to that")
         }

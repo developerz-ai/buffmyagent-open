@@ -9,8 +9,8 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use landlock::{
-    ABI, Access as _, AccessFs, BitFlags, CompatLevel, Compatible, PathBeneath, Ruleset,
-    RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, RulesetStatus, Scope,
+    ABI, Access as _, AccessFs, BitFlags, CompatLevel, Compatible, CreateRulesetError, PathBeneath,
+    Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, RulesetStatus, Scope,
 };
 
 use rustix::fs::{CWD, FileType, OFlags, ResolveFlags, fstat, openat2};
@@ -47,15 +47,22 @@ fn ruleset(version: Version) -> Result<RulesetCreated, RulesetError> {
 
 /// The newest version this kernel has, up to `most`.
 fn newest(most: Version) -> Result<(Version, RulesetCreated), Why> {
-    Version::ALL
-        .into_iter()
-        .filter(|version| *version <= most)
-        .find_map(|version| Some((version, ruleset(version).ok()?)))
-        .ok_or(Why::Kernel)
+    for version in Version::ALL.into_iter().filter(|each| *each <= most) {
+        match ruleset(version) {
+            Ok(set) => return Ok((version, set)),
+            // The kernel said that it has this version, and then made no set of it. An older one
+            // would leave more open than has to be.
+            Err(RulesetError::CreateRuleset(CreateRulesetError::CreateRulesetCall { .. })) => {
+                return Err(Why::Failed);
+            }
+            Err(_) => {}
+        }
+    }
+    Err(Why::Kernel)
 }
 
 fn mounts() -> Result<Vec<Mount>, Why> {
-    let text = std::fs::read_to_string("/proc/self/mountinfo").map_err(|_| Why::Kernel)?;
+    let text = std::fs::read_to_string("/proc/self/mountinfo").map_err(|_| Why::Failed)?;
     Ok(parse(&text))
 }
 
@@ -99,8 +106,8 @@ fn tried() -> Result<Version, Why> {
     let (version, set) = newest(Version::Nine)?;
     let all = closing(version, false, Mode::FsNonet);
     let thread = std::thread::Builder::new().spawn(move || hold(set, all));
-    let held = thread.map_err(|_| Why::Kernel)?.join();
-    held.map_err(|_| Why::Kernel)??;
+    let held = thread.map_err(|_| Why::Failed)?.join();
+    held.map_err(|_| Why::Failed)??;
     Ok(version)
 }
 
@@ -154,14 +161,26 @@ fn socket_at(path: &Path) -> Option<OwnedFd> {
     (kind == FileType::Socket).then_some(fd)
 }
 
+/// Why the kernel did not take a filter: it takes none, or it had no memory for this one.
+fn refused(error: &seccompiler::Error) -> Why {
+    match error {
+        seccompiler::Error::Prctl(error) | seccompiler::Error::Seccomp(error)
+            if error.kind() == std::io::ErrorKind::OutOfMemory =>
+        {
+            Why::Failed
+        }
+        _ => Why::Filter,
+    }
+}
+
 /// Puts this thread, and everything it starts, under `set` and the filter.
 fn hold(set: RulesetCreated, closing: Closing) -> Result<(), Why> {
-    let status = set.restrict_self().map_err(|_| Why::Kernel)?;
+    let status = set.restrict_self().map_err(|_| Why::Failed)?;
     if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs {
         return Err(Why::Kernel);
     }
     for program in programs(closing)? {
-        seccompiler::apply_filter(&program).map_err(|_| Why::Filter)?;
+        seccompiler::apply_filter(&program).map_err(|error| refused(&error))?;
     }
     Ok(())
 }
@@ -191,7 +210,7 @@ pub fn enter_as(reach: &Reach, most: Version) -> Result<Vec<Open>, Why> {
         (&mut set)
             .add_rule(PathBeneath::new(grant.fd, rights))
             .map(|_| ())
-            .map_err(|_| Why::Kernel)
+            .map_err(|_| Why::Failed)
     })?;
     if version >= Version::Nine {
         for socket in reach.sockets() {
@@ -199,7 +218,7 @@ pub fn enter_as(reach: &Reach, most: Version) -> Result<Vec<Open>, Why> {
             if let Some(fd) = socket_at(socket) {
                 (&mut set)
                     .add_rule(PathBeneath::new(fd, AccessFs::ResolveUnix))
-                    .map_err(|_| Why::Kernel)?;
+                    .map_err(|_| Why::Failed)?;
             }
         }
     }

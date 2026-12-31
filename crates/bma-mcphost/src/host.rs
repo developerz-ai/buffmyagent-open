@@ -7,6 +7,7 @@
 //! | `mcp/work/<server>/` | a server's working directory, removed at its stop |
 //! | `mcp/home/<server>/` | its private `HOME` and `TMPDIR`, removed at its stop |
 //! | `mcp/tmp/` | resolves and runner commands |
+//! | `mcp/asked.json` | the mode each server's definition asks for, for the person to read ([`crate::asked`]) |
 //! | `mcp/records/` | crash-recovery records of live servers (`bma-proc`) |
 
 use std::path::PathBuf;
@@ -20,6 +21,7 @@ use bma_proc::{Ladder, OutputLimits, Records, Spawner, StopMode};
 use bma_resolve::resolver::EXPIRY_SKEW_SECONDS;
 use bma_types::{Code, ConnectionId};
 
+use crate::asked::Asked;
 use crate::command::{Commands, Tag};
 use crate::config::Config;
 use crate::ledger::Ledger;
@@ -29,6 +31,9 @@ use crate::pin::Pin;
 use crate::pool::{Key, Pool};
 use crate::process::Server;
 use crate::runners::Ctx;
+
+/// How often the servers that run are held against what the person allows.
+const LOOK: Duration = Duration::from_secs(2);
 
 /// The pieces of one configured enrolment.
 pub(crate) struct Inner {
@@ -40,6 +45,8 @@ pub(crate) struct Inner {
     pub(crate) scratch: PathBuf,
     pub(crate) work: PathBuf,
     pub(crate) homes: PathBuf,
+    settings: PathBuf,
+    pub(crate) asked: Asked,
     pub(crate) installs: tokio::sync::Mutex<()>,
     pub(crate) commands: Commands,
     pub(crate) runners: Mutex<Vec<String>>,
@@ -80,6 +87,8 @@ impl McpHost {
                 scratch: base.join("tmp"),
                 work: base.join("work"),
                 homes: base.join("home"),
+                settings: scope.dirs.enrolment.clone(),
+                asked: Asked::new(&scope.dirs.state),
                 installs: tokio::sync::Mutex::new(()),
                 commands: Commands::default(),
                 runners: Mutex::new(Vec::new()),
@@ -101,7 +110,7 @@ impl McpHost {
             .ok_or_else(|| Refusal::from(Code::HelperUnsupported).with_cause("not_configured"))
     }
 
-    /// Stops the servers idle for the idle period (the sweeper runs this every minute).
+    /// Stops the servers idle for the idle period (the sweeper runs this too).
     pub async fn reap_idle(&self) -> u32 {
         match &self.inner {
             Some(inner) => inner.pool.reap_idle().await,
@@ -188,17 +197,37 @@ impl Inner {
         Err(code.into())
     }
 
+    /// Stops the servers that may do more than the person allows by now. They change their mind at the
+    /// machine, and no message may come for a server that runs with what they took back.
+    async fn stop_exceeding(&self) {
+        let running = self.pool.servers();
+        if running.is_empty() {
+            return;
+        }
+        let Some(local) = Local::look(&self.settings) else {
+            return;
+        };
+        if running.iter().any(|server| server.exceeds(&local)) {
+            tracing::warn!(
+                "a server is stopped: its person allows it less than it was started with"
+            );
+            let pick = |server: &Server| server.exceeds(&local);
+            self.pool.stop_where(pick, |_| false, StopMode::Kill).await;
+        }
+    }
+
     pub(crate) fn sweep(self: &Arc<Self>) {
         if self.sweeping.swap(true, Ordering::SeqCst) {
             return;
         }
         let weak: Weak<Self> = Arc::downgrade(self);
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            let mut tick = tokio::time::interval(LOOK);
             loop {
                 tick.tick().await;
                 let Some(inner) = weak.upgrade() else { break };
                 inner.pool.reap_idle().await;
+                inner.stop_exceeding().await;
             }
         });
     }

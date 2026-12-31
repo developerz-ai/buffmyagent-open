@@ -9,7 +9,7 @@ mod support;
 
 use bma_sandbox::Mode;
 use bma_sandbox::version::Version;
-use hidden::{Lacks, on_a_kernel_without};
+use hidden::{Full, Lacks, on_a_full_machine, on_a_kernel_without};
 use support::{Home, NOT_HELD, held_here, text, works};
 
 const STARTED: &str = "echo started > started";
@@ -48,12 +48,31 @@ fn such_a_kernel_is_said_to_hold_nothing_before_anything_is_started() {
         on_a_kernel_without(lacks, move || {
             let why = bma_sandbox::here().unwrap_err();
             assert_eq!(why.cause(), lacks.cause());
-            assert!(!why.is_the_persons());
+            assert!(why.holds_nothing());
             assert_eq!(bma_sandbox::modes(), [], "{lacks:?}: hello offers a mode");
             for mode in Mode::ALL {
                 let home = Home::in_mode(mode);
                 assert_eq!(bma_sandbox::check(&home.reach), Err(why.clone()));
             }
+        });
+    }
+}
+
+/// A trial that failed says nothing about the kernel: were it "holds nothing", a person who agreed to
+/// that would get servers without rules on a machine that has them.
+#[test]
+fn a_machine_with_no_room_to_try_the_rules_is_not_one_that_has_none() {
+    if !held_here() {
+        return;
+    }
+    for full in Full::ALL {
+        on_a_full_machine(full, move || {
+            let why = bma_sandbox::here().unwrap_err();
+            assert_eq!(why.cause(), "failed", "{full:?}");
+            assert!(!why.holds_nothing(), "{full:?}");
+            assert_eq!(bma_sandbox::modes(), [], "{full:?}");
+            let home = Home::new();
+            assert_eq!(bma_sandbox::check(&home.reach), Err(why), "{full:?}");
         });
     }
 }

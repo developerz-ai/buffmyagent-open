@@ -7,8 +7,8 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use crate::home::hidden;
+use crate::kept::Found;
 use crate::links::inside;
-use crate::mode::{SHARED_MEMORY, SYSTEM};
 use crate::mounts::{Mount, again, drives, views};
 use crate::places::{DEVICES, MAIL, TEMPORARY, WRITABLE};
 use crate::way::way;
@@ -82,27 +82,33 @@ impl Rules {
         }
         let mut homes = again(mounts, &home);
         homes.push(home.clone());
-        // Outside the home, and in it.
-        let (system, work) = match reach.mode {
-            Mode::None => (Access::Read, Access::Write),
-            Mode::Fs | Mode::FsNonet => (Access::Closed, Access::Closed),
-        };
         let mut rules = Self {
-            places: BTreeMap::from([("/".into(), system)]),
+            places: BTreeMap::from([("/".into(), Access::Read)]),
             homes,
         };
-        rules.system(reach.mode, mounts);
-        rules.home(&home, work);
+        rules.system(mounts);
+        rules.home(&home);
         let never = never(reach, mounts)?;
         let exceptions = plain(&reach.exceptions);
         let mut closed = rules.names(&home, reach, &exceptions)?;
         closed.extend(never.iter().cloned());
-        rules.programs(&home, reach, &closed);
+        let programs = rules.programs(&home, reach, &closed);
         rules.exceptions(&exceptions, &never);
         for path in never {
             rules.places.insert(path, Access::Closed);
         }
         rules.mirror(mounts);
+        if reach.mode != Mode::None {
+            let found = Found {
+                home: &home,
+                programs,
+                closed: &closed,
+                exceptions: &exceptions,
+            };
+            let mut left = rules.left(reach, found);
+            left.mirror(mounts);
+            rules.keep(&left);
+        }
         for path in &reach.program {
             rules.set(path, Access::Read);
         }
@@ -112,20 +118,15 @@ impl Rules {
         Ok(rules)
     }
 
-    fn system(&mut self, mode: Mode, mounts: &[Mount]) {
-        let (places, access) = match mode {
-            Mode::None => (WRITABLE, Access::Write),
-            Mode::Fs | Mode::FsNonet => (SYSTEM, Access::Read),
-        };
-        for path in places {
-            self.set(Path::new(path), access);
+    fn system(&mut self, mounts: &[Mount]) {
+        for path in WRITABLE {
+            self.set(Path::new(path), Access::Write);
         }
         for path in TEMPORARY.iter().chain(MAIL) {
             self.set(Path::new(path), Access::Closed);
         }
         self.places.insert("/dev".into(), Access::Closed);
-        let shared = |path: &str| mode != Mode::None && path == SHARED_MEMORY;
-        for path in DEVICES.iter().filter(|path| !shared(path)) {
+        for path in DEVICES {
             self.places.insert(path.into(), Access::Write);
         }
         // The person has another home there, with keys and browsers in it.
@@ -135,7 +136,7 @@ impl Rules {
     }
 
     /// Opens what the person allowed this server, but nothing in a place of `never`.
-    fn exceptions(&mut self, exceptions: &[Exception], never: &[PathBuf]) {
+    pub(crate) fn exceptions(&mut self, exceptions: &[Exception], never: &[PathBuf]) {
         for exception in exceptions {
             let (path, access) = match exception {
                 Exception::Read(path) => (path, Access::Read),
@@ -149,7 +150,7 @@ impl Rules {
     }
 
     /// Gives `path` this access where it lies, and lets nobody replace a link on the way there.
-    fn set(&mut self, path: &Path, access: Access) {
+    pub(crate) fn set(&mut self, path: &Path, access: Access) {
         let way = way(path);
         for link in way.links {
             self.hold(link);

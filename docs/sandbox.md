@@ -33,17 +33,21 @@ Off unless you or the server's definition asks for one.
 Its own folders are a working directory, a home and a place for temporary files. The helper makes them for the server and removes them when it stops.
 
 ```
-buffmyagent stdio reach mode <connection> fs          keep one server to it, from its next call on
+buffmyagent stdio reach mode <connection> fs          keep one server to it
 buffmyagent stdio reach allow <connection> <path>     let it read a place all the same; --write to write there too
-buffmyagent stdio reach                               the modes you chose and your exceptions, and what they mean here
+buffmyagent stdio reach                               the modes, who asked for each, your exceptions, and what they mean here
 ```
 
-- **The closer one counts.** A definition can ask for a mode and you can choose one here. A definition that is changed later never loosens yours.
+- **The closer one counts.** A definition can ask for a mode and you can choose one here. A definition that is changed later never loosens yours. `stdio reach` and `status` name both sides; what a definition asks for is what its last call said.
+- **Less reaches a server that runs.** Choose a closer mode or take an exception back, and the server is stopped within a few seconds; its next call starts it the new way. A package that is being installed at that moment is installed to the end as it began, and its server starts the new way. A mode less close, and a new exception, count from the next call on.
 - **A mode you asked for is given, or the server does not start.** Never with less, also where you agreed that servers may run unprotected.
-- To keep a server closer you are not asked. To loosen it again you are, on the terminal.
+- To keep a server closer you are not asked. To loosen it again you are, on the terminal. If somebody kept it closer while the question waited, nothing is written.
+- **A mode only takes away.** What no server may read or write stays so in a mode, also inside a folder you opened with `--write`: the programs you start by name, the folders on your `PATH` and the links on the way to your shell profiles are read there and not written. Name such a place itself, and it is opened.
+- What a package runs while it is installed runs in the mode of its server.
 - `fs_nonet` closes every kind of socket but the ones between a program and what it starts itself: no connection, no name looked up, nothing on this computer's own network either.
 - There is no list of allowed hosts. No system has one for a single program without a proxy in between, and the helper opens no port.
-- A program that lies in a visible folder of your home is read, and what lies beside it is not. If it loads files from there, open that folder to it.
+- A program that lies in a visible folder of your home is read, and what lies beside it is not. Of a folder on your `PATH` that is the files directly in it, and no folder in it; one that lies directly in your home, `~/bin` for one, stays closed. If a program loads files from there, open that folder to it.
+- Of Homebrew on Linux the programs, their libraries and the certificates are read, and not its `var` or the rest of its `etc`: services keep data and passwords there.
 - Python's `multiprocessing` needs `/dev/shm`, which a mode closes: `stdio reach allow <connection> /dev/shm --write`.
 
 ## When a server does not start
@@ -54,6 +58,7 @@ The answer is `X_HELPER_SANDBOX_UNAVAILABLE`, nothing was started, and the cause
 |---|---|---|
 | `kernel` | this Linux has no Landlock, or it is switched off, or a container hides it | Linux 5.13 or newer. Where `/sys/kernel/security/lsm` does not name `landlock`, add it to `lsm=` on the kernel's command line |
 | `filter` | the kernel takes no filter for system calls | some containers forbid it: run the helper outside |
+| `failed` | this Linux has the protection, and it could not be set up this time: too many programs or open files, or no memory left | try again once there is room. That you agreed to servers without protection does not count for this |
 | `system` | macOS or Windows | no mode there yet |
 | `not_agreed` | your kernel leaves something open, and you have not said that it may | `buffmyagent stdio reach agree` says what |
 | `second_name`, `unread`, `place` | something in your own folders stands in the way | `stdio reach` names it |
@@ -74,8 +79,9 @@ Without a mode:
 
 In every mode, `fs` and `fs_nonet` too:
 
-- that a server learns that a file exists, or changes the rights or dates of one it cannot read. No kernel keeps it from that;
-- before Linux 6.12, that it ends another program of yours. You are asked once, and `status` says it each time;
+- what a server learns about files it cannot read: that one exists, its size and dates, and, while the server runs, the names of files as they are used, in `~/.ssh` too. It can also change their rights and dates, and read and set their extended attributes. What is in them it does not read;
+- which programs of yours run, and with what command line. So a password does not belong on a command line, with a server or without;
+- before Linux 6.12, that it ends another program of yours, the one that watches over it among them: such a server can go on when the helper was killed. You are asked once, and `status` says it each time;
 - what you opened to it yourself.
 
 In `none` and `fs`:

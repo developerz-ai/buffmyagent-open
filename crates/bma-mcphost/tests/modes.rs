@@ -9,6 +9,7 @@
 mod support;
 
 use bma_capability::Capability;
+use bma_mcphost::asked;
 use bma_mcphost::digest::server_digest;
 use bma_mcphost::local;
 use bma_mcphost::message::ServerSpec;
@@ -17,47 +18,14 @@ use bma_mcphost::reach::ENDED_EARLY;
 use bma_sandbox::{Exception, Mode};
 use bma_types::Code;
 use serde_json::{Value, json};
+use support::kept::{Person, asking, choose, found, world};
 use support::npm::NpmFixture;
 use support::*;
 
-const WORK: &str = "their-work";
-
-/// A world whose server says in `mode` how close it is kept, by what it reaches: the person's work,
-/// and a socket of the network.
-fn world() -> World {
-    let world = World::new();
-    let work = world.dir.path().join("home/code");
-    std::fs::create_dir_all(&work).unwrap();
-    std::fs::write(work.join("readme"), WORK).unwrap();
-    let script = format!(
-        "mode=none\ncat '{}'/readme > /dev/null 2>&1 || mode=fs\n\
-         perl -MSocket -e 'socket(S, PF_INET, SOCK_STREAM, 0) or exit 1' || mode=fs_nonet\n\
-         echo $mode > mode\nmode=\"$1\"",
-        work.display()
-    );
-    let server =
-        support::fake::SERVER.replacen("echo $$ > pid", &format!("echo $$ > pid\n{script}"), 1);
-    support::fake::script(&world.server, &server);
-    world
-}
-
-/// The fake server, whose definition asks for `mode`.
-fn asking(world: &World, mode: &str) -> Value {
-    let mut server = world.binary("normal");
-    server["sandbox"] = json!(mode);
-    server
-}
-
-fn choose(world: &World, mode: Mode) {
-    let connection = CONNECTION.parse().unwrap();
-    local::set_mode(&world.scope.dirs.enrolment, connection, mode).unwrap();
-}
-
-/// How close the live server found itself kept.
-fn found(world: &World) -> String {
-    let pid = world.mcp.servers().last().unwrap().pid();
-    let said = std::fs::read_to_string(world.workdir_of(pid).join("mode")).unwrap();
-    said.trim().to_owned()
+/// What the person can read that its definition asks for.
+fn told(world: &World) -> Mode {
+    let asked = asked::read(&world.scope.dirs.state);
+    asked.first().map_or(Mode::None, |asked| asked.mode)
 }
 
 async fn cause(world: &mut World, server: Value) -> Option<String> {
@@ -85,15 +53,14 @@ async fn the_closer_of_what_is_asked_for_and_what_the_person_chose_counts_from_t
         let server = asking(&world, asked);
         world.warm(&server).await;
         assert_eq!(found(&world), kept, "asked {asked}, chosen {chosen:?}");
+        assert_eq!(told(&world).name(), asked.replace("off", "none"));
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_place_the_person_opened_is_open_in_a_mode() {
     let mut world = world();
-    let work = world.dir.path().join("home/code");
-    let allowed = local::Allowed::new(CONNECTION.parse().unwrap(), Exception::Read(work));
-    assert!(local::allow(&world.scope.dirs.enrolment, allowed).unwrap());
+    Person::of(&world).opens();
     let server = asking(&world, "fs");
     world.warm(&server).await;
     assert_eq!(found(&world), "none");
@@ -141,6 +108,8 @@ async fn a_mode_that_cannot_be_given_starts_nothing() {
     let docker =
         json!({ "runner": "docker", "package": digest, "version": "1.0", "sandbox": "fs" });
     assert_eq!(cause(&mut world, docker).await.as_deref(), Some(CONTAINER));
+    // They can read why it does not start.
+    assert_eq!(told(&world), Mode::Fs);
 }
 
 /// The scripts of a package need the network `npm` and `uv` fetch it with. Told before anything is

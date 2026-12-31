@@ -18,7 +18,9 @@ use bma_proc::{Child, CommandSpec, Sandbox, Spawner, Stdin, StopMode, WorkDir};
 use bma_types::{Code, ConnectionId, ItemId};
 use serde_json::{Value, json};
 
+use crate::local::Local;
 use crate::place::Place;
+use crate::reach;
 use crate::rpc::Rpc;
 use crate::runners::Launch;
 use crate::secret_env::ServerEnv;
@@ -53,6 +55,7 @@ pub struct Server {
     /// Projects and runs it served: a project or run kill stops it.
     served: Mutex<(HashSet<String>, HashSet<String>)>,
     container: Option<String>,
+    sandbox: Sandbox,
     dirs: Vec<PathBuf>,
     stopping: AtomicBool,
     stop_one: tokio::sync::Mutex<()>,
@@ -99,7 +102,7 @@ impl Server {
                 env: spec.env.env,
                 cwd: spec.cwd,
                 stdin: Stdin::Piped,
-                sandbox: spec.sandbox,
+                sandbox: spec.sandbox.clone(),
                 proxy: None,
                 // Scrubbed on the raw pipes, flushed at each newline (see `rpc`).
                 redact: spec.env.needles,
@@ -128,6 +131,7 @@ impl Server {
             served: Mutex::new((HashSet::new(), HashSet::new())),
             container_gone: AtomicBool::new(spec.launch.container.is_none()),
             container: spec.launch.container,
+            sandbox: spec.sandbox,
             dirs,
             stopping: AtomicBool::new(false),
             stop_one: tokio::sync::Mutex::new(()),
@@ -172,6 +176,14 @@ impl Server {
     #[must_use]
     pub fn alive(&self) -> bool {
         !self.stopping.load(Ordering::SeqCst) && self.child.program_running() && !self.rpc.broken()
+    }
+
+    /// It was not stopped yet, and may do more than the person allows it by now. One whose program
+    /// ended counts too: something it left can still run.
+    #[must_use]
+    pub fn exceeds(&self, local: &Local) -> bool {
+        !self.stopping.load(Ordering::SeqCst)
+            && reach::exceeds(&self.sandbox, local, self.connection)
     }
 
     /// Runs `work`, which waits on this server, and ends every call in flight once the server

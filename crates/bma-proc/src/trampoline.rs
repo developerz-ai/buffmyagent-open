@@ -7,21 +7,22 @@
 //! ```
 //!
 //! 1. `setsid()`: the run leads a new session (the run-handle gate of slice 08 requires it).
-//!    Linux: then not dumpable, so the program cannot trace its trampoline.
+//!    Linux: then not dumpable, so the program cannot trace its trampoline. What it was started with
+//!    beside the standard streams closes when the program starts: the run gets nothing else that
+//!    the helper has open.
 //! 2. Linux: become a child subreaper: every descendant that loses its parent, an escapee that
 //!    calls `setsid()` included, is re-parented here, so every process of the run stays a
 //!    descendant of this run's trampoline and of no other.
 //! 3. `chdir(<dir>)`, then `getcwd()` must equal `<dir>`: a directory swapped for a link
 //!    between the daemon's check and here is refused.
-//! 4. The rules of the run's [`Sandbox`], for this process and all it starts ([`bma_sandbox`]). Where
-//!    they cannot hold, nothing is started: [`NOT_HELD`].
-//! 5. Linux: watch the helper `<pid>`, its parent, and end the run when that is gone
+//! 4. Linux: watch the helper `<pid>`, its parent, and end the run when that is gone
 //!    ([`crate::helper_gone`]).
-//! 6. Spawn the program as its child, with the environment and the standard streams it was
-//!    given. On Linux the program leads its own process group, so its `kill 0` never reaches
-//!    the trampoline. The trampoline then names itself `bmaP<pid>` and swaps its own standard
+//! 5. Spawn the program as its child, with the environment and the standard streams it was
+//!    given. With rules in the run's [`Sandbox`] the child enters them first ([`crate::held`]);
+//!    where they cannot hold, no program is started: [`NOT_HELD`]. On Linux the program leads its
+//!    own process group, so its `kill 0` never reaches the trampoline. The trampoline then names itself `bmaP<pid>` and swaps its own standard
 //!    streams for `/dev/null`: the run's pipes end once the program and its descendants are gone.
-//! 7. Reap every child, the program and whatever it adopts, until none is left. When the program
+//! 6. Reap every child, the program and whatever it adopts, until none is left. When the program
 //!    ends the name becomes `bmaX<code>` or `bmaS<signal>`: the daemon reads the program's real
 //!    end from it ([`crate::supervise::program_end`]), since no other process can change it. The trampoline exits
 //!    last, with the program's status (an exit code, or 128 plus the signal).
@@ -105,10 +106,14 @@ pub(crate) fn args(
 /// the program and everything it started are gone.
 #[must_use]
 pub fn run(args: &[OsString]) -> i32 {
-    match parse(args) {
-        Some(run) => start(&run),
-        None => refuse("the arguments are not a trampoline's"),
+    if let Some(run) = parse(args) {
+        return start(&run);
     }
+    #[cfg(unix)]
+    if let Some(held) = crate::held::parse(args) {
+        return crate::held::start(&held);
+    }
+    refuse("the arguments are not a trampoline's")
 }
 
 /// One run, as its arguments tell it.
@@ -158,6 +163,16 @@ fn refuse(why: &str) -> i32 {
     REFUSED
 }
 
+/// Says that the program could not be started, and answers the status of such a run.
+#[cfg(unix)]
+pub(crate) fn not_started(error: &std::io::Error) -> i32 {
+    eprintln!(
+        "buffmyagent: the run's program could not be started ({:?})",
+        error.kind()
+    );
+    EXEC_FAILED
+}
+
 #[cfg(unix)]
 fn start(run: &Run<'_>) -> i32 {
     use std::os::unix::ffi::OsStrExt;
@@ -165,6 +180,7 @@ fn start(run: &Run<'_>) -> i32 {
     if rustix::process::setsid().is_err() {
         return refuse("a new session could not be made");
     }
+    close_fds::set_fds_cloexec(3, &[]);
     // Not dumpable: no other process of the user can trace it, read its memory or make it
     // rename itself or exit. The program, started by `exec`, is dumpable again.
     #[cfg(target_os = "linux")]
@@ -184,36 +200,29 @@ fn start(run: &Run<'_>) -> i32 {
         Ok(now) if now.as_bytes() == run.cwd.as_os_str().as_bytes() => {}
         _ => return refuse("the working directory changed after it was checked"),
     }
-    if let Sandbox::Keys(reach) = &run.sandbox
-        && let Err(why) = bma_sandbox::enter(reach)
-    {
-        eprintln!(
-            "buffmyagent: the run was not started: its rules cannot hold here, {} ({})",
-            why.cause(),
-            why.code()
-        );
-        return NOT_HELD;
-    }
-    // Under the rules as well: it speaks to nobody but the run.
+    let command = match &run.sandbox {
+        Sandbox::Off => {
+            let mut command = std::process::Command::new(run.program);
+            command.args(run.rest);
+            Ok(command)
+        }
+        Sandbox::Keys(reach) => crate::held::command(reach, run.program, run.rest),
+    };
+    let mut command = match command {
+        Ok(command) => command,
+        Err(why) => return crate::held::not_held(&why),
+    };
     #[cfg(target_os = "linux")]
     if crate::helper_gone::end_with(run.helper).is_none() {
         return refuse("the helper is gone, or could not be watched");
     }
     #[cfg(not(target_os = "linux"))]
     let _ = run.helper;
-    let mut command = std::process::Command::new(run.program);
-    command.args(run.rest);
     #[cfg(target_os = "linux")]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let child = match command.spawn() {
         Ok(child) => child,
-        Err(error) => {
-            eprintln!(
-                "buffmyagent: the run's program could not be started ({:?})",
-                error.kind()
-            );
-            return EXEC_FAILED;
-        }
+        Err(error) => return not_started(&error),
     };
     let Ok(pid) = i32::try_from(child.id()) else {
         return EXEC_FAILED;

@@ -345,7 +345,10 @@ fn two_runs_in_one_checkout_read_their_own_results() {
     let left = fs::read_dir(checkout.0.join("checkout/tmp")).unwrap();
     let mut left: Vec<_> = left.map(|entry| entry.unwrap().path()).collect();
     left.sort();
-    assert_eq!(left, [own, last]);
+    // The name of the first is made up anew each time, and comes before or after the other.
+    let mut both = [own, last];
+    both.sort();
+    assert_eq!(left, both);
 }
 
 #[test]

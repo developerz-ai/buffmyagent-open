@@ -34,6 +34,7 @@ fn only_the_system_the_programs_and_its_own_folders_are_open() {
         (".helper/keys/bin", Access::Closed),
         (".helper/work/two", Access::Closed),
         (".local/bin/ls", Access::Read),
+        ("bin/ls", Access::Closed),
         (".helper/installs/x/bin/server", Access::Read),
         (".helper/work/one/tmp", Access::Own),
     ] {
@@ -78,6 +79,28 @@ fn the_persons_exceptions_count_in_a_mode_and_open_nothing_that_is_never_open() 
         assert_eq!(disk.of(path), access, "{path}");
     }
     assert_eq!(disk.under("").of(Path::new("/dev/shm/x")), Access::Write);
+}
+
+/// Homebrew keeps the data and the settings of its services beside its programs.
+#[test]
+fn of_homebrew_the_programs_are_read_and_not_what_its_services_keep() {
+    let disk = kept();
+    let rules = disk.under("");
+    let brew = Path::new("/home/linuxbrew/.linuxbrew");
+    for (path, access) in [
+        ("bin/node", Access::Read),
+        ("Cellar/node/22/bin/node", Access::Read),
+        ("opt/openssl@3/lib/libssl.so", Access::Read),
+        ("lib/node_modules/npm/index.js", Access::Read),
+        ("etc/ca-certificates/cert.pem", Access::Read),
+        ("etc/openssl@3/openssl.cnf", Access::Read),
+        ("etc/openssl@3/private/own.key", Access::Closed),
+        ("etc/redis.conf", Access::Closed),
+        ("var/postgresql@16/base", Access::Closed),
+        ("made-later", Access::Closed),
+    ] {
+        assert_eq!(rules.of(&brew.join(path)), access, "{path}");
+    }
 }
 
 /// As without a mode: the folder with the programs, never the one above it.

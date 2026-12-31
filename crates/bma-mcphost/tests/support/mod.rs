@@ -13,6 +13,7 @@
 pub mod approvals;
 pub mod exec;
 pub mod fake;
+pub mod kept;
 pub mod npm;
 pub mod procs;
 

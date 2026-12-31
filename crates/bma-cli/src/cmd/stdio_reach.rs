@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use bma_mcphost::local::{self, Allowed, Approval, Local, WriteError};
+use bma_mcphost::local::{self, Allowed, Approval, Chosen, Local, WriteError};
 use bma_mcphost::pin::{Runner, is_absolute_plain};
 use bma_sandbox::{Exception, Open, Why, leads, places};
 use bma_types::ConnectionId;
@@ -239,13 +239,13 @@ fn in_container(connection: ConnectionId) -> String {
     )
 }
 
-/// Everything `stdio reach` prints.
-pub(crate) fn lines(settings: &Local, env: &Env) -> Vec<String> {
+/// Everything `stdio reach` prints; `asked` is what the definitions of the servers ask for.
+pub(crate) fn lines(settings: &Local, asked: &[Chosen], env: &Env) -> Vec<String> {
     let mut lines = vec![stands(settings, env)];
     // Where no rules hold, nothing is closed to anybody.
     lines.extend(bma_sandbox::here().is_ok().then(|| CLOSED.to_owned()));
     lines.extend(exceptions(settings));
-    lines.extend(stdio_mode::lines(settings));
+    lines.extend(stdio_mode::lines(settings, asked));
     lines.extend(containers(settings));
     let browsers = settings.pins().iter().filter_map(|pin| {
         let line = browser(pin)?;

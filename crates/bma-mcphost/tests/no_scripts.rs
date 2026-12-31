@@ -10,7 +10,7 @@
 mod support;
 
 use bma_mcphost::local::{self, Allowed};
-use bma_sandbox::Exception;
+use bma_sandbox::{Exception, Mode};
 use bma_types::Code;
 use serde_json::{Value, json};
 use support::npm::NpmFixture;
@@ -153,6 +153,42 @@ async fn an_install_script_is_held_like_the_server_it_installs() {
     world.send("mcp.list", list).await.unwrap();
     let read = fixture.marker().expect("the script ran");
     assert!(read.contains("Permission denied"), "{read}");
+}
+
+/// By whichever side the mode comes from.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_install_script_runs_in_the_mode_of_its_server() {
+    for (asked, chosen, reads) in [
+        ("none", Mode::None, true),
+        ("fs", Mode::None, false),
+        ("none", Mode::Fs, false),
+    ] {
+        let mut world = World::new();
+        let mut fixture = NpmFixture::new(&world);
+        let work = world.dir.path().join("home/code/readme");
+        std::fs::create_dir_all(work.parent().unwrap()).unwrap();
+        std::fs::write(&work, "their-work").unwrap();
+        fixture.installs_with(&format!(
+            "#!/bin/sh\ncat '{}' > \"$HOME/install-script\" 2>&1; exit 0\n",
+            work.display()
+        ));
+        let (settings, connection) = (&world.scope.dirs.enrolment, CONNECTION.parse().unwrap());
+        local::set_mode(settings, connection, Mode::None, chosen).unwrap();
+        // The fake `npm` has its log and what it fetches outside of the install.
+        for its in [
+            Exception::Write(fixture.log.clone()),
+            Exception::Read(fixture.fix.clone()),
+        ] {
+            assert!(local::allow(settings, Allowed::new(connection, its)).unwrap());
+        }
+        let mut server = fixture.server(true);
+        server["sandbox"] = json!(asked);
+        let list = list_body(CONNECTION, server);
+        world.send("mcp.list", list).await.unwrap();
+        let read = fixture.marker().expect("the script ran");
+        assert_eq!(read == "their-work", reads, "{asked} {chosen:?}: {read}");
+        assert!(reads || read.contains("Permission denied"), "{read}");
+    }
 }
 
 /// A `uv` whose package does `at_compile` while its dependencies are looked up and `at_install` when

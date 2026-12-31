@@ -19,7 +19,7 @@ pub const CONTAINER: &str = "mode_container";
 /// `uv` download and run them in one command, which needs the network.
 pub const INSTALL_SCRIPTS: &str = "mode_install_scripts";
 
-/// The mode the person chose for one connection's server.
+/// The mode for one connection's server that the person chose, or its definition ([`crate::asked`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Chosen {
@@ -39,27 +39,46 @@ impl Local {
     /// The one they chose for `connection`'s server.
     #[must_use]
     pub fn mode(&self, connection: ConnectionId) -> Mode {
-        let mut chosen = self.file.modes.iter();
-        chosen
-            .find(|chosen| chosen.connection == connection)
-            .map_or(Mode::None, |chosen| chosen.mode)
+        of(&self.file.modes, connection)
     }
 }
 
-/// Keeps `connection`'s server to `mode` from its next call on; [`Mode::None`] takes the choice back.
-/// `false` when it is so already.
+/// The one of `modes` for `connection`.
+#[must_use]
+pub fn of(modes: &[Chosen], connection: ConnectionId) -> Mode {
+    let mut its = modes.iter().filter(|each| each.connection == connection);
+    its.next().map_or(Mode::None, |each| each.mode)
+}
+
+/// Keeps `connection`'s server to `mode`; [`Mode::None`] takes the choice back. `false` when it is so
+/// already. `from` is what the person saw before: they were asked about less only for that one.
 ///
 /// # Errors
 ///
+/// [`WriteError::Changed`] when it is closer than `mode` by now, and not as the person saw it; else
 /// [`WriteError`].
-pub fn set_mode(dir: &Path, connection: ConnectionId, mode: Mode) -> Result<bool, WriteError> {
-    change(dir, |file| {
-        let chosen = (mode != Mode::None).then_some(Chosen { connection, mode });
-        let before = file.modes.clone();
+pub fn set_mode(
+    dir: &Path,
+    connection: ConnectionId,
+    from: Mode,
+    mode: Mode,
+) -> Result<bool, WriteError> {
+    let mut meanwhile = false;
+    let written = change(dir, |file| {
+        let now = of(&file.modes, connection);
+        meanwhile = mode < now && now != from;
+        if meanwhile || mode == now {
+            return false;
+        }
         file.modes.retain(|each| each.connection != connection);
-        file.modes.extend(chosen);
-        file.modes != before
-    })
+        let its = (mode != Mode::None).then_some(Chosen { connection, mode });
+        file.modes.extend(its);
+        true
+    })?;
+    if meanwhile {
+        return Err(WriteError::Changed);
+    }
+    Ok(written)
 }
 
 /// Why no machine keeps a server of `runner` to `mode`; `install_scripts` when its package may run some.

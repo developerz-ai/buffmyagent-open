@@ -16,7 +16,7 @@
 //! | the rules, by path, with links and second mounts followed | `rules`, `home`, `links`, `mounts` |
 //! | [`enter`]: puts this process, and all it starts, under them for good | `linux`, `walk`, `filter` |
 //! | [`Open`]: what each version of Landlock leaves open | [`version`] |
-//! | [`Mode`]: how close a program is kept on top, when that was asked for | [`mode`] |
+//! | [`Mode`]: how close a program is kept on top, when that was asked for | [`mode`], `kept` |
 //!
 //! On Linux it takes Landlock for files, with every right the running kernel has, and a filter for
 //! system calls for what Landlock cannot do or this kernel's cannot yet. What stays open even so
@@ -35,6 +35,8 @@ mod capability;
 mod filter;
 #[cfg(target_os = "linux")]
 mod home;
+#[cfg(target_os = "linux")]
+mod kept;
 #[cfg(target_os = "linux")]
 mod links;
 #[cfg(target_os = "linux")]

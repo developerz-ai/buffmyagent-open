@@ -15,7 +15,8 @@ use bma_cli::cmd::confirm::Confirm;
 use bma_cli::cmd::stdio::run_with;
 use bma_cli::cmd::stdio_mode;
 use bma_cli::{Env, exit};
-use bma_mcphost::local::{self, Allowed, Approval, Local};
+use bma_mcphost::asked::Asked;
+use bma_mcphost::local::{self, Allowed, Approval, Local, WriteError};
 use bma_mcphost::pin::Runner;
 use bma_sandbox::{Exception, Mode};
 use bma_types::{Code, ConnectionId};
@@ -103,11 +104,89 @@ fn closer_is_free_and_less_close_is_the_persons_to_say() {
     }
 }
 
-/// What the person reads of the one mode they chose.
+/// Somebody who says yes, and at another terminal keeps the server closer before they do.
+struct Slow<'a>(&'a Machine);
+
+impl Confirm for Slow<'_> {
+    fn confirm(&self, _: &[String]) -> Result<(), Code> {
+        assert_eq!(self.0.mode("fs_nonet", false).0, exit::OK);
+        Ok(())
+    }
+}
+
+/// The yes was for another mode than the one it would take away.
+#[test]
+fn a_question_that_waited_loosens_nothing_that_was_chosen_meanwhile() {
+    let machine = Machine::new();
+    let kept = || machine.settings().mode(connection());
+    machine.mode("fs", false);
+    let words = ["reach", "mode", CONNECTION, "none"];
+    let status = run_with(&words, &machine.env, &Slow(&machine));
+    assert_eq!((status, kept()), (exit::REFUSED, Mode::FsNonet));
+    // Closer than what was seen, so without a question, and less close than what is there now.
+    let dir = machine.enrolment();
+    let written = local::set_mode(&dir, connection(), Mode::None, Mode::Fs);
+    assert!(matches!(written, Err(WriteError::Changed)), "{written:?}");
+    assert_eq!(kept(), Mode::FsNonet);
+    // Asked again, about what is there, it is theirs to say.
+    assert_eq!(machine.mode("none", true).0, exit::OK);
+    assert_eq!(kept(), Mode::None);
+}
+
+/// What the person reads of the one server that is kept to a mode.
 fn said(machine: &Machine) -> String {
-    let lines = stdio_mode::lines(&machine.settings());
-    assert_eq!(lines.len(), 1);
+    let asked = stdio_mode::asked(&machine.env, "acme");
+    let lines = stdio_mode::lines(&machine.settings(), &asked);
+    assert_eq!(lines.len(), 1, "{lines:?}");
     lines.concat()
+}
+
+fn approve(machine: &Machine) {
+    let integrity = format!("sha256:{}", "ab".repeat(32));
+    let (runner, package) = (Runner::Binary, "/opt/example/server");
+    let pin = Approval::new(connection(), runner, package, "1.0.0", &integrity);
+    assert!(local::add_pin(&machine.enrolment(), &pin).unwrap());
+}
+
+/// The definition is in the cloud. What it asked for last is told here, by whom, and only of a server
+/// that may run.
+#[test]
+fn a_mode_the_definition_asks_for_is_told_and_who_asked() {
+    let machine = Machine::new();
+    let definition = Asked::new(&machine.env.state_dir.join("acme"));
+    let none = || stdio_mode::asked(&machine.env, "acme").is_empty();
+    assert!(none());
+    definition.note(connection(), Mode::Fs);
+    let asked = stdio_mode::asked(&machine.env, "acme");
+    let lines = || stdio_mode::lines(&machine.settings(), &asked);
+    assert!(lines().is_empty(), "nobody approved it: {:?}", lines());
+    approve(&machine);
+    let line = said(&machine);
+    assert!(
+        line.contains("the mode fs, its definition asks for it"),
+        "{line}"
+    );
+    machine.mode("fs_nonet", false);
+    let line = said(&machine);
+    assert!(line.contains("the mode fs_nonet, you chose it"), "{line}");
+    assert!(line.contains("its definition asks for fs"), "{line}");
+    machine.mode("fs", true);
+    let line = said(&machine);
+    assert!(
+        line.contains("you chose it and its definition asks for it"),
+        "{line}"
+    );
+    definition.note(connection(), Mode::FsNonet);
+    let line = said(&machine);
+    assert!(
+        line.contains("the mode fs_nonet, its definition asks for it"),
+        "{line}"
+    );
+    assert!(line.contains("you chose fs"), "{line}");
+    machine.mode("none", true);
+    assert!(said(&machine).contains("the mode fs_nonet, its definition asks for it"));
+    definition.note(connection(), Mode::None);
+    assert!(none());
 }
 
 #[test]
@@ -169,6 +248,35 @@ fn on_a_kernel_that_holds_nothing_it_is_unprotected_and_a_mode_starts_nothing() 
             assert!(stands().contains("NOT PROTECTED"), "{}", stands());
             machine.mode("fs", false);
             assert!(said(&machine).contains("DOES NOT START in the mode fs"));
+        });
+    }
+}
+
+/// The kernel has the rules, and this time they could not be tried: there is nothing to agree to,
+/// and what was agreed to of such a machine would hold for one that has them.
+#[cfg(target_os = "linux")]
+#[test]
+fn nobody_is_asked_to_agree_to_a_trial_that_failed() {
+    use bma_cli::cmd::stdio_stands;
+    use hidden::{Full, on_a_full_machine};
+
+    if bma_sandbox::here().is_err() {
+        eprintln!("skipped: this kernel holds nothing");
+        return;
+    }
+    for full in Full::ALL {
+        on_a_full_machine(full, || {
+            let machine = Machine::new();
+            let yes = Person(true, Mutex::default());
+            let agreed = run_with(&["reach", "agree"], &machine.env, &yes);
+            assert_eq!(agreed, exit::REFUSED);
+            assert!(yes.1.into_inner().unwrap().is_empty());
+            assert!(!machine.settings().unprotected());
+            let stands = stdio_stands::stands(&machine.settings(), &machine.env);
+            assert!(
+                stands.contains("none starts") && !stands.contains("agree"),
+                "{stands}"
+            );
         });
     }
 }

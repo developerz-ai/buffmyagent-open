@@ -58,7 +58,7 @@ async fn servers(env: &Env, slug: &str) -> Vec<String> {
     };
     let mut lines = vec![stdio_stands::stands(&settings, env)];
     lines.extend(stdio_reach::exceptions(&settings));
-    lines.extend(stdio_mode::lines(&settings));
+    lines.extend(stdio_mode::lines(&settings, &stdio_mode::asked(env, slug)));
     lines.extend(stdio_reach::containers(&settings));
     lines
 }

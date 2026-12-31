@@ -149,24 +149,25 @@ impl Local {
     ///
     /// `X_HELPER_ENROLMENT_INVALID`, cause `stdio_json`, for a file that does not read.
     pub fn load(enrolment_dir: &Path) -> Result<Self, Refusal> {
-        match read(enrolment_dir) {
-            Ok(Read::Missing) => Ok(Self::default()),
-            Ok(Read::Sealed(file)) => Ok(Self {
-                file,
-                tampered: false,
-            }),
-            Ok(Read::Tampered) => {
-                tracing::warn!("stdio.json is not sealed by this helper: every runner is off");
-                Ok(Self {
-                    file: File::default(),
-                    tampered: true,
-                })
-            }
-            Err(()) => {
-                tracing::warn!("stdio.json could not be read: every stdio server is refused");
-                Err(Refusal::from(Code::HelperEnrolmentInvalid).with_cause("stdio_json"))
-            }
+        let Some(local) = Self::look(enrolment_dir) else {
+            tracing::warn!("stdio.json could not be read: every stdio server is refused");
+            return Err(Refusal::from(Code::HelperEnrolmentInvalid).with_cause("stdio_json"));
+        };
+        if local.tampered {
+            tracing::warn!("stdio.json is not sealed by this helper: every runner is off");
         }
+        Ok(local)
+    }
+
+    /// As [`Local::load`], and says nothing in the log: for who looks again and again. `None` for a
+    /// file that does not read.
+    pub(crate) fn look(enrolment_dir: &Path) -> Option<Self> {
+        let (file, tampered) = match read(enrolment_dir).ok()? {
+            Read::Missing => (File::default(), false),
+            Read::Sealed(file) => (file, false),
+            Read::Tampered => (File::default(), true),
+        };
+        Some(Self { file, tampered })
     }
 
     /// The file is there but not sealed by this helper (or no key is installed): it reads as

@@ -100,7 +100,7 @@ fn env(at: &Path) -> Env {
 #[test]
 fn a_place_is_called_closed_only_where_the_rules_hold() {
     let dir = tempfile::tempdir().unwrap();
-    let told = lines(&Local::default(), &env(dir.path())).join("\n");
+    let told = lines(&Local::default(), &[], &env(dir.path())).join("\n");
     let holds = bma_sandbox::here().is_ok();
     assert_eq!(told.contains("closed to every server"), holds, "{told}");
 }

@@ -82,10 +82,17 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     // Before the question: nobody is asked for what is refused anyway.
-    if let Action::Allow(allowed) = &action
-        && let Some(why) = stdio_reach::refused(env, &allowed.what)
-    {
-        return refused(why, Code::HelperPathRefused);
+    match &action {
+        Action::Allow(allowed) => {
+            if let Some(why) = stdio_reach::refused(env, &allowed.what) {
+                return refused(why, Code::HelperPathRefused);
+            }
+        }
+        // No word of theirs can stand for this machine, which has the rules.
+        Action::Agree(Err(why)) if !why.holds_nothing() => {
+            return refused(&why.to_string(), why.code());
+        }
+        _ => {}
     }
     let approved = Local::load(&dir).unwrap_or_default();
     if let Some(what) = action.widens(&slug, &approved)
@@ -93,13 +100,15 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
     {
         return refused("nothing was written", code);
     }
-    let kept = match action {
-        Action::Mode(connection, _) => Some(connection),
-        _ => None,
+    // Whose server is allowed less, and whose mode was said.
+    let (less, kept) = match &action {
+        Action::Mode(connection, mode) => (*mode > approved.mode(*connection), Some(*connection)),
+        Action::Disallow(..) => (true, None),
+        _ => (false, None),
     };
     let written = match action {
         Action::Runners | Action::Dirs | Action::Registries | Action::Pins | Action::Reach => {
-            return print(env, &dir, &action);
+            return print(env, &slug, &dir, &action);
         }
         Action::Runner(runner, on) => local::set_runner(&dir, runner, on),
         Action::Dir(path, true) => local::add_binary_dir(&dir, Path::new(&path)),
@@ -110,24 +119,31 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
         Action::Remove(connection) => local::remove_pins(&dir, connection),
         Action::Allow(allowed) => local::allow(&dir, allowed),
         Action::Disallow(connection, path) => local::disallow(&dir, connection, path.as_deref()),
-        Action::Mode(connection, mode) => local::set_mode(&dir, connection, mode),
+        Action::Mode(connection, mode) => {
+            local::set_mode(&dir, connection, approved.mode(connection), mode)
+        }
         Action::Agree(here) => stdio_reach::agree(&dir, &here),
     };
     match written {
-        Ok(true) => out("done"),
+        Ok(true) => {
+            out("done");
+            if less {
+                out(stdio_mode::STOPPED);
+            }
+        }
         Ok(false) => out("unchanged"),
         Err(error) => return write_refused(&error),
     }
     // Said now, not once an agent calls it: this machine may not have the mode.
     let settings = Local::load(&dir).unwrap_or_default();
-    let mut modes = settings.modes().iter();
-    if let Some(chosen) = modes.find(|chosen| Some(chosen.connection) == kept) {
-        out(&stdio_mode::line(&settings, chosen));
+    let line = |its| stdio_mode::line(&settings, &stdio_mode::asked(env, &slug), its);
+    if let Some(line) = kept.and_then(line) {
+        out(&line);
     }
     exit::OK
 }
 
-fn print(env: &Env, dir: &Path, what: &Action) -> i32 {
+fn print(env: &Env, slug: &str, dir: &Path, what: &Action) -> i32 {
     let settings = Local::load(dir)
         .ok()
         .filter(|settings| !settings.tampered());
@@ -152,7 +168,7 @@ fn print(env: &Env, dir: &Path, what: &Action) -> i32 {
             }
         }
         Action::Reach => {
-            for line in stdio_reach::lines(&settings, env) {
+            for line in stdio_reach::lines(&settings, &stdio_mode::asked(env, slug), env) {
                 out(&line);
             }
         }
@@ -194,6 +210,11 @@ fn write_refused(error: &WriteError) -> i32 {
         WriteError::NoKey => refused(
             "the enrolment's keys could not be read from the keystore",
             Code::HelperKeystoreUnavailable,
+        ),
+        WriteError::Changed => refused(
+            "nothing was written: it was changed while you were asked. Look with `buffmyagent stdio \
+             reach`, and say it again",
+            Code::HelperApprovalRefused,
         ),
         WriteError::Io(_) => refused(
             &format!("{STDIO_FILE} could not be written"),

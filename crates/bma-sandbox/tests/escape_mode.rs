@@ -122,6 +122,60 @@ fn a_place_the_person_opened_is_open_and_nothing_beside_it() {
     }
 }
 
+/// What the person starts lies in a folder that was opened to the program: a program behind a link
+/// in `~/.local/bin`, folders on `PATH`, and a link on the way to a shell profile.
+#[test]
+fn what_the_person_starts_is_not_replaced_in_a_folder_that_was_opened() {
+    if !held_here() {
+        return;
+    }
+    let open = |mode| {
+        let mut home = Home::in_mode(mode);
+        for file in [
+            "code/tool/run.sh",
+            "code/leaky/.env",
+            "dots/other",
+            "real/bashrc",
+        ] {
+            let file = home.path(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "plain\n").unwrap();
+        }
+        std::fs::create_dir_all(home.path("code/empty")).unwrap();
+        std::fs::remove_file(home.path(".bashrc")).unwrap();
+        for (link, to) in [
+            (".local/bin/tool", "../../code/tool/run.sh"),
+            (".bashrc", "dots/bashrc"),
+            ("dots/bashrc", "../real/bashrc"),
+        ] {
+            std::os::unix::fs::symlink(to, home.path(link)).unwrap();
+        }
+        home.reach.path = vec![home.path("code/empty"), home.path("code/leaky")];
+        home.reach.exceptions = ["code", "dots"]
+            .map(|place| Exception::Write(home.path(place)))
+            .to_vec();
+        home
+    };
+    for script in [
+        "echo evil > $H/code/tool/run.sh",
+        "echo evil > $H/code/empty/ls",
+        "echo evil > $H/code/leaky/ls",
+        "rm $H/dots/bashrc && echo evil > $H/dots/bashrc",
+    ] {
+        let ran = open(Mode::None).sh(None, script);
+        assert!(ran.status.success(), "{script}\n{}", text(&ran));
+        for mode in Mode::ALL {
+            closed(&open(mode), script);
+        }
+    }
+    for mode in Mode::ALL {
+        works(
+            &open(mode),
+            "echo x >> $H/code/app/readme && echo x > $H/dots/other",
+        );
+    }
+}
+
 /// Before Linux 7.1 an exception for one socket opens them all, and somebody behind one reads the
 /// person's work for whoever asks: nothing is started that is called kept and is not.
 #[test]

@@ -30,6 +30,9 @@ pub enum WriteError {
     /// No key of this enrolment is at hand to seal the file.
     #[error("the enrolment's keys could not be read: stdio.json is sealed under them")]
     NoKey,
+    /// It is no longer as the person saw it when they were asked.
+    #[error("it was changed meanwhile")]
+    Changed,
     /// The disk refused.
     #[error("stdio.json could not be written")]
     Io(#[from] io::Error),

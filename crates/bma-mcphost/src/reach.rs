@@ -11,7 +11,7 @@
 //! | holds all of it | starts |
 //! | leaves something open ([`Open`]) | starts once the person agreed to that, here |
 //! | holds nothing ([`bma_sandbox::Why`]) | starts, unprotected, once the person said so, here |
-//! | could hold it, and a place of the person's stands in the way | does not start |
+//! | could hold it, and a place of the person's stands in the way, or it had no room | does not start |
 //!
 //! One that is to be kept to a [`Mode`] starts in it or not at all: that servers may run unprotected
 //! was said of what every server is kept from, never of what was asked for on top.
@@ -102,7 +102,7 @@ fn not_agreed(here: &Result<Vec<Open>, Why>, local: &Local, mode: Mode) -> Optio
     match here {
         Ok(open) if open.iter().all(|each| local.agreed().contains(each)) => None,
         Ok(_) => Some(NOT_AGREED),
-        Err(_) if local.unprotected() && mode == Mode::None => None,
+        Err(why) if goes_without(why, local, mode) => None,
         Err(why) => Some(why.cause()),
     }
 }
@@ -155,11 +155,17 @@ impl Held<'_> {
     }
 }
 
-/// Where the rules do not hold: nothing at all, once the person said so for a machine that holds
-/// none. That says nothing of a key with a second name, or of a home that cannot be read: there the
-/// rules could hold, and only that place stands in the way. Nor of a mode that was asked for.
+/// Whether a server starts without the rules: the person said so for a machine that holds none. That
+/// says nothing of a key with a second name, or of a home that cannot be read: there the rules could
+/// hold, and only that place stands in the way. Nor of a trial that failed, or of a mode that was
+/// asked for.
+fn goes_without(why: &Why, local: &Local, mode: Mode) -> bool {
+    local.unprotected() && why.holds_nothing() && mode == Mode::None
+}
+
+/// Where the rules do not hold: nothing at all, or no start.
 fn unheld(why: &Why, local: &Local, mode: Mode) -> Result<Sandbox, Refusal> {
-    if local.unprotected() && !why.is_the_persons() && mode == Mode::None {
+    if goes_without(why, local, mode) {
         tracing::warn!(cause = why.cause(), "a server starts unprotected");
         return Ok(Sandbox::Off);
     }
@@ -168,6 +174,17 @@ fn unheld(why: &Why, local: &Local, mode: Mode) -> Result<Sandbox, Refusal> {
         "a server did not start: see `buffmyagent stdio reach`"
     );
     Err(unavailable(why.cause()))
+}
+
+/// Whether what started under `sandbox` for `connection` may do more than the person allows by now:
+/// they chose a closer mode, or took an exception back.
+pub(crate) fn exceeds(sandbox: &Sandbox, local: &Local, connection: ConnectionId) -> bool {
+    let (mode, opened) = match sandbox {
+        Sandbox::Off => (Mode::None, &[][..]),
+        Sandbox::Keys(reach) => (reach.mode, &reach.exceptions[..]),
+    };
+    let still = local.exceptions(connection);
+    local.mode(connection) > mode || opened.iter().any(|each| !still.contains(each))
 }
 
 /// Says on this machine that the rules of `sandbox` may be why something ended.
@@ -225,8 +242,20 @@ mod tests {
                 Some("kernel"),
             ),
             (Err(Why::Kernel), said(&[], true), None),
+            (Err(Why::Failed), said(&[], true), Some("failed")),
         ] {
             assert_eq!(not_agreed(&here, &local, Mode::None), cause, "{here:?}");
+        }
+    }
+
+    #[test]
+    fn a_server_without_rules_exceeds_every_mode_that_is_chosen() {
+        let connection = "0192f0c0-3333-7000-8000-000000000003".parse().unwrap();
+        let mut local = Local::default();
+        assert!(!exceeds(&Sandbox::Off, &local, connection));
+        for mode in [Mode::Fs, Mode::FsNonet] {
+            local.file.modes = vec![crate::mode::Chosen { connection, mode }];
+            assert!(exceeds(&Sandbox::Off, &local, connection), "{mode:?}");
         }
     }
 
@@ -238,6 +267,7 @@ mod tests {
             (Why::System, true),
             (Why::Kernel, true),
             (Why::Filter, true),
+            (Why::Failed, false),
             (Why::Place, false),
             (Why::SecondName("/home/ana/.ssh/id".into()), false),
         ] {

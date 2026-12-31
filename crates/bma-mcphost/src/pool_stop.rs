@@ -7,6 +7,7 @@
 //! | [`Pool::evict`] | those whose environment holds an evicted item |
 //! | [`Pool::kill`] | all; or those that served the project; or one of the runs |
 //! | [`Pool::retire`] | one key's (an expired or revoked secret) |
+//! | the sweeper ([`Pool::stop_where`]) | those that may do more than the person allows by now |
 //!
 //! A server something of survived (a process, a container) stays in the pool's list with its
 //! place, and the next stop tries it again.
