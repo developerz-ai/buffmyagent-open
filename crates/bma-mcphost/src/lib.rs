@@ -7,6 +7,7 @@
 //! | [`pin`], [`names`] | the pin rules per runner; `X_HELPER_MCP_UNPINNED` |
 //! | [`ledger`] | the same version with another integrity is refused |
 //! | [`local`] | `stdio.json`: runners on, `binary` directories and pins a person approved here |
+//! | [`mode`] | how close a server is kept: its definition's mode or the person's, the closer one |
 //! | [`runners`] | `npx`, `uvx`, `docker`, `binary`: resolve, install, launch |
 //! | [`env`], [`secret_env`] | a server's environment from nothing; denied names; secrets via `stdio_env` |
 //! | [`process`], [`rpc`], [`ring`] | the process (through `bma-proc`), newline JSON-RPC, the stderr ring |
@@ -40,6 +41,7 @@ pub mod local;
 mod local_write;
 pub mod lock;
 pub mod message;
+pub mod mode;
 pub mod names;
 mod owner;
 pub mod pin;

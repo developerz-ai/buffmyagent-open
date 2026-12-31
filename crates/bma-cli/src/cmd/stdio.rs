@@ -20,7 +20,7 @@ use crate::cmd::confirm::{Confirm, Terminal};
 use crate::cmd::local::enrolment_dir;
 use crate::cmd::printable::say;
 use crate::cmd::stdio_args::Action;
-use crate::cmd::stdio_reach;
+use crate::cmd::{stdio_mode, stdio_reach};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -37,6 +37,7 @@ inventory::submit! {
             "buffmyagent stdio reach allow <connection> <path> [--write|--socket]   let one server read a place, write it too, or speak to a socket",
             "buffmyagent stdio reach allow <connection> --own-sockets      let one server make sockets of its own, as full Chrome does",
             "buffmyagent stdio reach remove <connection> <path>|--own-sockets   close it again",
+            "buffmyagent stdio reach mode <connection> <none|fs|fs_nonet>   keep one server to the system and its own folders, or to those and no network (docs/sandbox.md)",
             "buffmyagent stdio reach agree                                 agree to what this machine leaves open",
         ],
         run: |args, env| Box::pin(run(args, env)),
@@ -87,11 +88,15 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
         return refused(why, Code::HelperPathRefused);
     }
     let approved = Local::load(&dir).unwrap_or_default();
-    if let Some(what) = action.widens(&slug, approved.pins())
+    if let Some(what) = action.widens(&slug, &approved)
         && let Err(code) = confirm.confirm(&what)
     {
         return refused("nothing was written", code);
     }
+    let kept = match action {
+        Action::Mode(connection, _) => Some(connection),
+        _ => None,
+    };
     let written = match action {
         Action::Runners | Action::Dirs | Action::Registries | Action::Pins | Action::Reach => {
             return print(env, &dir, &action);
@@ -105,12 +110,19 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
         Action::Remove(connection) => local::remove_pins(&dir, connection),
         Action::Allow(allowed) => local::allow(&dir, allowed),
         Action::Disallow(connection, path) => local::disallow(&dir, connection, path.as_deref()),
+        Action::Mode(connection, mode) => local::set_mode(&dir, connection, mode),
         Action::Agree(here) => stdio_reach::agree(&dir, &here),
     };
     match written {
         Ok(true) => out("done"),
         Ok(false) => out("unchanged"),
         Err(error) => return write_refused(&error),
+    }
+    // Said now, not once an agent calls it: this machine may not have the mode.
+    let settings = Local::load(&dir).unwrap_or_default();
+    let mut modes = settings.modes().iter();
+    if let Some(chosen) = modes.find(|chosen| Some(chosen.connection) == kept) {
+        out(&stdio_mode::line(&settings, chosen));
     }
     exit::OK
 }

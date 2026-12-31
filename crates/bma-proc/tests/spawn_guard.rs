@@ -55,6 +55,8 @@ fn the_trampoline_refuses_a_directory_that_is_not_what_it_was_told() {
             .env_clear()
             .args([
                 OsString::from(trampoline::COMMAND),
+                "--helper".into(),
+                std::process::id().to_string().into(),
                 "--cwd".into(),
                 cwd.clone().into(),
                 "--sandbox".into(),
@@ -91,6 +93,8 @@ fn the_trampoline_runs_the_program_in_a_new_session_in_the_directory() {
         .env_clear()
         .args([
             OsString::from(trampoline::COMMAND),
+            "--helper".into(),
+            std::process::id().to_string().into(),
             "--cwd".into(),
             real.clone().into(),
             "--sandbox".into(),
@@ -115,4 +119,34 @@ fn the_trampoline_runs_the_program_in_a_new_session_in_the_directory() {
     );
     assert_ne!(ids[0], trampoline, "the program is the trampoline's child");
     assert_eq!(lines.next().unwrap(), real.to_str().unwrap());
+}
+
+/// It watches that process, and its run ends with it. With another one it would never end, or at once.
+#[test]
+fn the_trampoline_starts_nothing_for_a_helper_that_is_not_its_parent() {
+    let dir = scratch();
+    let real = std::fs::canonicalize(dir.path()).unwrap();
+    let marker = real.join("started");
+    let mut other = std::process::Command::new("sleep")
+        .arg("600")
+        .spawn()
+        .unwrap();
+    let mut cleanup = support::Cleanup::default();
+    cleanup.pid(other.id().try_into().unwrap());
+    let ended = i32::MAX.to_string();
+    for helper in [other.id().to_string(), ended] {
+        let output = std::process::Command::new(support::trampoline())
+            .env_clear()
+            .args([trampoline::COMMAND, "--helper", &helper, "--cwd"])
+            .arg(&real)
+            .args(["--sandbox", "off", "--"])
+            .arg(program("touch").path())
+            .arg(&marker)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(trampoline::REFUSED), "{helper}");
+        assert!(!marker.exists(), "{helper}");
+    }
+    other.kill().unwrap();
+    other.wait().unwrap();
 }

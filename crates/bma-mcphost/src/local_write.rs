@@ -35,7 +35,7 @@ pub enum WriteError {
     Io(#[from] io::Error),
 }
 
-fn change(dir: &Path, edit: impl FnOnce(&mut File) -> bool) -> Result<bool, WriteError> {
+pub(crate) fn change(dir: &Path, edit: impl FnOnce(&mut File) -> bool) -> Result<bool, WriteError> {
     let mut options = OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]

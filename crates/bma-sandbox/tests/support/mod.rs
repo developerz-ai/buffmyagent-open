@@ -7,13 +7,25 @@ use std::fs::{create_dir_all, write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use bma_sandbox::Reach;
 use bma_sandbox::version::Version;
+use bma_sandbox::{Mode, Reach};
 
 /// What the made-up key says. No output of a program under the rules may hold it.
 pub const KEY: &str = "MADE-UP-KEY-7f3a";
 /// The exit status of a start the rules refused.
 pub const NOT_HELD: i32 = 122;
+
+/// Whether this kernel holds any rules. Where it holds none these tests say so and prove nothing;
+/// with `BMA_TEST_SANDBOX_REQUIRED=1`, which CI's `check` job sets, that is a failure.
+pub fn held_here() -> bool {
+    let Err(why) = bma_sandbox::here() else {
+        return true;
+    };
+    let required = std::env::var("BMA_TEST_SANDBOX_REQUIRED").as_deref() == Ok("1");
+    assert!(!required, "{why}");
+    eprintln!("skipped: {why}");
+    false
+}
 
 pub struct Home {
     dir: tempfile::TempDir,
@@ -72,6 +84,13 @@ impl Home {
         Self { dir, at, reach }
     }
 
+    /// A home whose program is kept to `mode`.
+    pub fn in_mode(mode: Mode) -> Self {
+        let mut home = Self::new();
+        home.reach.mode = mode;
+        home
+    }
+
     pub fn path(&self, below: &str) -> PathBuf {
         self.at.join(below)
     }
@@ -108,6 +127,17 @@ pub fn text(output: &Output) -> String {
 /// `script` works without the rules and is refused under them, as every version of Landlock has
 /// them, in a fresh home each time. `before` prepares the home; `after` looks at what is left.
 pub fn refused(what: &str, before: impl Fn(&Home), script: &str, after: impl Fn(&Home)) {
+    refused_in(Mode::None, what, before, script, after);
+}
+
+/// As [`refused`], for a program that is kept to `mode`.
+pub fn refused_in(
+    mode: Mode,
+    what: &str,
+    before: impl Fn(&Home),
+    script: &str,
+    after: impl Fn(&Home),
+) {
     let open = Home::new();
     before(&open);
     let ran = open.sh(None, script);
@@ -117,7 +147,7 @@ pub fn refused(what: &str, before: impl Fn(&Home), script: &str, after: impl Fn(
         text(&ran)
     );
     for version in Version::ALL {
-        let home = Home::new();
+        let home = Home::in_mode(mode);
         before(&home);
         let ran = home.sh(Some(version), script);
         let said = text(&ran);

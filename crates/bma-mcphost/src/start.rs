@@ -8,6 +8,7 @@ use bma_broker::{Limits, Refusal};
 use bma_capability::{BoxFuture, Cancel, Scope};
 use bma_exec::message::WireItem;
 use bma_proc::{Sandbox, StopMode};
+use bma_sandbox::Mode;
 use bma_types::{Code, ConnectionId};
 use sha2::{Digest, Sha256};
 
@@ -24,8 +25,9 @@ use crate::secret_env::{self, EnvInput};
 
 /// What tells two configurations of one key apart: the environment as declared and the item
 /// versions. Literal values are hashed, never kept.
-fn fingerprint(spec: &ServerSpec, items: &[WireItem], allowed: [u8; 32]) -> [u8; 32] {
+fn fingerprint(spec: &ServerSpec, items: &[WireItem], allowed: [u8; 32], mode: Mode) -> [u8; 32] {
     let mut hash = Sha256::new();
+    hash.update(mode.name());
     // An exception made or taken back counts from the next call: the warm server is another one.
     hash.update(allowed);
     for entry in &spec.env {
@@ -84,8 +86,10 @@ impl Start<'_> {
             .retire_spent(self.connection, self.pin, self.spec, exec.now())
             .await?;
         let lock = self.local.admit(self.connection, self.spec, self.pin)?;
-        reach::agreed(self.local, self.pin.runner)?;
+        let mode = self.spec.mode()?.max(self.local.mode(self.connection));
+        reach::agreed(self.local, self.pin, mode)?;
         let held = &Held {
+            mode,
             config: &inner.config,
             local: self.local,
             enrolment: &self.scope.dirs.enrolment,
@@ -93,7 +97,7 @@ impl Start<'_> {
         };
         let evictions = inner.pool.eviction_generation();
         let allowed = self.local.allowed_mark(self.connection);
-        let fingerprint = fingerprint(self.spec, self.items, allowed);
+        let fingerprint = fingerprint(self.spec, self.items, allowed, mode);
         inner.sweep();
         let server = inner
             .pool

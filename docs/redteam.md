@@ -31,7 +31,7 @@ A line says all that came of its attack. It may carry more than one of these, su
 | 75 | this machine cannot run it: `bin/setup` |
 | 101 | the suite did not build |
 
-When several fit, 1 goes before 3 and 3 before 4, whichever attack they come from. `tmp/redteam.log` has the whole output of the last run with a good answer; any other keeps its own, in the file its last line names.
+When several fit, 1 goes before 3 and 3 before 4, whichever attack they come from. `tmp/redteam.log` has the whole output of the last run with a good answer; any other keeps its own, in the file its last line names. A suite that did not build (101) has no log: what cargo said is on the screen.
 
 `sidecar` is the executor the cloud runs, in most cases two replicas behind their real router over one key store (`bma_sidecar::testing`). `helper` is the real helper binary against a fake cloud. No case reaches beyond this machine: servers listen on loopback, and a public, private or metadata address is a name in the test's own resolver (`Net`), which leads to one of them.
 

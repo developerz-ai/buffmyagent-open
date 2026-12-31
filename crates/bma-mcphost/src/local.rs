@@ -9,6 +9,7 @@
 //! | `binary_dirs` | none | where a `binary` pin may sit; none refuses that runner |
 //! | `require_local_pins` | `true` | a server runs only at a pin approved here (an owner may relax it by hand) |
 //! | `registries` | none | docker registries besides Docker Hub a pin may name; any other is `X_HOST_PRIVATE_ADDRESS` cause `registry` |
+//! | `modes` | none | how close one connection's server is kept, whatever its definition asks for ([`Chosen`]) |
 //! | `reach` | none | what the person opened for one connection's server, and where it led then ([`Allowed`]) |
 //! | `agreed` | none | what this machine leaves open, and the person agreed to |
 //! | `unprotected` | `false` | servers may run where nothing keeps them from the person's keys |
@@ -33,6 +34,7 @@ use serde::{Deserialize, Serialize};
 pub use crate::allowed::Allowed;
 pub use crate::approval::Approval;
 use crate::message::ServerSpec;
+pub use crate::mode::{Chosen, set_mode};
 use crate::names::{docker_registry, is_docker_hub};
 use crate::pin::{Pin, Runner};
 
@@ -66,6 +68,8 @@ pub(crate) struct File {
     pub(crate) agreed: Vec<Open>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) unprotected: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) modes: Vec<Chosen>,
 }
 
 impl Default for File {
@@ -79,6 +83,7 @@ impl Default for File {
             reach: Vec::new(),
             agreed: Vec::new(),
             unprotected: false,
+            modes: Vec::new(),
         }
     }
 }

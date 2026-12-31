@@ -61,6 +61,9 @@ jobs:
       # keys_leave_memory reads the memory of a process it started (Linux only). A runner that forbids
       # it fails the test, which on a person's machine is skipped with a note.
       BMA_TEST_MEMORY_REQUIRED: '1'
+      # The tests of the sandbox modes need Landlock and a filter for system calls (Linux only). A
+      # runner whose kernel has none of them fails them, for the same reason.
+      BMA_TEST_SANDBOX_REQUIRED: '1'
     defaults:
       run:
         # bin/ is bash on every system. On Windows this is Git Bash.

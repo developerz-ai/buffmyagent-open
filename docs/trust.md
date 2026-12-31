@@ -83,7 +83,7 @@ What these stop: an accident, a piped `yes`, an agent that follows the rules, th
 
 ## A local MCP server and the person's keys
 
-A stdio server is a program somebody else wrote, and the helper starts it with the person's own rights. On Linux it starts under rules it cannot leave (Landlock, and a filter for system calls), whether or not anybody asked for a sandbox. The code is `crates/bma-sandbox`; `crates/bma-mcphost/src/reach.rs` decides whether a server starts.
+A stdio server is a program somebody else wrote, and the helper starts it with the person's own rights. On Linux it starts under rules it cannot leave (Landlock, and a filter for system calls), whether or not anybody asked for a sandbox. The code is `crates/bma-sandbox`; `crates/bma-mcphost/src/reach.rs` decides whether a server starts. How to keep one server closer than this, to its own folders or without a network, is in [sandbox.md](sandbox.md).
 
 | Place | The server |
 |---|---|

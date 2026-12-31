@@ -13,7 +13,7 @@ use landlock::{
     RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, RulesetStatus, Scope,
 };
 
-use rustix::fs::{CWD, FileType, Mode, OFlags, ResolveFlags, fstat, openat2};
+use rustix::fs::{CWD, FileType, OFlags, ResolveFlags, fstat, openat2};
 
 use crate::filter::{Closing, programs};
 use crate::mounts::{Mount, drives, parse};
@@ -21,7 +21,7 @@ use crate::rules::{Access, Rules};
 use crate::version::{Open, Version};
 use crate::walk::walk;
 use crate::way::leads;
-use crate::{Reach, Why};
+use crate::{Mode, Reach, Why};
 
 fn abi(version: Version) -> ABI {
     match version {
@@ -59,11 +59,26 @@ fn mounts() -> Result<Vec<Mount>, Why> {
     Ok(parse(&text))
 }
 
-fn closing(version: Version, socket: bool) -> Closing {
+fn closing(version: Version, socket: bool, mode: Mode) -> Closing {
     Closing {
         sockets: version < Version::Nine && !socket,
         emptying: version < Version::Three,
+        network: mode == Mode::FsNonet,
     }
+}
+
+/// What `version` leaves open under the rules of `reach`.
+///
+/// # Errors
+///
+/// [`Why::EverySocket`] in a mode: whoever is behind one of them reads a file for the program, or
+/// speaks to the network for it.
+fn left_open(version: Version, reach: &Reach) -> Result<Vec<Open>, Why> {
+    let open = version.open(reach.a_socket());
+    if reach.mode != Mode::None && open.contains(&Open::Sockets) {
+        return Err(Why::EverySocket);
+    }
+    Ok(open)
 }
 
 /// Looks whether the rules of `reach` can hold here, and what they would leave open. Nothing is
@@ -73,11 +88,20 @@ fn closing(version: Version, socket: bool) -> Closing {
 ///
 /// Why they cannot hold.
 pub fn check(reach: &Reach) -> Result<Vec<Open>, Why> {
-    let (version, _) = newest(Version::Nine)?;
-    let socket = reach.a_socket();
-    programs(closing(version, socket))?;
+    let open = left_open(tried()?, reach)?;
     Rules::new(reach, &mounts()?)?;
-    Ok(version.open(socket))
+    Ok(open)
+}
+
+/// The version that holds here. The rules and every filter are tried, not looked up: by a thread that
+/// closes all there is to itself, and ends.
+fn tried() -> Result<Version, Why> {
+    let (version, set) = newest(Version::Nine)?;
+    let all = closing(version, false, Mode::FsNonet);
+    let thread = std::thread::Builder::new().spawn(move || hold(set, all));
+    let held = thread.map_err(|_| Why::Kernel)?.join();
+    held.map_err(|_| Why::Kernel)??;
+    Ok(version)
 }
 
 /// What this machine leaves open for a server that has no exception.
@@ -86,9 +110,7 @@ pub fn check(reach: &Reach) -> Result<Vec<Open>, Why> {
 ///
 /// Why nothing holds here.
 pub fn here() -> Result<Vec<Open>, Why> {
-    let (version, _) = newest(Version::Nine)?;
-    programs(closing(version, false))?;
-    Ok(version.open(false))
+    Ok(tried()?.open(false))
 }
 
 /// Whether this kernel can open one Unix socket and leave the others closed.
@@ -126,9 +148,22 @@ fn rights(version: Version, access: Access, folder: bool) -> BitFlags<AccessFs> 
 /// what it is. And nothing but a socket: a grant for a folder opens every one in it.
 fn socket_at(path: &Path) -> Option<OwnedFd> {
     let flags = OFlags::PATH | OFlags::CLOEXEC;
-    let fd = openat2(CWD, path, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS).ok()?;
+    let create = rustix::fs::Mode::empty();
+    let fd = openat2(CWD, path, flags, create, ResolveFlags::NO_SYMLINKS).ok()?;
     let kind = FileType::from_raw_mode(fstat(&fd).ok()?.st_mode);
     (kind == FileType::Socket).then_some(fd)
+}
+
+/// Puts this thread, and everything it starts, under `set` and the filter.
+fn hold(set: RulesetCreated, closing: Closing) -> Result<(), Why> {
+    let status = set.restrict_self().map_err(|_| Why::Kernel)?;
+    if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs {
+        return Err(Why::Kernel);
+    }
+    for program in programs(closing)? {
+        seccompiler::apply_filter(&program).map_err(|_| Why::Filter)?;
+    }
+    Ok(())
 }
 
 /// Puts this process, and everything it starts, under the rules of `reach`. There is no way back.
@@ -149,6 +184,7 @@ pub fn enter(reach: &Reach) -> Result<Vec<Open>, Why> {
 /// As [`enter`].
 pub fn enter_as(reach: &Reach, most: Version) -> Result<Vec<Open>, Why> {
     let (version, mut set) = newest(most)?;
+    let open = left_open(version, reach)?;
     let rules = Rules::new(reach, &mounts()?)?;
     walk(&rules, &mut |_, grant| {
         let rights = rights(version, grant.access, grant.folder);
@@ -167,15 +203,8 @@ pub fn enter_as(reach: &Reach, most: Version) -> Result<Vec<Open>, Why> {
             }
         }
     }
-    let status = set.restrict_self().map_err(|_| Why::Kernel)?;
-    if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs {
-        return Err(Why::Kernel);
-    }
-    let socket = reach.a_socket();
-    for program in programs(closing(version, socket))? {
-        seccompiler::apply_filter(&program).map_err(|_| Why::Filter)?;
-    }
-    Ok(version.open(socket))
+    hold(set, closing(version, reach.a_socket(), reach.mode))?;
+    Ok(open)
 }
 
 #[cfg(test)]

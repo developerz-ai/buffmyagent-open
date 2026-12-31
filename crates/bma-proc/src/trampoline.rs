@@ -3,7 +3,7 @@
 //! there is no `pre_exec` hook: the setup is done here, in a process of its own.
 //!
 //! ```text
-//! <helper> __bma-run-trampoline --cwd <dir> --sandbox <off or a reach> -- <program> [args...]
+//! <helper> __bma-run-trampoline --helper <pid> --cwd <dir> --sandbox <off or a reach> -- <program> [args...]
 //! ```
 //!
 //! 1. `setsid()`: the run leads a new session (the run-handle gate of slice 08 requires it).
@@ -15,11 +15,13 @@
 //!    between the daemon's check and here is refused.
 //! 4. The rules of the run's [`Sandbox`], for this process and all it starts ([`bma_sandbox`]). Where
 //!    they cannot hold, nothing is started: [`NOT_HELD`].
-//! 5. Spawn the program as its child, with the environment and the standard streams it was
+//! 5. Linux: watch the helper `<pid>`, its parent, and end the run when that is gone
+//!    ([`crate::helper_gone`]).
+//! 6. Spawn the program as its child, with the environment and the standard streams it was
 //!    given. On Linux the program leads its own process group, so its `kill 0` never reaches
 //!    the trampoline. The trampoline then names itself `bmaP<pid>` and swaps its own standard
 //!    streams for `/dev/null`: the run's pipes end once the program and its descendants are gone.
-//! 6. Reap every child, the program and whatever it adopts, until none is left. When the program
+//! 7. Reap every child, the program and whatever it adopts, until none is left. When the program
 //!    ends the name becomes `bmaX<code>` or `bmaS<signal>`: the daemon reads the program's real
 //!    end from it ([`crate::supervise::program_end`]), since no other process can change it. The trampoline exits
 //!    last, with the program's status (an exit code, or 128 plus the signal).
@@ -52,7 +54,8 @@ pub enum Sandbox {
     /// Nothing: a program this machine's person or the helper chose, not a stranger's.
     #[default]
     Off,
-    /// The person's keys are out of reach, everything else stays as it is.
+    /// The person's keys are out of reach, and in a mode ([`bma_sandbox::Mode`]) all but the system
+    /// and its own folders. Everything else stays as it is.
     Keys(Box<Reach>),
 }
 
@@ -85,6 +88,8 @@ pub(crate) fn args(
 ) -> Result<Vec<OsString>, Why> {
     let mut out: Vec<OsString> = vec![
         COMMAND.into(),
+        "--helper".into(),
+        std::process::id().to_string().into(),
         "--cwd".into(),
         cwd.into(),
         "--sandbox".into(),
@@ -101,15 +106,27 @@ pub(crate) fn args(
 #[must_use]
 pub fn run(args: &[OsString]) -> i32 {
     match parse(args) {
-        Some((cwd, sandbox, program, rest)) => start(cwd, &sandbox, program, rest),
+        Some(run) => start(&run),
         None => refuse("the arguments are not a trampoline's"),
     }
 }
 
-fn parse(args: &[OsString]) -> Option<(&Path, Sandbox, &Path, &[OsString])> {
+/// One run, as its arguments tell it.
+#[derive(Debug, PartialEq, Eq)]
+struct Run<'a> {
+    helper: i32,
+    cwd: &'a Path,
+    sandbox: Sandbox,
+    program: &'a Path,
+    rest: &'a [OsString],
+}
+
+fn parse(args: &[OsString]) -> Option<Run<'_>> {
     match args {
         [
             command,
+            helper_flag,
+            helper,
             cwd_flag,
             cwd,
             sandbox_flag,
@@ -118,17 +135,19 @@ fn parse(args: &[OsString]) -> Option<(&Path, Sandbox, &Path, &[OsString])> {
             program,
             rest @ ..,
         ] if command == COMMAND
+            && helper_flag == "--helper"
             && cwd_flag == "--cwd"
             && sandbox_flag == "--sandbox"
             && dashes == "--" =>
         {
             let (cwd, program) = (Path::new(cwd), Path::new(program));
-            (cwd.is_absolute() && program.is_absolute()).then_some((
+            (cwd.is_absolute() && program.is_absolute()).then_some(Run {
+                helper: helper.to_str()?.parse().ok()?,
                 cwd,
-                Sandbox::parse(sandbox)?,
+                sandbox: Sandbox::parse(sandbox)?,
                 program,
                 rest,
-            ))
+            })
         }
         _ => None,
     }
@@ -140,7 +159,7 @@ fn refuse(why: &str) -> i32 {
 }
 
 #[cfg(unix)]
-fn start(cwd: &Path, sandbox: &Sandbox, program: &Path, rest: &[OsString]) -> i32 {
+fn start(run: &Run<'_>) -> i32 {
     use std::os::unix::ffi::OsStrExt;
 
     if rustix::process::setsid().is_err() {
@@ -158,14 +177,14 @@ fn start(cwd: &Path, sandbox: &Sandbox, program: &Path, rest: &[OsString]) -> i3
     if rustix::process::set_child_subreaper(Some(rustix::process::getpid())).is_err() {
         return refuse("the run could not keep its descendants");
     }
-    if rustix::process::chdir(cwd).is_err() {
+    if rustix::process::chdir(run.cwd).is_err() {
         return refuse("the working directory could not be entered");
     }
     match rustix::process::getcwd(Vec::new()) {
-        Ok(now) if now.as_bytes() == cwd.as_os_str().as_bytes() => {}
+        Ok(now) if now.as_bytes() == run.cwd.as_os_str().as_bytes() => {}
         _ => return refuse("the working directory changed after it was checked"),
     }
-    if let Sandbox::Keys(reach) = sandbox
+    if let Sandbox::Keys(reach) = &run.sandbox
         && let Err(why) = bma_sandbox::enter(reach)
     {
         eprintln!(
@@ -175,8 +194,15 @@ fn start(cwd: &Path, sandbox: &Sandbox, program: &Path, rest: &[OsString]) -> i3
         );
         return NOT_HELD;
     }
-    let mut command = std::process::Command::new(program);
-    command.args(rest);
+    // Under the rules as well: it speaks to nobody but the run.
+    #[cfg(target_os = "linux")]
+    if crate::helper_gone::end_with(run.helper).is_none() {
+        return refuse("the helper is gone, or could not be watched");
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = run.helper;
+    let mut command = std::process::Command::new(run.program);
+    command.args(run.rest);
     #[cfg(target_os = "linux")]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let child = match command.spawn() {
@@ -200,80 +226,12 @@ fn start(cwd: &Path, sandbox: &Sandbox, program: &Path, rest: &[OsString]) -> i3
 }
 
 #[cfg(not(unix))]
-fn start(_cwd: &Path, _sandbox: &Sandbox, _program: &Path, _rest: &[OsString]) -> i32 {
+fn start(run: &Run<'_>) -> i32 {
+    let _ = (run.helper, run.cwd, &run.sandbox, run.program, run.rest);
     eprintln!("buffmyagent: runs are not supported on this system yet (X_HELPER_UNSUPPORTED)");
     REFUSED
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Absolute paths on this system: a Unix one has no drive on Windows.
-    #[cfg(unix)]
-    const W: &str = "/w";
-    #[cfg(unix)]
-    const SH: &str = "/bin/sh";
-    #[cfg(windows)]
-    const W: &str = r"C:\w";
-    #[cfg(windows)]
-    const SH: &str = r"C:\bin\sh.exe";
-
-    fn os(words: &[&str]) -> Vec<OsString> {
-        words.iter().map(OsString::from).collect()
-    }
-
-    #[test]
-    fn only_the_exact_shape_parses() {
-        let good = os(&[COMMAND, "--cwd", W, "--sandbox", "off", "--", SH, "-c", "x"]);
-        assert!(parse(&good).is_some());
-        for bad in [
-            os(&["other", "--cwd", W, "--sandbox", "off", "--", SH]),
-            os(&[COMMAND, "--cwd", "w", "--sandbox", "off", "--", SH]),
-            os(&[COMMAND, "--cwd", W, "--sandbox", "off", "--", "sh"]),
-            os(&[COMMAND, "--cwd", W, "--sandbox", "strict", "--", SH]),
-            os(&[COMMAND, "--cwd", W, "--sandbox", "off", SH]),
-            os(&[COMMAND]),
-        ] {
-            assert!(parse(&bad).is_none(), "{bad:?}");
-            assert_eq!(run(&bad), REFUSED);
-        }
-    }
-
-    #[test]
-    fn args_round_trip() {
-        let built = args(
-            Path::new(W),
-            &Sandbox::Off,
-            Path::new(SH),
-            &os(&["-c", "true"]),
-        )
-        .unwrap();
-        let (cwd, sandbox, program, rest) = parse(&built).unwrap();
-        assert_eq!(
-            (cwd, sandbox, program),
-            (Path::new(W), Sandbox::Off, Path::new(SH))
-        );
-        assert_eq!(rest, os(&["-c", "true"]).as_slice());
-    }
-
-    #[test]
-    fn a_reach_arrives_whole() {
-        let reach = Reach {
-            home: W.into(),
-            runtime: Some(W.into()),
-            own: vec![W.into()],
-            program: vec![SH.into()],
-            closed: vec![W.into()],
-            keys: vec![W.into()],
-            path: vec![W.into()],
-            exceptions: vec![bma_sandbox::Exception::Read(SH.into())],
-        };
-        let keys = Sandbox::Keys(Box::new(reach));
-        let built = args(Path::new(W), &keys, Path::new(SH), &[]).unwrap();
-        assert_eq!(
-            parse(&built),
-            Some((Path::new(W), keys, Path::new(SH), [].as_slice()))
-        );
-    }
-}
+#[path = "trampoline_tests.rs"]
+mod tests;

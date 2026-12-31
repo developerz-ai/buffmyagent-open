@@ -68,7 +68,7 @@ A row with a link has a `CLAUDE.md` of its own: read it before the first edit in
 | `crates/bma-paths` | Path containment (105/13): `ContainedRoot`, the only writer under `.claude` (skills and agents only), every component opened from its parent's descriptor without following links, `scan()` for hidden text |
 | `crates/bma-control` | The kill switch, local logs, doctor and report (105/14): `kill` pauses then runs `Host::stop`, bounded at 5 s and answered with counts per capability, survivors included; the `tracing` layer writing one file set per enrolment (mode 0600) through the field rules; `logs`, `doctor` checks, `report` (a local archive, never uploaded) |
 | [`crates/bma-redteam`](crates/bma-redteam/CLAUDE.md) | Test support and cases only: each attack, judged by what the attacker received |
-| [`crates/bma-sandbox`](crates/bma-sandbox/CLAUDE.md) | What a local server may reach; Linux only so far |
+| [`crates/bma-sandbox`](crates/bma-sandbox/CLAUDE.md) | What a local server may reach, and the modes `fs` and `fs_nonet` (`docs/sandbox.md`); Linux only so far |
 | `crates/bma-update` | A stub answering `X_HELPER_UNSUPPORTED` until 105/16 (the signed update client, `update.check`) fills it |
 | [`bins/helper`](bins/helper/CLAUDE.md) | The `buffmyagent` binary: environment, wiring, commands, the question before a wider right |
 | [`crates/bma-approval`](crates/bma-approval/CLAUDE.md) | Trust roots on the executor: pins, gates, proofs, the single-use ledger |

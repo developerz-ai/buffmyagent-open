@@ -5,7 +5,7 @@
 //! | Check | From | Fix when |
 //! |---|---|---|
 //! | pause | the daemon's `doctor` row (`paused`), else the `paused` file | paused |
-//! | sandbox mode | the merged capability probe (`probe.sandbox`) | no mode works here |
+//! | sandbox modes | the merged capability probe (`probe.sandbox`) | no mode holds here |
 //! | stdio runners, vendor adapters, databases | the probe | never: a list, possibly empty |
 //! | update state | not built (`105/16`) | never |
 //! | disk: logs | the logs directory, measured here | over the rotation's cap (rotation is broken) |
@@ -124,7 +124,7 @@ pub fn checks(state_dir: &Path, slug: &str, row: Option<&Value>) -> Vec<Check> {
     checks.push(Check::new(
         !sandbox.is_empty(),
         format!("{slug} sandbox: {}", named(&sandbox)),
-        "runs here would start unsandboxed: install what `buffmyagent self-test` names for this system",
+        "a server that is to be kept to a mode does not start here: `buffmyagent stdio reach` says what is missing",
     ));
     for (name, what) in [
         ("mcp_runners", "stdio runners"),

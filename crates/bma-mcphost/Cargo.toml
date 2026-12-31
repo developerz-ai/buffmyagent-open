@@ -56,5 +56,10 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "sync", "time"] }
 zeroize = { workspace = true }
 
+# A kernel without Landlock, for a test's own thread (`tests/unavailable.rs`).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "~0.2"
+seccompiler = "~0.5"
+
 [lints]
 workspace = true

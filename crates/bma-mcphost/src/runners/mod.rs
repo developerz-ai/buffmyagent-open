@@ -235,9 +235,7 @@ pub(crate) async fn scripts(
 
 /// A failed step of an install, whose scripts may have missed what the rules close.
 pub(crate) fn failed_under(step: &'static str, sandbox: &Sandbox) -> Refusal {
-    if *sandbox != Sandbox::Off {
-        crate::reach::hint("an install script");
-    }
+    crate::reach::hint("an install script", sandbox);
     failed(step)
 }
 

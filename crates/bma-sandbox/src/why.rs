@@ -15,6 +15,8 @@ pub enum Why {
     Filter,
     /// The home, or a folder of the helper's, is not an absolute path that can be named.
     Place,
+    /// It was asked to keep a program to a mode, and an exception opens every socket to that program.
+    EverySocket,
     /// A key has a second name on this disk (a hard link), which the rules cannot see.
     SecondName(PathBuf),
     /// A folder with keys, or one that a link in there leads to, could not be looked through.
@@ -43,16 +45,17 @@ impl Why {
             Why::Kernel => "kernel",
             Why::Filter => "filter",
             Why::Place => "place",
+            Why::EverySocket => "every_socket",
             Why::SecondName(_) => "second_name",
             Why::Unread { .. } => "unread",
         }
     }
 
-    /// Something in the person's own folders stands in the way, and this system could hold the
-    /// rules: they can put that right, and there is nothing to agree to.
+    /// Something of the person's own stands in the way, a place or an exception, and this system
+    /// could hold the rules: they can put that right, and there is nothing to agree to.
     #[must_use]
-    pub fn is_a_place(&self) -> bool {
-        matches!(self, Why::Place | Why::SecondName(_) | Why::Unread { .. })
+    pub fn is_the_persons(&self) -> bool {
+        !matches!(self, Why::System | Why::Kernel | Why::Filter)
     }
 }
 
@@ -62,10 +65,13 @@ impl std::fmt::Display for Why {
         match self {
             Why::System => f.write_str("this system has no such protection yet"),
             Why::Kernel => f.write_str(
-                "the Linux of this machine cannot keep a program away from your files, or was told not to (Landlock)",
+                "the Linux of this machine cannot keep a program away from your files, or was told not to (Landlock). Linux can from 5.13 on. Where /sys/kernel/security/lsm does not name landlock it is switched off: add it to `lsm=` on the kernel's command line",
             ),
             Why::Filter => f.write_str("the kernel refused the filter for system calls"),
             Why::Place => f.write_str("the home folder or the helper's own is not known"),
+            Why::EverySocket => f.write_str(
+                "it is to be kept to its own folders, and an exception opens a socket to it. This machine can only open every socket or none, and who is behind one can read any file for it. Take one of the two back: `buffmyagent stdio reach` shows both",
+            ),
             Why::SecondName(path) => write!(
                 f,
                 "{0} has a second name on this disk (a hard link), so closing its folder does not close it. Remove the other name: find ~ -xdev -samefile {0}",
@@ -129,6 +135,6 @@ mod tests {
         assert!(second.to_string().ends_with("-samefile /home/ana/.ssh/id"));
         // What leaves this machine names none of it.
         assert_eq!(unread(None, true).cause(), "unread");
-        assert!(second.is_a_place() && !Why::Kernel.is_a_place());
+        assert!(second.is_the_persons() && !Why::Kernel.is_the_persons());
     }
 }

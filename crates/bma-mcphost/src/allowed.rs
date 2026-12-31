@@ -59,7 +59,11 @@ impl Local {
 
     /// Another one whenever the person changed what `connection`'s server may reach.
     pub(crate) fn allowed_mark(&self, connection: ConnectionId) -> [u8; 32] {
-        let said = (self.exceptions(connection), self.file.unprotected);
+        let said = (
+            self.exceptions(connection),
+            self.file.unprotected,
+            self.mode(connection),
+        );
         Sha256::digest(serde_json::to_vec(&said).unwrap_or_default()).into()
     }
 

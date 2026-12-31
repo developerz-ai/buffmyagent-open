@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 
 use crate::home::hidden;
 use crate::links::inside;
+use crate::mode::{SHARED_MEMORY, SYSTEM};
 use crate::mounts::{Mount, again, drives, views};
 use crate::places::{DEVICES, MAIL, TEMPORARY, WRITABLE};
 use crate::way::way;
-use crate::{Exception, Reach, Why};
+use crate::{Exception, Mode, Reach, Why};
 
 /// What a program may do with a file or folder and all below it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,12 +82,17 @@ impl Rules {
         }
         let mut homes = again(mounts, &home);
         homes.push(home.clone());
+        // Outside the home, and in it.
+        let (system, work) = match reach.mode {
+            Mode::None => (Access::Read, Access::Write),
+            Mode::Fs | Mode::FsNonet => (Access::Closed, Access::Closed),
+        };
         let mut rules = Self {
-            places: BTreeMap::from([("/".into(), Access::Read)]),
+            places: BTreeMap::from([("/".into(), system)]),
             homes,
         };
-        rules.system(mounts);
-        rules.home(&home);
+        rules.system(reach.mode, mounts);
+        rules.home(&home, work);
         let never = never(reach, mounts)?;
         let exceptions = plain(&reach.exceptions);
         let mut closed = rules.names(&home, reach, &exceptions)?;
@@ -106,15 +112,20 @@ impl Rules {
         Ok(rules)
     }
 
-    fn system(&mut self, mounts: &[Mount]) {
-        for path in WRITABLE {
-            self.set(Path::new(path), Access::Write);
+    fn system(&mut self, mode: Mode, mounts: &[Mount]) {
+        let (places, access) = match mode {
+            Mode::None => (WRITABLE, Access::Write),
+            Mode::Fs | Mode::FsNonet => (SYSTEM, Access::Read),
+        };
+        for path in places {
+            self.set(Path::new(path), access);
         }
         for path in TEMPORARY.iter().chain(MAIL) {
             self.set(Path::new(path), Access::Closed);
         }
         self.places.insert("/dev".into(), Access::Closed);
-        for path in DEVICES {
+        let shared = |path: &str| mode != Mode::None && path == SHARED_MEMORY;
+        for path in DEVICES.iter().filter(|path| !shared(path)) {
             self.places.insert(path.into(), Access::Write);
         }
         // The person has another home there, with keys and browsers in it.

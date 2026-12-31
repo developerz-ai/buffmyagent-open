@@ -22,11 +22,11 @@ pub(crate) fn hidden(name: &OsStr) -> bool {
 }
 
 impl Rules {
-    /// The home: every hidden place is closed, everything else is the person's work. What a hidden
-    /// link leads to is closed like the place of the link: a tool's settings are no less private
-    /// for lying among the dotfiles.
-    pub(crate) fn home(&mut self, home: &Path) {
-        self.places.insert(home.to_owned(), Access::Write);
+    /// The home: every hidden place is closed, everything else is the person's work, with the access
+    /// `work`. What a hidden link leads to is closed like the place of the link: a tool's settings
+    /// are no less private for lying among the dotfiles.
+    pub(crate) fn home(&mut self, home: &Path, work: Access) {
+        self.places.insert(home.to_owned(), work);
         for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
             if hidden(&entry.file_name()) {
                 self.places.insert(entry.path(), Access::Closed);

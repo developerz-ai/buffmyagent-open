@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::cmd::common::{ask_daemon, layout, out, unanswered};
 use crate::cmd::stdio::install_key;
-use crate::cmd::{stdio_reach, stdio_stands};
+use crate::cmd::{stdio_mode, stdio_reach, stdio_stands};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -58,6 +58,7 @@ async fn servers(env: &Env, slug: &str) -> Vec<String> {
     };
     let mut lines = vec![stdio_stands::stands(&settings, env)];
     lines.extend(stdio_reach::exceptions(&settings));
+    lines.extend(stdio_mode::lines(&settings));
     lines.extend(stdio_reach::containers(&settings));
     lines
 }

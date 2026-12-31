@@ -11,7 +11,7 @@ use bma_sandbox::{Exception, Open, Why, leads, places};
 use bma_types::ConnectionId;
 
 use crate::Env;
-use crate::cmd::stdio_stands::stands;
+use crate::cmd::{stdio_mode, stdio_stands::stands};
 
 /// The kinds of places no server reaches.
 const CLOSED: &str = "closed to every server here, but for the exceptions below: hidden places of your home (but the folders \
@@ -245,6 +245,7 @@ pub(crate) fn lines(settings: &Local, env: &Env) -> Vec<String> {
     // Where no rules hold, nothing is closed to anybody.
     lines.extend(bma_sandbox::here().is_ok().then(|| CLOSED.to_owned()));
     lines.extend(exceptions(settings));
+    lines.extend(stdio_mode::lines(settings));
     lines.extend(containers(settings));
     let browsers = settings.pins().iter().filter_map(|pin| {
         let line = browser(pin)?;
@@ -254,6 +255,9 @@ pub(crate) fn lines(settings: &Local, env: &Env) -> Vec<String> {
     lines.push(
         "for one server: buffmyagent stdio reach allow <connection> <path> [--write|--socket]"
             .to_owned(),
+    );
+    lines.push(
+        "to keep one closer: buffmyagent stdio reach mode <connection> <fs|fs_nonet>".to_owned(),
     );
     lines
 }

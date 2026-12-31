@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Why;
+use crate::{Mode, Why};
 
 /// What the person allowed one server, at this machine.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -48,6 +48,8 @@ impl Exception {
 /// The facts of one start. Every path is absolute.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reach {
+    /// How close the program is kept, on top of what is closed to every one.
+    pub mode: Mode,
     /// The person's home.
     pub home: PathBuf,
     /// The person's folder for sockets, `/run/user/<uid>`.
@@ -72,6 +74,7 @@ pub struct Reach {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Wire {
+    mode: Mode,
     home: PathBuf,
     runtime: Option<PathBuf>,
     own: Vec<PathBuf>,
@@ -91,6 +94,7 @@ impl Reach {
     pub fn to_arg(&self) -> Result<String, Why> {
         let this = self.clone();
         serde_json::to_string(&Wire {
+            mode: this.mode,
             home: this.home,
             runtime: this.runtime,
             own: this.own,
@@ -108,6 +112,7 @@ impl Reach {
     pub fn from_arg(arg: &OsStr) -> Option<Self> {
         let wire: Wire = serde_json::from_str(arg.to_str()?).ok()?;
         let reach = Self {
+            mode: wire.mode,
             home: wire.home,
             runtime: wire.runtime,
             own: wire.own,
@@ -156,6 +161,7 @@ mod tests {
 
     fn reach() -> Reach {
         Reach {
+            mode: Mode::Fs,
             home: "/home/ana".into(),
             runtime: Some("/run/user/1000".into()),
             own: vec!["/s/work".into()],

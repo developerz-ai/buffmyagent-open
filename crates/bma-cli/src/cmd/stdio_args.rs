@@ -4,13 +4,13 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use bma_mcphost::local::{Allowed, Approval};
+use bma_mcphost::local::{Allowed, Approval, Local};
 use bma_mcphost::pin::Runner;
 use bma_mcphost::var::Var;
-use bma_sandbox::{Exception, Open, Why};
+use bma_sandbox::{Exception, Mode, Open, Why};
 use bma_types::{ConnectionId, ItemId};
 
-use crate::cmd::stdio_reach;
+use crate::cmd::{stdio_mode, stdio_reach};
 
 /// One command line.
 pub enum Action {
@@ -38,6 +38,8 @@ pub enum Action {
     Allow(Allowed),
     /// Close it again; no path: the sockets of its own.
     Disallow(ConnectionId, Option<PathBuf>),
+    /// Keep one connection's server closer than what is closed to every one, or no longer.
+    Mode(ConnectionId, Mode),
     /// Agree to what this machine leaves open, or to that nothing holds: as it is now, so that what
     /// the person is asked is what is written.
     Agree(Result<Vec<Open>, Why>),
@@ -76,6 +78,10 @@ impl Action {
             }
             ["pins"] => Self::Pins,
             ["reach"] => Self::Reach,
+            ["reach", "mode", connection, mode] => Self::Mode(
+                ConnectionId::from_str(connection).ok()?,
+                Mode::from_name(mode)?,
+            ),
             ["reach", "agree"] => Self::Agree(bma_sandbox::here()),
             ["reach", "remove", connection, path] => {
                 let path = (*path != OWN_SOCKETS).then(|| PathBuf::from(path));
@@ -138,10 +144,10 @@ impl Action {
         })
     }
 
-    /// What a person confirms before this is written, `pins` being approved here already; `None`
-    /// for a line that only prints or narrows.
+    /// What a person confirms before this is written, `settings` being what they allowed so far;
+    /// `None` for a line that only prints or narrows.
     #[must_use]
-    pub fn widens(&self, org: &str, pins: &[Approval]) -> Option<Vec<String>> {
+    pub fn widens(&self, org: &str, settings: &Local) -> Option<Vec<String>> {
         let lines = match self {
             Self::Runner(runner, true) => {
                 vec![format!(
@@ -156,7 +162,10 @@ impl Action {
                 )]
             }
             Self::Add(approval, literals) => approval_lines(org, approval, literals),
-            Self::Allow(allowed) => stdio_reach::question(org, allowed, pins),
+            Self::Allow(allowed) => stdio_reach::question(org, allowed, settings.pins()),
+            Self::Mode(connection, mode) => {
+                stdio_mode::question(org, settings, *connection, *mode)?
+            }
             Self::Agree(here) => stdio_reach::agreement(org, here)?,
             _ => return None,
         };
@@ -245,7 +254,7 @@ mod tests {
         assert_eq!(approval.env[1], Var::literal("HOST", "api.example.com"));
         assert_eq!(approval.lock.as_deref(), Some("ab"));
         let shown = Action::Add(approval, literals)
-            .widens("acme", &[])
+            .widens("acme", &Local::default())
             .unwrap()
             .join("\n");
         assert!(shown.contains("install scripts RUN"), "{shown}");
@@ -255,7 +264,8 @@ mod tests {
             &["pins", "remove", id],
             &["pins"],
         ] {
-            assert!(Action::parse(line).unwrap().widens("acme", &[]).is_none());
+            let action = Action::parse(line).unwrap();
+            assert!(action.widens("acme", &Local::default()).is_none());
         }
         let mut dangling = add.to_vec();
         dangling.push("--arg");

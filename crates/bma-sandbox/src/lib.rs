@@ -16,11 +16,13 @@
 //! | the rules, by path, with links and second mounts followed | `rules`, `home`, `links`, `mounts` |
 //! | [`enter`]: puts this process, and all it starts, under them for good | `linux`, `walk`, `filter` |
 //! | [`Open`]: what each version of Landlock leaves open | [`version`] |
+//! | [`Mode`]: how close a program is kept on top, when that was asked for | [`mode`] |
 //!
 //! On Linux it takes Landlock for files, with every right the running kernel has, and a filter for
 //! system calls for what Landlock cannot do or this kernel's cannot yet. What stays open even so
 //! is [`Open`], for the person to agree to. No Landlock at all is [`Why`], never a quiet start
-//! without it.
+//! without it. A [`Mode`] takes the same two, and there is no agreeing to go without one that was
+//! asked for.
 //!
 //! What no kernel holds: that a program changes the rights or the dates of a file it cannot read,
 //! or learns that it exists. What is not covered: a copy of a key somewhere else, shared memory
@@ -28,6 +30,7 @@
 //! network and hands out keys to whoever asks, and what the person runs later from a folder the
 //! server may write, a project for one.
 
+mod capability;
 #[cfg(target_os = "linux")]
 mod filter;
 #[cfg(target_os = "linux")]
@@ -36,6 +39,7 @@ mod home;
 mod links;
 #[cfg(target_os = "linux")]
 mod linux;
+pub mod mode;
 #[cfg(target_os = "linux")]
 mod mounts;
 #[cfg(target_os = "linux")]
@@ -51,8 +55,10 @@ mod walk;
 mod way;
 mod why;
 
+pub use capability::CAPABILITY;
 #[cfg(target_os = "linux")]
 pub use linux::{check, enter, enter_as, here, on_windows, sockets_one_by_one};
+pub use mode::Mode;
 pub use reach::{Exception, Reach};
 pub use version::Open;
 #[cfg(unix)]
@@ -110,4 +116,8 @@ pub fn sockets_one_by_one() -> bool {
     false
 }
 
-bma_capability::unsupported!("bma-sandbox", []);
+/// The modes that hold on this machine, the closest last; none where nothing holds.
+#[must_use]
+pub fn modes() -> Vec<Mode> {
+    here().map_or_else(|_| Vec::new(), |_| vec![Mode::Fs, Mode::FsNonet])
+}
