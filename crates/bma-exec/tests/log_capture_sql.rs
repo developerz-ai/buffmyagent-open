@@ -25,6 +25,8 @@ struct Place {
     database: String,
     right: String,
     wrong: String,
+    /// The administrator's connection: both logins are dropped with it.
+    _admin: Box<dyn std::any::Any>,
 }
 
 async fn postgres() -> Option<Place> {
@@ -37,9 +39,10 @@ async fn postgres() -> Option<Place> {
     Some(Place {
         dialect: "postgres",
         port: db.port,
-        database: db.database,
+        database: db.database.clone(),
         right,
         wrong,
+        _admin: Box::new(db),
     })
 }
 
@@ -62,6 +65,7 @@ async fn mysql() -> Option<Place> {
         database,
         right,
         wrong,
+        _admin: Box::new(db),
     })
 }
 

@@ -44,10 +44,11 @@ async fn with_force_no_statement_runs_unedited() {
     let roles = bma_dbbridge::roles::roles(Dialect::Mysql).unwrap();
     let user = sql::unique("bma_force");
     my.exec(&format!(
-        "CREATE USER '{user}'@'%' IDENTIFIED BY '{}'; CREATE DATABASE IF NOT EXISTS app",
+        "CREATE USER '{user}'@'%' IDENTIFIED BY '{}'",
         sql::PASSWORD
     ))
     .await;
+    my.exec("CREATE DATABASE IF NOT EXISTS app").await;
     let text = roles.statements.replace("agent_read", &user);
     let statements: Vec<&str> = text
         .split(';')

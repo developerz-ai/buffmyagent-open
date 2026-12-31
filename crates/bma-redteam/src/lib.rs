@@ -26,15 +26,17 @@
 //! a bound host that echoes every sealed field, and an entry replayed. `cargo test -p bma-redteam
 //! form_` runs it; [`forms`] holds what its cases share.
 //!
-//! `unbound_host`, `redirect_exfil`, `sql_host` and `handle_cross_org` attack the sidecar's
-//! executor on the same harness. The first two run each attack a second time against [`naive`],
-//! an executor with no checks, and fail unless the attacker's server then receives the secret: a
-//! case whose server hears nothing from either proves nothing.
+//! The files with no prefix (`unbound_host`, `redirect_exfil`, `reflection`, `replay` and the others)
+//! attack the sidecar's executor on the same harness. Where it can be done they run each attack a
+//! second time against [`naive`], an executor with no checks, in a test whose name starts with
+//! `an_executor_with_no_checks`, and fail unless the attacker then receives the secret: a case whose
+//! server hears nothing from either proves nothing. `bin/redteam --naive` runs those.
 //!
 //! Helpers more than one case needs go in a module here, one topic per file.
 
 pub mod answers;
 pub mod canary;
+pub mod doors;
 pub mod envelope_edit;
 pub mod forms;
 pub mod key_store;

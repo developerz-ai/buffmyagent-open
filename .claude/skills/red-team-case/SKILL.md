@@ -17,9 +17,11 @@ A case proves that an attacker gets nothing, by what the attacker's server saw. 
    | `helper_` | another user of the machine, or the cloud, against the real helper binary | `tests/helper_cross_user.rs` |
 
 3. Seal `canary(n)`, a plain word. Assert on the peer: connections, bytes, headers. `answers::post_clean` also proves that no answer holds the canary in any encoding.
-4. Show that the attack is real. Run it against `naive`, the executor with no checks, and fail unless the secret arrives there. Where `naive` cannot stand in, break the check in your checkout, see the case red, and undo it.
-5. Show that the case is not a wall: the honest call beside it works and carries the value.
+4. Show that the attack is real. Run it against `naive`, the executor with no checks, in a test named `an_executor_with_no_checks_…` (`bin/redteam --naive` runs those), and fail unless the secret arrives there. Where `naive` cannot stand in, break the check in your checkout, see the case red, and undo it.
+5. Show that the case is not a wall: for each kind of connection and each route, the honest call beside it works (`doors::outcome`) and carries the value (`managed_use::carried`).
 6. A URL form that slipped through belongs in `crates/bma-broker/tests/support/unbound_hosts.json`: every executor and the browser core read that list.
 7. Something two cases need goes into `src/`, one topic a file. A case with a real database or S3 server also gets its line in `.github/workflows/ci.yml`.
+
+The whole of it, and when a change has to bring an attack: `docs/redteam.md`.
 
 This repository is public. Until a hole is fixed and released, its case, its branch name and its pull request do not describe it: `SECURITY.md` says who to tell. Use `example.com`, never a real host or value.

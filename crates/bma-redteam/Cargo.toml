@@ -85,7 +85,8 @@ hyper-util = { workspace = true, features = ["tokio"] }
 p256 = { workspace = true }
 rcgen = { workspace = true }
 sqlx = { workspace = true, features = ["postgres", "mysql", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
-tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "time"] }
+# test-util: dns_rebind moves the clock the screened addresses are kept on.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "sync", "test-util", "time"] }
 tokio-rustls = { workspace = true, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 tracing = { workspace = true }

@@ -26,6 +26,7 @@ The `ulsp` MCP server answers the same, where a session has it. Grep stays right
 | The gate, the same one CI runs | `bin/check` |
 | Tests only | `bin/test` (arguments go to `cargo nextest run`: `bin/test -p bma-types`, `bin/test --test codes`) |
 | Inner loop | `bin/dev` (type-checks every crate and test, then runs the sidecar with a bearer drawn for the run; `--check` stops after the type-check) |
+| The attacks, one line each | `bin/redteam` (`--naive`: does the harness see a leak? `docs/redteam.md`) |
 | Vectors hash | `bin/vectors --check` |
 | The browser build of the vault | `bin/wasm` (needs Chrome; CI runs it as the `wasm` job) |
 | The extension's core, reproducibly | `bin/build-wasm [--check-repro]` (wasm-bindgen and wasm-opt from `.mise.toml`; prints the SHA-256 the extension pins) |
@@ -80,7 +81,7 @@ A row with a link has a `CLAUDE.md` of its own: read it before the first edit in
 | `tests/workspace_policy.rs` | Rules over the whole workspace |
 | `tests/agent_files.rs` | Every `CLAUDE.md` has its `AGENTS.md` link beside it, no `AGENTS.md` a text of its own, and this file its size |
 | `tests/early_readers.rs` | No shell under pipefail pipes into a reader that can go first (`\| grep -q`, `\| head`) |
-| `tests/bin_stand_ins.rs` | `bin/sidecar-smoke` and `bin/probe-kind` over stand-ins for docker, curl, openssl and kind |
+| `tests/bin_stand_ins.rs`, `tests/bin_redteam.rs` | `bin/sidecar-smoke`, `bin/probe-kind` and `bin/redteam` over stand-ins for the programs they call |
 | `tests/version.rs` | One version, in one place, and release tags that name it |
 | `tests/wasm_imports.rs` | The built browser core imports nothing outside its allow list (needs `bin/build-wasm`; CI sets `BMA_WASM_REQUIRED`) |
 | [`proto`](proto/CLAUDE.md) | Schemas and contracts, generated from the crates and pinned by their `.sha256` |
@@ -116,7 +117,7 @@ These hold in every crate. A change that breaks one is refused in review, whatev
 - A test comes first and fails first. A rule is proven on a planted case before it is run on the real tree.
 - Actions in workflows are pinned by full commit id.
 - No field of a tunnel frame may reach a spawned program's path, its first argument or its working directory (105/11). Programs come from a local probe, arguments are arrays, working directories are made by the daemon. Review refuses a change that breaks this.
-- `bma-types::Code` holds the full list. A new code is its own small pull request.
+- `bma-types::Code` holds the full list. A new code is its own small pull request, and brings its attack, as a new connector kind does (`docs/redteam.md`).
 - `vectors/canonical-request.json`, `vectors/pairing-v1.json` and `vectors/exec-requests.json` are never edited here. They are copied with `bin/vectors <checkout>` and pinned by their `.sha256`.
 
 ## This repository is public

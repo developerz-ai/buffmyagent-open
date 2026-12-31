@@ -96,10 +96,12 @@ async fn a_dropped_mysql_call_leaves_no_running_query() {
     let database = sql::unique("bma_cdb");
     my.exec(&format!("CREATE DATABASE {database}")).await;
     my.exec(&format!(
-        "CREATE USER '{user}'@'%' IDENTIFIED BY '{}'; GRANT SELECT ON {database}.* TO '{user}'@'%'",
+        "CREATE USER '{user}'@'%' IDENTIFIED BY '{}'",
         sql::PASSWORD
     ))
     .await;
+    my.exec(&format!("GRANT SELECT ON {database}.* TO '{user}'@'%'"))
+        .await;
     let login = Login {
         host: "127.0.0.1",
         port: my.port,
