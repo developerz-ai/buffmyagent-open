@@ -481,7 +481,9 @@ dependencies = [
  "bma-types",
  "bma-vault",
  "inventory",
+ "libc",
  "rustix",
+ "seccompiler",
  "serde",
  "serde_json",
  "tempfile",
@@ -796,7 +798,9 @@ dependencies = [
  "bytes",
  "flate2",
  "hex",
+ "libc",
  "rustix",
+ "seccompiler",
  "serde",
  "serde_json",
  "sha2",
@@ -848,7 +852,10 @@ dependencies = [
  "bma-shim",
  "bma-types",
  "bytes",
+ "close_fds",
+ "libc",
  "rustix",
+ "seccompiler",
  "serde",
  "serde_json",
  "tempfile",
@@ -1224,6 +1231,16 @@ dependencies = [
  "block-buffer",
  "crypto-common",
  "inout",
+]
+
+[[package]]
+name = "close_fds"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc416f33de9d59e79e57560f450d21ff8393adcf1cdfc3e6d8fb93d5f88a2ed"
+dependencies = [
+ "cfg-if",
+ "libc",
 ]
 
 [[package]]

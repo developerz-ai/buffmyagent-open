@@ -11,7 +11,10 @@
 //! | holds all of it | starts |
 //! | leaves something open ([`Open`]) | starts once the person agreed to that, here |
 //! | holds nothing ([`bma_sandbox::Why`]) | starts, unprotected, once the person said so, here |
-//! | could hold it, and a place of the person's stands in the way | does not start |
+//! | could hold it, and a place of the person's stands in the way, or it had no room | does not start |
+//!
+//! One that is to be kept to a [`Mode`] starts in it or not at all: that servers may run unprotected
+//! was said of what every server is kept from, never of what was asked for on top.
 //!
 //! Else it is `X_HELPER_SANDBOX_UNAVAILABLE`, and nothing was started. `buffmyagent stdio reach`
 //! shows all of it, and is the one place to agree or to make an exception.
@@ -20,17 +23,21 @@ use std::path::{Path, PathBuf};
 
 use bma_broker::Refusal;
 use bma_proc::{Forbidden, Program, Sandbox, Workspaces};
-use bma_sandbox::{Open, Reach, Why};
+use bma_sandbox::{Mode, Open, Reach, Why};
 use bma_types::{Code, ConnectionId};
 
 use crate::config::Config;
-use crate::local::Local;
-use crate::pin::Runner;
+use crate::local::{Local, LockRule};
+use crate::mode::never;
+use crate::pin::{Pin, Runner};
 
 /// The cause of a refusal while the person has not agreed to what this machine leaves open.
 pub const NOT_AGREED: &str = "not_agreed";
 /// The cause of a server that ended before it answered, under the rules.
 pub const ENDED_EARLY: &str = "server_exited_under_rules";
+/// The cause of a refusal for a server that was stopped while it started: the person allows it less
+/// than it was started with.
+pub const CHANGED: &str = "settings_changed";
 
 /// The folders of one start.
 pub(crate) struct Place {
@@ -40,14 +47,21 @@ pub(crate) struct Place {
     pub(crate) own: Vec<PathBuf>,
 }
 
-/// For whom something starts, and what the person allowed there: one answer for a server and for
-/// what its package runs while it is installed.
+/// For whom something starts, and what it was admitted with: one answer for a server and for what its
+/// package runs while it is installed.
 pub(crate) struct Held<'a> {
+    pub(crate) mode: Mode,
+    /// What the full lock of its install must hash to.
+    pub(crate) lock: LockRule,
+    /// What the person allowed here when it was admitted.
+    pub(crate) local: Local,
     pub(crate) config: &'a Config,
-    pub(crate) local: &'a Local,
     pub(crate) enrolment: &'a Path,
     pub(crate) connection: ConnectionId,
 }
+
+/// Admits a start once more, by what holds when it is asked.
+pub(crate) type Again<'a> = dyn Fn() -> Result<Held<'a>, Refusal> + Send + Sync + 'a;
 
 fn unavailable(cause: &'static str) -> Refusal {
     Refusal::from(Code::HelperSandboxUnavailable).with_cause(cause)
@@ -72,17 +86,18 @@ fn workspaces(enrolment: &Path) -> Result<Vec<PathBuf>, Refusal> {
     Ok(bound)
 }
 
-/// Whether the person agreed to what this machine leaves open. Asked before a start is tried, so it
-/// answers as itself each time and is no failed start.
+/// Whether a server of `pin` can be kept to `mode`, and the person agreed to what this machine leaves
+/// open. Asked before a start is tried, so it answers as itself each time and is no failed start.
 ///
 /// # Errors
 ///
-/// `X_HELPER_SANDBOX_UNAVAILABLE`: with [`NOT_AGREED`], or with why nothing holds here.
-pub(crate) fn agreed(local: &Local, runner: Runner) -> Result<(), Refusal> {
-    if runner == Runner::Docker {
-        return Ok(());
-    }
-    let cause = not_agreed(&bma_sandbox::here(), local);
+/// `X_HELPER_SANDBOX_UNAVAILABLE`: with [`NOT_AGREED`], with why nothing holds here, or with why this
+/// server can be in no such mode ([`crate::mode`]).
+pub(crate) fn agreed(local: &Local, pin: &Pin, mode: Mode) -> Result<(), Refusal> {
+    let cause = never(pin.runner, pin.install_scripts, mode).or_else(|| match pin.runner {
+        Runner::Docker => None,
+        Runner::Npx | Runner::Uvx | Runner::Binary => not_agreed(&bma_sandbox::here(), local, mode),
+    });
     cause.map_or(Ok(()), |cause| {
         tracing::warn!(
             cause,
@@ -92,11 +107,11 @@ pub(crate) fn agreed(local: &Local, runner: Runner) -> Result<(), Refusal> {
     })
 }
 
-fn not_agreed(here: &Result<Vec<Open>, Why>, local: &Local) -> Option<&'static str> {
+fn not_agreed(here: &Result<Vec<Open>, Why>, local: &Local, mode: Mode) -> Option<&'static str> {
     match here {
         Ok(open) if open.iter().all(|each| local.agreed().contains(each)) => None,
         Ok(_) => Some(NOT_AGREED),
-        Err(_) if local.unprotected() => None,
+        Err(why) if goes_without(why, local, mode) => None,
         Err(why) => Some(why.cause()),
     }
 }
@@ -108,6 +123,7 @@ impl Held<'_> {
         let mut closed = person.helper;
         closed.extend(workspaces(self.enrolment)?);
         Ok(Reach {
+            mode: self.mode,
             home: person.home,
             runtime: person.runtime,
             own: place.own,
@@ -132,7 +148,7 @@ impl Held<'_> {
             .await
             .map_err(|_| unavailable("check"))?;
         holds.map_or_else(
-            |why| unheld(&why, self.local),
+            |why| unheld(&why, &self.local, self.mode),
             |_| Ok(Sandbox::Keys(Box::new(reach))),
         )
     }
@@ -148,11 +164,17 @@ impl Held<'_> {
     }
 }
 
-/// Where the rules do not hold: nothing at all, once the person said so for a machine that holds
-/// none. That says nothing of a key with a second name, or of a home that cannot be read: there the
-/// rules could hold, and only that place stands in the way.
-fn unheld(why: &Why, local: &Local) -> Result<Sandbox, Refusal> {
-    if local.unprotected() && !why.is_a_place() {
+/// Whether a server starts without the rules: the person said so for a machine that holds none. That
+/// says nothing of a key with a second name, or of a home that cannot be read: there the rules could
+/// hold, and only that place stands in the way. Nor of a trial that failed, or of a mode that was
+/// asked for.
+fn goes_without(why: &Why, local: &Local, mode: Mode) -> bool {
+    local.unprotected() && why.holds_nothing() && mode == Mode::None
+}
+
+/// Where the rules do not hold: nothing at all, or no start.
+fn unheld(why: &Why, local: &Local, mode: Mode) -> Result<Sandbox, Refusal> {
+    if goes_without(why, local, mode) {
         tracing::warn!(cause = why.cause(), "a server starts unprotected");
         return Ok(Sandbox::Off);
     }
@@ -163,11 +185,34 @@ fn unheld(why: &Why, local: &Local) -> Result<Sandbox, Refusal> {
     Err(unavailable(why.cause()))
 }
 
-/// Says on this machine that the rules may be why something ended.
-pub(crate) fn hint(what: &str) {
+/// Whether what started under `sandbox` for `connection` may do more than the person allows by now:
+/// they chose a closer mode, or took an exception back.
+pub(crate) fn exceeds(sandbox: &Sandbox, local: &Local, connection: ConnectionId) -> bool {
+    let (mode, opened) = match sandbox {
+        Sandbox::Off => (Mode::None, &[][..]),
+        Sandbox::Keys(reach) => (reach.mode, &reach.exceptions[..]),
+    };
+    let still = local.exceptions(connection);
+    local.mode(connection) > mode || opened.iter().any(|each| !still.contains(each))
+}
+
+/// Says on this machine that the rules of `sandbox` may be why something ended.
+pub(crate) fn hint(what: &str, sandbox: &Sandbox) {
+    let Sandbox::Keys(reach) = sandbox else {
+        return;
+    };
+    let closed = match reach.mode {
+        Mode::None => {
+            "hidden places of the home, saved keys and sign-ins, the helper's own files, Unix sockets"
+        }
+        Mode::Fs => "every file but the system's, its programs' and its own, Unix sockets",
+        Mode::FsNonet => {
+            "every file but the system's, its programs' and its own, Unix sockets, the network"
+        }
+    };
     tracing::warn!(
-        "{what} ended early. Closed to it: hidden places of the home, saved keys and sign-ins, the \
-         helper's own files, Unix sockets. `buffmyagent stdio reach` shows and grants an exception"
+        "{what} ended early. Closed to it: {closed}. `buffmyagent stdio reach` shows and grants an \
+         exception"
     );
 }
 
@@ -177,7 +222,7 @@ pub(crate) fn ended(refusal: Refusal, sandbox: &Sandbox) -> Refusal {
     if *sandbox == Sandbox::Off || refusal.cause.as_deref() != Some("server_exited") {
         return refusal;
     }
-    hint("a server");
+    hint("a server", sandbox);
     Refusal::from(refusal.code).with_cause(ENDED_EARLY)
 }
 
@@ -206,8 +251,20 @@ mod tests {
                 Some("kernel"),
             ),
             (Err(Why::Kernel), said(&[], true), None),
+            (Err(Why::Failed), said(&[], true), Some("failed")),
         ] {
-            assert_eq!(not_agreed(&here, &local), cause, "{here:?}");
+            assert_eq!(not_agreed(&here, &local, Mode::None), cause, "{here:?}");
+        }
+    }
+
+    #[test]
+    fn a_server_without_rules_exceeds_every_mode_that_is_chosen() {
+        let connection = "0192f0c0-3333-7000-8000-000000000003".parse().unwrap();
+        let mut local = Local::default();
+        assert!(!exceeds(&Sandbox::Off, &local, connection));
+        for mode in [Mode::Fs, Mode::FsNonet] {
+            local.file.modes = vec![crate::mode::Chosen { connection, mode }];
+            assert!(exceeds(&Sandbox::Off, &local, connection), "{mode:?}");
         }
     }
 
@@ -219,12 +276,19 @@ mod tests {
             (Why::System, true),
             (Why::Kernel, true),
             (Why::Filter, true),
+            (Why::Failed, false),
             (Why::Place, false),
             (Why::SecondName("/home/ana/.ssh/id".into()), false),
         ] {
-            assert_eq!(unheld(&why, &local).is_ok(), starts, "{why:?}");
+            assert_eq!(unheld(&why, &local, Mode::None).is_ok(), starts, "{why:?}");
+            // And never of what was asked for on top.
+            for mode in [Mode::Fs, Mode::FsNonet] {
+                assert!(unheld(&why, &local, mode).is_err(), "{why:?} {mode:?}");
+                let cause = not_agreed(&Err(why.clone()), &local, mode);
+                assert_eq!(cause, Some(why.cause()), "{mode:?}");
+            }
         }
         local.file.unprotected = false;
-        assert!(unheld(&Why::Kernel, &local).is_err());
+        assert!(unheld(&Why::Kernel, &local, Mode::None).is_err());
     }
 }

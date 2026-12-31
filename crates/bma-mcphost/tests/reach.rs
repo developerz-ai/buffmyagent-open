@@ -82,7 +82,7 @@ async fn an_exception_counts_from_the_next_call_and_so_does_its_end() {
     let dir = world.scope.dirs.enrolment.clone();
     let connection = CONNECTION.parse().unwrap();
     world.warm(&server).await;
-    assert!(!left(&world, "read").contains(KEY));
+    assert!(left(&world, "read").contains("Permission denied"));
     assert!(
         local::allow(
             &dir,
@@ -94,7 +94,7 @@ async fn an_exception_counts_from_the_next_call_and_so_does_its_end() {
     assert_eq!(left(&world, "read"), KEY);
     assert!(local::disallow(&dir, connection, Some(&file)).unwrap());
     world.warm(&server).await;
-    assert!(!left(&world, "read").contains(KEY));
+    assert!(left(&world, "read").contains("Permission denied"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -100,7 +100,7 @@ fn env(at: &Path) -> Env {
 #[test]
 fn a_place_is_called_closed_only_where_the_rules_hold() {
     let dir = tempfile::tempdir().unwrap();
-    let told = lines(&Local::default(), &env(dir.path())).join("\n");
+    let told = lines(&Local::default(), &[], &env(dir.path())).join("\n");
     let holds = bma_sandbox::here().is_ok();
     assert_eq!(told.contains("closed to every server"), holds, "{told}");
 }
@@ -118,7 +118,7 @@ fn what_stands_in_the_way_in_the_home_is_named_here() {
     }
     let key = at.join("home/.ssh/id");
     std::fs::write(&key, "x").unwrap();
-    let says = || stands(&Local::default(), &env);
+    let says = || Here::look(&env).stands(&Local::default());
     assert!(says().contains("kept from what is yours"), "{}", says());
     std::fs::hard_link(&key, at.join("home/copy")).unwrap();
     let line = says();
@@ -193,11 +193,11 @@ fn the_question_tells_of_the_place_a_link_leads_to_as_well() {
 fn a_server_that_starts_a_browser_says_which_one_starts_here() {
     let connection: ConnectionId = CONNECTION.parse().unwrap();
     let pin = |package: &str| Approval::new(connection, Runner::Npx, package, "1", "x");
-    let every = bma_sandbox::here().is_ok() && !bma_sandbox::sockets_one_by_one();
     for package in BROWSERS {
-        assert_eq!(browser(&pin(package)).is_some(), every, "{package}");
+        assert!(browser(&pin(package), true).is_some(), "{package}");
+        assert_eq!(browser(&pin(package), false), None, "{package}");
     }
-    assert_eq!(browser(&pin("example-server")), None);
+    assert_eq!(browser(&pin("example-server"), true), None);
     let line = starts_a_browser(connection);
     let shell = line.find("chrome-headless-shell").unwrap();
     let command = format!("stdio reach allow {CONNECTION} --own-sockets");

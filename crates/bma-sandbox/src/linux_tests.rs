@@ -1,4 +1,5 @@
 use super::*;
+use crate::Exception;
 
 /// What each version of Landlock added, as the kernel's documentation lists it: written out here,
 /// so that the rights asked for are compared with something else than themselves.
@@ -73,7 +74,7 @@ fn what_a_version_lacks_is_closed_another_way_or_named() {
     for version in Version::ALL {
         for socket in [true, false] {
             let lacks = has(Version::Nine) & !has(version);
-            let (closing, open) = (closing(version, socket), version.open(socket));
+            let (closing, open) = (closing(version, socket, Mode::None), version.open(socket));
             assert_eq!(
                 lacks.contains(AccessFs::Truncate),
                 closing.emptying,
@@ -88,6 +89,27 @@ fn what_a_version_lacks_is_closed_another_way_or_named() {
             assert!(!(closing.sockets && open.contains(&Open::Sockets)));
             assert_eq!(version < Version::Six, open.contains(&Open::Signals));
             assert!(!open.contains(&Open::Sockets) || socket);
+        }
+    }
+}
+
+#[test]
+fn a_mode_never_holds_beside_an_exception_that_opens_every_socket() {
+    let reach = |mode, exceptions| Reach {
+        mode,
+        exceptions,
+        ..Reach::default()
+    };
+    for version in Version::ALL {
+        for exception in [Exception::Socket("/s".into()), Exception::OwnSockets] {
+            assert!(left_open(version, &reach(Mode::None, vec![exception.clone()])).is_ok());
+            for mode in [Mode::Fs, Mode::FsNonet] {
+                assert!(left_open(version, &reach(mode, Vec::new())).is_ok());
+                let held = left_open(version, &reach(mode, vec![exception.clone()]));
+                let alone = version >= Version::Nine;
+                assert_eq!(held.is_ok(), alone, "{version:?} {mode:?}");
+                assert!(alone || held == Err(Why::EverySocket));
+            }
         }
     }
 }

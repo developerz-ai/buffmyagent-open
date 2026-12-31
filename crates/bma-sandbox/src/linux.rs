@@ -9,11 +9,11 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use landlock::{
-    ABI, Access as _, AccessFs, BitFlags, CompatLevel, Compatible, PathBeneath, Ruleset,
-    RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, RulesetStatus, Scope,
+    ABI, Access as _, AccessFs, BitFlags, CompatLevel, Compatible, CreateRulesetError, PathBeneath,
+    Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr, RulesetError, RulesetStatus, Scope,
 };
 
-use rustix::fs::{CWD, FileType, Mode, OFlags, ResolveFlags, fstat, openat2};
+use rustix::fs::{CWD, FileType, OFlags, ResolveFlags, fstat, openat2};
 
 use crate::filter::{Closing, programs};
 use crate::mounts::{Mount, drives, parse};
@@ -21,7 +21,7 @@ use crate::rules::{Access, Rules};
 use crate::version::{Open, Version};
 use crate::walk::walk;
 use crate::way::leads;
-use crate::{Reach, Why};
+use crate::{Mode, Reach, Why};
 
 fn abi(version: Version) -> ABI {
     match version {
@@ -47,23 +47,45 @@ fn ruleset(version: Version) -> Result<RulesetCreated, RulesetError> {
 
 /// The newest version this kernel has, up to `most`.
 fn newest(most: Version) -> Result<(Version, RulesetCreated), Why> {
-    Version::ALL
-        .into_iter()
-        .filter(|version| *version <= most)
-        .find_map(|version| Some((version, ruleset(version).ok()?)))
-        .ok_or(Why::Kernel)
+    for version in Version::ALL.into_iter().filter(|each| *each <= most) {
+        match ruleset(version) {
+            Ok(set) => return Ok((version, set)),
+            // The kernel said that it has this version, and then made no set of it. An older one
+            // would leave more open than has to be.
+            Err(RulesetError::CreateRuleset(CreateRulesetError::CreateRulesetCall { .. })) => {
+                return Err(Why::Failed);
+            }
+            Err(_) => {}
+        }
+    }
+    Err(Why::Kernel)
 }
 
 fn mounts() -> Result<Vec<Mount>, Why> {
-    let text = std::fs::read_to_string("/proc/self/mountinfo").map_err(|_| Why::Kernel)?;
+    let text = std::fs::read_to_string("/proc/self/mountinfo").map_err(|_| Why::Failed)?;
     Ok(parse(&text))
 }
 
-fn closing(version: Version, socket: bool) -> Closing {
+fn closing(version: Version, socket: bool, mode: Mode) -> Closing {
     Closing {
         sockets: version < Version::Nine && !socket,
         emptying: version < Version::Three,
+        network: mode == Mode::FsNonet,
     }
+}
+
+/// What `version` leaves open under the rules of `reach`.
+///
+/// # Errors
+///
+/// [`Why::EverySocket`] in a mode: whoever is behind one of them reads a file for the program, or
+/// speaks to the network for it.
+fn left_open(version: Version, reach: &Reach) -> Result<Vec<Open>, Why> {
+    let open = version.open(reach.a_socket());
+    if reach.mode != Mode::None && open.contains(&Open::Sockets) {
+        return Err(Why::EverySocket);
+    }
+    Ok(open)
 }
 
 /// Looks whether the rules of `reach` can hold here, and what they would leave open. Nothing is
@@ -73,11 +95,20 @@ fn closing(version: Version, socket: bool) -> Closing {
 ///
 /// Why they cannot hold.
 pub fn check(reach: &Reach) -> Result<Vec<Open>, Why> {
-    let (version, _) = newest(Version::Nine)?;
-    let socket = reach.a_socket();
-    programs(closing(version, socket))?;
+    let open = left_open(tried()?, reach)?;
     Rules::new(reach, &mounts()?)?;
-    Ok(version.open(socket))
+    Ok(open)
+}
+
+/// The version that holds here. The rules and every filter are tried, not looked up: by a thread that
+/// closes all there is to itself, and ends.
+fn tried() -> Result<Version, Why> {
+    let (version, set) = newest(Version::Nine)?;
+    let all = closing(version, false, Mode::FsNonet);
+    let thread = std::thread::Builder::new().spawn(move || hold(set, all));
+    let held = thread.map_err(|_| Why::Failed)?.join();
+    held.map_err(|_| Why::Failed)??;
+    Ok(version)
 }
 
 /// What this machine leaves open for a server that has no exception.
@@ -86,9 +117,7 @@ pub fn check(reach: &Reach) -> Result<Vec<Open>, Why> {
 ///
 /// Why nothing holds here.
 pub fn here() -> Result<Vec<Open>, Why> {
-    let (version, _) = newest(Version::Nine)?;
-    programs(closing(version, false))?;
-    Ok(version.open(false))
+    Ok(tried()?.open(false))
 }
 
 /// Whether this kernel can open one Unix socket and leave the others closed.
@@ -126,9 +155,34 @@ fn rights(version: Version, access: Access, folder: bool) -> BitFlags<AccessFs> 
 /// what it is. And nothing but a socket: a grant for a folder opens every one in it.
 fn socket_at(path: &Path) -> Option<OwnedFd> {
     let flags = OFlags::PATH | OFlags::CLOEXEC;
-    let fd = openat2(CWD, path, flags, Mode::empty(), ResolveFlags::NO_SYMLINKS).ok()?;
+    let create = rustix::fs::Mode::empty();
+    let fd = openat2(CWD, path, flags, create, ResolveFlags::NO_SYMLINKS).ok()?;
     let kind = FileType::from_raw_mode(fstat(&fd).ok()?.st_mode);
     (kind == FileType::Socket).then_some(fd)
+}
+
+/// Why the kernel did not take a filter: it takes none, or it had no memory for this one.
+fn refused(error: &seccompiler::Error) -> Why {
+    match error {
+        seccompiler::Error::Prctl(error) | seccompiler::Error::Seccomp(error)
+            if error.kind() == std::io::ErrorKind::OutOfMemory =>
+        {
+            Why::Failed
+        }
+        _ => Why::Filter,
+    }
+}
+
+/// Puts this thread, and everything it starts, under `set` and the filter.
+fn hold(set: RulesetCreated, closing: Closing) -> Result<(), Why> {
+    let status = set.restrict_self().map_err(|_| Why::Failed)?;
+    if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs {
+        return Err(Why::Kernel);
+    }
+    for program in programs(closing)? {
+        seccompiler::apply_filter(&program).map_err(|error| refused(&error))?;
+    }
+    Ok(())
 }
 
 /// Puts this process, and everything it starts, under the rules of `reach`. There is no way back.
@@ -149,13 +203,14 @@ pub fn enter(reach: &Reach) -> Result<Vec<Open>, Why> {
 /// As [`enter`].
 pub fn enter_as(reach: &Reach, most: Version) -> Result<Vec<Open>, Why> {
     let (version, mut set) = newest(most)?;
+    let open = left_open(version, reach)?;
     let rules = Rules::new(reach, &mounts()?)?;
     walk(&rules, &mut |_, grant| {
         let rights = rights(version, grant.access, grant.folder);
         (&mut set)
             .add_rule(PathBeneath::new(grant.fd, rights))
             .map(|_| ())
-            .map_err(|_| Why::Kernel)
+            .map_err(|_| Why::Failed)
     })?;
     if version >= Version::Nine {
         for socket in reach.sockets() {
@@ -163,19 +218,12 @@ pub fn enter_as(reach: &Reach, most: Version) -> Result<Vec<Open>, Why> {
             if let Some(fd) = socket_at(socket) {
                 (&mut set)
                     .add_rule(PathBeneath::new(fd, AccessFs::ResolveUnix))
-                    .map_err(|_| Why::Kernel)?;
+                    .map_err(|_| Why::Failed)?;
             }
         }
     }
-    let status = set.restrict_self().map_err(|_| Why::Kernel)?;
-    if status.ruleset != RulesetStatus::FullyEnforced || !status.no_new_privs {
-        return Err(Why::Kernel);
-    }
-    let socket = reach.a_socket();
-    for program in programs(closing(version, socket))? {
-        seccompiler::apply_filter(&program).map_err(|_| Why::Filter)?;
-    }
-    Ok(version.open(socket))
+    hold(set, closing(version, reach.a_socket(), reach.mode))?;
+    Ok(open)
 }
 
 #[cfg(test)]

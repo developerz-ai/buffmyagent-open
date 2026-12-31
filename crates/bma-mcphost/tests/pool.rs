@@ -11,7 +11,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use bma_capability::{Capability, Shutdown};
+use bma_capability::{Cancel, Capability, Ctx, Shutdown};
 use bma_types::Code;
 use bma_vault::Injection;
 use serde_json::json;
@@ -211,6 +211,37 @@ async fn a_server_that_never_starts_backs_off_then_opens_the_breaker() {
         .await
         .unwrap_err();
     assert_eq!(again.code, Code::HelperTimeout);
+}
+
+/// A server ran each time. Who ends every start of it meets the same wait as one that fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn starts_cancelled_after_their_spawn_open_the_breaker() {
+    let mut world = World::new();
+    let body = list_body(CONNECTION, world.binary("never"));
+    world.approve_sent("mcp.list", &body).await;
+    for at in 0..5 {
+        let (source, cancel) = Cancel::pair();
+        let ctx = Ctx {
+            scope: &world.scope,
+            cancel,
+        };
+        let list = world
+            .mcp
+            .handle(&ctx, "mcp.list", body.as_object().unwrap().clone());
+        let runs = || world.mcp.servers().iter().any(|server| server.alive());
+        let cancels = async {
+            assert!(support::procs::until(Duration::from_secs(10), runs).await);
+            source.cancel();
+        };
+        let (ended, ()) = tokio::join!(list, cancels);
+        let cause = ended.unwrap_err().cause;
+        assert_eq!(cause.as_deref(), Some("cancelled"), "start {at}");
+        if at < 4 {
+            world.clock.advance(Duration::from_secs(60));
+        }
+    }
+    let open = world.send("mcp.list", body).await.unwrap_err();
+    assert_eq!(open.cause.as_deref(), Some("breaker"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

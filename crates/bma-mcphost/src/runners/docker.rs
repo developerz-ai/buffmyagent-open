@@ -22,7 +22,7 @@ use bma_proc::{Spawner, probe};
 use serde_json::Value;
 
 use super::npx::COMMAND_TIMEOUT;
-use super::{Ctx, Launch, Resolved, discard, failed, finish, os_args, prepare_dir};
+use super::{Ctx, Launch, Prepared, Resolved, discard, failed, finish, os_args, prepare_dir};
 use crate::command::{Commands, How};
 use crate::command::{fresh_dir, run};
 use crate::config::Config;
@@ -122,7 +122,7 @@ fn by_digest(pin: &Pin) -> String {
 /// `X_HELPER_UNSUPPORTED` when `docker` is missing or the pull fails.
 pub async fn install(ctx: &Ctx<'_>, pin: &Pin) -> Result<PathBuf, Refusal> {
     let dir = ctx.install_dir(pin);
-    let Some(work) = prepare_dir(ctx, pin, &LockRule::Any)? else {
+    let Prepared::Fresh(work) = prepare_dir(ctx, pin, &LockRule::Any)? else {
         return Ok(dir);
     };
     let result = async {

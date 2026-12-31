@@ -22,10 +22,18 @@ tracing = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["event", "fs", "param", "stdio", "thread"] }
+# Has everything the helper has open close when a program starts. It wraps the system call in a safe
+# function: `unsafe` stays forbidden here, and std and rustix take no bare number.
+close_fds = "~0.3.2"
 
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "sync", "time"] }
+
+# A kernel without pidfds, for a test's own thread (`tests/parent_death.rs`).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "~0.2"
+seccompiler = "~0.5"
 
 [lints]
 workspace = true

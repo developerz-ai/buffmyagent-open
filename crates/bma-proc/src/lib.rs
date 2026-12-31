@@ -32,6 +32,10 @@ pub mod env;
 mod group;
 #[cfg(unix)]
 pub mod handle_socket;
+#[cfg(unix)]
+mod held;
+#[cfg(target_os = "linux")]
+mod helper_gone;
 pub mod output;
 pub mod probe;
 #[cfg(target_os = "linux")]

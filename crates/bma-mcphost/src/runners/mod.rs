@@ -30,9 +30,9 @@ use crate::config::Config;
 use crate::ledger::Ledger;
 use crate::local::LockRule;
 use crate::pin::{Pin, Runner};
-use crate::reach::Held;
+use crate::reach::Again;
 
-pub(crate) use folder::{discard, finish, inside, prepare_dir, put, read_capped};
+pub(crate) use folder::{Prepared, discard, finish, inside, prepare_dir, put, read_capped};
 
 /// What a runner works with: the spawner, the machine's config, the enrolment's cache.
 pub struct Ctx<'a> {
@@ -150,8 +150,16 @@ pub async fn resolve(
     }
 }
 
-/// Installs `pin` into its cache directory, once; checks it again each time. The scripts of a
-/// package that may run them start under what `held` says, as its server will.
+/// A finished install.
+pub(crate) struct Installed {
+    /// Its folder; none for `docker` and `binary`.
+    pub(crate) dir: PathBuf,
+    /// The digest of its full lock; empty where there is none.
+    pub(crate) lock: String,
+}
+
+/// Installs `pin` into its cache directory, once; checks it again each time. Before the scripts of a
+/// package that may run them, `again` is asked, and they start under what it says, as the server will.
 ///
 /// # Errors
 ///
@@ -162,14 +170,18 @@ pub(crate) async fn install(
     ctx: &Ctx<'_>,
     pin: &Pin,
     lock: &LockRule,
-    held: &Held<'_>,
-) -> Result<PathBuf, Refusal> {
+    again: &Again<'_>,
+) -> Result<Installed, Refusal> {
+    let bare = |dir| Installed {
+        dir,
+        lock: String::new(),
+    };
     ctx.ledger.admit(pin)?;
     match pin.runner {
-        Runner::Npx => npx::install(ctx, pin, lock, held).await,
-        Runner::Uvx => uvx::install(ctx, pin, lock, held).await,
-        Runner::Docker => docker::install(ctx, pin).await,
-        Runner::Binary => binary::check(ctx, pin).map(|_| PathBuf::new()),
+        Runner::Npx => npx::install(ctx, pin, lock, again).await,
+        Runner::Uvx => uvx::install(ctx, pin, lock, again).await,
+        Runner::Docker => docker::install(ctx, pin).await.map(bare),
+        Runner::Binary => binary::check(ctx, pin).map(|_| bare(PathBuf::new())),
     }
 }
 
@@ -218,14 +230,20 @@ where
     args.into_iter().map(Into::into).collect()
 }
 
-/// What the commands of `pin`'s install start under that run its package's code; nothing for a
-/// pin whose scripts are off, since those run none.
+/// Admits the install of `pin` in `dir` once more, right before a command of `tool` that runs its
+/// package's code, and answers what that starts under; nothing for a pin whose scripts are off, since
+/// those run none. `lock` is the digest of its full lock, once that is known.
 pub(crate) async fn scripts(
     pin: &Pin,
-    held: &Held<'_>,
+    again: &Again<'_>,
     tool: &Program,
     dir: &Path,
+    lock: Option<&str>,
 ) -> Result<Sandbox, Refusal> {
+    let held = again()?;
+    if let Some(digest) = lock {
+        check_lock(&held.lock, digest)?;
+    }
     if pin.install_scripts {
         held.scripts(tool, dir).await
     } else {
@@ -235,9 +253,7 @@ pub(crate) async fn scripts(
 
 /// A failed step of an install, whose scripts may have missed what the rules close.
 pub(crate) fn failed_under(step: &'static str, sandbox: &Sandbox) -> Refusal {
-    if *sandbox != Sandbox::Off {
-        crate::reach::hint("an install script");
-    }
+    crate::reach::hint("an install script", sandbox);
     failed(step)
 }
 

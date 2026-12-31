@@ -11,13 +11,16 @@
 //!           { "name": "B", "secret": true, "item": "<sealed item uuid>" }] }
 //! ```
 //!
-//! with every field exactly as the message carries it and `env` sorted by name ([`crate::var`]).
+//! with `"sandbox": "fs"` or `"fs_nonet"` beside them for a server that is to be kept to one
+//! (`105/12`): an approval for that server releases no call to the same one kept less close. The text
+//! has every field exactly as the message carries it and `env` sorted by name ([`crate::var`]).
 //! A literal enters only as its hash; a secret as its name and the sealed item it is (not the
 //! item's version, so a rotation keeps an approval in progress valid). The cloud builds the same
 //! text from the row it sends.
 
 use bma_broker::Refusal;
 use bma_canon::{canonicalize_to_bytes, parse_json_text};
+use bma_sandbox::Mode;
 use bma_types::Code;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -37,7 +40,7 @@ pub fn server_digest(server: &ServerSpec) -> Result<String, Refusal> {
         .map(|entry| Var::of(entry).digest_entry())
         .collect();
     env.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-    let text = json!({
+    let mut text = json!({
         "v": 1,
         "runner": server.runner.name(),
         "package": server.package,
@@ -46,8 +49,12 @@ pub fn server_digest(server: &ServerSpec) -> Result<String, Refusal> {
         "args": server.args,
         "install_scripts": server.install_scripts,
         "env": env,
-    })
-    .to_string();
+    });
+    let mode = server.mode()?;
+    if mode != Mode::None {
+        text["sandbox"] = mode.name().into();
+    }
+    let text = text.to_string();
     let fault =
         |fault: bma_canon::Fault| Refusal::from(Code::CanonicalInvalid).with_cause(fault.field());
     let parsed = parse_json_text(&text, "server").map_err(fault)?;

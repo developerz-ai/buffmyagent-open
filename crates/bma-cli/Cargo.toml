@@ -37,5 +37,10 @@ rustix = { workspace = true, features = ["termios"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt", "test-util"] }
 
+# A kernel without Landlock, for a test's own thread (`tests/stdio_said.rs`).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "~0.2"
+seccompiler = "~0.5"
+
 [lints]
 workspace = true

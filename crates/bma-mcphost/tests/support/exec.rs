@@ -2,7 +2,7 @@
 //! stdio connector's marker, and a gate a test can turn to refuse. Made-up values only.
 
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use base64::Engine;
@@ -62,19 +62,13 @@ static WRITERS: LazyLock<TrustedSigners> = LazyLock::new(|| {
 });
 static HELPER: LazyLock<KeyPair> = LazyLock::new(|| KeyPair::derive(&[0x61; 32]).unwrap());
 
-/// The executor's clock: [`NOW`] until a test moves it ([`set_exec_now`]), in its own binary.
-static EXEC_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(NOW);
-
-/// Moves the executor's clock of every world of this test binary.
-pub fn set_exec_now(now: u64) {
-    EXEC_NOW.store(now, Ordering::SeqCst);
-}
-
-struct FixedClock;
+/// One world's executor clock: [`NOW`] until that world moves it (`World::set_now`). Each world has
+/// its own, so a test that moves time does not reach another running beside it.
+struct FixedClock(Arc<AtomicU64>);
 
 impl Clock for FixedClock {
     fn now(&self) -> u64 {
-        EXEC_NOW.load(Ordering::SeqCst)
+        self.0.load(Ordering::SeqCst)
     }
 }
 
@@ -133,8 +127,8 @@ impl GateCheck for TestGate {
     }
 }
 
-/// An executor over `gate` and `handles`.
-pub fn executor(gate: Arc<TestGate>, handles: Arc<MemoryHandles>) -> Executor {
+/// An executor over `gate` and `handles`, its clock reading `now`.
+pub fn executor(gate: Arc<TestGate>, handles: Arc<MemoryHandles>, now: Arc<AtomicU64>) -> Executor {
     Executor::new(Parts {
         broker: Broker {
             resolver: Arc::new(NoNet),
@@ -145,7 +139,7 @@ pub fn executor(gate: Arc<TestGate>, handles: Arc<MemoryHandles>) -> Executor {
         keyring: Arc::new(TestKeyring),
         op: None,
         bw: None,
-        clock: Arc::new(FixedClock),
+        clock: Arc::new(FixedClock(now)),
         handles,
         gate,
         approvals: Arc::new(MemoryApprovals::default()),

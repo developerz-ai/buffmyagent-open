@@ -12,7 +12,9 @@
 //!   they start) stays. A pair for single messages does not: each of its ends can send to any
 //!   socket that takes them;
 //! - cutting a file to nothing by its name, or by opening it for anything but writing. The usual
-//!   way, to open it for writing, is the rules' to judge.
+//!   way, to open it for writing, is the rules' to judge;
+//! - for a program that is to have no network, every socket of another kind than Unix. Landlock knows
+//!   TCP and no more. The network is whatever is no Unix socket: a kind the kernel gets later too.
 //!
 //! A program built for another kind of processor (32 bit) is ended at its first call: its calls
 //! have other numbers.
@@ -35,6 +37,7 @@ const X32: i64 = 0x4000_0000;
 pub(crate) struct Closing {
     pub(crate) sockets: bool,
     pub(crate) emptying: bool,
+    pub(crate) network: bool,
 }
 
 const IS: SeccompCmpOp = SeccompCmpOp::Eq;
@@ -60,8 +63,8 @@ pub(crate) fn programs(closing: Closing) -> Result<Vec<BpfProgram>, Why> {
     .map(|call| (call, Vec::new()))
     .collect();
     let mut refused = Calls::new();
+    let family = u64::try_from(libc::AF_UNIX).map_err(|_| Why::Filter)?;
     if closing.sockets {
-        let family = u64::try_from(libc::AF_UNIX).map_err(|_| Why::Filter)?;
         refused.insert(libc::SYS_socket, vec![when(&[(0, IS, family)])?]);
         // The kernel makes a raw one into the same as one for messages.
         let messages = [libc::SOCK_DGRAM, libc::SOCK_RAW].into_iter().map(|kind| {
@@ -69,6 +72,12 @@ pub(crate) fn programs(closing: Closing) -> Result<Vec<BpfProgram>, Why> {
             when(&[(0, IS, family), (1, SeccompCmpOp::MaskedEq(KIND), kind)])
         });
         refused.insert(libc::SYS_socketpair, messages.collect::<Result<_, _>>()?);
+    }
+    if closing.network {
+        for call in [libc::SYS_socket, libc::SYS_socketpair] {
+            let other = when(&[(0, SeccompCmpOp::Ne, family)])?;
+            refused.entry(call).or_default().push(other);
+        }
     }
     if closing.emptying {
         // Its flags are behind a pointer, where no filter can look.
@@ -141,15 +150,20 @@ mod tests {
     use super::*;
 
     /// The numbers the filters compare a call with.
-    fn compared(sockets: bool, emptying: bool) -> Vec<i64> {
-        let programs = programs(Closing { sockets, emptying }).unwrap();
+    fn compared(all: bool) -> Vec<i64> {
+        let closing = Closing {
+            sockets: all,
+            emptying: all,
+            network: all,
+        };
+        let programs = programs(closing).unwrap();
         let steps = programs.iter().flatten();
         steps.map(|step| i64::from(step.k)).collect()
     }
 
     #[test]
     fn every_refused_call_is_compared_by_both_its_numbers() {
-        let filter = compared(true, true);
+        let filter = compared(true);
         for call in [
             libc::SYS_socket,
             libc::SYS_socketpair,
@@ -167,8 +181,9 @@ mod tests {
 
     #[test]
     fn what_the_rules_close_the_filter_leaves_alone() {
-        let filter = compared(false, false);
+        let filter = compared(false);
         assert!(filter.contains(&libc::SYS_keyctl));
+        assert!(!filter.contains(&libc::SYS_socket));
         assert!(!filter.contains(&libc::SYS_openat));
         assert!(!filter.contains(&libc::SYS_truncate));
     }

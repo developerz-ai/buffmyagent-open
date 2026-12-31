@@ -20,6 +20,7 @@ use bma_exec::{HandleOwner, HandleSession};
 use bma_proc::{StopMode, probe};
 use bma_types::Code;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 
 use crate::command::{fresh_dir, run};
 use crate::host::{Inner, McpHost};
@@ -47,15 +48,14 @@ impl McpHost {
             &body.version,
         )
         .await?;
-        let out = json!({
+        Ok(object(json!({
             "name": resolved.name,
             "version": resolved.version,
             "integrity": resolved.integrity,
             "integrities": resolved.integrities,
             "bins": resolved.bins,
             "lock": resolved.lock,
-        });
-        Ok(object(out))
+        })))
     }
 
     async fn list(&self, ctx: &Ctx<'_>, body: Json) -> Result<Json, Refusal> {
@@ -65,7 +65,7 @@ impl McpHost {
         let pin = body.server.pin()?;
         let local = Local::load(&self.scope.dirs.enrolment)?;
         local.admit(body.connection, &body.server, &pin)?;
-        let limits = Limits::from(body.limits);
+        let ends = Instant::now() + Limits::from(body.limits).deadline;
         let server = Start {
             inner,
             scope: &self.scope,
@@ -73,16 +73,17 @@ impl McpHost {
             pin: &pin,
             spec: &body.server,
             items: &body.items,
-            limits,
+            ends,
             cancel: ctx.cancel.clone(),
-            local: &local,
+            actor: &body.actor,
+            exp: None,
             tag: crate::command::Tag::default(),
         }
         .server()
         .await?;
         server.in_flight.fetch_add(1, Ordering::SeqCst);
         let listed = server
-            .while_running(tools::list(&server.rpc, limits.deadline, &ctx.cancel))
+            .while_running(tools::list(&server.rpc, ends, &ctx.cancel))
             .await;
         server.in_flight.fetch_sub(1, Ordering::SeqCst);
         inner.release(body.connection, pin, &server).await;
@@ -106,7 +107,7 @@ impl McpHost {
         let params = crate::gate::tool_params(&body)?;
         crate::gate::check(&exec, self.scope.org, &body, &params).await?;
         let limits = Limits::from(body.limits);
-        let started = tokio::time::Instant::now();
+        let ends = Instant::now() + limits.deadline;
         let server = Start {
             inner,
             scope: &self.scope,
@@ -114,9 +115,10 @@ impl McpHost {
             pin: &pin,
             spec: &body.server,
             items: &body.items,
-            limits,
+            ends,
             cancel: ctx.cancel.clone(),
-            local: &local,
+            actor: &body.actor,
+            exp: Some(body.exp),
             tag: crate::command::Tag {
                 project: Some(body.project.id.to_string()),
                 run: body.actor.run.clone(),
@@ -125,8 +127,8 @@ impl McpHost {
         .server()
         .await?;
         server.served(&body.project.id, body.actor.run.as_deref());
-        crate::gate::spend(&exec, self.scope.org, &body)?;
-        let left = limits.deadline.saturating_sub(started.elapsed());
+        let left = ends.saturating_duration_since(Instant::now());
+        crate::gate::spend(&exec, self.scope.org, &body, left)?;
         server.in_flight.fetch_add(1, Ordering::SeqCst);
         let call = (server.rpc).call("tools/call", params.as_str(), left, ctx.cancel.clone());
         let reply = server.while_running(call).await;

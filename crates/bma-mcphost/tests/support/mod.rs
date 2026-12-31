@@ -11,10 +11,13 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 pub mod approvals;
+pub mod clock;
 pub mod exec;
 pub mod fake;
+pub mod kept;
 pub mod npm;
 pub mod procs;
+pub mod uv;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,23 +35,8 @@ use bma_types::{Code, ConnectionId};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+pub use clock::FakeClock;
 pub use exec::*;
-
-/// A clock a test moves.
-#[derive(Default)]
-pub struct FakeClock(AtomicU64);
-
-impl FakeClock {
-    pub fn advance(&self, by: Duration) {
-        self.0.fetch_add(by.as_millis() as u64, Ordering::SeqCst);
-    }
-}
-
-impl Clock for FakeClock {
-    fn now(&self) -> Duration {
-        Duration::from_millis(self.0.load(Ordering::SeqCst))
-    }
-}
 
 pub struct TestHost {
     pub exec: Arc<Executor>,
@@ -76,6 +64,8 @@ pub struct World {
     pub gate: Arc<exec::TestGate>,
     pub handles: Arc<MemoryHandles>,
     pub clock: Arc<FakeClock>,
+    /// This world's executor clock, in Unix seconds; `set_now` moves it.
+    pub exec_now: Arc<AtomicU64>,
     pub server: PathBuf,
     pub fakebin: PathBuf,
     pub scope: Scope,
@@ -126,8 +116,13 @@ impl World {
         std::fs::create_dir_all(&fakebin).unwrap();
         let gate = Arc::new(exec::TestGate::default());
         let handles = Arc::new(MemoryHandles::new());
+        let exec_now = Arc::new(AtomicU64::new(exec::NOW));
         let host = Arc::new(TestHost {
-            exec: Arc::new(exec::executor(Arc::clone(&gate), Arc::clone(&handles))),
+            exec: Arc::new(exec::executor(
+                Arc::clone(&gate),
+                Arc::clone(&handles),
+                Arc::clone(&exec_now),
+            )),
         });
         let clock = Arc::new(FakeClock::default());
         let mut config = Config::new(
@@ -177,6 +172,7 @@ impl World {
             gate,
             handles,
             clock,
+            exec_now,
             server,
             fakebin,
             scope,
@@ -196,6 +192,11 @@ impl World {
         std::fs::remove_file(file).unwrap();
         world.approves = false;
         world
+    }
+
+    /// Moves this world's executor clock to `now`, in Unix seconds.
+    pub fn set_now(&self, now: u64) {
+        self.exec_now.store(now, Ordering::SeqCst);
     }
 
     /// Sends one message.

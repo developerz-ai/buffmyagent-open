@@ -30,9 +30,9 @@ type Give<'a> = dyn FnMut(&Path, Grant<'_>) -> Result<(), Why> + 'a;
 ///
 /// # Errors
 ///
-/// `give`'s, and [`Why::Kernel`] when the root cannot be opened.
+/// `give`'s, and [`Why::Failed`] when the root cannot be opened.
 pub(crate) fn walk(rules: &Rules, give: &mut Give<'_>) -> Result<(), Why> {
-    let root = open(CWD, OsStr::new("/")).ok_or(Why::Kernel)?;
+    let root = open(CWD, OsStr::new("/")).ok_or(Why::Failed)?;
     visit(rules, &root, Path::new("/"), give)
 }
 

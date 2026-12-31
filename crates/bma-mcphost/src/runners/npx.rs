@@ -28,13 +28,13 @@ use sha2::{Digest, Sha512};
 
 use super::tarball::{self, Manifest};
 use super::{
-    Ctx, Launch, Resolved, check_lock, discard, failed, failed_under, finish, inside, os_args,
-    prepare_dir, read_capped, scripts,
+    Ctx, Installed, Launch, Prepared, Resolved, discard, failed, failed_under, finish, inside,
+    os_args, prepare_dir, read_capped, scripts,
 };
 use crate::command::{fresh_dir, run};
 use crate::local::LockRule;
 use crate::pin::{Pin, Runner, package_version, unpinned};
-use crate::reach::Held;
+use crate::reach::Again;
 use crate::secret_env::base;
 
 /// The longest a runner command may take.
@@ -132,17 +132,17 @@ pub(crate) async fn install(
     ctx: &Ctx<'_>,
     pin: &Pin,
     rule: &LockRule,
-    held: &Held<'_>,
-) -> Result<std::path::PathBuf, Refusal> {
+    again: &Again<'_>,
+) -> Result<Installed, Refusal> {
     let dir = ctx.install_dir(pin);
-    let Some(work) = prepare_dir(ctx, pin, rule)? else {
-        return Ok(dir);
+    let work = match prepare_dir(ctx, pin, rule)? {
+        Prepared::Done(lock) => return Ok(Installed { dir, lock }),
+        Prepared::Fresh(work) => work,
     };
     let result = async {
         let npm = ctx.tool("npm")?;
         let digest = full_lock(ctx, &npm, &work, &pin.package, &pin.version).await?;
         check_root(&dir, pin)?;
-        check_lock(rule, &digest)?;
         let home = dir.join(".home");
         let mut ci_args = vec!["ci", "--no-audit", "--no-fund"];
         if !pin.install_scripts {
@@ -150,7 +150,7 @@ pub(crate) async fn install(
         }
         let mut args = os_args(ci_args);
         args.extend(os_args(["--prefix".into(), dir.clone().into_os_string()]));
-        let sandbox = scripts(pin, held, &npm, &dir).await?;
+        let sandbox = scripts(pin, again, &npm, &dir, Some(&digest)).await?;
         let ran = run(
             &ctx.how_under(sandbox.clone()),
             npm,
@@ -173,13 +173,14 @@ pub(crate) async fn install(
             &pin.version,
             &[pin.integrity.text()],
         )?;
-        finish(&dir, &digest)
+        finish(&dir, &digest)?;
+        Ok(digest)
     }
     .await;
     if result.is_err() {
         discard(&dir);
     }
-    result.map(|()| dir)
+    result.map(|lock| Installed { dir, lock })
 }
 
 /// The environment of an npm command: the base, with empty user and global config files in the

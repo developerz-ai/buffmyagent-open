@@ -13,6 +13,7 @@
 
 use bma_broker::{LimitsInput, Refusal};
 use bma_exec::message::{Actor, Consent, Project, WireItem};
+use bma_sandbox::Mode;
 use bma_types::{Code, ConnectionId};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -59,21 +60,31 @@ pub struct ServerSpec {
     /// Package install scripts may run.
     #[serde(default)]
     pub install_scripts: bool,
-    /// The sandbox mode (`105/12`). Only `off` (or none) runs until that slice lands.
+    /// How close it is to be kept (`105/12`): `fs`, `fs_nonet`; `off`, `none` or nothing for no mode.
     #[serde(default)]
     pub sandbox: Option<String>,
 }
 
 impl ServerSpec {
+    /// The mode its definition asks for.
+    ///
+    /// # Errors
+    ///
+    /// `X_HELPER_SANDBOX_UNAVAILABLE`, cause `mode`, for one this helper does not know: it never
+    /// starts with less than was asked for.
+    pub fn mode(&self) -> Result<Mode, Refusal> {
+        let name = self.sandbox.as_deref().filter(|name| *name != "off");
+        name.map_or(Some(Mode::None), Mode::from_name)
+            .ok_or_else(|| Refusal::from(Code::HelperSandboxUnavailable).with_cause("mode"))
+    }
+
     /// The checked pin.
     ///
     /// # Errors
     ///
-    /// The pin's refusals; `X_HELPER_SANDBOX_UNAVAILABLE` for a sandbox this build cannot apply.
+    /// The pin's refusals; as [`ServerSpec::mode`].
     pub fn pin(&self) -> Result<Pin, Refusal> {
-        if self.sandbox.as_deref().is_some_and(|mode| mode != "off") {
-            return Err(Code::HelperSandboxUnavailable.into());
-        }
+        self.mode()?;
         Pin::parse(
             self.runner,
             &self.package,

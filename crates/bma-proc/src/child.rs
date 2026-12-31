@@ -59,6 +59,10 @@ pub(crate) fn start(
     mut command: std::process::Command,
     redact: &Needles,
 ) -> Result<Child, Code> {
+    // What the helper has open, and what it was started with itself, stays here: the trampoline would
+    // hold it for as long as the run goes on.
+    #[cfg(unix)]
+    close_fds::set_fds_cloexec_threadsafe(3, &[]);
     let mut started_child = command.spawn().map_err(|_| Code::HelperUnsupported)?;
     let started = Instant::now();
     let pid = i32::try_from(started_child.id()).map_err(|_| Code::HelperUnsupported)?;

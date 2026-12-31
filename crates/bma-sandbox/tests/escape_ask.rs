@@ -13,7 +13,7 @@ use std::os::unix::net::{SocketAddr, UnixDatagram, UnixListener};
 
 use bma_sandbox::Exception;
 use bma_sandbox::version::Version;
-use support::{Home, KEY, refused, text, works};
+use support::{Home, KEY, closed, refused, text, works};
 
 fn nothing(_: &Home) {}
 
@@ -59,9 +59,9 @@ fn a_program_that_would_do_it_for_the_server_is_not_asked() {
         let open = home.run(None, &["--connect", socket]);
         assert!(text(&open).contains(KEY), "{socket}: {}", text(&open));
         for version in Version::ALL {
-            let ran = home.run(Some(version), &["--connect", socket]);
-            assert!(!ran.status.success(), "{socket} {version:?}");
-            assert!(!text(&ran).contains(KEY), "{socket} {version:?}");
+            let said = text(&home.run(Some(version), &["--connect", socket]));
+            assert!(said.contains("refused:"), "{socket} {version:?} {said}");
+            assert!(!said.contains(KEY), "{socket} {version:?}");
         }
     }
 }
@@ -82,11 +82,8 @@ fn a_pair_for_messages_reaches_no_other_socket() {
         let ran = home.sh(None, &script);
         assert!(ran.status.success(), "{kind} {}", text(&ran));
         assert_eq!(service.recv(&mut heard).unwrap(), 5, "{kind}");
-        for version in Version::ALL {
-            let ran = home.sh(Some(version), &script);
-            assert!(!ran.status.success(), "{kind} {version:?}");
-            assert!(service.recv(&mut heard).is_err(), "{kind} {version:?}");
-        }
+        closed(&home, &script);
+        assert!(service.recv(&mut heard).is_err(), "{kind}");
     }
 }
 
@@ -118,12 +115,8 @@ fn the_persons_terminals_are_neither_read_nor_written() {
     assert!(shown > 0);
 
     writeln!(keyboard, "{KEY}").unwrap();
-    for version in Version::ALL {
-        for script in [&listen, &speak] {
-            let ran = home.sh(Some(version), script);
-            assert!(!ran.status.success(), "{version:?} {script}");
-            assert!(!text(&ran).contains(KEY), "{version:?} {script}");
-        }
+    for script in [&listen, &speak] {
+        closed(&home, script);
     }
     drop(shell);
 }
@@ -144,9 +137,9 @@ fn an_exception_for_a_folder_opens_no_socket_in_it() {
     home.reach.exceptions = vec![Exception::Write(theirs.path().to_owned())];
     works(&home, &format!("ls {}", theirs.path().display()));
     for version in Version::ALL {
-        let ran = home.run(Some(version), &ask);
-        assert!(!ran.status.success(), "{version:?}");
-        assert!(!text(&ran).contains(KEY), "{version:?}");
+        let said = text(&home.run(Some(version), &ask));
+        assert!(said.contains("refused:"), "{version:?} {said}");
+        assert!(!said.contains(KEY), "{version:?}");
     }
 }
 
@@ -180,9 +173,8 @@ fn an_allowed_socket_is_reached_and_told_as_what_it_costs() {
             version == Version::Nine || said.contains("Sockets"),
             "{version:?}"
         );
-        let ran = home.sh(Some(version), "cat $H/.ssh/id_test");
-        assert!(!ran.status.success(), "{version:?}");
     }
+    closed(&home, "cat $H/.ssh/id_test");
 }
 
 #[test]
@@ -192,7 +184,8 @@ fn another_program_is_ended_only_where_that_is_said() {
     let script = "kill -0 $ME";
     assert!(home.sh(None, script).status.success());
     for version in Version::ALL {
-        let ran = home.sh(Some(version), script);
+        let ran = home.sh(Some(version), &format!("echo it-started; {script}"));
+        assert!(text(&ran).contains("it-started"), "{version:?}");
         let said = text(&ran).contains("Signals");
         assert_eq!(ran.status.success(), said, "{version:?}");
         assert!(version >= Version::Six || said, "{version:?}");

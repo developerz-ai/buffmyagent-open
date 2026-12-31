@@ -97,19 +97,27 @@ impl Rules {
     }
 
     /// Opens the hidden folders with programs in them, for reading. Holds those on `PATH`, and the
-    /// programs the links in there lead to: the person starts them by their names.
-    pub(crate) fn programs(&mut self, home: &Path, reach: &Reach, closed: &[PathBuf]) {
+    /// programs the links in there lead to: the person starts them by their names. Answers which
+    /// folders are opened whatever is on `PATH`.
+    pub(crate) fn programs(
+        &mut self,
+        home: &Path,
+        reach: &Reach,
+        closed: &[PathBuf],
+    ) -> Vec<PathBuf> {
+        let mut folders = Vec::new();
         for opened in programs(home, closed) {
             for link in opened.links {
                 self.hold(link);
             }
-            self.places.insert(opened.folder, Access::Read);
+            self.places.insert(opened.folder.clone(), Access::Read);
+            folders.push(opened.folder);
             for token in opened.tokens {
                 self.places.insert(token, Access::Closed);
             }
         }
-        let folders = COMMANDS.iter().map(|folder| home.join(folder));
-        for folder in folders.chain(reach.path.iter().cloned()) {
+        let commands = COMMANDS.iter().map(|folder| home.join(folder));
+        for folder in commands.chain(reach.path.iter().cloned()) {
             let end = way(&folder).end;
             if self.of(&end) == Access::Closed && counts(&end, home, closed) {
                 self.places.insert(end, Access::Read);
@@ -123,6 +131,7 @@ impl Rules {
                 }
             }
         }
+        folders
     }
 }
 

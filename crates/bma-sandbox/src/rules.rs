@@ -7,11 +7,12 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use crate::home::hidden;
+use crate::kept::Found;
 use crate::links::inside;
 use crate::mounts::{Mount, again, drives, views};
 use crate::places::{DEVICES, MAIL, TEMPORARY, WRITABLE};
 use crate::way::way;
-use crate::{Exception, Reach, Why};
+use crate::{Exception, Mode, Reach, Why};
 
 /// What a program may do with a file or folder and all below it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -91,12 +92,23 @@ impl Rules {
         let exceptions = plain(&reach.exceptions);
         let mut closed = rules.names(&home, reach, &exceptions)?;
         closed.extend(never.iter().cloned());
-        rules.programs(&home, reach, &closed);
+        let programs = rules.programs(&home, reach, &closed);
         rules.exceptions(&exceptions, &never);
         for path in never {
             rules.places.insert(path, Access::Closed);
         }
         rules.mirror(mounts);
+        if reach.mode != Mode::None {
+            let found = Found {
+                home: &home,
+                programs,
+                closed: &closed,
+                exceptions: &exceptions,
+            };
+            let mut left = rules.left(reach, found);
+            left.mirror(mounts);
+            rules.keep(&left);
+        }
         for path in &reach.program {
             rules.set(path, Access::Read);
         }
@@ -124,7 +136,7 @@ impl Rules {
     }
 
     /// Opens what the person allowed this server, but nothing in a place of `never`.
-    fn exceptions(&mut self, exceptions: &[Exception], never: &[PathBuf]) {
+    pub(crate) fn exceptions(&mut self, exceptions: &[Exception], never: &[PathBuf]) {
         for exception in exceptions {
             let (path, access) = match exception {
                 Exception::Read(path) => (path, Access::Read),
@@ -138,7 +150,7 @@ impl Rules {
     }
 
     /// Gives `path` this access where it lies, and lets nobody replace a link on the way there.
-    fn set(&mut self, path: &Path, access: Access) {
+    pub(crate) fn set(&mut self, path: &Path, access: Access) {
         let way = way(path);
         for link in way.links {
             self.hold(link);

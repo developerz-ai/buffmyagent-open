@@ -5,13 +5,13 @@
 
 use std::path::Path;
 
-use bma_mcphost::local::{self, Allowed, Approval, Local, WriteError};
+use bma_mcphost::local::{self, Allowed, Approval, Chosen, Local, WriteError};
 use bma_mcphost::pin::{Runner, is_absolute_plain};
-use bma_sandbox::{Exception, Open, Why, leads, places};
+use bma_sandbox::{Exception, Mode, Open, Why, leads, places};
 use bma_types::ConnectionId;
 
 use crate::Env;
-use crate::cmd::stdio_stands::stands;
+use crate::cmd::{stdio_mode, stdio_stands::Here};
 
 /// The kinds of places no server reaches.
 const CLOSED: &str = "closed to every server here, but for the exceptions below: hidden places of your home (but the folders \
@@ -74,12 +74,16 @@ fn may(exception: &Exception) -> String {
     }
 }
 
-/// What the person reads of a server that starts a browser, while this machine cannot open its own
-/// sockets alone.
-pub(crate) fn browser(approval: &Approval) -> Option<String> {
-    let alone = bma_sandbox::here().is_err() || bma_sandbox::sockets_one_by_one();
+/// What the person reads of a server that starts a browser where only `every` socket or none can be
+/// opened ([`only_every_socket`]).
+pub(crate) fn browser(approval: &Approval, every: bool) -> Option<String> {
     let starts_one = BROWSERS.contains(&approval.package.as_str());
-    (starts_one && !alone).then(|| starts_a_browser(approval.connection))
+    (starts_one && every).then(|| starts_a_browser(approval.connection))
+}
+
+/// This machine holds the rules, and cannot open the sockets of one server alone.
+pub(crate) fn only_every_socket() -> bool {
+    !bma_sandbox::sockets_one_by_one() && bma_sandbox::here().is_ok()
 }
 
 fn starts_a_browser(connection: ConnectionId) -> String {
@@ -222,12 +226,14 @@ pub fn exceptions(settings: &Local) -> Vec<String> {
         .collect()
 }
 
-/// The servers that run in a container, one line each: what holds such a one, and what does not.
+/// The servers that run in a container, one line each: what holds such a one, and what does not. One
+/// that is kept to a mode runs in none: it does not start.
 #[must_use]
-pub fn containers(settings: &Local) -> Vec<String> {
+pub fn containers(settings: &Local, asked: &[Chosen]) -> Vec<String> {
     let on = settings.runner_on(Runner::Docker);
     let pins = settings.pins().iter();
     pins.filter(|pin| on && pin.runner == Runner::Docker)
+        .filter(|pin| stdio_mode::kept(settings, asked, pin.connection) == Mode::None)
         .map(|pin| in_container(pin.connection))
         .collect()
 }
@@ -239,21 +245,26 @@ fn in_container(connection: ConnectionId) -> String {
     )
 }
 
-/// Everything `stdio reach` prints.
-pub(crate) fn lines(settings: &Local, env: &Env) -> Vec<String> {
-    let mut lines = vec![stands(settings, env)];
+/// Everything `stdio reach` prints; `asked` is what the definitions of the servers ask for.
+pub(crate) fn lines(settings: &Local, asked: &[Chosen], env: &Env) -> Vec<String> {
+    let here = Here::look(env);
+    let mut lines = vec![here.stands(settings)];
     // Where no rules hold, nothing is closed to anybody.
-    lines.extend(bma_sandbox::here().is_ok().then(|| CLOSED.to_owned()));
+    lines.extend(here.system.then(|| CLOSED.to_owned()));
     lines.extend(exceptions(settings));
-    lines.extend(containers(settings));
+    lines.extend(stdio_mode::lines(&here, settings, asked));
+    lines.extend(containers(settings, asked));
     let browsers = settings.pins().iter().filter_map(|pin| {
-        let line = browser(pin)?;
+        let line = browser(pin, here.system && !here.one_by_one)?;
         Some(format!("{}: {line}", pin.connection))
     });
     lines.extend(browsers);
     lines.push(
         "for one server: buffmyagent stdio reach allow <connection> <path> [--write|--socket]"
             .to_owned(),
+    );
+    lines.push(
+        "to keep one closer: buffmyagent stdio reach mode <connection> <fs|fs_nonet>".to_owned(),
     );
     lines
 }

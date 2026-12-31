@@ -53,6 +53,9 @@ async fn an_exec_reaches_a_local_api_with_its_credential_and_comes_back_clean() 
     let hello = device.frame("hello").await;
     assert_eq!(hello["body"]["gate_set"]["counter"], 1);
     assert_eq!(hello["body"]["paused"], false);
+    let modes = bma_sandbox::modes().into_iter().map(|mode| mode.name());
+    let offered = &hello["body"]["capabilities"]["sandbox"];
+    assert_eq!(*offered, json!(modes.collect::<Vec<_>>()));
 
     let url = format!("https://127.0.0.1:{}/v1/thing", api.port());
     let call = http_exec(ORG_A, &seeded.vault, api.port(), &secret, "GET", &url, None);
