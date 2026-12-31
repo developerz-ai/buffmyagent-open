@@ -335,12 +335,17 @@ fn two_runs_in_one_checkout_read_their_own_results() {
     fs::remove_file(slow.join("wait")).unwrap();
     let (code, said) = read(first.wait_with_output().unwrap());
     assert_eq!((code, outcome(&said, "replay")), (1, "GOT THROUGH"));
-    assert_eq!(fs::read_to_string(&last).unwrap(), of("slow"));
+    // What an attack that got through left is in a file of its own, which the run names.
+    let (_, own) = said.rsplit_once("output is in ").unwrap();
+    let own = checkout.0.join("checkout").join(own.trim());
+    assert_eq!(fs::read_to_string(&own).unwrap(), of("slow"));
+    assert_eq!(fs::read_to_string(&last).unwrap(), of("fast"));
 
     // Neither leaves anything else behind.
     let left = fs::read_dir(checkout.0.join("checkout/tmp")).unwrap();
-    let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
-    assert_eq!(left, ["redteam.log"]);
+    let mut left: Vec<_> = left.map(|entry| entry.unwrap().path()).collect();
+    left.sort();
+    assert_eq!(left, [own, last]);
 }
 
 #[test]

@@ -20,7 +20,8 @@
 #                          .github/workflows/ci.yml has their variables)
 #
 # Results are read from nextest's JUnit report and compared with its list of the tests there are. The
-# whole output of the last run that ended is in tmp/redteam.log.
+# whole output is in tmp/redteam.log, or, when the answer is not the good one, in a file of that run's
+# own, which the last line names: no other run writes over it.
 #
 # Exit codes. When several fit, 1 goes before 3 and 3 before 4, whichever attack they come from:
 #   0    every attack was held off, or skipped: read those lines
@@ -86,12 +87,12 @@ code=0
 bin/test "${suite[@]}" --config-file "$run/nextest.toml" --no-fail-fast --color never \
   --status-level all --final-status-level none --success-output immediate \
   --failure-output immediate >"$run/log" 2>&1 || code=$?
-mv -f "$run/log" tmp/redteam.log
 report="$run/default/junit.xml"
 [ -e "$report" ] || { mkdir -p "$run/default" && : >"$report"; }
 
 # The list has a line for each test, `bma-redteam::<attack> <test>`. The report has each element on a
 # line of its own, and no `<` or `"` of a test's output unescaped.
+verdict=0
 awk -v naive="$naive" -v must_leak="$must_leak" -v code="$code" '
   function attribute(name) {
     if (!match($0, " " name "=\"[^\"]*\"")) return ""
@@ -177,8 +178,11 @@ awk -v naive="$naive" -v must_leak="$must_leak" -v code="$code" '
     # A run against an executor with no checks is never a pass.
     exit naive && verdict == 0 ? 1 : verdict
   }
-' part=tests "$run/tests" part=report "$report" || {
-  code=$?
-  echo 'redteam: the whole output is in tmp/redteam.log' >&2
-  exit "$code"
-}
+' part=tests "$run/tests" part=report "$report" || verdict=$?
+
+# 1 is the good answer of an executor with no checks.
+log=tmp/redteam.log
+[ "$verdict" = "${naive:-0}" ] || log="$run.log"
+mv -f "$run/log" "$log"
+[ "$verdict" = 0 ] || echo "redteam: the whole output is in $log" >&2
+exit "$verdict"

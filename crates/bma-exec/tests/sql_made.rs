@@ -119,3 +119,17 @@ async fn what_a_test_did_not_make_stays() {
     let there = format!("SELECT count(*) FROM pg_database WHERE datname = '{name}'");
     assert_eq!(db.count(&there).await, 1);
 }
+
+/// MySQL commits a statement as it runs: the login of the first would stay when the second failed.
+#[tokio::test]
+#[should_panic(expected = "two statements")]
+async fn on_mysql_what_makes_a_login_stands_alone() {
+    let Some(mut db) = admin::mysql().await else {
+        panic!("skipped, and no two statements were sent");
+    };
+    let user = unique("bma_made");
+    db.exec(&format!(
+        "CREATE USER '{user}'@'%'; CREATE USER '{user}'@'%'"
+    ))
+    .await;
+}

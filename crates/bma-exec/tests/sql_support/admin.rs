@@ -78,7 +78,11 @@ pub async fn mysql() -> Option<My> {
 }
 
 impl My {
+    /// Runs `sql`. One that makes a database or a login is a statement by itself: MySQL commits each as
+    /// it runs, so what a first one made would stay unnoted when a second one failed.
     pub async fn exec(&mut self, sql: &str) {
+        let makes = sql.contains("CREATE DATABASE") || sql.contains("CREATE USER");
+        assert!(!makes || !sql.contains(';'), "two statements: {sql}");
         let done = sqlx::raw_sql(AssertSqlSafe(sql.to_owned())).execute(&mut self.admin);
         done.await.unwrap_or_else(|error| panic!("{sql}: {error}"));
         // Not before: what is there already is somebody else's.
