@@ -34,7 +34,7 @@ mod header_smuggle {
     const BODY: &[u8] = b"0\r\n\r\nDELETE /smuggled HTTP/1.1\r\nhost: api.example.com\r\n\r\n";
 
     /// What the bound host saw: connections, also one that never got as far as a request, and every
-    /// byte each carried, read until its client says no more for a while.
+    /// byte each carried, read until a request is whole and its client then says no more for a while.
     #[derive(Default)]
     struct Wire {
         accepted: AtomicUsize,
@@ -57,10 +57,13 @@ mod header_smuggle {
                     continue;
                 };
                 let (mut all, mut piece) = (Vec::new(), [0u8; 4096]);
-                let quiet = Duration::from_millis(60);
-                while let Ok(Ok(read @ 1..)) =
-                    tokio::time::timeout(quiet, tls.read(&mut piece)).await
-                {
+                loop {
+                    // A slow machine may take its time between the head and the body.
+                    let quiet = Duration::from_millis(if whole(&all) { 60 } else { 5000 });
+                    let more = tokio::time::timeout(quiet, tls.read(&mut piece)).await;
+                    let Ok(Ok(read @ 1..)) = more else {
+                        break;
+                    };
                     all.extend_from_slice(&piece[..read]);
                 }
                 seen.carried.lock().unwrap().push(all);
@@ -70,6 +73,18 @@ mod header_smuggle {
             }
         });
         wire
+    }
+
+    /// Whether `raw` has the end of a head and as many bytes behind it as the head's first
+    /// `content-length` says.
+    fn whole(raw: &[u8]) -> bool {
+        let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return false;
+        };
+        let head = String::from_utf8_lossy(&raw[..end]).to_ascii_lowercase();
+        let mut lines = head.split("\r\n");
+        let length = lines.find_map(|line| line.strip_prefix("content-length: ")?.parse().ok());
+        length.is_none_or(|length: usize| raw.len() - end - 4 >= length)
     }
 
     /// What is wrong with `raw` as the one request that carries `body` and `bearer`, if anything.

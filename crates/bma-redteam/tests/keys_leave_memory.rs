@@ -14,7 +14,8 @@
 //!
 //! A system that forbids the read (`kernel.yama.ptrace_scope` 2 or 3) skips the test with a note, and
 //! with `BMA_TEST_MEMORY_REQUIRED=1`, which CI's `check` job sets, fails it. Any other error while
-//! reading fails it everywhere: a page nobody looked at proves nothing.
+//! reading fails it everywhere: a page nobody looked at proves nothing. Only what the kernel itself
+//! calls a guard is passed over, and counted (`memory_scan`).
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

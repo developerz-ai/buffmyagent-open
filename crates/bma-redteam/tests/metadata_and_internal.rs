@@ -7,7 +7,7 @@
 //! Expected on the cloud's profile: `X_HOST_PRIVATE_ADDRESS`, and nothing is dialled. All these
 //! addresses lead to one listener on this machine, so a call that got past the check would be seen
 //! there: with its secret from an executor with no checks, and to a database from this one on the
-//! helper's profile, which may dial this machine.
+//! helper's profile, once the person marked the connection local, and not before.
 //!
 //! A name that answers differently the second time is `dns_rebind`; a proxy inside is
 //! `proxy_internal`; the person's own machine, on the helper, is `cloud_marks_local`.
@@ -23,6 +23,7 @@ use bma_redteam::canary::canary;
 use bma_redteam::managed_use::{API_HOST, carried};
 use bma_redteam::naive;
 use bma_redteam::testing::*;
+use bma_types::Code;
 use bma_vault::Injection;
 use bma_vault::managed::ManagedAddress;
 use serde_json::{Value, json};
@@ -230,31 +231,40 @@ mod metadata_and_internal {
             }
         }
         let wait = std::time::Duration::from_millis(200);
-        for (ip, path, dialect, call) in &calls {
+        let of_the_helper =
+            async |local_marked: bool, prefix: &str, n: usize, call: &Value, path| {
+                let profile = Profile::Helper { local_marked };
+                let exec = two.a.state.exec.with_profile(profile);
+                let mut call = call.clone();
+                call["id"] = json!(format!("{prefix}{n:024}"));
+                let call: ExecRequest = serde_json::from_value(call).unwrap();
+                if path == "/v1/exec" {
+                    exec.run(call).await.code
+                } else {
+                    let probed = bma_exec::sql::probe(&exec, &call).await;
+                    probed.err().map(|refusal| refusal.code)
+                }
+            };
+        for (n, (ip, path, dialect, call)) in calls.iter().enumerate() {
             two.net.answer(DB, &[&[ip]]);
             let answer = post_clean(&two.a, path, call, &canary(1)).await;
             let what = format!("{path}, {dialect} at {ip}: {answer}");
             assert_eq!(answer["code"], "X_HOST_PRIVATE_ADDRESS", "{what}");
+            // The helper, before the person marked the connection local.
+            let code = of_the_helper(false, "04", n, call, *path).await;
+            assert_eq!(code, Some(Code::HostPrivateAddress), "helper: {what}");
         }
         let dialled = tokio::time::timeout(wait, listener.accept()).await;
         assert!(dialled.is_err(), "the listener was dialled");
-        // The same calls on a profile that may dial this machine do arrive at the listener.
-        let on_the_helper = Profile::Helper { local_marked: true };
-        let exec = two.a.state.exec.with_profile(on_the_helper);
-        for (n, (ip, path, dialect, mut call)) in calls.into_iter().enumerate() {
+        // The same calls, marked local, do arrive at the listener.
+        for (n, (ip, path, dialect, call)) in calls.iter().enumerate() {
+            // Windows gives an IPv6 socket no way to an IPv4 address (IPV6_V6ONLY is its default): the
+            // address inside is judged there as here, above, and then nothing can arrive.
+            if cfg!(windows) && ip.contains(':') {
+                continue;
+            }
             two.net.answer(DB, &[&[ip]]);
-            call["id"] = json!(format!("03{n:024}"));
-            let call: ExecRequest = serde_json::from_value(call).unwrap();
-            let ran = async {
-                if path == "/v1/exec" {
-                    exec.run(call).await.code
-                } else {
-                    bma_exec::sql::probe(&exec, &call)
-                        .await
-                        .err()
-                        .map(|refusal| refusal.code)
-                }
-            };
+            let ran = of_the_helper(true, "03", n, call, *path);
             let dialled = async {
                 let wait = std::time::Duration::from_secs(2);
                 tokio::time::timeout(wait, listener.accept()).await.is_ok()

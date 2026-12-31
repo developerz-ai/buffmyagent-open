@@ -14,6 +14,9 @@
 //! bound name is answered from a script, and `Direct`, the production way out, is given the
 //! address of the server here instead of the screened one.
 //!
+//! The sidecar runs on Linux alone. On the other systems the case stands for the helper, which dials
+//! with the same `Trust` and `Direct`.
+//!
 //! The proxy variables alone are also `bma-broker`'s `no_proxy_env`; the database driver's `PG*` ones
 //! are a unit test in `bma-exec`'s `pg_options`, and the sidecar refuses to start with one.
 
@@ -99,6 +102,8 @@ mod proxy_env {
             .env(PLACE, dir.path())
             .env("BROKER_APP_TOKEN", TOKEN)
             .env("BROKER_ENV", "test")
+            // The default is a path of Linux.
+            .env("BROKER_SCRATCH_DIR", dir.path())
             .env("KEY_SERVICE", "fake")
             .env("KEY_SERVICE_FAKE_DIR", &store)
             .env("ENTRY_KEY_IDS", KEY_ID)
