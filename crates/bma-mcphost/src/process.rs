@@ -57,7 +57,8 @@ pub struct Server {
     container: Option<String>,
     sandbox: Sandbox,
     dirs: Vec<PathBuf>,
-    stopping: AtomicBool,
+    /// A stop of it began.
+    pub(crate) stopping: AtomicBool,
     stop_one: tokio::sync::Mutex<()>,
     container_gone: AtomicBool,
     place: Mutex<Place>,
@@ -178,12 +179,10 @@ impl Server {
         !self.stopping.load(Ordering::SeqCst) && self.child.program_running() && !self.rpc.broken()
     }
 
-    /// It was not stopped yet, and may do more than the person allows it by now. One whose program
-    /// ended counts too: something it left can still run.
+    /// It was started with more than the person allows it by now.
     #[must_use]
     pub fn exceeds(&self, local: &Local) -> bool {
-        !self.stopping.load(Ordering::SeqCst)
-            && reach::exceeds(&self.sandbox, local, self.connection)
+        reach::exceeds(&self.sandbox, local, self.connection)
     }
 
     /// Runs `work`, which waits on this server, and ends every call in flight once the server

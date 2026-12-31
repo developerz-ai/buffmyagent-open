@@ -12,8 +12,9 @@ mod support;
 use bma_mcphost::local::{self, Allowed};
 use bma_sandbox::{Exception, Mode};
 use bma_types::Code;
-use serde_json::{Value, json};
+use serde_json::json;
 use support::npm::NpmFixture;
+use support::uv::building;
 use support::*;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -189,29 +190,6 @@ async fn an_install_script_runs_in_the_mode_of_its_server() {
         assert_eq!(read == "their-work", reads, "{asked} {chosen:?}: {read}");
         assert!(reads || read.contains("Permission denied"), "{read}");
     }
-}
-
-/// A `uv` whose package does `at_compile` while its dependencies are looked up and `at_install` when
-/// it is installed, and the server it installs.
-fn building(world: &World, at_compile: &str, at_install: &str) -> Value {
-    let hash = "ab".repeat(32);
-    let compile = format!("> requirements.txt; ( {at_compile} )\n    ;;");
-    let uv = support::fake::UV
-        .replace("> requirements.txt ;;", &compile)
-        .replace("cp requirements.lock '@LOCKCOPY@'", at_install)
-        .replace("@LOG@", world.dir.path().join("uv.log").to_str().unwrap())
-        .replace("@SERVER@", world.server.to_str().unwrap())
-        .replace("@HASH@", &hash)
-        .replace("@OTHER@", &"cd".repeat(32));
-    support::fake::script(&world.fakebin.join("uv"), &uv);
-    json!({
-        "runner": "uvx",
-        "package": "example-server",
-        "version": "1.0.0",
-        "integrity": format!("sha256:{hash}"),
-        "args": ["normal"],
-        "install_scripts": true,
-    })
 }
 
 /// `uv` runs a package's build in two commands: to find what it depends on, and to install it.

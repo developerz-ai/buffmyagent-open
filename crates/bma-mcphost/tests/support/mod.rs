@@ -16,6 +16,7 @@ pub mod fake;
 pub mod kept;
 pub mod npm;
 pub mod procs;
+pub mod uv;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

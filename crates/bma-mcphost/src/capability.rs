@@ -75,7 +75,8 @@ impl McpHost {
             items: &body.items,
             limits,
             cancel: ctx.cancel.clone(),
-            local: &local,
+            actor: &body.actor,
+            exp: None,
             tag: crate::command::Tag::default(),
         }
         .server()
@@ -116,7 +117,8 @@ impl McpHost {
             items: &body.items,
             limits,
             cancel: ctx.cancel.clone(),
-            local: &local,
+            actor: &body.actor,
+            exp: Some(body.exp),
             tag: crate::command::Tag {
                 project: Some(body.project.id.to_string()),
                 run: body.actor.run.clone(),

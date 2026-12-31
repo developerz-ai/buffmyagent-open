@@ -57,13 +57,52 @@ async fn the_closer_of_what_is_asked_for_and_what_the_person_chose_counts_from_t
     }
 }
 
+/// With the mode lost it would read both.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_place_the_person_opened_is_open_in_a_mode() {
+async fn a_place_the_person_opened_is_open_in_a_mode_and_the_one_beside_it_is_not() {
     let mut world = world();
+    let home = world.dir.path().join("home");
+    std::fs::create_dir(home.join("beside")).unwrap();
+    std::fs::write(home.join("beside/readme"), "theirs too").unwrap();
+    let script = format!(
+        "echo $$ > pid\nfor place in code beside; do cat '{}'/$place/readme >> read; done 2> refused",
+        home.display()
+    );
+    let text = std::fs::read_to_string(&world.server).unwrap();
+    let text = text.replacen("echo $$ > pid", &script, 1);
+    support::fake::script(&world.server, &text);
     Person::of(&world).opens();
-    let server = asking(&world, "fs");
-    world.warm(&server).await;
-    assert_eq!(found(&world), "none");
+    for (mode, read) in [("fs", "their-work"), ("none", "their-worktheirs too")] {
+        let server = asking(&world, mode);
+        world.warm(&server).await;
+        let pid = world.mcp.servers().last().unwrap().pid();
+        let said = std::fs::read_to_string(world.workdir_of(pid).join("read")).unwrap();
+        assert_eq!(said, read, "{mode}");
+    }
+}
+
+/// Where the person does without approvals, a caller may name any connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_caller_makes_the_notes_of_what_was_asked_for_grow() {
+    let mut world = world();
+    world.approves = false;
+    let settings = &world.scope.dirs.enrolment;
+    let relaxed = json!({
+        "runners": ["binary"], "require_local_pins": false,
+        "binary_dirs": [world.dir.path().join("bin").canonicalize().unwrap()],
+        "agreed": local::Local::load(settings).unwrap().agreed(),
+    });
+    let key = bma_approval::sealed::MacKey::new([7; 32]);
+    let sealed = bma_approval::sealed::seal(&key, relaxed.to_string().as_bytes());
+    std::fs::write(settings.join(local::STDIO_FILE), sealed).unwrap();
+    for at in 0..3 {
+        let server = asking(&world, "fs");
+        let connection = format!("0192f0c0-5555-7000-8000-{at:012x}");
+        let list = list_body(&connection, server);
+        world.send("mcp.list", list).await.unwrap();
+    }
+    let noted = asked::read(&world.scope.dirs.state);
+    assert!(noted.is_empty(), "{noted:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

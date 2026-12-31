@@ -20,7 +20,7 @@
 //! directory or of the user steers the index or the build.
 //! - launch: `<venv>/bin/<name>`, the console script named like the package, as `uvx` does.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use bma_broker::Refusal;
 use bma_proc::{Sandbox, probe};
@@ -28,13 +28,13 @@ use bma_proc::{Sandbox, probe};
 use super::npx::COMMAND_TIMEOUT;
 use super::uv_lock::{hashes_of, narrowed, wheels_of};
 use super::{
-    Ctx, Launch, Resolved, check_lock, discard, failed, failed_under, finish, inside, os_args,
-    prepare_dir, put, read_capped, scripts,
+    Ctx, Installed, Launch, Prepared, Resolved, discard, failed, failed_under, finish, inside,
+    os_args, prepare_dir, put, read_capped, scripts,
 };
 use crate::command::{fresh_dir, run};
 use crate::local::LockRule;
 use crate::pin::{Pin, Runner, package_version, unpinned};
-use crate::reach::Held;
+use crate::reach::Again;
 use crate::secret_env::base;
 
 const LOCK_MAX: u64 = 16 * 1024 * 1024;
@@ -178,19 +178,20 @@ pub(crate) async fn install(
     ctx: &Ctx<'_>,
     pin: &Pin,
     rule: &LockRule,
-    held: &Held<'_>,
-) -> Result<PathBuf, Refusal> {
+    again: &Again<'_>,
+) -> Result<Installed, Refusal> {
     let dir = ctx.install_dir(pin);
-    let Some(work) = prepare_dir(ctx, pin, rule)? else {
-        return Ok(dir);
+    let work = match prepare_dir(ctx, pin, rule)? {
+        Prepared::Done(lock) => return Ok(Installed { dir, lock }),
+        Prepared::Fresh(work) => work,
     };
     let result = async {
         let uv = ctx.tool("uv")?;
-        let sandbox = scripts(pin, held, &uv, &dir).await?;
+        let sandbox = scripts(pin, again, &uv, &dir, None).await?;
         let build = pin.install_scripts.then(|| sandbox.clone());
         let lock = compile(ctx, &work, &pin.package, &pin.version, build).await?;
         let digest = crate::lock::uv(&lock).ok_or_else(|| unpinned("lock_source"))?;
-        check_lock(rule, &digest)?;
+        let sandbox = scripts(pin, again, &uv, &dir, Some(&digest)).await?;
         let integrity = pin.integrity.text();
         if !hashes_of(&lock, &pin.package, &pin.version).contains(&integrity) {
             return Err(unpinned("integrity_changed"));
@@ -224,17 +225,20 @@ pub(crate) async fn install(
         if !pin.install_scripts {
             args.extend(os_args(["--only-binary", ":all:"]));
         }
+        let sandbox = scripts(pin, again, &uv, &dir, Some(&digest)).await?;
+        let how = ctx.how_under(sandbox.clone());
         let ran = run(&how, uv, args, env()?, work.clone(), COMMAND_TIMEOUT).await?;
         if !ran.ok() {
             return Err(failed_under("uv_install", &sandbox));
         }
-        finish(&dir, &digest)
+        finish(&dir, &digest)?;
+        Ok(digest)
     }
     .await;
     if result.is_err() {
         discard(&dir);
     }
-    result.map(|()| dir)
+    result.map(|lock| Installed { dir, lock })
 }
 
 /// `<venv>/bin/<name> <args>`.

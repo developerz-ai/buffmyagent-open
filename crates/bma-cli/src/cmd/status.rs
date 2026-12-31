@@ -3,13 +3,15 @@
 //! says so and lists the enrolments on this machine. A daemon that runs and could not be asked is
 //! not called down.
 
+use std::sync::OnceLock;
+
 use bma_daemon::ipc::Unanswered;
 use bma_mcphost::local::Local;
 use serde_json::Value;
 
 use crate::cmd::common::{ask_daemon, layout, out, unanswered};
 use crate::cmd::stdio::install_key;
-use crate::cmd::{stdio_mode, stdio_reach, stdio_stands};
+use crate::cmd::{stdio_mode, stdio_reach, stdio_stands::Here};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -47,7 +49,8 @@ pub fn lines(answer: &Value) -> Vec<String> {
 
 /// How far the local servers of enrolment `slug` are kept from what is the person's, and which of
 /// them may do more: every time, not only when it was agreed to. Nothing while no server may run.
-async fn servers(env: &Env, slug: &str) -> Vec<String> {
+/// `here` is this machine, once it was looked at.
+async fn servers(env: &Env, slug: &str, here: &OnceLock<Here>) -> Vec<String> {
     install_key(env, Some(slug)).await;
     let settings = layout(env)
         .dirs(slug)
@@ -56,10 +59,12 @@ async fn servers(env: &Env, slug: &str) -> Vec<String> {
     let Some(settings) = settings else {
         return Vec::new();
     };
-    let mut lines = vec![stdio_stands::stands(&settings, env)];
+    let here = here.get_or_init(|| Here::look(env));
+    let asked = stdio_mode::asked(env, slug);
+    let mut lines = vec![here.stands(&settings)];
     lines.extend(stdio_reach::exceptions(&settings));
-    lines.extend(stdio_mode::lines(&settings, &stdio_mode::asked(env, slug)));
-    lines.extend(stdio_reach::containers(&settings));
+    lines.extend(stdio_mode::lines(here, &settings, &asked));
+    lines.extend(stdio_reach::containers(&settings, &asked));
     lines
 }
 
@@ -86,8 +91,9 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
             }
         }
     }
+    let here = OnceLock::new();
     for slug in layout(env).enrolled().unwrap_or_default() {
-        for line in servers(env, &slug).await {
+        for line in servers(env, &slug, &here).await {
             out(&format!("{slug}  {line}"));
         }
     }

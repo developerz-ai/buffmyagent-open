@@ -7,19 +7,26 @@ use crate::rules::tests::{Disk, disk};
 use crate::rules::{Access, Rules};
 use crate::{Exception, Mode};
 
-/// A home with everything in it that a rule looks at: links in a row, programs behind links, and
-/// folders on `PATH` with a program, with none, with a token, and hidden ones.
+/// A home with everything in it that a rule looks at: links in a row, programs behind links, some of
+/// them where nobody may look, and folders on `PATH` with a program, with none, with a token, and
+/// hidden ones.
 fn full() -> Disk {
     let mut disk = disk();
     for file in [
         "code/tool/run",
         "code/tool/readme",
+        "code/tool/manual",
         "code/bin/run",
         "code/bin/data/notes",
+        "code/bin/data/run",
+        "bin/run",
         "code/leaky/run",
         "code/leaky/.env",
         ".tool/bin/run",
         ".tool/settings",
+        ".tool/private/run",
+        ".ssh/run",
+        ".helper/work/two/run",
         "real/bashrc",
     ] {
         let file = disk.home(file);
@@ -33,15 +40,29 @@ fn full() -> Disk {
     std::fs::remove_file(disk.home(".bashrc")).unwrap();
     for (link, to) in [
         (".local/bin/tool", "../../code/tool/run"),
+        (".local/bin/twice", "tool"),
+        (".local/bin/manual", "../../code/tool/manual"),
+        (".local/bin/folder", "../../code/app"),
+        (".local/bin/private", "../../.tool/private/run"),
+        (".local/bin/key", "../../.ssh/run"),
+        (".local/bin/other", "../../.helper/work/two/run"),
+        ("code/bin/deep", "data/run"),
+        ("bin/tool", "../dots/run"),
         (".bashrc", "dots/bashrc"),
         ("dots/bashrc", "../real/bashrc"),
         (".config/app", "../dots/app"),
     ] {
         symlink(to, disk.home(link)).unwrap();
     }
-    disk.reach.path = ["code/bin", "code/empty", "code/leaky", ".tool/bin"]
-        .map(|folder| disk.home(folder))
-        .to_vec();
+    let on_path = [
+        ".local/bin",
+        "bin",
+        "code/bin",
+        "code/empty",
+        "code/leaky",
+        ".tool/bin",
+    ];
+    disk.reach.path = on_path.map(|folder| disk.home(folder)).to_vec();
     disk
 }
 
@@ -158,6 +179,34 @@ fn what_the_person_starts_is_not_written_where_a_folder_above_it_was_opened() {
         .push(Exception::Write(disk.home("code/tool/run")));
     assert_eq!(disk.of("code/tool/run"), Access::Write);
     assert_eq!(disk.under("").of(Path::new("/usr/bin/env")), Access::Read);
+}
+
+/// A tool installed from a checkout: `~/.local/bin/tool` leads into it.
+#[test]
+fn of_a_program_behind_a_link_on_the_path_a_mode_leaves_that_one_file() {
+    let mut disk = full();
+    std::fs::copy(disk.home("code/tool/run"), disk.home("dots/run")).unwrap();
+    for mode in [Mode::Fs, Mode::FsNonet] {
+        disk.reach.mode = mode;
+        for (place, access) in [
+            ("code/tool/run", Access::Read),
+            ("code/bin/data/run", Access::Read),
+            // What lies beside it, and what a link leads to that is no program.
+            ("code/tool", Access::Closed),
+            ("code/tool/manual", Access::Closed),
+            ("code/tool/made-later", Access::Closed),
+            ("code/bin/data/notes", Access::Closed),
+            ("code/app", Access::Closed),
+            // What nobody reads without a mode either.
+            (".tool/private/run", Access::Closed),
+            (".ssh/run", Access::Closed),
+            (".helper/work/two/run", Access::Closed),
+            // Its folder is closed: it lies directly in the home.
+            ("dots/run", Access::Closed),
+        ] {
+            assert_eq!(disk.of(place), access, "{mode:?} {place}");
+        }
+    }
 }
 
 /// Without a mode it is read whole, like all the person's work. In one only for what is in it to

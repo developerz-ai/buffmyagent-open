@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -18,6 +19,48 @@ pub struct NpmFixture {
     pub log: PathBuf,
     cache: PathBuf,
     pub integrity: String,
+}
+
+/// A visible folder of the home: what runs under the rules, and in no mode, can leave something there.
+pub fn marks(world: &World) -> PathBuf {
+    let marks = world.dir.path().join("home/marks");
+    std::fs::create_dir_all(&marks).unwrap();
+    marks
+}
+
+/// A tool that waits.
+pub struct Paused {
+    reached: PathBuf,
+    go: PathBuf,
+}
+
+impl Paused {
+    /// Does `meanwhile` once it waits, and lets it go on.
+    pub async fn during(&self, meanwhile: impl Future<Output = ()>) {
+        let reached = || self.reached.exists();
+        assert!(super::procs::until(Duration::from_secs(20), reached).await);
+        meanwhile.await;
+        std::fs::write(&self.go, "").unwrap();
+    }
+}
+
+/// Has the fake `tool` wait where its arguments fit `when`, a pattern of the shell.
+pub fn pausing(world: &World, tool: &str, when: &str) -> Paused {
+    let at = |name: &str| marks(world).join(name);
+    let paused = Paused {
+        reached: at("reached"),
+        go: at("go"),
+    };
+    let tool = world.fakebin.join(tool);
+    let waits = format!(
+        "#!/bin/sh\ncase \"$*\" in {when}) echo > '{}'; \
+         while [ ! -e '{}' ]; do sleep 0.02; done ;; esac\n",
+        paused.reached.display(),
+        paused.go.display()
+    );
+    let text = std::fs::read_to_string(&tool).unwrap();
+    fake::script(&tool, &text.replacen("#!/bin/sh\n", &waits, 1));
+    paused
 }
 
 impl NpmFixture {

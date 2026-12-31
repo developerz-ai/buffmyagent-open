@@ -1,4 +1,4 @@
-//! How this machine stands ([`stands`]): whether what a local server may reach is held here, in the
+//! How this machine stands ([`Here`]): whether what a local server may reach is held here, in the
 //! one line that `buffmyagent stdio reach` and `status` begin with.
 
 use bma_mcphost::local::Local;
@@ -6,10 +6,40 @@ use bma_sandbox::{Open, Reach, Why, leads};
 
 use crate::Env;
 
-/// Whether the rules hold here for a server with no exception: this system, then this person's own
-/// folders, where a link or a second name of a key can stand in the way.
+/// What the person does so that a server starts.
+pub(crate) const AGREE: &str = "no server starts until you agree: buffmyagent stdio reach agree";
+
+/// This machine, looked at once for all that one command says of it: the rules are tried each time.
+pub struct Here {
+    /// This system holds the rules, whatever lies in the home.
+    pub(crate) system: bool,
+    /// Whether they hold for a server with no exception, and what they leave open: this system, then
+    /// this person's own folders, where a link or a second name of a key can stand in the way.
+    pub(crate) holds: Result<Vec<Open>, Why>,
+    /// One socket can be opened and the others left closed.
+    pub(crate) one_by_one: bool,
+}
+
+impl Here {
+    /// Looks at it.
+    #[must_use]
+    pub fn look(env: &Env) -> Self {
+        let system = bma_sandbox::here();
+        Self {
+            system: system.is_ok(),
+            holds: system.and_then(|_| holds(env)),
+            one_by_one: bma_sandbox::sockets_one_by_one(),
+        }
+    }
+
+    /// How it stands: one line, for `status` too.
+    #[must_use]
+    pub fn stands(&self, settings: &Local) -> String {
+        standing(&self.holds, settings.agreed(), settings.unprotected())
+    }
+}
+
 fn holds(env: &Env) -> Result<Vec<Open>, Why> {
-    bma_sandbox::here()?;
     let helper = [&env.config_dir, &env.state_dir].map(|folder| leads(folder));
     bma_sandbox::check(&Reach {
         home: env.home.clone().ok_or(Why::Place)?,
@@ -19,18 +49,11 @@ fn holds(env: &Env) -> Result<Vec<Open>, Why> {
     })
 }
 
-/// How this machine stands: one line, for `status` too.
-#[must_use]
-pub fn stands(settings: &Local, env: &Env) -> String {
-    standing(&holds(env), settings.agreed(), settings.unprotected())
-}
-
 pub(crate) fn standing(
     here: &Result<Vec<Open>, Why>,
     agreed: &[Open],
     unprotected: bool,
 ) -> String {
-    const AGREE: &str = "no server starts until you agree: buffmyagent stdio reach agree";
     match here {
         Ok(open) if open.is_empty() => "servers: kept from what is yours".to_owned(),
         Ok(open) => {

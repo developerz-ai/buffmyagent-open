@@ -2,14 +2,17 @@
 //! closed to every one (`105/12`), and who asked for that. To keep it closer is free. To loosen it is asked on the terminal,
 //! like everything that widens (`cmd::confirm`).
 
+use std::path::Path;
+
 use bma_mcphost::asked;
 use bma_mcphost::local::{Chosen, Local};
 use bma_mcphost::mode::{CONTAINER, never, of};
-use bma_sandbox::{Exception, Mode, Why};
+use bma_sandbox::{Exception, Mode, Open, Why};
 use bma_types::ConnectionId;
 
 use crate::Env;
 use crate::cmd::common::layout;
+use crate::cmd::stdio_stands::{AGREE, Here};
 
 /// What the person reads once a server is allowed less than before.
 pub(crate) const STOPPED: &str =
@@ -51,8 +54,19 @@ pub(crate) fn question(
     })
 }
 
+/// How close the server of `connection` is kept: as the person chose or its definition asks for,
+/// whichever is closer.
+pub(crate) fn kept(settings: &Local, asked: &[Chosen], connection: ConnectionId) -> Mode {
+    settings.mode(connection).max(of(asked, connection))
+}
+
 /// Why the server does not start in this mode, here or anywhere.
-fn in_the_way(settings: &Local, connection: ConnectionId, mode: Mode) -> Option<String> {
+fn in_the_way(
+    here: &Here,
+    settings: &Local,
+    connection: ConnectionId,
+    mode: Mode,
+) -> Option<String> {
     let pins = settings.pins().iter();
     let its = pins.filter(|pin| pin.connection == connection);
     let causes: Vec<_> = its
@@ -73,10 +87,21 @@ fn in_the_way(settings: &Local, connection: ConnectionId, mode: Mode) -> Option<
     let socket = exceptions
         .iter()
         .any(|each| matches!(each, Exception::Socket(_) | Exception::OwnSockets));
-    let every = socket && !bma_sandbox::sockets_one_by_one();
-    let why = bma_sandbox::here().err();
-    why.or(every.then_some(Why::EverySocket))
-        .map(|why| why.to_string())
+    let opened = |place: &Path| {
+        let mut paths = exceptions.iter().filter_map(Exception::path);
+        paths.any(|path| place.starts_with(path))
+    };
+    let agreed = |open: &Vec<Open>| open.iter().all(|each| settings.agreed().contains(each));
+    match &here.holds {
+        Err(Why::Unread {
+            folder,
+            link: Some(_),
+            ..
+        }) if opened(folder) => None,
+        Err(why) => Some(why.to_string()),
+        Ok(open) if !agreed(open) => Some(AGREE.to_owned()),
+        Ok(_) => (socket && !here.one_by_one).then(|| Why::EverySocket.to_string()),
+    }
 }
 
 /// The modes the definitions of the servers of `slug` ask for, as the last call of each said.
@@ -99,14 +124,19 @@ fn who(chosen: Mode, asks: Mode) -> String {
 }
 
 /// How close `connection`'s server is kept, and by whom; `None` for one in no mode.
-pub(crate) fn line(settings: &Local, asked: &[Chosen], connection: ConnectionId) -> Option<String> {
+pub(crate) fn line(
+    here: &Here,
+    settings: &Local,
+    asked: &[Chosen],
+    connection: ConnectionId,
+) -> Option<String> {
     let (chosen, asks) = (settings.mode(connection), of(asked, connection));
-    let mode = chosen.max(asks);
+    let mode = kept(settings, asked, connection);
     if mode == Mode::None {
         return None;
     }
     let (name, who) = (mode.name(), who(chosen, asks));
-    Some(match in_the_way(settings, connection, mode) {
+    Some(match in_the_way(here, settings, connection, mode) {
         Some(why) => format!("{connection} DOES NOT START in the mode {name}, {who}: {why}"),
         None => format!(
             "{connection} is kept to the mode {name}, {who}: but for its exceptions it {}",
@@ -118,7 +148,7 @@ pub(crate) fn line(settings: &Local, asked: &[Chosen], connection: ConnectionId)
 /// One line for each server that is kept to a mode: those the person chose one for, and those approved
 /// here whose definition asks for one.
 #[must_use]
-pub fn lines(settings: &Local, asked: &[Chosen]) -> Vec<String> {
+pub fn lines(here: &Here, settings: &Local, asked: &[Chosen]) -> Vec<String> {
     let mut connections: Vec<ConnectionId> = Vec::new();
     let approved = |each: &&Chosen| {
         let mut pins = settings.pins().iter();
@@ -132,6 +162,47 @@ pub fn lines(settings: &Local, asked: &[Chosen]) -> Vec<String> {
     }
     let lines = connections.into_iter();
     lines
-        .filter_map(|connection| line(settings, asked, connection))
+        .filter_map(|connection| line(here, settings, asked, connection))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use bma_mcphost::local;
+
+    use super::*;
+
+    /// What is said is what this command saw, for every server, whatever this machine is.
+    #[test]
+    fn a_server_is_said_to_start_only_where_this_machine_lets_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = bma_approval::sealed::MacKey::new([5; 32]);
+        bma_approval::file_keys::install(dir.path(), std::sync::Arc::new(key));
+        for at in 0..2 {
+            let connection = format!("0192f0c0-3333-7000-8000-{at:012}").parse().unwrap();
+            local::set_mode(dir.path(), connection, Mode::None, Mode::Fs).unwrap();
+        }
+        let said = |holds: &Result<Vec<Open>, Why>| {
+            let here = Here {
+                system: holds.is_ok(),
+                holds: holds.clone(),
+                one_by_one: true,
+            };
+            let lines = lines(&here, &Local::load(dir.path()).unwrap(), &[]);
+            assert_eq!(lines.len(), 2, "{lines:?}");
+            lines
+        };
+        let all = |lines: Vec<String>, says: &str| {
+            assert!(lines.iter().all(|line| line.contains(says)), "{lines:?}");
+        };
+        let partly = Ok(vec![Open::Signals]);
+        all(said(&Ok(Vec::new())), "is kept to the mode fs");
+        all(said(&partly), "DOES NOT START in the mode fs");
+        all(said(&partly), AGREE);
+        all(said(&Err(Why::Kernel)), "DOES NOT START in the mode fs");
+        local::agree(dir.path(), &[Open::Signals], true).unwrap();
+        all(said(&partly), "is kept to the mode fs");
+        // Who agreed to servers without the rules agreed to none in a mode.
+        all(said(&Err(Why::Kernel)), "DOES NOT START in the mode fs");
+    }
 }

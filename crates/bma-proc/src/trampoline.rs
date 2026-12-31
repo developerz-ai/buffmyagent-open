@@ -180,6 +180,9 @@ fn start(run: &Run<'_>) -> i32 {
     if rustix::process::setsid().is_err() {
         return refuse("a new session could not be made");
     }
+    // The helper kept its own descriptors to itself. One that a thread of it opened in that moment may
+    // have come along all the same, since not every system marks it in the same step: the program does
+    // not get that either.
     close_fds::set_fds_cloexec(3, &[]);
     // Not dumpable: no other process of the user can trace it, read its memory or make it
     // rename itself or exit. The program, started by `exec`, is dumpable again.

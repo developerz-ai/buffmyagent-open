@@ -213,7 +213,8 @@ fn approval_lines(org: &str, approval: &Approval, literals: &[(String, String)])
             stdio_reach::CONTAINERS
         ));
     }
-    lines.extend(stdio_reach::browser(approval).map(|line| format!("  {line}")));
+    let every = stdio_reach::only_every_socket();
+    lines.extend(stdio_reach::browser(approval, every).map(|line| format!("  {line}")));
     lines
 }
 

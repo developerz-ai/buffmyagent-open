@@ -39,14 +39,14 @@ buffmyagent stdio reach                               the modes, who asked for e
 ```
 
 - **The closer one counts.** A definition can ask for a mode and you can choose one here. A definition that is changed later never loosens yours. `stdio reach` and `status` name both sides; what a definition asks for is what its last call said.
-- **Less reaches a server that runs.** Choose a closer mode or take an exception back, and the server is stopped within a few seconds; its next call starts it the new way. A package that is being installed at that moment is installed to the end as it began, and its server starts the new way. A mode less close, and a new exception, count from the next call on.
+- **Less reaches a server that runs.** Choose a closer mode or take an exception back, and the server is stopped within a few seconds; its next call starts it the new way. If something of it survives, it is stopped again every half minute until it is gone. While a package is installed, what you allow is read again before each step that runs its code and before its server starts, so a pin you took back or a runner you turned off counts there too; a step that runs already runs to its end. A mode less close, and a new exception, count from the next call on.
 - **A mode you asked for is given, or the server does not start.** Never with less, also where you agreed that servers may run unprotected.
 - To keep a server closer you are not asked. To loosen it again you are, on the terminal. If somebody kept it closer while the question waited, nothing is written.
 - **A mode only takes away.** What no server may read or write stays so in a mode, also inside a folder you opened with `--write`: the programs you start by name, the folders on your `PATH` and the links on the way to your shell profiles are read there and not written. Name such a place itself, and it is opened.
 - What a package runs while it is installed runs in the mode of its server.
 - `fs_nonet` closes every kind of socket but the ones between a program and what it starts itself: no connection, no name looked up, nothing on this computer's own network either.
 - There is no list of allowed hosts. No system has one for a single program without a proxy in between, and the helper opens no port.
-- A program that lies in a visible folder of your home is read, and what lies beside it is not. Of a folder on your `PATH` that is the files directly in it, and no folder in it; one that lies directly in your home, `~/bin` for one, stays closed. If a program loads files from there, open that folder to it.
+- A program that lies in a visible folder of your home is read, and what lies beside it is not. Of a folder on your `PATH` that is the files directly in it, and no folder in it that was there when the server started; one that lies directly in your home, `~/bin` for one, stays closed. Of a program that a link in a folder on your `PATH` leads to, it is that one file. A program that needs more than itself, files beside it for one, needs an exception for their folder.
 - Of Homebrew on Linux the programs, their libraries and the certificates are read, and not its `var` or the rest of its `etc`: services keep data and passwords there.
 - Python's `multiprocessing` needs `/dev/shm`, which a mode closes: `stdio reach allow <connection> /dev/shm --write`.
 
@@ -67,6 +67,8 @@ The answer is `X_HELPER_SANDBOX_UNAVAILABLE`, nothing was started, and the cause
 | `mode_install_scripts` | `fs_nonet`, and a package that runs scripts while it is installed. They need the network it is fetched with | approve the pin without `--install-scripts`, or choose `fs` |
 | `mode` | a mode this helper does not know | update the helper |
 
+When a server is stopped while it starts, because you allowed it less in that moment, the cause is `settings_changed`. Its next call starts it that way.
+
 A server that starts and ends at once may miss a file that is closed to it. The helper's log then says what is closed, not which file it was: what a server prints is no proof.
 
 ## Not covered
@@ -82,11 +84,13 @@ In every mode, `fs` and `fs_nonet` too:
 - what a server learns about files it cannot read: that one exists, its size and dates, and, while the server runs, the names of files as they are used, in `~/.ssh` too. It can also change their rights and dates, and read and set their extended attributes. What is in them it does not read;
 - which programs of yours run, and with what command line. So a password does not belong on a command line, with a server or without;
 - before Linux 6.12, that it ends another program of yours, the one that watches over it among them: such a server can go on when the helper was killed. You are asked once, and `status` says it each time;
+- what a server answers. What it may read it can put in an answer, and the agent that asked gets it, also from a server without a network;
+- a container that ignores the end of its input: it goes on when the helper was killed;
 - what you opened to it yourself.
 
 In `none` and `fs`:
 
 - a program that listens on this computer's network and hands out what it knows to whoever asks;
-- where a server sends what it was allowed to read. Only `fs_nonet` keeps it here.
+- where a server sends what it was allowed to read. In `fs_nonet` it has no connection to send it over.
 
 Agents the helper will run for you have no mode yet: there are no such runs yet.

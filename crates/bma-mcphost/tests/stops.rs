@@ -140,6 +140,58 @@ async fn a_container_not_confirmed_gone_is_a_survivor_and_keeps_its_place() {
         .unwrap();
 }
 
+/// The person takes something back, or a start fails, and what was stopped is not gone at the first
+/// try: nobody has to stop it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_survives_a_stop_is_tried_again_until_it_is_gone() {
+    for starts in [true, false] {
+        let limits = bma_mcphost::PoolLimits {
+            max_servers: 1,
+            start_timeout: Duration::from_secs(1),
+            ..test_limits()
+        };
+        let (mut world, server, _, rmfail) = docker_world(limits);
+        let (first, second) = (connection(1), connection(2));
+        let mut asked = server.clone();
+        if !starts {
+            asked["args"] = json!(["never"]);
+            std::fs::write(&rmfail, b"").unwrap();
+        }
+        let started = world.send("mcp.list", list_body(&first, asked)).await;
+        assert_eq!(started.is_ok(), starts, "{started:?}");
+        if starts {
+            std::fs::write(&rmfail, b"").unwrap();
+            support::kept::Person::of(&world).chooses(&first, bma_sandbox::Mode::Fs);
+        }
+        let log = world.dir.path().join("docker.log");
+        let tried = || {
+            let log = std::fs::read_to_string(&log).unwrap_or_default();
+            log.lines().filter(|line| line.starts_with("rm ")).count()
+        };
+        assert!(until(Duration::from_secs(10), || tried() == 1).await);
+        // Not again and again without a pause: that is for the clock to say. Its place stays taken.
+        assert!(!until(Duration::from_secs(3), || tried() > 1).await);
+        let full = world.send("mcp.list", list_body(&second, server.clone()));
+        assert_eq!(full.await.unwrap_err().cause.as_deref(), Some("full"));
+        std::fs::remove_file(&rmfail).unwrap();
+        world.clock.advance(Duration::from_secs(30));
+        assert!(until(Duration::from_secs(10), || tried() == 2).await);
+        // The place is free once that is done, and it is not tried any more.
+        let mut place = Err(());
+        for _ in 0..100 {
+            let list = world.send("mcp.list", list_body(&second, server.clone()));
+            place = list.await.map(|_| ()).map_err(|_| ());
+            if place.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(place, Ok(()));
+        world.clock.advance(Duration::from_secs(30));
+        assert!(!until(Duration::from_secs(3), || tried() > 2).await);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_during_a_start_leaves_no_orphan() {
     let (mut world, server, gate, _) = docker_world(test_limits());

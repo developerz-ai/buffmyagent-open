@@ -3,6 +3,8 @@
 //! (`buffmyagent stdio reach`). Only that: a start takes the mode from its own message.
 //!
 //! `mcp/asked.json` in the enrolment's state directory, in the form of the modes the person chose.
+//! Kept are those of connections the person approved a pin for, [`MOST`] of them: a caller that names
+//! others leaves nothing here.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -10,28 +12,33 @@ use std::sync::Mutex;
 use bma_sandbox::Mode;
 use bma_types::ConnectionId;
 
+use crate::local::Local;
 use crate::mode::{Chosen, of};
+
+/// The most connections noted; the one noted longest ago goes first.
+pub const MOST: usize = 256;
 
 /// The notes of one enrolment.
 pub struct Asked {
     path: PathBuf,
-    one: Mutex<()>,
+    noted: Mutex<Vec<Chosen>>,
 }
 
 fn path(state: &Path) -> PathBuf {
     state.join("mcp").join("asked.json")
 }
 
-fn kept(path: &Path) -> Vec<Chosen> {
-    let bytes = std::fs::read(path).unwrap_or_default();
-    serde_json::from_slice(&bytes).unwrap_or_default()
-}
-
 /// What the definitions of the enrolment with the state directory `state` ask for. Those that ask for
 /// no mode are not in it, nor is one that was never called.
 #[must_use]
 pub fn read(state: &Path) -> Vec<Chosen> {
-    kept(&path(state))
+    let bytes = std::fs::read(path(state)).unwrap_or_default();
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+fn approved(local: &Local, connection: ConnectionId) -> bool {
+    let mut pins = local.pins().iter();
+    pins.any(|pin| pin.connection == connection)
 }
 
 impl Asked {
@@ -40,21 +47,27 @@ impl Asked {
     pub fn new(state: &Path) -> Self {
         Self {
             path: path(state),
-            one: Mutex::new(()),
+            noted: Mutex::new(read(state)),
         }
     }
 
     /// The definition of `connection`'s server asks for `mode`. No call waits for this to be kept: a
     /// disk that refuses is told in the log.
-    pub fn note(&self, connection: ConnectionId, mode: Mode) {
-        let Ok(_one) = self.one.lock() else { return };
-        let mut all = kept(&self.path);
-        if of(&all, connection) == mode {
+    pub fn note(&self, local: &Local, connection: ConnectionId, mode: Mode) {
+        if !approved(local, connection) {
             return;
         }
-        all.retain(|each| each.connection != connection);
-        all.extend((mode != Mode::None).then_some(Chosen { connection, mode }));
-        if let Err(error) = self.write(&all) {
+        let Ok(mut noted) = self.noted.lock() else {
+            return;
+        };
+        if of(&noted, connection) == mode {
+            return;
+        }
+        noted.retain(|each| each.connection != connection && approved(local, each.connection));
+        noted.extend((mode != Mode::None).then_some(Chosen { connection, mode }));
+        let over = noted.len().saturating_sub(MOST);
+        noted.drain(..over);
+        if let Err(error) = self.write(&noted) {
             tracing::warn!(kind = ?error.kind(), "the mode a server was asked to be kept to was not noted");
         }
     }
@@ -67,5 +80,42 @@ impl Asked {
         let new = self.path.with_extension("json.tmp");
         std::fs::write(&new, serde_json::to_vec(all)?)?;
         std::fs::rename(&new, &self.path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::local::Approval;
+    use crate::pin::Runner;
+
+    #[test]
+    fn only_approved_connections_are_noted_and_only_so_many() {
+        let dir = tempfile::tempdir().unwrap();
+        let connection = |at: usize| -> ConnectionId {
+            format!("0192f0c0-5555-7000-8000-{at:012x}")
+                .parse()
+                .unwrap()
+        };
+        let mut local = Local::default();
+        let pin = |at| Approval::new(connection(at), Runner::Binary, "/opt/server", "1.0.0", "x");
+        local.file.pins = (0..MOST + 10).map(pin).collect();
+        let asked = Asked::new(dir.path());
+        asked.note(&local, connection(MOST + 50), Mode::Fs);
+        assert!(read(dir.path()).is_empty());
+        for at in 0..MOST + 10 {
+            asked.note(&local, connection(at), Mode::Fs);
+        }
+        let kept = read(dir.path());
+        assert_eq!(kept.len(), MOST);
+        assert_eq!(kept.last().unwrap().connection, connection(MOST + 9));
+        // One that is approved no more goes with the next note.
+        local.file.pins.truncate(MOST);
+        asked.note(&local, connection(MOST - 1), Mode::FsNonet);
+        assert_eq!(read(dir.path()).len(), MOST - 10);
+        // Another helper process of the same enrolment goes on from there.
+        let next = Asked::new(dir.path());
+        next.note(&local, connection(MOST - 1), Mode::None);
+        assert_eq!(read(dir.path()).len(), MOST - 11);
     }
 }

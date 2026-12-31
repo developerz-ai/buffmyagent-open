@@ -10,30 +10,46 @@
 //! | the sweeper ([`Pool::stop_where`]) | those that may do more than the person allows by now |
 //!
 //! A server something of survived (a process, a container) stays in the pool's list with its
-//! place, and the next stop tries it again.
+//! place. The next stop tries it again, and so does the sweeper ([`Pool::stop_survivors`]).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use bma_capability::{KillScope, Stopped};
 use bma_proc::StopMode;
 use bma_types::ItemId;
 
 use crate::pool::{Key, Pool};
+use crate::process::Server;
 
 /// Evictions remembered for starts in progress; a start older than all of them treats itself as
 /// evicted.
 const EVICTIONS_KEPT: usize = 256;
-use crate::process::Server;
+/// How long a survivor is left before it is stopped once more.
+const AGAIN: Duration = Duration::from_secs(30);
 
 impl Pool {
     /// Keeps `server` while `stopped` shows survivors; forgets it once none is left.
     pub(crate) fn keep_if_survived(&self, server: &Arc<Server>, stopped: Stopped) {
         if let Ok(mut kept) = self.survivors.lock() {
-            kept.retain(|held| !Arc::ptr_eq(held, server));
+            kept.retain(|(_, held)| !Arc::ptr_eq(held, server));
             if stopped.survivors > 0 {
-                kept.push(Arc::clone(server));
+                kept.push((self.clock.now(), Arc::clone(server)));
             }
+        }
+    }
+
+    /// Stops what survived a stop once more, [`AGAIN`] after it was last tried: until nothing is
+    /// left it still has all it was started with.
+    pub async fn stop_survivors(&self) {
+        let now = self.clock.now();
+        let kept = self.survivors.lock().map(|kept| kept.clone());
+        let mut due = kept.unwrap_or_default();
+        due.retain(|(tried, _)| now.saturating_sub(*tried) >= AGAIN);
+        if !due.is_empty() {
+            let pick = |server: &Server| due.iter().any(|(_, each)| std::ptr::eq(&**each, server));
+            self.stop_where(pick, |_| false, StopMode::Kill).await;
         }
     }
 

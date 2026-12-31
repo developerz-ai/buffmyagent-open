@@ -20,7 +20,7 @@ use crate::cmd::confirm::{Confirm, Terminal};
 use crate::cmd::local::enrolment_dir;
 use crate::cmd::printable::say;
 use crate::cmd::stdio_args::Action;
-use crate::cmd::{stdio_mode, stdio_reach};
+use crate::cmd::{stdio_mode, stdio_reach, stdio_stands::Here};
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -136,7 +136,8 @@ pub fn run_with(args: &[&str], env: &Env, confirm: &dyn Confirm) -> i32 {
     }
     // Said now, not once an agent calls it: this machine may not have the mode.
     let settings = Local::load(&dir).unwrap_or_default();
-    let line = |its| stdio_mode::line(&settings, &stdio_mode::asked(env, &slug), its);
+    let asked = || stdio_mode::asked(env, &slug);
+    let line = |its| stdio_mode::line(&Here::look(env), &settings, &asked(), its);
     if let Some(line) = kept.and_then(line) {
         out(&line);
     }

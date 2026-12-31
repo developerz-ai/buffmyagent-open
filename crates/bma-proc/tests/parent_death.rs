@@ -39,7 +39,7 @@ fn block_on(test: impl Future<Output = ()>) {
 async fn play_the_helper(dir: &Path) {
     let first = std::env::var(FIRST).unwrap();
     let script = format!(
-        "{first} trap '' HUP INT TERM PIPE; sleep 600 & echo $! > child; \
+        "echo $PPID > above; {first} trap '' HUP INT TERM PIPE; sleep 600 & echo $! > child; \
          setsid sh -c 'echo $$ > escapee; exec sleep 600' & \
          echo $$ > program; while :; do sleep 600; done"
     );
@@ -85,8 +85,12 @@ async fn killed(test: &str, mode: &str, first: &str) {
         assert!(running(pid), "{mode:?}: {name} did not start");
         run.push((name, pid));
     }
-    // The trampoline leads the session of all but the one that left it.
-    cleanup.session(run.last().unwrap().1);
+    // The trampoline leads the session of all but the one that left it, and is what the program
+    // finds above it.
+    let trampoline = run.last().unwrap().1;
+    cleanup.session(trampoline);
+    assert_eq!(pid_in(&at.join("w/above")).await, trampoline, "{mode:?}");
+    assert!(!at.join("w/signalled").exists(), "{mode:?}");
     helper.kill().unwrap();
     helper.wait().unwrap();
     for (name, pid) in run {

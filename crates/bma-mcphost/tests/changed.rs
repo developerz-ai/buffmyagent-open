@@ -9,10 +9,11 @@ mod support;
 
 use std::time::Duration;
 
-use bma_capability::Capability;
+use bma_capability::{Cancel, Capability, Ctx};
 use bma_sandbox::Mode;
+use serde_json::Value;
 use support::kept::{Person, found, world};
-use support::npm::NpmFixture;
+use support::npm::{NpmFixture, pausing};
 use support::*;
 
 /// Something the person does.
@@ -37,6 +38,36 @@ async fn a_server_that_runs_is_stopped_once_the_person_allows_it_less() {
         assert!(gone, "change {at}: it still runs");
         assert_eq!(world.mcp.probe().mcp_active, 0, "change {at}");
     }
+}
+
+/// It has not answered yet when it is stopped: that is no fault of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_stopped_while_it_starts_is_said_to_have_other_settings() {
+    let mut world = World::with(
+        bma_mcphost::PoolLimits {
+            start_timeout: Duration::from_secs(30),
+            ..test_limits()
+        },
+        |_| {},
+    );
+    let person = Person::of(&world);
+    let body = list_body(CONNECTION, world.binary("never"));
+    world.approve_sent("mcp.list", &body).await;
+    let Value::Object(body) = body else {
+        unreachable!()
+    };
+    let ctx = Ctx {
+        scope: &world.scope,
+        cancel: Cancel::never(),
+    };
+    let (ended, ()) = tokio::join!(world.mcp.handle(&ctx, "mcp.list", body), async {
+        let runs = || !world.mcp.servers().is_empty();
+        assert!(procs::until(Duration::from_secs(10), runs).await);
+        person.chooses(CONNECTION, Mode::Fs);
+    });
+    let refused = ended.unwrap_err();
+    assert_eq!(refused.cause.as_deref(), Some("settings_changed"));
+    assert_eq!(world.mcp.probe().mcp_active, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -71,25 +102,9 @@ async fn what_the_person_says_while_a_package_is_installed_counts_for_its_first_
         let mut package = NpmFixture::new(&world);
         std::fs::copy(&world.server, package.fix.join("package/server.sh")).unwrap();
         package.pack();
-        let (installing, go) = (
-            world.dir.path().join("installing"),
-            world.dir.path().join("go"),
-        );
-        let npm = world.fakebin.join("npm");
-        let waits = format!(
-            "#!/bin/sh\nif [ \"$1\" = ci ]; then echo > '{}'; \
-             while [ ! -e '{}' ]; do sleep 0.02; done; fi\n",
-            installing.display(),
-            go.display()
-        );
-        let text = std::fs::read_to_string(&npm).unwrap();
-        support::fake::script(&npm, &text.replacen("#!/bin/sh\n", &waits, 1));
+        let paused = pausing(&world, "npm", "ci*");
         let server = package.server(false);
-        let meanwhile = async {
-            assert!(procs::until(Duration::from_secs(10), || installing.exists()).await);
-            less(&person);
-            std::fs::write(&go, "").unwrap();
-        };
+        let meanwhile = paused.during(async { less(&person) });
         tokio::join!(world.warm(&server), meanwhile);
         assert_eq!(found(&world), kept, "change {at}");
     }

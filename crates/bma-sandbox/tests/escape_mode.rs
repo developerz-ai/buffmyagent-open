@@ -122,6 +122,34 @@ fn a_place_the_person_opened_is_open_and_nothing_beside_it() {
     }
 }
 
+/// `~/.local/bin/tool` leads into a checkout of the person's: it starts, and nothing beside it is read.
+#[test]
+fn a_program_behind_a_link_on_the_path_starts_and_nothing_beside_it_is_read() {
+    if !held_here() {
+        return;
+    }
+    for mode in [Mode::Fs, Mode::FsNonet] {
+        let mut home = Home::in_mode(mode);
+        std::fs::create_dir(home.path("code/tool")).unwrap();
+        std::fs::copy("/bin/cat", home.path("code/tool/run")).unwrap();
+        std::fs::write(home.path("code/tool/notes"), KEY).unwrap();
+        let link = home.path(".local/bin/tool");
+        std::os::unix::fs::symlink("../../code/tool/run", link).unwrap();
+        let starts = "$H/.local/bin/tool /etc/passwd > /dev/null";
+        closed(&home, starts);
+        home.reach.path = vec![home.path(".local/bin")];
+        works(&home, starts);
+        for script in [
+            "cat $H/code/tool/notes",
+            "$H/.local/bin/tool $H/code/tool/notes",
+            "ls $H/code/tool",
+            "echo evil > $H/code/tool/run",
+        ] {
+            closed(&home, script);
+        }
+    }
+}
+
 /// What the person starts lies in a folder that was opened to the program: a program behind a link
 /// in `~/.local/bin`, folders on `PATH`, and a link on the way to a shell profile.
 #[test]

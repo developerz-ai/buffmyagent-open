@@ -27,7 +27,7 @@ use bma_sandbox::{Mode, Open, Reach, Why};
 use bma_types::{Code, ConnectionId};
 
 use crate::config::Config;
-use crate::local::Local;
+use crate::local::{Local, LockRule};
 use crate::mode::never;
 use crate::pin::{Pin, Runner};
 
@@ -35,6 +35,9 @@ use crate::pin::{Pin, Runner};
 pub const NOT_AGREED: &str = "not_agreed";
 /// The cause of a server that ended before it answered, under the rules.
 pub const ENDED_EARLY: &str = "server_exited_under_rules";
+/// The cause of a refusal for a server that was stopped while it started: the person allows it less
+/// than it was started with.
+pub const CHANGED: &str = "settings_changed";
 
 /// The folders of one start.
 pub(crate) struct Place {
@@ -44,15 +47,21 @@ pub(crate) struct Place {
     pub(crate) own: Vec<PathBuf>,
 }
 
-/// For whom something starts, and what the person allowed there: one answer for a server and for
-/// what its package runs while it is installed.
+/// For whom something starts, and what it was admitted with: one answer for a server and for what its
+/// package runs while it is installed.
 pub(crate) struct Held<'a> {
     pub(crate) mode: Mode,
+    /// What the full lock of its install must hash to.
+    pub(crate) lock: LockRule,
+    /// What the person allowed here when it was admitted.
+    pub(crate) local: Local,
     pub(crate) config: &'a Config,
-    pub(crate) local: &'a Local,
     pub(crate) enrolment: &'a Path,
     pub(crate) connection: ConnectionId,
 }
+
+/// Admits a start once more, by what holds when it is asked.
+pub(crate) type Again<'a> = dyn Fn() -> Result<Held<'a>, Refusal> + Send + Sync + 'a;
 
 fn unavailable(cause: &'static str) -> Refusal {
     Refusal::from(Code::HelperSandboxUnavailable).with_cause(cause)
@@ -139,7 +148,7 @@ impl Held<'_> {
             .await
             .map_err(|_| unavailable("check"))?;
         holds.map_or_else(
-            |why| unheld(&why, self.local, self.mode),
+            |why| unheld(&why, &self.local, self.mode),
             |_| Ok(Sandbox::Keys(Box::new(reach))),
         )
     }

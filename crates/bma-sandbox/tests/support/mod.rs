@@ -12,6 +12,10 @@ use bma_sandbox::{Mode, Reach};
 
 /// What the made-up key says. No output of a program under the rules may hold it.
 pub const KEY: &str = "MADE-UP-KEY-7f3a";
+/// The first thing an attack does under the rules. One that never started would look like one that
+/// was refused.
+const STARTS: &str = "echo it-started >&2; ";
+const STARTED: &str = "it-started\n";
 /// The exit status of a start the rules refused.
 pub const NOT_HELD: i32 = 122;
 
@@ -149,11 +153,11 @@ pub fn refused_in(
     for version in Version::ALL {
         let home = Home::in_mode(mode);
         before(&home);
-        let ran = home.sh(Some(version), script);
+        let ran = home.sh(Some(version), &format!("{STARTS}{script}"));
         let said = text(&ran);
         assert!(
-            said.contains("held, open:"),
-            "{what} {version:?}: the rules hold\n{said}"
+            said.contains("held, open:") && said.contains(STARTED),
+            "{what} {version:?}: the rules hold, and it starts\n{said}"
         );
         assert!(
             !ran.status.success(),
@@ -170,10 +174,14 @@ pub fn refused_in(
 /// `script` is refused in `home` under the rules, as every version has them, and no key comes out.
 pub fn closed(home: &Home, script: &str) {
     for version in Version::ALL {
-        let ran = home.sh(Some(version), script);
+        let ran = home.sh(Some(version), &format!("{STARTS}{script}"));
         let said = text(&ran);
         assert!(
-            said.contains("held, open:") && !ran.status.success() && !said.contains(KEY),
+            said.contains("held, open:") && said.contains(STARTED),
+            "{version:?} {script}\n{said}"
+        );
+        assert!(
+            !ran.status.success() && !said.contains(KEY),
             "{version:?} {script}\n{said}"
         );
     }

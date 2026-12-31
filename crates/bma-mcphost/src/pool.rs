@@ -71,9 +71,9 @@ pub struct Pool {
     pub(crate) slots: Mutex<HashMap<Key, Arc<Slot>>>,
     every: Arc<Mutex<Vec<Weak<Server>>>>,
     places: Arc<AtomicUsize>,
-    /// Stopped servers something of survived (a process, a container): kept, with their pool
-    /// place, until a later stop finds nothing left.
-    pub(crate) survivors: Mutex<Vec<Arc<Server>>>,
+    /// Stopped servers something of survived (a process, a container), and when they were last
+    /// tried: kept, with their pool place, until a later stop finds nothing left.
+    pub(crate) survivors: Mutex<Vec<(Duration, Arc<Server>)>>,
     /// Evictions, numbered: a start compares the number it began at with what came after.
     pub(crate) evictions: Mutex<Evictions>,
 }

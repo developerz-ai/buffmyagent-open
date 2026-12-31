@@ -17,21 +17,26 @@ const INSTALLED: &str = ".installed";
 /// The longest marker: a digest.
 const MARKER_MAX: u64 = 256;
 
-/// The cache directory of `pin` when a finished install of an admitted lock is there, else a
-/// fresh one made for it (a half-finished one, or one of another lock, is removed first).
-pub(crate) fn prepare_dir(
-    ctx: &Ctx<'_>,
-    pin: &Pin,
-    lock: &LockRule,
-) -> Result<Option<bma_proc::WorkDir>, Refusal> {
+/// What is in the cache for a pin.
+pub(crate) enum Prepared {
+    /// A finished install of an admitted lock, and the digest of that lock.
+    Done(String),
+    /// A fresh directory for one.
+    Fresh(bma_proc::WorkDir),
+}
+
+/// The finished install of `pin` when one of an admitted lock is there, else a fresh directory made
+/// for it (a half-finished one, or one of another lock, is removed first).
+pub(crate) fn prepare_dir(ctx: &Ctx<'_>, pin: &Pin, lock: &LockRule) -> Result<Prepared, Refusal> {
     let dir = ctx.install_dir(pin);
     if let Ok(done) = read_capped(&dir.join(INSTALLED), MARKER_MAX) {
+        let done = String::from_utf8_lossy(&done).into_owned();
         let fits = match lock {
             LockRule::Any => true,
-            LockRule::Must(digest) => done == digest.as_bytes(),
+            LockRule::Must(digest) => done == *digest,
         };
         if fits {
-            return Ok(None);
+            return Ok(Prepared::Done(done));
         }
     }
     if dir.exists() {
@@ -42,7 +47,8 @@ pub(crate) fn prepare_dir(
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or(Code::HelperPathRefused)?;
-    Ok(Some(bma_proc::WorkDir::create(ctx.cache, name)?))
+    let fresh = bma_proc::WorkDir::create(ctx.cache, name)?;
+    Ok(Prepared::Fresh(fresh))
 }
 
 /// Writes a new file `name` in `dir`. What lies there is taken away first, a link and not what it

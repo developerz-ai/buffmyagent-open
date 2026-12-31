@@ -98,16 +98,17 @@ pub(crate) fn programs(home: &Path, closed: &[PathBuf]) -> Vec<Opened> {
         .collect()
 }
 
-/// Whether a program lies directly in `folder`: an executable file, or a link to one. A folder has
-/// the same bit and is none.
+/// An executable file, or a link to one. A folder has the same bit and is none.
+pub(crate) fn is_program(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+/// Whether a program lies directly in `folder`.
 fn has_program(folder: &Path) -> bool {
-    let program = |path: PathBuf| {
-        std::fs::metadata(path)
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    };
     std::fs::read_dir(folder).is_ok_and(|entries| {
         let mut entries = entries.take(MOST).filter_map(Result::ok);
-        entries.any(|entry| program(entry.path()))
+        entries.any(|entry| is_program(&entry.path()))
     })
 }
 

@@ -128,6 +128,21 @@ impl McpHost {
     }
 }
 
+/// Why a secret of `spec` is good no more at `now`, in Unix seconds.
+pub(crate) fn spent(spec: &ServerSpec, now: u64) -> Option<Code> {
+    let expired = |at| now.saturating_add(EXPIRY_SKEW_SECONDS) >= at;
+    spec.env.iter().find_map(|entry| {
+        if entry.revoked {
+            Some(Code::SecretRevoked)
+        } else {
+            entry
+                .expires_at
+                .is_some_and(expired)
+                .then_some(Code::SecretExpired)
+        }
+    })
+}
+
 impl Inner {
     pub(crate) fn ctx<'a>(&'a self, local: &'a Local, cancel: &Cancel, tag: &Tag) -> Ctx<'a> {
         Ctx {
@@ -176,19 +191,9 @@ impl Inner {
         spec: &ServerSpec,
         now: u64,
     ) -> Result<(), Refusal> {
-        let spent = spec.env.iter().find_map(|entry| {
-            if entry.revoked {
-                Some(Code::SecretRevoked)
-            } else if entry
-                .expires_at
-                .is_some_and(|at| now.saturating_add(EXPIRY_SKEW_SECONDS) >= at)
-            {
-                Some(Code::SecretExpired)
-            } else {
-                None
-            }
-        });
-        let Some(code) = spent else { return Ok(()) };
+        let Some(code) = spent(spec, now) else {
+            return Ok(());
+        };
         let key = Key {
             connection,
             pin: pin.clone(),
@@ -207,11 +212,13 @@ impl Inner {
         let Some(local) = Local::look(&self.settings) else {
             return;
         };
-        if running.iter().any(|server| server.exceeds(&local)) {
+        // One whose program ended counts too: something it left can still run.
+        let stopped = |server: &Server| server.stopping.load(Ordering::SeqCst);
+        let pick = |server: &Server| !stopped(server) && server.exceeds(&local);
+        if running.iter().any(|server| pick(server)) {
             tracing::warn!(
                 "a server is stopped: its person allows it less than it was started with"
             );
-            let pick = |server: &Server| server.exceeds(&local);
             self.pool.stop_where(pick, |_| false, StopMode::Kill).await;
         }
     }
@@ -228,6 +235,7 @@ impl Inner {
                 let Some(inner) = weak.upgrade() else { break };
                 inner.pool.reap_idle().await;
                 inner.stop_exceeding().await;
+                inner.pool.stop_survivors().await;
             }
         });
     }

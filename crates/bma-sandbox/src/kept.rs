@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::links::directly_in;
 use crate::mode::{SHARED_MEMORY, SYSTEM};
-use crate::opened::counts;
+use crate::opened::{counts, is_program};
 use crate::places::DEVICES;
 use crate::rules::{Access, Rules};
 use crate::way::way;
@@ -44,20 +45,34 @@ impl Rules {
         for folder in &reach.path {
             let end = way(folder).end;
             if left.of(&end) == Access::Closed && counts(&end, found.home, found.closed) {
-                left.programs_in(end);
+                left.programs_in(&end);
+            }
+            if left.of(&end) != Access::Closed {
+                left.programs_behind(&end);
             }
         }
         left
     }
 
+    /// Opens the programs the links in a folder on `PATH` lead to, each of them alone: what lies
+    /// beside one can be the person's work.
+    fn programs_behind(&mut self, folder: &Path) {
+        for (_, link) in directly_in(folder) {
+            let end = way(&link).end;
+            if self.of(&end) == Access::Closed && is_program(&end) {
+                self.places.insert(end, Access::Read);
+            }
+        }
+    }
+
     /// Opens the programs of a folder on `PATH`, and no folder in it: it can be the person's work.
-    fn programs_in(&mut self, folder: PathBuf) {
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+    fn programs_in(&mut self, folder: &Path) {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 self.places.entry(entry.path()).or_insert(Access::Closed);
             }
         }
-        self.places.insert(folder, Access::Read);
+        self.places.insert(folder.to_owned(), Access::Read);
     }
 
     /// Takes from each place what `left` does not leave it.
