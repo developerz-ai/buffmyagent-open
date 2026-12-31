@@ -6,6 +6,9 @@
 
 mod support;
 
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
+
 use bma_sandbox::version::Version;
 use bma_sandbox::{Exception, Mode, Why};
 use support::{Home, KEY, NOT_HELD, closed, held_here, nothing, read, refused_in, text, works};
@@ -131,7 +134,10 @@ fn a_program_behind_a_link_on_the_path_starts_and_nothing_beside_it_is_read() {
     for mode in [Mode::Fs, Mode::FsNonet] {
         let mut home = Home::in_mode(mode);
         std::fs::create_dir(home.path("code/tool")).unwrap();
-        std::fs::copy("/bin/cat", home.path("code/tool/run")).unwrap();
+        // No copy of a program of the system: one of many names refuses to start under another.
+        let run = home.path("code/tool/run");
+        std::fs::write(&run, "#!/bin/sh\ncat \"$@\"\n").unwrap();
+        std::fs::set_permissions(&run, Permissions::from_mode(0o755)).unwrap();
         std::fs::write(home.path("code/tool/notes"), KEY).unwrap();
         let link = home.path(".local/bin/tool");
         std::os::unix::fs::symlink("../../code/tool/run", link).unwrap();
