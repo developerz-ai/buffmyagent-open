@@ -173,8 +173,8 @@ async fn a_call_that_waited_gets_a_server_with_the_settings_of_now() {
     assert_ne!(text_of(&second.unwrap()), format!("hello from {before}"));
 }
 
-/// Nobody waits for its answer any more. The server is there for the next call, and the approval of
-/// this one was not spent.
+/// Nobody waits for its answer any more: its server is not started, and its approval not spent. The
+/// next call finds the package installed, and waits for no failed start.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_whose_install_outlasts_its_deadline_is_not_written() {
     let mut world = World::new();
@@ -188,10 +188,10 @@ async fn a_call_whose_install_outlasts_its_deadline_is_not_written() {
     let meanwhile = paused.during(tokio::time::sleep(Duration::from_millis(1600)));
     let (ended, ()) = tokio::join!(sends(&world, body, Cancel::never()), meanwhile);
     assert_eq!(cause(&ended.unwrap_err()), "deadline");
-    assert!(!seen(&world).contains("tools/call"));
+    assert!(world.mcp.servers().is_empty());
     let approvals = &world.host.exec.parts().approvals;
     approvals.consume(org(), &nonce, NOW + 300).unwrap();
-    let pid = world.mcp.servers()[0].pid();
+    let installs = package.calls().len();
     world.warm(&package.server(false)).await;
-    assert_eq!(world.mcp.servers()[0].pid(), pid);
+    assert_eq!(package.calls().len(), installs);
 }

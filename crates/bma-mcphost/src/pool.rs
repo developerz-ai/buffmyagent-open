@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -28,6 +28,7 @@ use crate::config::{Clock, PoolLimits};
 use crate::pin::Pin;
 use crate::place::Place;
 use crate::process::Server;
+use crate::slot::{NoServer, Slot, Started, State};
 
 /// What a server is pooled by.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -42,39 +43,8 @@ pub struct Key {
 /// is still starting.
 pub type Register = Arc<dyn Fn(&Arc<Server>) + Send + Sync>;
 
-#[derive(Default)]
-pub(crate) struct State {
-    pub(crate) server: Option<Arc<Server>>,
-    fingerprint: [u8; 32],
-    failures: u32,
-    retry_at: Option<Duration>,
-    /// What the person allowed here at its last start.
-    allowed: [u8; 32],
-    pub(crate) last_used: Duration,
-}
-
 /// The number of the latest eviction, and the latest ones with their items.
 pub(crate) type Evictions = (u64, std::collections::VecDeque<(u64, Vec<ItemId>)>);
-
-/// One key's slot. A stop that forgets the slot retires it, so a start still running in it
-/// stops its server instead of publishing it where nothing would reach it again.
-#[derive(Default)]
-pub(crate) struct Slot {
-    pub(crate) state: tokio::sync::Mutex<State>,
-    pub(crate) retired: AtomicBool,
-}
-
-/// Why a start gave no server.
-pub(crate) enum NoServer {
-    /// It never began: the request ended, or was refused, before anything of the server ran. That
-    /// says nothing of the server.
-    NeverBegan(Refusal),
-    /// It failed, or was ended, once it had begun.
-    Failed(Refusal),
-}
-
-/// A server, with the fingerprint and the opening it was spawned with.
-pub(crate) type Started = (Arc<Server>, [u8; 32], [u8; 32]);
 
 /// The servers of one enrolment.
 pub struct Pool {
@@ -211,12 +181,12 @@ impl Pool {
             }
         });
         match start(place, register).await {
-            Ok((server, ..)) if slot.retired.load(Ordering::SeqCst) => {
-                let stopped = server.stop(StopMode::Kill).await;
-                self.keep_if_survived(&server, stopped);
-                Err(Refusal::from(Code::HelperTimeout).with_cause("stopped"))
-            }
             Ok((server, fingerprint, allowed)) => {
+                if let Err(refusal) = slot.in_use() {
+                    let stopped = server.stop(StopMode::Kill).await;
+                    self.keep_if_survived(&server, stopped);
+                    return Err(refusal);
+                }
                 state.server = Some(Arc::clone(&server));
                 state.fingerprint = fingerprint;
                 state.allowed = allowed;

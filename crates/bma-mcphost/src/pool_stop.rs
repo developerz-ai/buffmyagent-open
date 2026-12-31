@@ -97,7 +97,7 @@ impl Pool {
             slots.retain(|key, slot| {
                 let forget = reset(key);
                 if forget {
-                    slot.retired.store(true, Ordering::SeqCst);
+                    slot.retire();
                 }
                 !forget
             });

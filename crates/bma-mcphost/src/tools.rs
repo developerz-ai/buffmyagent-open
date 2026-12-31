@@ -18,7 +18,7 @@ use bma_types::Code;
 use bytes::Bytes;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::time::Duration;
+use tokio::time::Instant;
 
 use crate::rpc::{Reply, Rpc};
 
@@ -61,14 +61,13 @@ pub fn tools_sha256(tools: &[Value]) -> Result<String, Refusal> {
     Ok(hex::encode(Sha256::digest(bytes)))
 }
 
-/// Every tool of the server.
+/// Every tool of the server, all its pages by `ends`.
 ///
 /// # Errors
 ///
 /// The session's faults, `X_HOST_UNREACHABLE` for an answer that is not a tool list,
 /// `X_HOST_RESPONSE_TOO_LARGE` cause `tools` past [`MAX_TOOLS_BYTES`].
-pub async fn list(rpc: &Rpc, timeout: Duration, cancel: &Cancel) -> Result<Json, Refusal> {
-    let deadline = tokio::time::Instant::now() + timeout;
+pub async fn list(rpc: &Rpc, ends: Instant, cancel: &Cancel) -> Result<Json, Refusal> {
     let mut tools: Vec<Value> = Vec::new();
     let mut cursor: Option<String> = None;
     let mut bytes = 0usize;
@@ -77,7 +76,7 @@ pub async fn list(rpc: &Rpc, timeout: Duration, cancel: &Cancel) -> Result<Json,
             Some(cursor) => json!({ "cursor": cursor }),
             None => json!({}),
         };
-        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let left = ends.saturating_duration_since(Instant::now());
         let reply = rpc
             .request("tools/list", &params, left, cancel.clone())
             .await?;

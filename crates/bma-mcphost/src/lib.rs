@@ -56,6 +56,7 @@ pub mod ring;
 pub mod rpc;
 pub mod runners;
 pub mod secret_env;
+mod slot;
 mod start;
 pub mod tools;
 pub mod var;

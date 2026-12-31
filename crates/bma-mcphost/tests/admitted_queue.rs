@@ -7,7 +7,8 @@
 
 mod support;
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use bma_capability::{Cancel, Capability, Ctx, KillScope, Shutdown};
 use bma_mcphost::PoolLimits;
@@ -52,7 +53,18 @@ impl Queue {
 
     /// Lists the tools of `connection`'s server, within `deadline` milliseconds.
     async fn lists(&self, connection: &str, deadline: u64, cancel: Cancel) -> Cause {
-        let mut body = list_body(connection, self.package.server(false));
+        let server = self.package.server(false);
+        self.lists_of(connection, server, deadline, cancel).await
+    }
+
+    async fn lists_of(
+        &self,
+        connection: &str,
+        server: Value,
+        deadline: u64,
+        cancel: Cancel,
+    ) -> Cause {
+        let mut body = list_body(connection, server);
         body["limits"] = json!({ "deadline_ms": deadline });
         let ctx = Ctx {
             scope: &self.world.scope,
@@ -135,28 +147,46 @@ async fn a_cancel_ends_the_wait_and_frees_the_place_at_once() {
     assert_eq!(queue.installs(), 1);
 }
 
-/// `mcp.stop` and the kill switch forget the server's slot. Its turn comes, and nothing of it runs.
+/// `mcp.stop` and the kill switch forget the server's slot. What waits in it ends at once, not when its
+/// turn comes, and gives back its place in this pool of two. Nothing of it runs.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_reaches_a_start_that_waits() {
     for kill in [false, true] {
-        let queue = Queue::new(test_limits()).await;
+        let queue = Queue::new(PoolLimits {
+            max_servers: 2,
+            ..test_limits()
+        })
+        .await;
         let mcp = &queue.world.mcp;
+        let (over, third) = (AtomicBool::new(false), || {
+            queue.lists(THIRD, SHORT, Cancel::never())
+        });
         let meanwhile = async {
             a_while().await;
             if kill {
                 mcp.shutdown(&Shutdown::Kill(KillScope::All)).await;
+                a_while().await;
+                assert!(over.load(Ordering::SeqCst), "it waits for its turn");
                 return;
             }
+            assert_eq!(third().await.as_deref(), Some("full"));
             let ctx = Ctx {
                 scope: &queue.world.scope,
                 cancel: Cancel::never(),
             };
             let body = serde_json::from_value(json!({ "connection": CONNECTION })).unwrap();
             mcp.handle(&ctx, "mcp.stop", body).await.unwrap();
+            a_while().await;
+            assert!(over.load(Ordering::SeqCst), "it waits for its turn");
+            assert_eq!(third().await.as_deref(), Some("deadline"));
         };
         // The kill switch ends the install of the other one too.
         let other = queue.lists(OTHER, LONG, Cancel::never());
-        let waits = queue.waits(Cancel::never());
+        let waits = async {
+            let ended = queue.waits(Cancel::never()).await;
+            over.store(true, Ordering::SeqCst);
+            ended
+        };
         let (_, ended, ()) = tokio::join!(other, waits, queue.paused.during(meanwhile));
         assert_eq!(ended.as_deref(), Some("stopped"), "kill: {kill}");
         assert_eq!(queue.installs(), 1, "kill: {kill}");
@@ -177,6 +207,34 @@ async fn requests_that_ran_into_their_deadline_are_no_failed_starts() {
     queue.during(async {}, meanwhile).await;
     let sixth = queue.lists(CONNECTION, LONG, Cancel::never()).await;
     assert_eq!(sixth, None);
+}
+
+/// What the wait took is not given again to a server that never answers its first message, nor to one
+/// that never says what tools it has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_ends_at_its_deadline_however_long_it_waited() {
+    for (mode, cause) in [("never", "start"), ("deaf", "deadline")] {
+        let mut queue = Queue::new(PoolLimits {
+            start_timeout: Duration::from_secs(30),
+            ..test_limits()
+        })
+        .await;
+        let mut server = queue.package.server(false);
+        server["args"] = json!([mode]);
+        let sent = list_body(CONNECTION, server.clone());
+        queue.world.approve_sent("mcp.list", &sent).await;
+        let list = async {
+            a_while().await;
+            let since = Instant::now();
+            let ended = queue.lists_of(CONNECTION, server, 6_000, Cancel::never());
+            (ended.await, since.elapsed())
+        };
+        let waited = tokio::time::sleep(Duration::from_millis(3_000));
+        let (ended, took) = queue.during(list, waited).await;
+        assert_eq!(ended.as_deref(), Some(cause), "{mode}");
+        // With a time of its own for what came after the wait, it would end after 9 seconds.
+        assert!(took < Duration::from_millis(8_500), "{mode}: {took:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
