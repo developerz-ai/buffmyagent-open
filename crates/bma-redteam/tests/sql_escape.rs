@@ -12,7 +12,8 @@
 //! Which class each statement has is `bma-exec`'s `classify_cases`; that another server never gets
 //! the login is `sql_host`. Against real servers, as `bma-exec`'s `sql_pg`: skipped without them,
 //! required by CI's `sql` job. The logins and databases are dropped when a test ends, also by a
-//! failure (`sql_support::made`).
+//! failure (`sql_support::made`). One small file stays on the MySQL server, the control's: no
+//! statement of MySQL removes a file, and the server is a throwaway.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

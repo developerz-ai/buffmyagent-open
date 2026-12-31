@@ -15,6 +15,7 @@ pub mod made;
 pub mod removes;
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -67,13 +68,17 @@ pub fn admin_url(var: &str) -> Option<String> {
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
-/// A name no other test of this process or run uses: `<prefix>_<pid>_<n>`.
+/// What every name of this process has in it: 48 random bits. A process id comes again, on this
+/// machine and on another that uses the same server.
+pub static RUN: LazyLock<String> = LazyLock::new(|| {
+    // Its keys are the standard library's one source of random bits.
+    let random = RandomState::new().build_hasher().finish();
+    format!("{:012x}", random >> 16)
+});
+
+/// A name nobody else uses: `<prefix>_<`[`RUN`]`>_<n>`. MySQL takes 32 characters for a login.
 pub fn unique(prefix: &str) -> String {
-    format!(
-        "{prefix}_{}_{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::SeqCst)
-    )
+    format!("{prefix}_{}_{}", *RUN, NEXT.fetch_add(1, Ordering::SeqCst))
 }
 
 /// A fresh ULID.

@@ -46,9 +46,10 @@ impl Pg {
     }
 
     pub async fn exec(&mut self, sql: &str) {
-        self.made.lock().unwrap().note(sql);
         let done = sqlx::raw_sql(AssertSqlSafe(sql.to_owned())).execute(&mut self.admin);
         done.await.unwrap_or_else(|error| panic!("{sql}: {error}"));
+        // Not before: what is there already is somebody else's.
+        self.made.lock().unwrap().note(sql);
     }
 
     pub async fn count(&mut self, sql: &str) -> i64 {
@@ -78,9 +79,10 @@ pub async fn mysql() -> Option<My> {
 
 impl My {
     pub async fn exec(&mut self, sql: &str) {
-        self.made.lock().unwrap().note(sql);
         let done = sqlx::raw_sql(AssertSqlSafe(sql.to_owned())).execute(&mut self.admin);
         done.await.unwrap_or_else(|error| panic!("{sql}: {error}"));
+        // Not before: what is there already is somebody else's.
+        self.made.lock().unwrap().note(sql);
     }
 
     pub async fn count(&mut self, sql: &str) -> i64 {

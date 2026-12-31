@@ -11,14 +11,14 @@ sql_escape                     sidecar  skipped: BMA_TEST_PG_ADMIN_URL is not se
 ✓ 76 held, 1 skipped
 ```
 
-What comes of an attack is one of these, and they are never mixed up:
+A line says all that came of its attack. It may carry more than one of these, such as `GOT THROUGH, CONTROL FAILED`:
 
 | Line | Means |
 |---|---|
 | `held` | every case of it ran and passed |
 | `GOT THROUGH` | an assertion of a case failed: something reached the attacker, or the honest call beside it did not work. The output says which |
-| `CONTROL FAILED` | the harness did not see what it has to see (below), so nothing is said about the attack |
-| `DID NOT FINISH (...)` | a case ran out of its five minutes, was ended by a signal, or has no result. No verdict either |
+| `CONTROL FAILED` | the harness did not see what it has to see (below). That nothing got through then proves nothing; what did get through still did |
+| `DID NOT FINISH (...)` | a case ran out of its five minutes, was ended by a signal, or has no result. No verdict on that case |
 | `skipped: ...` | a case needs what this machine lacks. It did not run |
 
 | Exit | Means |
@@ -27,11 +27,11 @@ What comes of an attack is one of these, and they are never mixed up:
 | 1 | an attack got through |
 | 2 | an argument it does not know |
 | 3 | a control failed |
-| 4 | a case did not finish, or there are no results at all |
+| 4 | a case did not finish, or has no result |
 | 75 | this machine cannot run it: `bin/setup` |
 | 101 | the suite did not build |
 
-The first that fits, in the order 1, 3, 4. Each run writes a folder of its own, `tmp/redteam.<random>`, with the whole output in `log`; `tmp/redteam.log` is a copy of the last one that ended.
+When several fit, 1 goes before 3 and 3 before 4, whichever attack they come from. `tmp/redteam.log` has the whole output of the last run that ended.
 
 `sidecar` is the executor the cloud runs, in most cases two replicas behind their real router over one key store (`bma_sidecar::testing`). `helper` is the real helper binary against a fake cloud. No case reaches beyond this machine: servers listen on loopback, and a public, private or metadata address is a name in the test's own resolver (`Net`), which leads to one of them.
 

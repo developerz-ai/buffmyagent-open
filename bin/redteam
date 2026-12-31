@@ -7,28 +7,28 @@
 #                          # which the harness has to see leak
 #
 # The target is `helper` for the cases that start the real helper, and `sidecar` for the others: the
-# executor the sidecar serves with, behind its router where the case has one. What comes of an attack:
+# executor the sidecar serves with, behind its router where the case has one. A line says all that came
+# of its attack, so it may carry more than one of these:
 #
 #   held                   every case of it ran and passed
 #   GOT THROUGH            an assertion of a case failed
-#   CONTROL FAILED         a control of the harness failed: it does not see what it has to see, so
-#                          this attack is not judged. A control is a test `an_executor_with_no_checks_…`
-#                          or `the_check_sees_…`
+#   CONTROL FAILED         a control of the harness failed: it does not see what it has to see, so that
+#                          nothing got through proves nothing. A control is a test
+#                          `an_executor_with_no_checks_…` or `the_check_sees_…`
 #   DID NOT FINISH (why)   a case ran out of time, was ended by a signal, or has no result
 #   skipped: why           a case needs what this machine lacks (a database, an S3 server:
 #                          .github/workflows/ci.yml has their variables)
 #
-# Results are read from nextest's JUnit report and compared with its list of the tests there are. Each
-# run has a folder tmp/redteam.<random> with that report and the whole output, `log`; tmp/redteam.log
-# is a copy of the last one that ended.
+# Results are read from nextest's JUnit report and compared with its list of the tests there are. The
+# whole output of the last run that ended is in tmp/redteam.log.
 #
-# Exit codes:
+# Exit codes. When several fit, 1 goes before 3 and 3 before 4, whichever attack they come from:
 #   0    every attack was held off, or skipped: read those lines
 #   1    an attack got through. With --naive the good answer: every control saw its leak
 #   2    bad usage
 #   3    a control failed. With --naive also one that was skipped or is not there. Until that is
 #        repaired a green run proves nothing
-#   4    a case did not finish or has no result, and nothing worse happened
+#   4    a case did not finish, or has no result
 #   75   the environment cannot run it: bin/setup
 #   101  the suite did not build (cargo's own code)
 set -euo pipefail
@@ -64,8 +64,9 @@ else
 fi
 
 mkdir -p tmp
-# Relative, as nextest takes it on every system.
+# Relative, as nextest takes it on every system. A folder for each run: two may go on at once.
 run="$(mktemp -d tmp/redteam.XXXXXX)"
+trap 'rm -rf "$run"' EXIT
 cat >"$run/nextest.toml" <<EOF
 [store]
 dir = "$run"
@@ -85,9 +86,7 @@ code=0
 bin/test "${suite[@]}" --config-file "$run/nextest.toml" --no-fail-fast --color never \
   --status-level all --final-status-level none --success-output immediate \
   --failure-output immediate >"$run/log" 2>&1 || code=$?
-# Moved into place, so a reader never sees half of it.
-cp "$run/log" "$run/last"
-mv -f "$run/last" tmp/redteam.log
+mv -f "$run/log" tmp/redteam.log
 report="$run/default/junit.xml"
 [ -e "$report" ] || { mkdir -p "$run/default" && : >"$report"; }
 
@@ -147,16 +146,12 @@ awk -v naive="$naive" -v must_leak="$must_leak" -v code="$code" '
       if (through) outcome = "GOT THROUGH"
       if (blind) outcome = also(outcome, naive ? "LEAK NOT SEEN" : "CONTROL FAILED")
       if (ended != "") outcome = also(outcome, "DID NOT FINISH (" ended ")")
-      if (outcome == "" && skipped != "") {
-        outcome = (naive ? "UNVERIFIED, " : "") skipped
-        left++
-      } else if (outcome == "") {
-        outcome = naive ? "leak seen" : "held"
-        good++
-      }
+      if (skipped != "") outcome = also(outcome, (naive ? "UNVERIFIED, " : "") skipped)
+      if (outcome == "") { outcome = naive ? "leak seen" : "held"; good++ }
       got += through
       failed += blind
       unfinished += ended != ""
+      left += skipped != ""
       target = attack ~ /^(helper_|cloud_marks_local$|marked_local_is_exact$)/ ? "helper" : "sidecar"
       printf "%-30s %-8s %s\n", attack, naive ? "naive" : target, outcome
     }
@@ -184,6 +179,6 @@ awk -v naive="$naive" -v must_leak="$must_leak" -v code="$code" '
   }
 ' part=tests "$run/tests" part=report "$report" || {
   code=$?
-  echo "redteam: the whole output is in $run/log" >&2
+  echo 'redteam: the whole output is in tmp/redteam.log' >&2
   exit "$code"
 }

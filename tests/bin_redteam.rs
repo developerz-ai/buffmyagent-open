@@ -287,6 +287,18 @@ fn only_a_leak_that_was_seen_proves_the_harness() {
         assert_eq!(outcome(&said, REQUIRED[0]), wanted, "{name}");
         assert!(!said.contains("GOT THROUGH"), "{name}: {said}");
     }
+    // Of one attack a control was skipped and another did not finish: the first is not hidden.
+    let mut tests = all.to_vec();
+    tests[0].2 = Said::Skipped;
+    tests.push((
+        REQUIRED[0],
+        "an_executor_with_no_checks_hangs",
+        Said::Ended("test timeout"),
+    ));
+    let (code, said) = redteam("skipped-slow", &["--naive"], &tests, 100);
+    assert_eq!(code, 3, "{said}");
+    let both = "DID NOT FINISH (test timeout), UNVERIFIED, skipped: DB \"x\" is not set";
+    assert_eq!(outcome(&said, REQUIRED[0]), both);
     let (code, said) = redteam("gone", &["--naive"], &all[1..], 0);
     assert_eq!(code, 3, "{said}");
     assert_eq!(outcome(&said, REQUIRED[0]), "NO CONTROL");
@@ -325,11 +337,10 @@ fn two_runs_in_one_checkout_read_their_own_results() {
     assert_eq!((code, outcome(&said, "replay")), (1, "GOT THROUGH"));
     assert_eq!(fs::read_to_string(&last).unwrap(), of("slow"));
 
-    let runs = fs::read_dir(checkout.0.join("checkout/tmp")).unwrap();
-    let logs = runs.filter_map(|run| fs::read_to_string(run.unwrap().path().join("log")).ok());
-    let mut logs: Vec<String> = logs.collect();
-    logs.sort();
-    assert_eq!(logs, [of("fast"), of("slow")]);
+    // Neither leaves anything else behind.
+    let left = fs::read_dir(checkout.0.join("checkout/tmp")).unwrap();
+    let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(left, ["redteam.log"]);
 }
 
 #[test]

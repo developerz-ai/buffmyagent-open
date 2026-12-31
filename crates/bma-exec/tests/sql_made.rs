@@ -1,6 +1,6 @@
-//! The databases and logins a test makes are gone when it ends, by a failed assertion too, with a
-//! session of its login still open in a transaction (`sql_support::made`). Every other `sql_` test
-//! rests on it, and some make a login that may do anything.
+//! The databases and logins a test makes are gone when it ends, by a failed assertion too, with
+//! sessions of its login still open in a transaction (`sql_support::made`). Every other `sql_` test
+//! rests on it, and some make a login that may do anything. What the test did not make stays.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -11,7 +11,8 @@ use sqlx::mysql::MySqlConnectOptions;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{AssertSqlSafe, ConnectOptions as _};
 
-/// Runs a test that ends by a panic, on a thread of its own as every test is.
+/// Runs a test that ends by a panic, on a thread of its own as every test is. The sessions it leaves
+/// open are sent out of it before: held there, they are still open when it cleans up.
 fn ends_badly(test: impl Future<Output = ()> + Send + 'static) {
     let ended = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -30,6 +31,7 @@ async fn postgres_keeps_no_role_and_no_database_of_a_test_that_failed() {
     };
     let name = unique("bma_made");
     let inside = name.clone();
+    let (keep, _open) = std::sync::mpsc::channel();
     ends_badly(async move {
         let mut db = admin::pg().await.unwrap();
         db.exec(&format!(
@@ -39,16 +41,17 @@ async fn postgres_keeps_no_role_and_no_database_of_a_test_that_failed() {
         .await;
         // A second database, in which the role owns something too.
         let mut other = db.database(&format!("{inside}_db")).await;
-        other
-            .exec(&format!("CREATE SCHEMA s AUTHORIZATION {inside}"))
-            .await;
+        let schema = format!("CREATE SCHEMA {inside} AUTHORIZATION {inside}");
+        other.exec(&schema).await;
         let url = admin_url("BMA_TEST_PG_ADMIN_URL").unwrap();
         let login: PgConnectOptions = url.parse().unwrap();
         let login = login.username(&inside).password(PASSWORD);
-        let mut open = login.connect().await.unwrap();
-        let sql = format!("BEGIN; CREATE TABLE {inside}.t (n int)");
-        let begun = sqlx::raw_sql(AssertSqlSafe(sql)).execute(&mut open).await;
-        begun.unwrap();
+        for database in [&db.database, &other.database] {
+            let mut open = login.clone().database(database).connect().await.unwrap();
+            let sql = AssertSqlSafe(format!("BEGIN; CREATE TABLE {inside}.t (n int)"));
+            sqlx::raw_sql(sql).execute(&mut open).await.unwrap();
+            keep.send(open).unwrap();
+        }
         panic!("the assertion");
     });
     let left = format!(
@@ -65,6 +68,7 @@ async fn mysql_keeps_no_user_and_no_database_of_a_test_that_failed() {
     };
     let name = unique("bma_made");
     let inside = name.clone();
+    let (keep, _open) = std::sync::mpsc::channel();
     ends_badly(async move {
         let mut db = admin::mysql().await.unwrap();
         for sql in [
@@ -88,6 +92,7 @@ async fn mysql_keeps_no_user_and_no_database_of_a_test_that_failed() {
         for sql in ["START TRANSACTION", "INSERT INTO t VALUES (1)"] {
             sqlx::raw_sql(sql).execute(&mut open).await.unwrap();
         }
+        keep.send(open).unwrap();
         panic!("the assertion");
     });
     let left = format!(
@@ -95,4 +100,22 @@ async fn mysql_keeps_no_user_and_no_database_of_a_test_that_failed() {
               + (SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE '{name}%')"
     );
     assert_eq!(db.count(&left).await, 0);
+}
+
+/// A database that is there already, under a name of this run even.
+#[tokio::test]
+async fn what_a_test_did_not_make_stays() {
+    let Some(mut db) = admin::pg().await else {
+        return;
+    };
+    let name = unique("bma_made");
+    db.exec(&format!("CREATE DATABASE {name}")).await;
+    let theirs = format!("CREATE DATABASE {name}");
+    let failed = tokio::spawn(async move {
+        let mut db = admin::pg().await.unwrap();
+        db.exec(&theirs).await;
+    });
+    assert!(failed.await.is_err(), "it was made twice");
+    let there = format!("SELECT count(*) FROM pg_database WHERE datname = '{name}'");
+    assert_eq!(db.count(&there).await, 1);
 }

@@ -1,8 +1,8 @@
 //! Takes back the databases and logins a test made, when the test ends: also when it ends by a
 //! failed assertion. Some of these logins may do anything on their server.
 //!
-//! An administrator's connection ([`super::admin`]) notes what it creates. Only a name of
-//! [`super::unique`] is noted, so nothing that was there before the run is ever dropped.
+//! An administrator's connection ([`super::admin`]) notes what it has created, once the server said
+//! so, and only under a name of [`super::unique`]: nothing else is ever dropped.
 
 use sqlx::mysql::{MySqlConnectOptions, MySqlConnection};
 use sqlx::postgres::{PgConnectOptions, PgConnection};
@@ -15,8 +15,11 @@ pub enum On {
     My(MySqlConnectOptions),
 }
 
-/// What is dropped with this value.
-pub struct Made {
+/// The things of a test, dropped from the server with this value.
+pub struct Made(Things);
+
+#[derive(Clone)]
+struct Things {
     on: On,
     databases: Vec<String>,
     logins: Vec<String>,
@@ -24,22 +27,22 @@ pub struct Made {
 
 impl Made {
     pub fn on(on: On) -> Self {
-        Self {
+        Self(Things {
             on,
             databases: Vec::new(),
             logins: Vec::new(),
-        }
+        })
     }
 
-    /// Notes the databases and logins `sql` creates.
+    /// Notes the databases and logins `sql` has created.
     pub fn note(&mut self, sql: &str) {
-        let of_this_run = format!("_{}_", std::process::id());
+        let of_this_run = format!("_{}_", *super::RUN);
         let apart = |c: char| c.is_whitespace() || ";'`\"@(".contains(c);
         let words: Vec<&str> = sql.split(apart).filter(|word| !word.is_empty()).collect();
         for three in words.windows(3) {
             let made = match three[..2] {
-                ["CREATE", "DATABASE"] => &mut self.databases,
-                ["CREATE", "ROLE" | "USER"] => &mut self.logins,
+                ["CREATE", "DATABASE"] => &mut self.0.databases,
+                ["CREATE", "ROLE" | "USER"] => &mut self.0.logins,
                 _ => continue,
             };
             let name = three[2].to_owned();
@@ -48,7 +51,9 @@ impl Made {
             }
         }
     }
+}
 
+impl Things {
     /// Drops all of it. Tried again when that fails: another test may be changing the same row of a
     /// catalog.
     async fn drop_all(&self) -> Result<(), sqlx::Error> {
@@ -126,24 +131,18 @@ impl Made {
 
 impl Drop for Made {
     fn drop(&mut self) {
-        if self.databases.is_empty() && self.logins.is_empty() {
+        let things = self.0.clone();
+        let names = [things.databases.as_slice(), &things.logins].concat();
+        if names.is_empty() {
             return;
         }
-        let made = Self {
-            on: self.on.clone(),
-            databases: std::mem::take(&mut self.databases),
-            logins: std::mem::take(&mut self.logins),
-        };
-        let names = [made.databases.as_slice(), &made.logins].concat();
         // A thread and a runtime of its own: the test's is the one that runs this.
         let done = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap();
-            let done = runtime.block_on(made.drop_all());
-            // Nothing is left for its own end.
-            std::mem::forget(made);
+            let done = runtime.block_on(things.drop_all());
             done.map_err(|error| error.to_string())
         });
         let done = done.join().unwrap_or_else(|_| Err("a panic".into()));
