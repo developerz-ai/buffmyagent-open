@@ -210,14 +210,17 @@ mod tests {
     }
 
     /// A read exception for the linked folder clears that error, but an `--own-sockets` exception the
-    /// kernel cannot honour one by one is still in the way: the socket check is not skipped.
+    /// kernel cannot honour one by one is still in the way: the socket check is not skipped. An
+    /// exception names a Unix path.
+    #[cfg(unix)]
     #[test]
     fn an_opened_linked_folder_does_not_skip_the_socket_check() {
         let dir = tempfile::tempdir().unwrap();
         let key = bma_approval::sealed::MacKey::new([5; 32]);
         bma_approval::file_keys::install(dir.path(), std::sync::Arc::new(key));
         let connection: ConnectionId = "0192f0c0-3333-7000-8000-000000000000".parse().unwrap();
-        let folder = dir.path().join("linked");
+        // The real path: the folder for temporary files is reached through a link on macOS.
+        let folder = dir.path().canonicalize().unwrap().join("linked");
         for what in [Exception::Read(folder.clone()), Exception::OwnSockets] {
             local::allow(dir.path(), local::Allowed::new(connection, what)).unwrap();
         }
