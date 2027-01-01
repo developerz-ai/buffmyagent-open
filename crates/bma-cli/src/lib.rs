@@ -51,6 +51,10 @@ pub mod exit {
     pub const REFUSED: i32 = 1;
     /// The command line is wrong.
     pub const USAGE: i32 = 2;
+    /// `run --service`: another program is at this one's path now, and the service should start it.
+    pub const RESTART: i32 = 3;
+    /// `service start`: there is nothing to start yet. The install script goes on to `enroll`.
+    pub const NOTHING_ENROLLED: i32 = 4;
 }
 
 /// A command's run: the words after its name, and the environment.

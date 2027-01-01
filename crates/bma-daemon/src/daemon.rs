@@ -3,7 +3,7 @@
 //! | Phase | Does |
 //! |---|---|
 //! | start | hardens, becomes the backstop child subreaper (each run's trampoline is its own; only the children of a trampoline something else killed come here, and they are reaped: `bma_proc::adopt_orphans`), takes the state lock, opens the keystore and every enrolment (one that fails is reported, the others run), dials each tunnel, binds the socket |
-//! | run | until SIGINT, SIGTERM or `stop` on the socket |
+//! | run | until SIGINT, SIGTERM, `stop` on the socket, or what the caller runs beside it is done |
 //! | stop | stops accepting, lets in-flight requests finish for up to 25 s, tells every capability `Exit`, stops the tunnels, forgets the tokens, removes the socket. Keys are zeroized as their owners drop |
 
 use std::path::PathBuf;
@@ -180,13 +180,31 @@ async fn open_all(
     (open, failed, Some(kind))
 }
 
-/// Runs the daemon until it is told to stop.
+impl bma_update::Daemon for Core {
+    fn online(&self) -> bool {
+        let up = |ctx: &Arc<EnrolmentCtx>| tunnel::state_word(ctx) == "online";
+        self.enrolments.iter().any(up)
+    }
+
+    fn idle(&self) -> bool {
+        let runs = |ctx: &Arc<EnrolmentCtx>| crate::hello::probe(ctx).runs_active;
+        self.enrolments
+            .iter()
+            .all(|ctx| ctx.in_flight() == 0 && runs(ctx) == 0)
+    }
+}
+
+/// Runs the daemon until it is told to stop, or until `beside` is done: it is given the daemon once
+/// that is up, and whichever ends first ends both.
 ///
 /// # Errors
 ///
 /// Hardening failed, another daemon holds the state directory or the socket, or the socket
 /// cannot be bound.
-pub async fn run(config: Config) -> Result<(), Code> {
+pub async fn run<F>(config: Config, beside: impl FnOnce(Arc<Core>) -> F) -> Result<(), Code>
+where
+    F: Future<Output = ()>,
+{
     let keep_dumpable = crate::harden::keeps_dumpable(&config.options);
     crate::harden::apply(keep_dumpable).map_err(|_| Code::HelperUnsupported)?;
     if cfg!(target_os = "linux") && !bma_proc::adopt_orphans() {
@@ -210,7 +228,10 @@ pub async fn run(config: Config) -> Result<(), Code> {
         state: crate::ipc::state_mark(&config.layout.state_dir),
     });
     serve_socket(&config, &core, runs, stopped.clone()).await?;
-    wait_for_stop(stopped).await;
+    tokio::select! {
+        () = wait_for_stop(stopped) => {}
+        () = beside(Arc::clone(&core)) => {}
+    }
     tracing::info!("stopping");
     shutdown(&core).await;
     let _ = std::fs::remove_file(&config.socket);

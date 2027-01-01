@@ -1,0 +1,42 @@
+# The Debian and the RPM package of the helper. bin/release-package runs nfpm with this file, once for
+# each processor and format, and fills in the variables. The program is the one of the release, in
+# /usr/bin; each person who uses it then runs `buffmyagent service install` for a service of their own.
+name: buffmyagent
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: none
+release: "1"
+maintainer: BuffMyAgent <https://github.com/developerz-ai/buffmyagent-open/issues>
+description: |
+  The BuffMyAgent helper.
+  Lets an AI agent use the APIs, databases and MCP servers on this machine
+  without holding their secrets.
+vendor: BuffMyAgent
+homepage: https://buffmyagent.com
+license: MIT
+rpm:
+  # Not the name of the machine that ran this.
+  buildhost: buffmyagent
+contents:
+  - src: ${WORK}/buffmyagent
+    dst: /usr/bin/buffmyagent
+    expand: true
+    file_info: { mode: 0755 }
+  - src: buffmyagent
+    dst: /usr/bin/bma
+    type: symlink
+  # Named, so that removing the package removes the folders too.
+  - dst: /usr/share/buffmyagent
+    type: dir
+  - dst: /usr/share/doc/buffmyagent
+    type: dir
+  # Says that a package owns the program: the helper then never replaces itself
+  # (crates/bma-update/src/package.rs).
+  - src: ${WORK}/package
+    dst: /usr/share/buffmyagent/package
+    expand: true
+    file_info: { mode: 0644 }
+  - src: LICENSE
+    dst: /usr/share/doc/buffmyagent/copyright
+    file_info: { mode: 0644 }

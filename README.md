@@ -19,9 +19,10 @@ In development, before the first beta.
 | The private vault, sealed in the browser, and the managed vault | Built |
 | The helper for Linux: enrolment, daemon, local databases, stdio MCP servers, kill switch | Built |
 | A local MCP server kept away from the person's keys, and on request to its own folders or off the network, on Linux | Built |
-| The same on macOS and Windows, and for agent runs; signed updates, installers | Not built yet |
+| The same on macOS and Windows, and for agent runs | Not built yet |
+| Install scripts, the helper as a service, updates from signed releases | Built. There is no release key yet, so no signed release, and nothing updates |
 
-There is no helper to download yet. A release here marks a version of the source.
+There is no signed release to install yet: [docs/install.md](docs/install.md).
 
 ## Start
 
@@ -39,6 +40,7 @@ bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 | a secret goes only to its own host, after a redirect too | `crates/bma-broker` |
 | an approval counts for one exact request, once | `crates/bma-canon`, `crates/bma-approval`, [docs/trust.md](docs/trust.md) |
 | a private vault opens only for the keys it was sealed to | `crates/bma-vault` |
+| an update, or a first install, is taken only from the release key | `crates/bma-update`, `install/`, [docs/install.md](docs/install.md) |
 | the helper writes only skills and agents under `.claude` | `crates/bma-paths` |
 | hostile servers and proxies are refused | `crates/bma-redteam` |
 | a local MCP server is kept from what is yours, and what that does not cover | `crates/bma-sandbox`, [docs/sandbox.md](docs/sandbox.md) |
@@ -83,7 +85,7 @@ bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 | `crates/bma-paths` | Path containment: the only writer under `.claude` |
 | `crates/bma-control` | Kill switch, local logs, doctor and report |
 | `crates/bma-sandbox` | What a local MCP server may reach: the person's keys, sessions and terminals stay closed to it, and in a mode all but its own folders. Linux so far |
-| `crates/bma-update` | A stub: the signed update client |
+| `crates/bma-update` | The signed update client: from the root key compiled in to the hash of the program, and the trial of a new version |
 
 ### Shared, binaries and proof
 
@@ -96,7 +98,8 @@ bin/check    # the gate: format, clippy, cargo deny, tests, vectors hash
 | `proto/` | The JSON Schemas and the sidecar's OpenAPI document, each pinned by its hash |
 | `vectors/` | The canonical request vectors every implementation must reproduce, and the vault format's known answers |
 | `fuzz/` | cargo-fuzz targets, run with `bin/fuzz` |
-| `docs/` | What the helper trusts and why, what a local server can reach, where its daemon listens, the key service, SQL roles, adapters, the red-team suite |
+| `install/`, `packaging/`, `release/` | The install scripts and their tests, the service definitions, the packages, and how a release is signed ([release/README.md](release/README.md)) |
+| `docs/` | How to install the helper, what it trusts and why, what a local server can reach, where its daemon listens, the key service, SQL roles, adapters, the red-team suite |
 
 ## Contributing
 

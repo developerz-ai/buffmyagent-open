@@ -21,20 +21,22 @@ bma-pairing = { workspace = true }
 bma-resolve = { workspace = true }
 bma-sandbox = { workspace = true }
 bma-types = { workspace = true }
+bma-update = { workspace = true }
 bma-shim = { workspace = true }
 bma-vault = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 bma-proc = { workspace = true }
 inventory = { workspace = true }
-tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt", "time"] }
+# The scheduled task's definition, handed to the Task Scheduler as a file.
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "process", "rt", "time"] }
 tracing = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["termios"] }
+rustix = { workspace = true, features = ["process", "termios"] }
 
 [dev-dependencies]
-tempfile = { workspace = true }
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "rt", "test-util"] }
 
 # A kernel without Landlock, for a test's own thread (`tests/stdio_said.rs`).

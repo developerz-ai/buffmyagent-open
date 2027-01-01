@@ -9,6 +9,8 @@ name: ci
 #   secrets        bin/secrets: gitleaks over the commits a pull request adds; on main, every ref
 #   sql            the `sql` kind against real Postgres, MySQL and MariaDB service containers (Linux only)
 #   s3             the `s3_presign` kind's links against a real S3 compatible service container
+#   install (<os>) the install scripts against releases that were tampered with, made with keys drawn
+#                  for the run, and in containers as a user with no root (install/tests)
 #   ci             the one verdict over the jobs above
 #
 # `ci` is a REQUIRED check and keeps that name: branch protection looks the verdict up by it.
@@ -227,10 +229,44 @@ jobs:
       # The red-team case: every edit of a link refused by the server (104/28, "Risky part").
       - run: cargo test --locked -p bma-redteam --test presign_scope
 
+  # The install scripts (105/15): what a person pipes into a shell, and the tool that signs what they
+  # take. Nothing is built: the program in these releases is a stand-in, and what counts is that no other
+  # is ever put in its place.
+  install:
+    name: install (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: shellcheck -x install/install.sh install/tests/*.sh bin/release-* bin/repro-check
+      - if: runner.os != 'Windows'
+        env:
+          # On Linux a runner without one of the two fails, instead of leaving its half out. A Mac has
+          # ssh-keygen, and an OpenSSL that verifies only when somebody added one.
+          BMA_TEST_VERIFIERS: ${{ runner.os == 'Linux' && 'ssh-keygen openssl' || 'ssh-keygen' }}
+        run: |
+          install/tests/tampered.sh
+          install/tests/signing.sh
+      # Windows PowerShell 5.1 on Windows, PowerShell 7 in a container on Linux.
+      - if: runner.os != 'macOS'
+        run: install/tests/tampered_ps1.sh
+      - if: runner.os == 'Linux'
+        run: install/tests/no_root.sh
+
   # THE REQUIRED CHECK. Green only when every job above succeeded: a skipped or cancelled job is
   # not a pass. It runs when a job is red, because a skipped verdict reads as no verdict.
   ci:
-    needs: [check, wasm, secrets, sql, s3]
+    needs: [check, wasm, secrets, sql, s3, install]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -241,10 +277,12 @@ jobs:
           SECRETS: ${{ needs.secrets.result }}
           SQL: ${{ needs.sql.result }}
           S3: ${{ needs.s3.result }}
+          INSTALL: ${{ needs.install.result }}
         run: |
           echo "check: $CHECK"
           echo "wasm: $WASM"
           echo "secrets: $SECRETS"
           echo "sql: $SQL"
           echo "s3: $S3"
-          [ "$CHECK" = success ] && [ "$WASM" = success ] && [ "$SECRETS" = success ] && [ "$SQL" = success ] && [ "$S3" = success ]
+          echo "install: $INSTALL"
+          [ "$CHECK" = success ] && [ "$WASM" = success ] && [ "$SECRETS" = success ] && [ "$SQL" = success ] && [ "$S3" = success ] && [ "$INSTALL" = success ]

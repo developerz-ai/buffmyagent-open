@@ -51,7 +51,9 @@ pub fn unanswered(env: &Env, why: Unanswered) -> String {
     let socket = env.daemon_socket.display();
     match why {
         Unanswered::NotRunning => {
-            "the helper daemon is not running: start it with `buffmyagent run`".to_owned()
+            "the helper daemon is not running: start it with `buffmyagent service start`, or by \
+             hand with `buffmyagent run`"
+                .to_owned()
         }
         Unanswered::Elsewhere => format!(
             "a helper daemon runs on {} and does not listen at {socket}: it is starting or \

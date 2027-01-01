@@ -1,0 +1,16 @@
+# The build context of linux.Dockerfile (BuildKit reads <Dockerfile>.dockerignore): the workspace
+# sources and the files compiled into the helper, never target/, tmp/, .git or an .env file.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!clippy.toml
+!src/
+!crates/
+!bins/
+!proto/
+!vectors/
+!install/
+!release/keys/
+**/target
+**/.env*

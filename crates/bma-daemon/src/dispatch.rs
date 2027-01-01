@@ -2,7 +2,7 @@
 //!
 //! | Step | Refusal |
 //! |---|---|
-//! | `bma_proto::decode` under the version floor `hello.result` set | `X_HELPER_UNSUPPORTED`, `X_HELPER_UPDATE_REQUIRED`; a frame of another protocol is counted |
+//! | `bma_proto::decode` under the version floor `hello.result` or the signed manifest set | `X_HELPER_UNSUPPORTED`, `X_HELPER_UPDATE_REQUIRED`; a frame of another protocol is counted |
 //! | `kill` goes first: never queued, never busy, never cancelled by what it cancels (`105/14`) | - |
 //! | Paused: only `ping`, `kill`, `resume`, `update.check` and `handle.*` pass | `X_HELPER_PAUSED` |
 //! | At most 64 in flight on this enrolment, none while a kill holds the door; paused again after admission | `X_HELPER_BUSY`, `X_HELPER_PAUSED` |
@@ -86,7 +86,8 @@ fn reply(t: &str, answer: Result<Json, Refusal>) -> Value {
 
 /// Answers one node `request` frame. `request_cancel` fires when the tunnel drops the request.
 pub async fn handle(ctx: &Arc<EnrolmentCtx>, frame: Value, mut request_cancel: Cancel) -> Value {
-    let policy = ctx.policy.lock().map(|policy| *policy).unwrap_or_default();
+    let mut policy = ctx.policy.lock().map(|policy| *policy).unwrap_or_default();
+    policy.update_required |= bma_update::configured().is_some_and(|updater| updater.too_old());
     let envelope = match decode(&frame, &policy) {
         DecodeOutcome::Accept(envelope) => envelope,
         DecodeOutcome::Refuse(reply) => return serde_json::to_value(reply).unwrap_or(Value::Null),

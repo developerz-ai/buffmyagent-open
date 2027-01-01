@@ -219,6 +219,23 @@ async fn an_enrolment_is_minted_confirmed_and_kept() {
     assert_eq!(status, Some(0), "{said}");
 }
 
+/// The service of this machine runs a helper with other folders: starting that one again would not
+/// bring this enrolment up.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_enrolment_for_another_helper_than_the_services_does_not_start_that_one() {
+    let cloud = Cloud::start(Vec::new()).await;
+    let folder = cloud.dir.join(".config/systemd/user");
+    std::fs::create_dir_all(&folder).unwrap();
+    let unit = "[Service]\nEnvironment=\"BMA_STATE_DIR=/elsewhere\"\n";
+    std::fs::write(folder.join("buffmyagent.service"), unit).unwrap();
+    let (status, said) = cloud.enroll_with_code().await;
+    assert_eq!(status, Some(0), "{said}");
+    assert!(
+        said.contains("Start the helper with `buffmyagent run`"),
+        "{said}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_mint_or_confirm_leaves_nothing_here() {
     let refused = |code: &str| answer(403, &json!({ "code": code }));

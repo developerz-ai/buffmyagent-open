@@ -17,7 +17,7 @@ use bma_types::{Code, ConnectionId};
 use bma_vault::Injection;
 use serde_json::{Value, json};
 use support::kept::Person;
-use support::npm::{NpmFixture, pausing};
+use support::npm::{NpmFixture, marks, pausing};
 use support::*;
 
 const SECRET: u8 = 6;
@@ -194,4 +194,39 @@ async fn a_call_whose_install_outlasts_its_deadline_is_not_written() {
     let installs = package.calls().len();
     world.warm(&package.server(false)).await;
     assert_eq!(package.calls().len(), installs);
+}
+
+/// As above, with the time gone while the start is made ready: the secrets are opened and the rules
+/// tried on threads for work that blocks, and here the only one is taken.
+#[test]
+fn a_start_made_ready_after_its_deadline_starts_nothing() {
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    runtime.worker_threads(2).max_blocking_threads(1);
+    runtime.enable_all().build().unwrap().block_on(async {
+        let mut world = World::new();
+        let paused = pausing(&world, world.server.clone().to_str().unwrap(), "*");
+        let server = world.binary("normal");
+        let mut body = list_body(CONNECTION, server.clone());
+        world.approve_sent("mcp.list", &body).await;
+        body["limits"] = json!({ "deadline_ms": 400 });
+        let Value::Object(body) = body else {
+            unreachable!()
+        };
+        let ctx = Ctx {
+            scope: &world.scope,
+            cancel: Cancel::never(),
+        };
+        let (free, taken) = std::sync::mpsc::channel::<()>();
+        tokio::task::spawn_blocking(move || taken.recv());
+        let late = async {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            free.send(()).unwrap();
+        };
+        let (ended, ()) = tokio::join!(world.mcp.handle(&ctx, "mcp.list", body), late);
+        assert_eq!(cause(&ended.unwrap_err()), "deadline");
+        assert!(!marks(&world).join("reached").exists(), "it was started");
+        // A start that failed would keep the next one waiting.
+        std::fs::write(paused.go(), "").unwrap();
+        world.warm(&server).await;
+    });
 }

@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# bin/release-manifest <folder> <channel> [<version>]: writes <folder>/manifest.json over the packed
+# programs in that folder, buffmyagent-<version>-<target>.gz, for `stable`, `beta` or `unsigned`. The
+# version is this checkout's unless another is named. It is not signed: bin/release-sign does that, and
+# sets how many helpers take the release.
+#
+# The layout is part of the format: the install script reads one member from each line, and one target.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+
+fail() {
+  printf 'release-manifest: %s\n' "$1" >&2
+  exit 1
+}
+
+[ $# -eq 2 ] || [ $# -eq 3 ] || fail 'usage: bin/release-manifest <folder> <channel> [<version>]'
+folder="$1" channel="$2"
+case "$channel" in
+  stable | beta) root_key >/dev/null || fail 'release/keys/root.pub has no key: nothing can be released on a signed channel yet' ;;
+  unsigned) ;;
+  *) fail "no channel is called $channel" ;;
+esac
+version="${3:-$(bin/release-version)}"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$version is no version, X.Y.Z"
+from="${BMA_RELEASES:-https://github.com/developerz-ai/buffmyagent-open/releases/download}/v$version"
+
+targets=''
+for target in aarch64-pc-windows-msvc aarch64-unknown-linux-musl universal-apple-darwin \
+  x86_64-pc-windows-msvc x86_64-unknown-linux-musl; do
+  file="buffmyagent-$version-$target.gz"
+  [ -f "$folder/$file" ] || continue
+  size="$(wc -c <"$folder/$file" | tr -d ' ')"
+  [ -z "$targets" ] || targets+=$',\n'
+  targets+="    \"$target\": { \"url\": \"$from/$file\", \"sha256\": \"$(sha256_of "$folder/$file")\", \"size\": $size }"
+done
+[ -n "$targets" ] || fail "$folder has no buffmyagent-$version-<target>.gz"
+
+cat >"$folder/manifest.json" <<JSON
+{
+  "product": "helper",
+  "channel": "$channel",
+  "version": "$version",
+  "signed_at": $(date +%s),
+  "min_supported": "0.0.0",
+  "rollout_percent": 0,
+  "targets": {
+$targets
+  }
+}
+JSON
+echo "$folder/manifest.json: helper $version on $channel"

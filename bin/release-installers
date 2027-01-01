@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# bin/release-installers <folder> <channel>: the install scripts as they are published. On a signed
+# channel each carries the root key of release/keys/root.pub, and without one this fails. For
+# `unsigned` they are the ones of the repository, which take nothing without BMA_ALLOW_UNSIGNED=1.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+
+fail() {
+  printf 'release-installers: %s\n' "$1" >&2
+  exit 1
+}
+
+[ $# -eq 2 ] || fail 'usage: bin/release-installers <folder> <channel>'
+folder="$1" channel="$2" key=''
+case "$channel" in
+  stable | beta) key="$(root_key)" || fail 'release/keys/root.pub has no key: a signed channel needs it' ;;
+  unsigned) ;;
+  *) fail "no channel is called $channel" ;;
+esac
+sed -e "s|^ROOT_KEY=''\$|ROOT_KEY='$key'|" -e "s|channel=stable |channel=$channel |" \
+  install/install.sh >"$folder/install.sh"
+sed -e "s|^\\\$RootKey = ''\$|\$RootKey = '$key'|" -e "s|\\\$channel = 'stable'|\$channel = '$channel'|" \
+  install/install.ps1 >"$folder/install.ps1"
+if [ -n "$key" ]; then
+  for file in install.sh install.ps1; do
+    text="$(<"$folder/$file")"
+    [[ "$text" == *"'$key'"* ]] || fail "the place of the key in install/$file was not found"
+  done
+fi
+chmod 755 "$folder/install.sh"
+echo "$folder/install.sh and install.ps1: ${key:-no key}"

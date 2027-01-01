@@ -136,13 +136,11 @@ impl<'a> Start<'a> {
             };
             let (turn, held) = turn.await.map_err(NoServer::NeverBegan)?;
             let ctx = inner.ctx(&held.local, &self.cancel, &self.tag);
-            let installed = runners::install(&ctx, self.pin, &held.lock, &again).await;
-            let installed = installed.map_err(NoServer::Failed)?;
+            let installed = runners::install(&ctx, self.pin, &held.lock, &again).await?;
             drop(turn);
             // Nobody waits any more for what an install outlasted. The next start finds it done.
             self.left().map_err(NoServer::NeverBegan)?;
-            let server = self.begin(installed, &again, place, register).await;
-            server.map_err(NoServer::Failed)
+            self.begin(installed, &again, place, register).await
         };
         inner.pool.acquire(slot, state, wanted, start).await
     }
@@ -161,7 +159,7 @@ impl<'a> Start<'a> {
         again: &reach::Again<'a>,
         place: crate::place::Place,
         register: Register,
-    ) -> Result<Started, Refusal> {
+    ) -> Result<Started, NoServer> {
         let inner = self.inner;
         let Installed { dir, lock } = installed;
         let cwd = fresh_dir(&inner.work, "srv")?;
@@ -203,7 +201,8 @@ impl<'a> Start<'a> {
             };
             // Trying the rules took a while, on a thread of its own.
             still(&again()?, &lock, &sandbox)?;
-            Ok::<_, Refusal>((env, launch, sandbox, self.marks(&held)))
+            self.left().map_err(NoServer::NeverBegan)?;
+            Ok::<_, NoServer>((env, launch, sandbox, self.marks(&held)))
         }
         .await;
         let (env, launch, sandbox, (fingerprint, allowed)) = made.inspect_err(|_| {
@@ -258,7 +257,7 @@ impl<'a> Start<'a> {
         if let Err(refusal) = up.await {
             let stopped = server.stop(StopMode::Kill).await;
             inner.pool.keep_if_survived(&server, stopped);
-            return Err(refusal);
+            return Err(refusal.into());
         }
         Ok((server, fingerprint, allowed))
     }

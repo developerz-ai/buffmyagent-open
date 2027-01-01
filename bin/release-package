@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# bin/release-package <folder of programs> <out>: what is published, from the programs of
+# bin/release-build, one folder for each target: <folder>/<target>/buffmyagent.
+#
+#   buffmyagent-<version>-<target>.gz         the program alone, packed. No archive: with one file there
+#                                             is no path in it that could lead anywhere
+#   buffmyagent_<version>_<arch>.deb, .rpm    the Linux packages
+#   buffmyagent-<version>.cdx.json            the bill of materials, CycloneDX
+#
+# The same programs give the same files, byte for byte.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+use_pinned_tools
+need cargo jq gzip mise
+
+# Installed by mise from its release, checked by its published checksum. Only this script needs it.
+NFPM=aqua:goreleaser/nfpm@2.49.2
+
+[ $# -eq 2 ] || {
+  echo 'usage: bin/release-package <folder of programs> <out>' >&2
+  exit 2
+}
+programs="$1" out="$2"
+version="$(bin/release-version)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$out"
+# The commit's date is the only one in the packages: nfpm reads it here.
+SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+export SOURCE_DATE_EPOCH
+
+for program in "$programs"/*/buffmyagent; do
+  target="$(basename "$(dirname "$program")")"
+  gzip -9nc "$program" >"$out/buffmyagent-$version-$target.gz"
+  case "$target" in
+    x86_64-unknown-linux-musl) arch=amd64 ;;
+    aarch64-unknown-linux-musl) arch=arm64 ;;
+    *) continue ;;
+  esac
+  install -m 755 "$program" "$work/buffmyagent"
+  for format in deb rpm; do
+    echo "$format" >"$work/package"
+    ARCH="$arch" VERSION="$version" WORK="$work" \
+      mise exec "$NFPM" -- nfpm package -f packaging/nfpm.yaml -p "$format" \
+      -t "$out/buffmyagent_${version}_$arch.$format"
+  done
+done
+
+# Every crate that is compiled into the helper on any system.
+cargo metadata --locked --format-version 1 >"$work/metadata.json"
+cargo tree --locked -p bma-helper -e normal,build --target all --prefix none --format '{p}' |
+  sed -n 's/^\([^ ]*\) v\([^ ]*\).*$/\1 \2/p' | sort -u >"$work/crates"
+jq -n --arg version "$version" --argjson date "$SOURCE_DATE_EPOCH" --rawfile crates "$work/crates" \
+  --slurpfile metadata "$work/metadata.json" '
+  ($crates | split("\n") | map(select(. != ""))) as $used
+  | {
+      bomFormat: "CycloneDX", specVersion: "1.5", version: 1,
+      metadata: {
+        timestamp: ($date | todate),
+        component: { type: "application", name: "buffmyagent", version: $version,
+          licenses: [{ expression: "MIT" }] }
+      },
+      components: [
+        $metadata[0].packages[]
+        | select(.source != null and (("\(.name) \(.version)") as $crate | $used | index($crate)))
+        | { type: "library", name, version, purl: "pkg:cargo/\(.name)@\(.version)",
+            licenses: [{ expression: (.license // "NOASSERTION" | gsub("/"; " OR ")) }] }
+      ] | sort_by(.name, .version)
+    }' >"$out/buffmyagent-$version.cdx.json"
+echo "$out/buffmyagent-$version.cdx.json: $(jq '.components | length' "$out/buffmyagent-$version.cdx.json") crates"

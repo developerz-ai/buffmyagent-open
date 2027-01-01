@@ -6,6 +6,9 @@
 //! | seal and open | a canary sealed to a fresh vault key opens for its helper and not for another |
 //! | gate set loads | each enrolment's `gates.json` and `pins.json` pass their MAC |
 //! | socket reachable | the daemon answers `status` |
+//!
+//! `--without-daemon` stops after the first two. A new version is asked for them before it is tried
+//! (`bma_update::trial`), while the old one still holds the enrolments: this form stays.
 
 use bma_daemon::sealed::{For, open, seal};
 use bma_types::Code;
@@ -18,7 +21,9 @@ use crate::{Command, Env, exit, usage};
 inventory::submit! {
     Command {
         name: "self-test",
-        usage: &["buffmyagent self-test            check keystore, sealing, gates and socket, offline"],
+        usage: &[
+            "buffmyagent self-test [--without-daemon]  check keystore, sealing, gates and socket, offline",
+        ],
         run: |args, env| Box::pin(run(args, env)),
     }
 }
@@ -78,7 +83,8 @@ fn row(name: &str, result: Result<(), Code>) -> (bool, String) {
 
 /// Runs `self-test`. Exit 1 when a check fails.
 pub async fn run(args: &[&str], env: &Env) -> i32 {
-    if !args.is_empty() {
+    let alone = args == ["--without-daemon"];
+    if !args.is_empty() && !alone {
         eprintln!("{}", usage());
         return exit::USAGE;
     }
@@ -86,6 +92,9 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
         row("keystore round trip", keystore_round_trip(env).await),
         row("seal and open a canary", seal_and_open()),
     ];
+    if alone {
+        return said(&rows);
+    }
     let running = ask_daemon(env, "doctor").await;
     let running = running.map_err(|_| Code::HelperOffline);
     rows.push(row(
@@ -109,9 +118,16 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
         };
         rows.push(row(&format!("{slug} gate set loads"), loaded));
     }
-    let failed = rows.iter().any(|(ok, _)| !ok);
+    said(&rows)
+}
+
+fn said(rows: &[(bool, String)]) -> i32 {
     for (_, line) in rows {
-        out(&line);
+        out(line);
     }
-    if failed { exit::REFUSED } else { exit::OK }
+    if rows.iter().all(|(ok, _)| *ok) {
+        exit::OK
+    } else {
+        exit::REFUSED
+    }
 }

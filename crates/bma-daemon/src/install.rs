@@ -150,6 +150,14 @@ pub fn remove(
     Ok(record)
 }
 
+/// The id of this machine's first enrolment, by slug: a release that goes out in steps counts a
+/// machine by it. Read before its MAC is checked, which is enough for that.
+#[must_use]
+pub fn first_helper(layout: &Layout) -> Option<String> {
+    let slug = layout.enrolled().ok()?.into_iter().next()?;
+    names(&layout.dirs(&slug)?).ok().map(|(_, helper)| helper)
+}
+
 /// `org` and `helper_id` of `enrolment.json` before its MAC is checked: they name the keys that
 /// check it. A changed name finds other keys (or none), and the MAC check after refuses it.
 fn names(dirs: &Dirs) -> Result<(String, String), Code> {

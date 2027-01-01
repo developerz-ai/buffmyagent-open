@@ -191,3 +191,11 @@ gate_plan_report() {
   printf 'gate build jobs: %s\n' "$CARGO_BUILD_JOBS"
   printf 'gate test threads: %s\n' "$NEXTEST_TEST_THREADS"
 }
+
+# The release root key of release/keys/root.pub, `ssh-ed25519 <key>`. Fails when there is none yet.
+# A test names a file of its own in BMA_ROOT_PUB.
+root_key() {
+  local key
+  key="$(sed -n 's/^\(ssh-ed25519 [A-Za-z0-9+/=]*\).*$/\1/p' "${BMA_ROOT_PUB:-release/keys/root.pub}")"
+  [ -n "$key" ] && printf '%s\n' "$key"
+}

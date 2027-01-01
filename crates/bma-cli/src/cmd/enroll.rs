@@ -30,6 +30,7 @@ use crate::cmd::common::{layout, refused};
 use crate::cmd::origin::same_origin;
 use crate::cmd::printable::say;
 use crate::cmd::prompt::yes;
+use crate::cmd::service;
 use crate::{Command, Env, exit, usage};
 
 inventory::submit! {
@@ -70,12 +71,29 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
     };
     match enroll(env, &flags).await {
         Ok(slug) => {
-            say(&format!(
-                "Enrolled in {slug}. Start the helper with `buffmyagent run`."
-            ));
-            exit::OK
+            say(&format!("Enrolled in {slug}."));
+            start(env).await
         }
         Err(code) => refused("the enrolment did not complete", code),
+    }
+}
+
+/// The service picks the new enrolment up by starting again. Without one the person starts the
+/// helper.
+async fn start(env: &Env) -> i32 {
+    if !service::installed(env) {
+        say(
+            "Start the helper with `buffmyagent run`, or at every sign-in with \
+             `buffmyagent service install`.",
+        );
+        return exit::OK;
+    }
+    match service::started(env).await {
+        Ok(()) => {
+            say("The helper runs.");
+            exit::OK
+        }
+        Err(why) => refused(&why, Code::HelperOffline),
     }
 }
 
