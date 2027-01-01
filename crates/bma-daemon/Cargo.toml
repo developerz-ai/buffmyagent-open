@@ -27,6 +27,8 @@ bma-resolve = { workspace = true }
 bma-shim = { workspace = true }
 bma-tunnel = { workspace = true }
 bma-types = { workspace = true }
+# Which channel `hello` names, and a version the signed manifest calls too old.
+bma-update = { workspace = true }
 bma-vault = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }

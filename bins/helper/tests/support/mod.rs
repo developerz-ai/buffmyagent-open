@@ -16,7 +16,7 @@ pub mod node;
 pub mod pki;
 pub mod seed;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -94,15 +94,19 @@ impl World {
 
     /// Starts `buffmyagent run`; `dumpable: false` is the production hardening.
     pub fn start_with(&self, dumpable: bool) -> Helper {
-        let n = NEXT.fetch_add(1, Ordering::SeqCst);
-        let stderr = std::fs::File::create(self.dir.join(format!("stderr-{n}.log"))).unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_buffmyagent"));
-        command.env_clear();
+        let mut command = self.command(Path::new(env!("CARGO_BIN_EXE_buffmyagent")), &["run"]);
         if dumpable {
             command.env("BMA_TEST_KEEP_DUMPABLE", "1");
         }
-        let child = command
-            .arg("run")
+        self.spawn(command)
+    }
+
+    /// `program` with `args`, on this world and with nothing else in its environment.
+    pub fn command(&self, program: &Path, args: &[&str]) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .args(args)
             .env("HOME", &self.dir)
             .env("BMA_CONFIG_DIR", self.config())
             .env("BMA_STATE_DIR", self.state())
@@ -112,13 +116,20 @@ impl World {
             .env("BMA_TEST_LINK", &self.node.link)
             .env("BMA_LOG", "debug")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(stderr)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+            .kill_on_drop(true);
+        command
+    }
+
+    /// Starts the daemon `command` runs, its log in a file of this world.
+    pub fn spawn(&self, mut command: Command) -> Helper {
+        let n = NEXT.fetch_add(1, Ordering::SeqCst);
+        let stderr = std::fs::File::create(self.dir.join(format!("stderr-{n}.log"))).unwrap();
         Helper {
-            child,
+            child: command
+                .stdout(Stdio::null())
+                .stderr(stderr)
+                .spawn()
+                .unwrap(),
             socket: self.socket(),
         }
     }

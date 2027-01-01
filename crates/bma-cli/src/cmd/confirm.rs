@@ -64,33 +64,34 @@ impl Terminal {
     }
 }
 
-impl Terminal {
-    /// `Ok` when nothing says that this process is inside a helper run. The daemon knows its runs'
-    /// sessions, which an environment variable a run may unset does not; one that listens
-    /// elsewhere could not be asked, so it is not known.
-    fn outside_a_run(&self) -> Result<(), Code> {
-        let inside = if self.env.in_run {
-            Ok(true)
-        } else {
-            in_a_run_blocking(&layout(&self.env), &self.env.daemon_socket)
-        };
-        let why = match inside {
-            Ok(false) | Err(Unanswered::NotRunning) => return Ok(()),
-            Err(why @ (Unanswered::Elsewhere | Unanswered::NotOurs)) => unanswered(&self.env, why),
-            Ok(true) | Err(Unanswered::Unconfirmed) => {
-                "this changes what the helper may do: run it yourself, outside a helper run"
-                    .to_owned()
-            }
-        };
-        say(&format!("buffmyagent: {why}"));
-        Err(Code::HelperApprovalRefused)
-    }
+/// `Ok` when nothing says that this process is inside a helper run. The daemon knows its runs'
+/// sessions, which an environment variable a run may unset does not; one that listens elsewhere
+/// could not be asked, so it is not known. Says why when it refuses.
+///
+/// # Errors
+///
+/// `X_HELPER_APPROVAL_REFUSED`.
+pub fn outside_a_run(env: &Env) -> Result<(), Code> {
+    let inside = if env.in_run {
+        Ok(true)
+    } else {
+        in_a_run_blocking(&layout(env), &env.daemon_socket)
+    };
+    let why = match inside {
+        Ok(false) | Err(Unanswered::NotRunning) => return Ok(()),
+        Err(why @ (Unanswered::Elsewhere | Unanswered::NotOurs)) => unanswered(env, why),
+        Ok(true) | Err(Unanswered::Unconfirmed) => {
+            "this changes what the helper may do: run it yourself, outside a helper run".to_owned()
+        }
+    };
+    say(&format!("buffmyagent: {why}"));
+    Err(Code::HelperApprovalRefused)
 }
 
 impl Confirm for Terminal {
     fn confirm(&self, what: &[String]) -> Result<(), Code> {
         // Asked only when there is something to confirm.
-        self.outside_a_run()?;
+        outside_a_run(&self.env)?;
         at_the_machine(what)
     }
 }
@@ -171,8 +172,11 @@ mod tests {
     fn a_daemon_that_listens_elsewhere_is_no_leave_to_ask() {
         let dir = tempfile::tempdir().unwrap();
         let terminal = terminal(dir.path(), false);
-        assert_eq!(terminal.outside_a_run(), Ok(()));
+        assert_eq!(outside_a_run(&terminal.env), Ok(()));
         let _held = layout(&terminal.env).lock().unwrap();
-        assert_eq!(terminal.outside_a_run(), Err(Code::HelperApprovalRefused));
+        assert_eq!(
+            outside_a_run(&terminal.env),
+            Err(Code::HelperApprovalRefused)
+        );
     }
 }

@@ -22,6 +22,10 @@ pr:
       - 'proto/**'
       - 'vectors/**'
       - 'bin/**'
+      # What a person installs, and the key it is checked against.
+      - 'install/**'
+      - 'packaging/**'
+      - 'release/**'
       - '.github/**'
       - '.githooks/**'
       - '.dz/**'
@@ -44,8 +48,7 @@ branches:
 triage:
   close_inactive_after_days: false
 
-# No release is cut on a merge. There is nothing to download yet; when there is, a release is
-# signed and made on purpose.
+# No release is cut on a merge: one is signed and made on purpose (release/README.md).
 release:
   manager: none
 

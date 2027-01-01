@@ -1,0 +1,5 @@
+# The public half of the release root key, one line: ssh-ed25519 <key> <comment>
+#
+# There is none yet: the key ceremony (release/README.md) has not been held. Until its line stands
+# here, a build for a release channel does not compile, and neither the helper nor the install
+# script accepts any release. This is the only place that names the key.

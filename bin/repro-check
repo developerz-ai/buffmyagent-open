@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# bin/repro-check [<file>]: builds the helper for Linux twice, each time from nothing in a clean
+# container, and compares the bytes. With <file> it builds once and compares with that: so anybody can
+# check that a published program is this source. Check out the release's tag first, and give the program
+# unpacked (`gzip -dc`), and its channel in BMA_CHANNEL when that is not `unsigned`.
+#
+# Linux alone, for this machine's processor. macOS and Windows: release/README.md, "Reproducing".
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+need docker
+
+[ "$(uname -s)" = Linux ] || unavailable 'the Linux build is compared on Linux'
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+channel="${BMA_CHANNEL:-unsigned}"
+export BMA_BUILD_FLAGS=--no-cache
+
+bin/release-build "$channel" "$work/first"
+second="${1:-$work/second}"
+[ $# -eq 1 ] || bin/release-build "$channel" "$second"
+if ! cmp "$work/first" "$second"; then
+  echo "✗ two builds of $(git rev-parse --short HEAD) differ" >&2
+  exit 1
+fi
+echo "✓ the same bytes: sha256 $(sha256_of "$work/first")"

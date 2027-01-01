@@ -110,7 +110,8 @@ async fn sign_in(env: &Env) -> Result<(), Code> {
     .await
 }
 
-async fn sign_out(env: &Env) -> Result<SignedOut, Code> {
+/// Signs this machine out, at the hub and here.
+pub(crate) async fn sign_out(env: &Env) -> Result<SignedOut, Code> {
     let sign_in = sign_in_for(env, Arc::new(open_keystore().await?))?;
     logout(&sign_in).await
 }

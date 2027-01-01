@@ -1,0 +1,209 @@
+name: release
+
+# The helper: built for every system, packed, and published, from a `vX.Y.Z` tag. By hand it builds the
+# same from any ref and publishes nothing, unless that ref is such a tag. Never from a branch or a pull
+# request.
+#
+#   plan      the tag names the version and lies on main; the channel: `stable` once
+#             release/keys/root.pub has a key, `unsigned` until then
+#   build     the program for each system (bin/release-build), started once where it was built; on
+#             Linux also installed by the install script, in containers and under a real systemd
+#   package   the packed programs, deb, rpm, the bill of materials, the manifest, the install scripts
+#   attest    tags only, once a person approved: build provenance for each of those files
+#   publish   the same.
+#             unsigned: a prerelease, and the channel `helper-unsigned` that the install script takes
+#             with BMA_ALLOW_UNSIGNED=1 and nothing else takes.
+#             stable: a draft. A person signs its manifest and publishes it (release/README.md).
+#
+# No job signs anything but the provenance, and no secret holds a key: the release key is not here.
+#
+# A tag starts the workflow of the commit it points at, not the one on main. So no step in here stops
+# somebody who can push a tag: their commit has its own steps. What stops them is outside: the
+# environment `release`, which a person approves and which takes `v*` tags alone, and the rule for who
+# makes such a tag (release/README.md, "Before the first tag"). The checks in `plan` are for mistakes.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+# One release per ref at a time, and never cancelled halfway through.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      channel: ${{ steps.plan.outputs.channel }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      # Full history: a release tag must point at a commit on main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # `version` is set on a tag alone, and nothing is published without it.
+      - id: plan
+        env:
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          . bin/lib.sh
+          channel=unsigned
+          if root_key >/dev/null; then channel=stable; fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          case "$REF" in
+            refs/tags/v*) ;;
+            *) echo "not a release tag ($REF): nothing is published"; exit 0 ;;
+          esac
+          bin/release-version "$REF_NAME"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::tag $REF_NAME points at $GITHUB_SHA, which is not on main"
+            exit 1
+          fi
+          echo "version=${REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    name: build (${{ matrix.target }})
+    strategy:
+      # Every system runs to its end: a failure on one says nothing about the others.
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+          - { target: universal-apple-darwin, os: macos-latest }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          # Not known to build yet. Without it the manifest has no program for it, and the install
+          # script says so.
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm, may-fail: true }
+    continue-on-error: ${{ matrix.may-fail == true }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No cache: a release is built from the sources alone. Linux has its toolchain in the container.
+      - if: runner.os != 'Linux'
+        run: rustup toolchain install --no-self-update
+      - run: bin/release-build "$CHANNEL" "out/$TARGET/buffmyagent"
+      - run: |
+          cp "out/$TARGET/buffmyagent" "$RUNNER_TEMP/started.exe"
+          said="$("$RUNNER_TEMP/started.exe" version)"
+          echo "$said"
+          [ "${said%$'\r'}" = "buffmyagent $(bin/release-version)" ]
+      - if: runner.os == 'Linux'
+        env:
+          BMA_TEST_HELPER: out/${{ matrix.target }}/buffmyagent
+        run: |
+          install/tests/no_root.sh
+          install/tests/systemd.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: out/${{ matrix.target }}/buffmyagent
+          retention-days: 1
+          if-no-files-found: error
+
+  package:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install --no-self-update
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          install: false
+          github_token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: programs
+      - run: |
+          bin/release-package programs release
+          bin/release-manifest release "$CHANNEL"
+          bin/release-installers release "$CHANNEL"
+          (cd release && sha256sum -- *) | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          retention-days: 7
+          if-no-files-found: error
+
+  attest:
+    needs: [plan, package]
+    if: ${{ needs.plan.outputs.version != '' }}
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # The OIDC token the attestation is signed with.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      # The manifest is signed after this, and changes with it: it has a signature of its own.
+      - run: rm release/manifest.json
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release/*
+
+  publish:
+    needs: [plan, package, attest]
+    if: ${{ needs.plan.outputs.version != '' }}
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # The release and its files.
+      contents: write
+    env:
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      # A release that is there is never written over: `create` fails then, and a new version is cut.
+      - if: env.CHANNEL == 'unsigned'
+        run: |
+          mkdir channel
+          mv release/manifest.json release/install.sh release/install.ps1 channel/
+          gh release create "v$VERSION" --verify-tag --prerelease --title "$VERSION-unsigned" --notes \
+            "Nobody signed this build: there is no release key yet. The install script takes it only with BMA_ALLOW_UNSIGNED=1, and it never updates itself. See docs/install.md." \
+            release/*
+          if ! gh release view helper-unsigned >/dev/null 2>&1; then
+            gh release create helper-unsigned --prerelease --target "$GITHUB_SHA" \
+              --title 'The newest unsigned build' --notes 'What the install script takes with BMA_ALLOW_UNSIGNED=1.'
+          fi
+          gh release upload helper-unsigned --clobber channel/*
+      - if: env.CHANNEL != 'unsigned'
+        run: |
+          gh release create "v$VERSION" --verify-tag --draft --title "$VERSION" --notes \
+            "Not signed yet. release/README.md, \"Cutting a release\": sign the manifest, then publish." \
+            release/*

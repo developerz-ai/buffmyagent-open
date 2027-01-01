@@ -7,7 +7,6 @@
 //! | pause | the daemon's `doctor` row (`paused`), else the `paused` file | paused |
 //! | sandbox modes | the merged capability probe (`probe.sandbox`) | no mode holds here |
 //! | stdio runners, vendor adapters, databases | the probe | never: a list, possibly empty |
-//! | update state | not built (`105/16`) | never |
 //! | disk: logs | the logs directory, measured here | over the rotation's cap (rotation is broken) |
 //! | disk: handles | the probe's `handles_bytes`, else the `handles` directory | never: a count |
 //!
@@ -147,16 +146,6 @@ pub fn checks(state_dir: &Path, slug: &str, row: Option<&Value>) -> Vec<Check> {
     checks
 }
 
-/// The machine-wide check of the update state: not built until `105/16`.
-#[must_use]
-pub fn update() -> Check {
-    Check::new(
-        true,
-        "update checks: not built in this helper (105/16)".to_owned(),
-        "",
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -189,6 +178,5 @@ mod tests {
             .map(Check::line)
             .collect();
         assert!(offline.contains(&"ok    acme not paused".to_owned()));
-        assert!(update().ok);
     }
 }

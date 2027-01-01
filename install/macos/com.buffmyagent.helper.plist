@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The BuffMyAgent helper, for one person. `buffmyagent service install` fills in the two marks and
+     writes this file to ~/Library/LaunchAgents; `buffmyagent service uninstall` removes it. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.buffmyagent.helper</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{exe}}</string>
+    <string>run</string>
+    <string>--service</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+{{vars}}
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- It ends with 0 when it was told to stop or when nothing is enrolled any more, and stays down.
+       After an update, and when it could not run, it ends with another number and is started again. -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <!-- It ends its runs and servers itself, for up to 25 seconds. -->
+  <key>ExitTimeOut</key>
+  <integer>45</integer>
+</dict>
+</plist>

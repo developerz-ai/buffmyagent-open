@@ -123,10 +123,16 @@ pub fn hello_body(ctx: &EnrolmentCtx) -> Hello {
         paused: ctx.paused().is_some(),
         gate_set,
         approvers,
-        update: UpdatePrefs {
-            channel: "stable".to_owned(),
-            auto: false,
-        },
+        update: bma_update::configured().map_or_else(
+            || UpdatePrefs {
+                channel: bma_update::release::CHANNEL.to_owned(),
+                auto: false,
+            },
+            |updater| UpdatePrefs {
+                channel: updater.channel().to_owned(),
+                auto: updater.auto(),
+            },
+        ),
     }
 }
 

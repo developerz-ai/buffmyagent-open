@@ -82,6 +82,13 @@ pub(crate) enum NoServer {
     Failed(Refusal),
 }
 
+/// What refuses a start once it is being made is a failure of it, unless it says otherwise.
+impl<R: Into<Refusal>> From<R> for NoServer {
+    fn from(refusal: R) -> Self {
+        Self::Failed(refusal.into())
+    }
+}
+
 /// A server, with the fingerprint and the opening it was spawned with.
 pub(crate) type Started = (Arc<Server>, [u8; 32], [u8; 32]);
 

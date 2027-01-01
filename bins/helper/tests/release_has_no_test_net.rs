@@ -1,5 +1,5 @@
 //! A release build cannot be pointed at a fake cloud: every read of a `BMA_TEST_*` variable in
-//! `src/main.rs` sits in a function compiled only with `debug_assertions`, and
+//! `src/main.rs` and `src/installed.rs` sits in a function compiled only with `debug_assertions`, and
 //! `bma_daemon::Net::for_tests` itself exists only there, so a release `main.rs` that called it
 //! would not compile.
 
@@ -7,7 +7,19 @@
 
 #[test]
 fn test_settings_are_read_only_in_debug_builds() {
-    let main = include_str!("../src/main.rs");
+    gated(include_str!("../src/main.rs"));
+    gated(include_str!("../src/installed.rs"));
+    let daemon = include_str!("../../../crates/bma-daemon/src/net.rs");
+    let for_tests = daemon.find("pub fn for_tests").unwrap();
+    assert!(
+        daemon[..for_tests]
+            .trim_end()
+            .ends_with("#[cfg(debug_assertions)]")
+    );
+}
+
+/// Every read of a `BMA_TEST_*` variable in `main` is in a function of debug builds alone.
+fn gated(main: &str) {
     let reads: Vec<usize> = main
         .match_indices("var(\"BMA_TEST_")
         .map(|(at, _)| at)
@@ -30,11 +42,4 @@ fn test_settings_are_read_only_in_debug_builds() {
             "the gate covers the function that reads it"
         );
     }
-    let daemon = include_str!("../../../crates/bma-daemon/src/net.rs");
-    let for_tests = daemon.find("pub fn for_tests").unwrap();
-    assert!(
-        daemon[..for_tests]
-            .trim_end()
-            .ends_with("#[cfg(debug_assertions)]")
-    );
 }

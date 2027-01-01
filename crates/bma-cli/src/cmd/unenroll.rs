@@ -28,7 +28,10 @@ pub async fn run(args: &[&str], env: &Env) -> i32 {
         return exit::USAGE;
     }
     if daemon_running(env).await {
-        return refused("stop the daemon first", Code::HelperBusy);
+        return refused(
+            "stop the daemon first: `buffmyagent service stop`, or end `buffmyagent run`",
+            Code::HelperBusy,
+        );
     }
     let store = match keystore(env).await {
         Ok(store) => store,

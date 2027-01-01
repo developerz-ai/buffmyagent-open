@@ -1,7 +1,7 @@
 name: release-tag
 
 # A `vX.Y.Z` tag names the version every crate is built with, which a helper tells the app. One
-# that names another fails here. Nothing is built or published: there is no helper to download yet.
+# that names another fails here, at once. release.yml builds and publishes, and asks the same first.
 
 on:
   push:

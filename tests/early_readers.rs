@@ -11,7 +11,13 @@ use std::path::Path;
 
 /// Where this repository keeps shell. A file counts when it runs under pipefail, which `shell:
 /// bash` in a workflow turns on.
-const FOLDERS: &[&str] = &["bin", ".githooks", ".claude/hooks", ".github/workflows"];
+const FOLDERS: &[&str] = &[
+    "bin",
+    "install/tests",
+    ".githooks",
+    ".claude/hooks",
+    ".github/workflows",
+];
 
 /// Pipes that may stay, by how their line starts, each with its reason.
 const KNOWN: &[(&str, &str)] = &[

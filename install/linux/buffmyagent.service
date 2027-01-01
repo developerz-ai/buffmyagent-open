@@ -1,0 +1,23 @@
+# The BuffMyAgent helper, for one person. `buffmyagent service install` fills in the two marks and
+# writes this file to ~/.config/systemd/user; `buffmyagent service uninstall` removes it.
+[Unit]
+Description=BuffMyAgent helper
+Documentation=https://github.com/developerz-ai/buffmyagent-open/blob/main/docs/install.md
+# A helper that cannot start is not started for ever: five times in ten minutes, then it stays down.
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+ExecStart=/bin/sh -c 'exec "$$0" run --service' {{exe}}
+{{vars}}
+# It ends with 0 when it was told to stop or when nothing is enrolled any more, and stays down. It
+# ends with 3 after an update, to be started again as the new version, and with 1 when it could not
+# run.
+Restart=on-failure
+RestartSec=5
+# Only the helper is told to stop: it ends its runs and servers itself, for up to 25 seconds.
+KillMode=mixed
+TimeoutStopSec=45
+
+[Install]
+WantedBy=default.target

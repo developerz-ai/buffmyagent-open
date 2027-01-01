@@ -132,7 +132,7 @@ fn every_workflow_a_release_tag_starts_checks_it() {
             started.push(path);
         }
     }
-    assert_eq!(started.len(), 2, "{started:?}");
+    assert_eq!(started.len(), 3, "{started:?}");
 }
 
 /// The script itself, on tags that name another version and on the two that name this one.

@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+# bin/release-sign: the signatures of a release, made by a person with the key at hand. No workflow
+# runs this. release/README.md says who holds which key and when each form is used.
+#
+#   bin/release-sign keys --root <key> --online <public key> --serial <n> [--days <n>] <folder>
+#       writes keys.json, signed by the root: the online key signs releases for 90 days, or fewer
+#   bin/release-sign manifest --online <key> --release <version> --rollout <percent>
+#                    [--min-supported <version>] [--programs <folder>] <folder>
+#       dates manifest.json now and signs it with the online key
+#   bin/release-sign installers --root <key> <folder>
+#       signs install.sh and install.ps1 with the root key they carry
+#   bin/release-sign check <folder>
+#       verifies all of it from release/keys/root.pub on, as a helper does
+#
+# <key> is a private key file, or the public key file of one that ssh-agent holds (a hardware token).
+# --channel beta is for that channel; without it everything is for `stable`.
+#
+# The files come from the release page, where whoever has a token of the repository can replace them. So
+# nothing is signed because it lies there:
+#
+#   manifest.json   this online key signed it before, and only its date, rollout and lowest supported
+#                   version change. Or, with --programs, it is what bin/release-manifest makes from the
+#                   packed programs in that folder, and GitHub attests that release.yml built each of
+#                   them from the tag of this version. A new online key needs the second.
+#   install.*       they are, byte for byte, what bin/release-installers makes from this checkout
+#
+# An old manifest that was signed once is signed still, so the release and the rollout are named each
+# time: a manifest of another release is not signed.
+#
+# shellcheck disable=SC2015 # `fail` and `usage` end the script: `A && B || fail` is "unless"
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+
+REPO=developerz-ai/buffmyagent-open
+
+fail() {
+  printf 'release-sign: %s\n' "$1" >&2
+  exit 1
+}
+
+usage() {
+  sed -n '5,15s/^# \{0,1\}//p' "$0" >&2
+  exit 2
+}
+
+# sign <key> <namespace> <file>
+sign() {
+  rm -f "$3.sig"
+  ssh-keygen -q -Y sign -f "$1" -n "$2" "$3" || fail "$3 was not signed"
+}
+
+# verify <public key> <namespace> <file>
+verify() {
+  local signers
+  signers="$(mktemp)"
+  printf 'release namespaces="%s" %s\n' "$2" "$1" >"$signers"
+  if ! ssh-keygen -q -Y verify -f "$signers" -I release -n "$2" -s "$3.sig" <"$3" >/dev/null; then
+    rm -f "$signers"
+    fail "$3 is not signed by the key it should be"
+  fi
+  rm -f "$signers"
+}
+
+# member <file> <name>
+member() {
+  sed -n "s/^  \"$2\": \"\{0,1\}\([^\",]*\)\"\{0,1\},\{0,1\}\$/\1/p" "$1"
+}
+
+check_keys() {
+  local root expires
+  root="$(root_key)" || fail 'release/keys/root.pub has no key'
+  verify "$root" buffmyagent-keys "$folder/keys.json"
+  expires="$(member "$folder/keys.json" expires_at)"
+  [ "$(date +%s)" -lt "$expires" ] || fail 'the online key has expired: the root signs a new keys.json'
+  echo "keys.json: serial $(member "$folder/keys.json" serial), for $(((expires - $(date +%s)) / 86400)) more days"
+}
+
+check_manifest() {
+  local manifest="$folder/manifest.json"
+  verify "$(member "$folder/keys.json" online_key)" buffmyagent-manifest "$manifest"
+  echo "manifest.json: $(member "$manifest" version) on $(member "$manifest" channel), for $(member "$manifest" rollout_percent) of 100 helpers; a helper below $(member "$manifest" min_supported) does no work"
+}
+
+# What a manifest names, without the three members a person sets.
+named() {
+  sed -e '/^  "signed_at": /d' -e '/^  "rollout_percent": /d' -e '/^  "min_supported": /d' "$1"
+}
+
+# Makes the manifest from the packed programs in $programs, once GitHub attests each of them. What is
+# read is a copy, so it is the same files from the first look to the last.
+from_programs() {
+  local file copy
+  for file in "$programs/buffmyagent-$release"-*.gz; do
+    [ -f "$file" ] || fail "$programs has no buffmyagent-$release-<target>.gz"
+    copy="$work/${file##*/}"
+    cp "$file" "$copy"
+    gh attestation verify "$copy" --repo "$REPO" --signer-workflow "$REPO/.github/workflows/release.yml" \
+      --source-ref "refs/tags/v$release" --deny-self-hosted-runners >/dev/null ||
+      fail "$file: GitHub does not attest that release.yml built it from the tag v$release"
+  done
+  bin/release-manifest "$work" "$channel" "$release" >/dev/null || fail 'no manifest was made'
+  if [ -f "$folder/manifest.json" ] &&
+    [ "$(named "$folder/manifest.json")" != "$(named "$work/manifest.json")" ]; then
+    diff <(named "$folder/manifest.json") <(named "$work/manifest.json") >&2 || true
+    fail "$folder/manifest.json does not name these programs (above: it, and what they are)"
+  fi
+  cp "$work/manifest.json" "$folder/manifest.json"
+}
+
+[ $# -ge 1 ] || usage
+form="$1"
+shift
+root='' online='' serial='' days=90 rollout='' least='' release='' programs='' channel=stable folder=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --*) [ $# -ge 2 ] || usage ;;
+  esac
+  case "$1" in
+    --root) root="$2" ;;
+    --online) online="$2" ;;
+    --serial) serial="$2" ;;
+    --days) days="$2" ;;
+    --rollout) rollout="$2" ;;
+    --min-supported) least="$2" ;;
+    --release) release="$2" ;;
+    --programs) programs="$2" ;;
+    --channel) channel="$2" ;;
+    --*) usage ;;
+    *)
+      [ -z "$folder" ] || usage
+      folder="$1"
+      shift
+      continue
+      ;;
+  esac
+  shift 2
+done
+[ -d "$folder" ] || usage
+case "$channel" in stable | beta) ;; *) fail "nothing is signed on $channel" ;; esac
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+case "$form" in
+  keys)
+    [ -n "$root" ] && [ -n "$online" ] && [ -n "$serial" ] || usage
+    [[ "$serial" =~ ^[1-9][0-9]*$ ]] || fail '--serial is a number, one more than the last keys.json has'
+    [[ "$days" =~ ^[0-9]+$ ]] && [ "$days" -ge 1 ] && [ "$days" -le 90 ] || fail '--days is 1 to 90'
+    key="$(cut -d ' ' -f 1,2 "$online")"
+    [[ "$key" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+$ ]] || fail "$online is no Ed25519 public key"
+    [ "$key" != "$(root_key)" ] || fail 'the online key is the root key: they are two'
+    if [ -f "$folder/keys.json" ]; then
+      last="$(member "$folder/keys.json" serial)"
+      [ "$serial" -gt "${last:-0}" ] || fail "--serial $serial is not above the $last of $folder/keys.json"
+    fi
+    cat >"$folder/keys.json" <<JSON
+{
+  "serial": $serial,
+  "online_key": "$key",
+  "expires_at": $(($(date +%s) + days * 86400))
+}
+JSON
+    sign "$root" buffmyagent-keys "$folder/keys.json"
+    check_keys
+    ;;
+  manifest)
+    [ -n "$online" ] && [ -n "$release" ] && [ -n "$rollout" ] || usage
+    manifest="$folder/manifest.json"
+    [[ "$rollout" =~ ^[0-9]+$ ]] && [ "$rollout" -le 100 ] || fail '--rollout is 0 to 100'
+    for version in "$release" ${least:+"$least"}; do
+      [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$version is no version, X.Y.Z"
+    done
+    check_keys
+    if [ -n "$programs" ]; then
+      from_programs
+    else
+      [ -f "$manifest.sig" ] || fail "$manifest was never signed: name the folder of its programs with --programs"
+      check_manifest
+    fi
+    [ "$(member "$manifest" version) $(member "$manifest" channel)" = "$release $channel" ] ||
+      fail "$manifest is for $(member "$manifest" version) on $(member "$manifest" channel), not for $release on $channel"
+    changed="$(sed \
+      -e "s/^  \"signed_at\": .*/  \"signed_at\": $(date +%s),/" \
+      -e "s/^  \"rollout_percent\": .*/  \"rollout_percent\": $rollout,/" \
+      -e "${least:+s/^  \"min_supported\": .*/  \"min_supported\": \"$least\",/}" "$manifest")"
+    printf '%s\n' "$changed" >"$manifest"
+    sign "$online" buffmyagent-manifest "$manifest"
+    echo 'signed now:'
+    check_manifest
+    ;;
+  installers)
+    [ -n "$root" ] || usage
+    bin/release-installers "$work" "$channel" >/dev/null || fail 'no install scripts were made'
+    for file in install.sh install.ps1; do
+      cmp -s "$work/$file" "$folder/$file" ||
+        fail "$folder/$file is not what this checkout makes: it was changed on the way, or the checkout is of another commit"
+    done
+    for file in install.sh install.ps1; do
+      sign "$root" buffmyagent-installer "$folder/$file"
+      verify "$(root_key)" buffmyagent-installer "$folder/$file"
+      echo "$file: signed"
+    done
+    ;;
+  check)
+    check_keys
+    check_manifest
+    ;;
+  *) usage ;;
+esac

@@ -13,11 +13,18 @@
 //! | `LANG` | handed to a stdio MCP server when set |
 //! | `BMA_RUN_HANDLE` | set inside a helper run: a command that widens what the helper may do refuses |
 //!
+//! The folders and the socket are also looked for in the service's definition (`folders.rs`).
+//! `installed.rs` reads what the service and the updates need: `HOME`, `LOCALAPPDATA`, `USERNAME`,
+//! and the variables above once more, to hand those that are set to the service.
+//!
 //! A debug build also reads `BMA_TEST_CA_PEM` (a PEM file of test roots: the control plane may
 //! then be on loopback), `BMA_TEST_LINK` (a `ws://` loopback tunnel URL) and
 //! `BMA_TEST_KEEP_DUMPABLE` (skip `PR_SET_DUMPABLE` 0, so a test can read the daemon's `/proc`),
 //! for the end-to-end tests against a fake cloud. That code is under `cfg(debug_assertions)`: a release binary has
 //! neither the reads nor `bma_daemon::Net::for_tests` (`tests/release_has_no_test_net.rs`).
+
+mod folders;
+mod installed;
 
 use std::path::PathBuf;
 
@@ -25,62 +32,12 @@ use bma_cli::Env;
 use bma_types::contain;
 use tracing::Level;
 
+use folders::Folders;
+
 const DEFAULT_ORIGIN: &str = "https://buffmyagent.com";
 
-fn var(name: &str) -> Option<String> {
+pub(crate) fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
-}
-
-fn state_dir() -> PathBuf {
-    if let Some(dir) = var("BMA_STATE_DIR") {
-        return PathBuf::from(dir);
-    }
-    // macOS: `state/` inside the config folder (105/06's layout), never the config folder itself,
-    // which a case-insensitive disk would make one folder with the enrolments.
-    if cfg!(target_os = "macos") {
-        return config_dir().join("state");
-    }
-    let home = || {
-        var("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-    };
-    let base = if cfg!(windows) {
-        var("LOCALAPPDATA").map_or_else(home, PathBuf::from)
-    } else {
-        var("XDG_STATE_HOME").map_or_else(|| home().join(".local/state"), PathBuf::from)
-    };
-    base.join("buffmyagent")
-}
-
-fn config_dir() -> PathBuf {
-    if let Some(dir) = var("BMA_CONFIG_DIR") {
-        return PathBuf::from(dir);
-    }
-    let home = || {
-        var("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-    };
-    if cfg!(windows) {
-        var("APPDATA")
-            .map_or_else(home, PathBuf::from)
-            .join("BuffMyAgent")
-    } else if cfg!(target_os = "macos") {
-        home().join("Library/Application Support/BuffMyAgent")
-    } else {
-        var("XDG_CONFIG_HOME")
-            .map_or_else(|| home().join(".config"), PathBuf::from)
-            .join("buffmyagent")
-    }
-}
-
-fn daemon_socket(state: &std::path::Path) -> PathBuf {
-    if let Some(path) = var("BMA_DAEMON_SOCKET") {
-        return PathBuf::from(path);
-    }
-    let runtime = var("XDG_RUNTIME_DIR").map(PathBuf::from);
-    bma_daemon::ipc::default_socket(runtime.as_deref(), state)
 }
 
 fn level() -> Level {
@@ -118,14 +75,14 @@ fn cli_dirs() -> Vec<PathBuf> {
 
 /// Whose machine this is, for the rules a local server starts under (`105/12`). Without a home
 /// nothing can be kept from a server, and none starts.
-fn person(env: &Env) -> Option<bma_mcphost::Person> {
+fn person(env: &Env, folders: &Folders) -> Option<bma_mcphost::Person> {
     #[cfg(unix)]
     let runtime = Some(format!("/run/user/{}", rustix::process::getuid().as_raw()).into());
     #[cfg(not(unix))]
     let runtime = None;
     let mut helper = vec![env.config_dir.clone(), env.state_dir.clone()];
     // The folder the helper makes for its socket. One the person named may be any folder of theirs.
-    if var("BMA_DAEMON_SOCKET").is_none() {
+    if folders.var("BMA_DAEMON_SOCKET").is_none() {
         helper.extend(env.daemon_socket.parent().map(PathBuf::from));
     }
     Some(bma_mcphost::Person {
@@ -255,8 +212,12 @@ const LOG_FLUSH: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[tokio::main]
 async fn serve() {
-    let state_dir = state_dir();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let folders = Folders::find(&args).unwrap_or_else(|why| {
+        eprintln!("buffmyagent: {why} (X_HELPER_UNSUPPORTED)");
+        std::process::exit(bma_cli::exit::REFUSED);
+    });
+    let state_dir = folders.state();
     let logs = install_logging(&state_dir, args.first().is_some_and(|first| first == "run"));
     tracing::trace!(capabilities = CAPABILITIES.len(), "linked");
     let Some(options) = options() else {
@@ -268,16 +229,18 @@ async fn serve() {
         }
         std::process::exit(bma_cli::exit::REFUSED);
     };
+    let net = options.net.clone();
     bma_daemon::settings::install(options);
     let env = Env {
         origin: var("BMA_ORIGIN").unwrap_or_else(|| DEFAULT_ORIGIN.to_owned()),
-        config_dir: config_dir(),
-        daemon_socket: daemon_socket(&state_dir),
+        config_dir: folders.config(),
+        daemon_socket: folders.socket(),
         state_dir,
         home: var("HOME").map(PathBuf::from),
         in_run: var("BMA_RUN_HANDLE").is_some(),
     };
-    configure_mcphost(person(&env));
+    configure_mcphost(person(&env, &folders));
+    installed::configure(&env, &folders, &net);
     tracing::debug!(origin = %env.origin, "starting");
     let status = bma_cli::run(&args, &env).await;
     if let Some(logs) = logs {

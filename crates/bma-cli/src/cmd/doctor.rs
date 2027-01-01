@@ -5,7 +5,8 @@
 //! | keystore kind | the config directory (`keys.bin` means no OS keystore) |
 //! | daemon | its socket |
 //! | each enrolment: files and MACs, tunnel, last token error, clock skew, local marks, capabilities | the daemon's `doctor` answer, or the files when it is down (not when it runs and could not be asked: it holds them) |
-//! | each enrolment: pause, sandbox mode, runners, adapters, runtimes, databases, disk used by logs and handles; update state (`105/14`) | `bma_control::doctor` |
+//! | each enrolment: pause, sandbox mode, runners, adapters, runtimes, databases, disk used by logs and handles (`105/14`) | `bma_control::doctor` |
+//! | version, channel, updates | `bma_update` |
 
 use bma_daemon::ipc::Unanswered;
 use serde_json::Value;
@@ -133,7 +134,7 @@ pub async fn lines(env: &Env) -> Vec<String> {
             lines.push(line(
                 false,
                 "daemon not running",
-                "start it with `buffmyagent run`",
+                "start it with `buffmyagent service start`, or by hand with `buffmyagent run`",
             ));
             for slug in layout(env).enrolled().unwrap_or_default() {
                 let opened = trust(env, &slug).await;
@@ -151,7 +152,10 @@ pub async fn lines(env: &Env) -> Vec<String> {
             }
         }
     }
-    lines.push(bma_control::doctor::update().line());
+    if let Some(updater) = bma_update::configured() {
+        let found = updater.doctor();
+        lines.extend(found.iter().map(|(ok, what, fix)| line(*ok, what, fix)));
+    }
     lines
 }
 

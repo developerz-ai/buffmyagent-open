@@ -30,6 +30,7 @@ Include what you found, how to reproduce it, the commit or version, and proof-of
 - A bypass of a read-only SQL guard, or of a statement limit.
 - A weakness in the vault format, key derivation or any use of a cryptographic primitive.
 - A bypass of an approval, a signature check or a pinned key in the helper.
+- A program that an update or an install script puts in place and the release key did not sign.
 - Memory that holds a secret and is not cleared.
 
 ## Out of scope

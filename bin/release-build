@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# bin/release-build <channel> <file>: the helper of this commit for this machine's system, as it is
+# released on `stable`, `beta` or `unsigned`. A build for a signed channel fails while
+# release/keys/root.pub has no key: such a helper could never be updated.
+#
+#   Linux     static, on musl, in the pinned container of packaging/linux.Dockerfile
+#   macOS     one binary for both kinds of processor
+#   Windows   with the C runtime inside, so that it needs nothing installed
+#
+# The commit's own date is the only date in it, and the paths of the Rust sources are the same on every
+# machine.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+. bin/lib.sh
+
+fail() {
+  printf 'release-build: %s\n' "$1" >&2
+  exit 1
+}
+
+[ $# -eq 2 ] || fail 'usage: bin/release-build <channel> <file>'
+channel="$1" file="$2"
+case "$channel" in
+  stable | beta) root_key >/dev/null || fail 'release/keys/root.pub has no key: nothing can be built for a signed channel yet' ;;
+  unsigned) ;;
+  *) fail "no channel is called $channel" ;;
+esac
+export BMA_RELEASE_CHANNEL="$channel"
+SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+export SOURCE_DATE_EPOCH
+mkdir -p "$(dirname "$file")"
+
+# A folder as the compiler names it.
+native() {
+  if command -v cygpath >/dev/null; then cygpath -w "$1"; else printf '%s\n' "$1"; fi
+}
+
+# cargo_build <target>: prints the path of the program.
+cargo_build() {
+  local sources crates
+  sources="$(native "$PWD")" crates="$(native "${CARGO_HOME:-$HOME/.cargo}")"
+  rustup target add "$1" >&2
+  RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$sources=/src --remap-path-prefix=$crates=/cargo" \
+    cargo build --release --locked -p bma-helper --target "$1" >&2
+  echo "${CARGO_TARGET_DIR:-target}/$1/release/buffmyagent"
+}
+
+case "$(uname -s)" in
+  Linux)
+    out="$(mktemp -d)"
+    trap 'rm -rf "$out"' EXIT
+    # BMA_BUILD_FLAGS: `--no-cache` from bin/repro-check, which must not compare a build with itself.
+    # shellcheck disable=SC2086 # words, not a path
+    docker build ${BMA_BUILD_FLAGS:-} -f packaging/linux.Dockerfile --output "type=local,dest=$out" \
+      --build-arg BMA_RELEASE_CHANNEL --build-arg SOURCE_DATE_EPOCH --build-arg CARGO_BUILD_JOBS .
+    mv "$out/buffmyagent" "$file"
+    ;;
+  Darwin)
+    arm="$(cargo_build aarch64-apple-darwin)"
+    intel="$(cargo_build x86_64-apple-darwin)"
+    lipo -create -output "$file" "$arm" "$intel"
+    ;;
+  MINGW* | MSYS*)
+    export RUSTFLAGS='-C target-feature=+crt-static'
+    host="$(rustc -vV | sed -n 's/^host: //p')"
+    program="$(cargo_build "$host")"
+    cp "$program.exe" "$file"
+    ;;
+  *) fail "no release is built on $(uname -s)" ;;
+esac
+chmod 755 "$file"
+echo "$file: $(wc -c <"$file" | tr -d ' ') bytes, sha256 $(sha256_of "$file")"

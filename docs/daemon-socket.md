@@ -1,6 +1,6 @@
 # Where the helper's daemon listens
 
-`buffmyagent run` listens on one local Unix socket, and every other command (`status`, `stop-all`, `resume`, `doctor`, a client inside a run) asks there. Nobody has to set anything for it. The code is `crates/bma-daemon/src/ipc_place.rs`.
+`buffmyagent run`, by hand or as your service ([install.md](install.md)), listens on one local Unix socket, and every other command (`status`, `stop-all`, `resume`, `doctor`, a client inside a run) asks there. Nobody has to set anything for it. The code is `crates/bma-daemon/src/ipc_place.rs`.
 
 | | The socket |
 |---|---|

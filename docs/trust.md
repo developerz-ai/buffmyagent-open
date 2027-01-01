@@ -13,6 +13,7 @@ A gated call runs on the helper only with an approval the helper can check itsel
 | Single use | `consumed.redb` | Written before a released request is sent; survives a restart. A record is dropped once its life is over, and what it covered stays spent if the clock goes back |
 | Item versions | `consumed.redb` | The highest version of each private-vault item opened on this helper, once its writer's signature checked out. An older version never opens again, whatever the cloud says is current |
 | Local marks, team switch | `local.json`, `grants.json`, sealed and anchored the same way | A person at the machine, with the daemon stopped (`buffmyagent local`, `buffmyagent egress grants`) |
+| The release key | Compiled into the program ([release/keys/root.pub](../release/keys/root.pub); there is none yet) | Nobody. What it stands behind: [install.md](install.md) |
 
 A key the cloud names that the pin file does not hold counts as nothing. A cloud config that drops, narrows or lowers a rule is refused whole, and may only add rules one revision at a time. Every change is saved only if the set on disk is still the one it was computed from.
 
